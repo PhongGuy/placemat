@@ -232,8 +232,18 @@ fn shaft(dx: f32, dy: f32, start: Head, end: Head, style: &Style) -> Geometry {
 
 /// One head at `tip`, pointing along the unit `dir`: its wings lie `size` back at 25 degrees
 /// either side, a bar spans the same width across the tip, and a dot is a circle of that width
-/// centred on it. A triangle or dot is a [`SetKind::Solid`] set and then its outline.
+/// centred on it. A triangle or dot is a [`SetKind::Solid`] set and then its outline. Every
+/// outline is [`SetKind::Undashed`], so a dashed arrow's head still draws solid.
 fn head(kind: Head, tip: (f32, f32), dir: (f32, f32), size: f32, style: &Style) -> Vec<OpSet> {
+    let mut sets = head_sets(kind, tip, dir, size, style);
+    for set in sets.iter_mut().filter(|s| s.kind == SetKind::Stroke) {
+        set.kind = SetKind::Undashed;
+    }
+    sets
+}
+
+/// The head's sets as roughr draws them, outlines still [`SetKind::Stroke`].
+fn head_sets(kind: Head, tip: (f32, f32), dir: (f32, f32), size: f32, style: &Style) -> Vec<OpSet> {
     let (sin, cos) = 25f32.to_radians().sin_cos();
     let wing = |s: f32| {
         let (rx, ry) = (dir.0 * cos - s * dir.1 * sin, s * dir.0 * sin + dir.1 * cos);

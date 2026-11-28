@@ -2,8 +2,8 @@
 
 use super::{Built, build, checked, guarded, hachure_gap};
 use crate::board::{
-    Anchor, Arrow, ArrowEnd, Board, Boxed, Colour, Element, ElementId, Fill, FillStyle, Head, Kind,
-    Path, Point, Seed, Size, Text, ZKey,
+    Anchor, Arrow, ArrowEnd, Board, Boxed, Colour, Dash, Element, ElementId, Fill, FillStyle, Head,
+    Kind, Path, Point, Seed, Size, Text, ZKey,
 };
 use crate::scene::{FixedAdvance, Geometry, Op, OpSet, Rect, SetKind};
 
@@ -372,9 +372,30 @@ fn a_filled_head_is_a_solid_set_then_its_stroke() {
         let g = built(&headed(Head::None, head)).geometry;
         assert_eq!(
             kinds(&g.rough),
-            [SetKind::Stroke, SetKind::Solid, SetKind::Stroke],
+            [SetKind::Stroke, SetKind::Solid, SetKind::Undashed],
             "{head:?}"
         );
+    }
+}
+
+#[test]
+fn a_dashed_or_dotted_arrow_keeps_its_shaft_a_stroke_and_draws_every_head_undashed() {
+    for dash in [Dash::Dashed, Dash::Dotted] {
+        for head in [Head::Arrow, Head::Bar, Head::Dot, Head::Triangle] {
+            let mut e = headed(head, head);
+            e.stroke.dash = dash;
+            let rough = built(&e).geometry.rough;
+            let (shaft, heads) = rough.split_first().unwrap();
+            assert_eq!(shaft.kind, SetKind::Stroke, "{dash:?} {head:?}");
+            assert!(
+                !heads.is_empty()
+                    && heads
+                        .iter()
+                        .all(|s| matches!(s.kind, SetKind::Solid | SetKind::Undashed)),
+                "{dash:?} {head:?}: {:?}",
+                kinds(heads)
+            );
+        }
     }
 }
 
@@ -458,7 +479,7 @@ fn a_dot_head_is_a_filled_circle_as_wide_as_the_chevron() {
     // Head length max(10, 4 * 2) = 10, so the circle's radius is 10 * sin(25 deg).
     let r = 10.0 * 25f32.to_radians().sin();
     let head = b.geometry.rough.get(1..3).unwrap();
-    assert_eq!(kinds(head), [SetKind::Solid, SetKind::Stroke]);
+    assert_eq!(kinds(head), [SetKind::Solid, SetKind::Undashed]);
     assert!(!is_dot(head.get(1..).unwrap()), "{head:?}");
     let reach = head
         .iter()

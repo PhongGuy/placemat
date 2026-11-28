@@ -101,6 +101,13 @@ fn install_kind_table() {
         (
             Macos,
             true,
+            "//Volumes/Placemat/Placemat.app/Contents/MacOS/placemat",
+            None,
+            K::NotOwned(R::ReadOnlyVolume),
+        ),
+        (
+            Macos,
+            true,
             "/private/var/folders/ab/T/AppTranslocation/1234/d/Placemat.app/Contents/MacOS/placemat",
             None,
             K::NotOwned(R::Translocated),

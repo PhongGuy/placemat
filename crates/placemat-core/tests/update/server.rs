@@ -5,6 +5,7 @@ use crate::support::{Reply, Server, TestKey, dead_port, publish};
 use placemat_core::update::verify_manifest;
 use std::io::{Read as _, Write as _};
 use std::net::TcpStream;
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 // One HTTP/1.1 GET with `headers`, returning everything the server wrote before closing.
@@ -22,6 +23,11 @@ fn raw_get(s: &Server, target: &str, headers: &[&str]) -> String {
     let mut out = String::new();
     stream.read_to_string(&mut out).unwrap();
     out
+}
+
+// The server's loopback address, as `host:port`.
+fn addr(s: &Server) -> String {
+    s.url("").trim_start_matches("http://").to_owned()
 }
 
 fn body(response: &str) -> &str {
@@ -125,4 +131,49 @@ fn publish_serves_a_verifiable_signature() {
 fn dead_port_refuses_connections() {
     let got = TcpStream::connect(("127.0.0.1", dead_port()));
     assert!(got.is_err(), "something listens on the dead port: {got:?}");
+}
+
+#[test]
+fn server_stops_listening_when_dropped() {
+    let s = Server::start();
+    let addr = addr(&s);
+    // Drop off-thread so a server that never joins its accept thread fails here, not hangs.
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        drop(s);
+        tx.send(()).unwrap();
+    });
+    rx.recv_timeout(Duration::from_secs(10))
+        .expect("dropping the server did not return in time");
+    let got = TcpStream::connect(&addr);
+    assert!(got.is_err(), "the dropped server still listens: {got:?}");
+}
+
+#[test]
+fn server_cuts_off_a_silent_client() {
+    let s = Server::start();
+    let mut stream = TcpStream::connect(addr(&s)).unwrap();
+    let bound = Duration::from_secs(10);
+    stream.set_read_timeout(Some(bound)).unwrap();
+    let start = Instant::now();
+    let got = stream.read_to_end(&mut Vec::new());
+    assert!(got.is_ok(), "the server kept a silent client open: {got:?}");
+    assert!(start.elapsed() < bound, "cut off too late");
+    assert!(s.seen().is_empty(), "{:?}", s.seen());
+}
+
+#[test]
+fn server_refuses_an_over_long_request_line() {
+    let s = Server::start();
+    let mut stream = TcpStream::connect(addr(&s)).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    let request = format!("GET /{} HTTP/1.1\r\nhost: h\r\n\r\n", "a".repeat(16 * 1024));
+    stream.write_all(request.as_bytes()).unwrap();
+    // A refused line may close with unread bytes, which resets the socket; either end is fine.
+    let mut out = Vec::new();
+    let _ = stream.read_to_end(&mut out);
+    assert!(!out.starts_with(b"HTTP/1.1 404"), "the line was served");
+    assert!(s.seen().is_empty(), "the line was recorded");
 }

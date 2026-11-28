@@ -116,6 +116,23 @@ fn an_old_cargo_about_is_refused_with_the_install_line() {
     assert!(!fake.out().exists());
 }
 
+// The install line is a literal beside the pin, so a bump of one alone must fail here.
+#[test]
+fn a_mismatch_names_the_pinned_version_and_its_install_line() {
+    assert!(
+        INSTALL.contains(&format!("--version {ABOUT_VERSION} ")),
+        "{INSTALL}"
+    );
+    let fake = Fake::new();
+    let out = fake.run("0.9.3", false, &out_arg(&fake.out()));
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains(&format!("need cargo-about {ABOUT_VERSION}")) && stderr.contains(INSTALL),
+        "{stderr}"
+    );
+}
+
 #[test]
 fn out_receives_the_generated_page() {
     let fake = Fake::new();

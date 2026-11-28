@@ -1,14 +1,27 @@
 //! Shared helpers for the updater tests. Nothing here reaches the network, the real config or
 //! the environment: keys are fixtures or generated per test, and feeds are loopback servers.
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+use placemat_core::update::{
+    Available, CheckError, Claim, Staged, Timeouts, UpdateConfig, build_config_with, check,
+    download, evaluate, verify_manifest,
+};
+use sha2::Digest as _;
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Read as _, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::Duration;
+
 /// A well-formed minisign public key line (base64 of the key box) that signs no release.
 pub const KEY_LINE: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDQwNzg2RTk3RUEyNjRCQzUKUldURlN5YnFsMjU0UUNFdy9pcDlBaWEyaGQ5WFd2L0tsckE2KzhQd0RFa0ZVMTJaVTllbDhMVngK";
 
 /// The manifest target every test config uses, whatever the host.
 pub const TARGET: &str = "app-linux-x86_64";
-
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD;
 
 /// sha256("abc"), a well-formed digest for manifests whose artifact is never fetched.
 pub const SHA: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
@@ -39,8 +52,6 @@ impl TestKey {
         STANDARD.encode(sig.unwrap().to_string())
     }
 }
-
-use placemat_core::update::{CheckError, evaluate, verify_manifest};
 
 /// Signs `manifest` with a throwaway key and evaluates the verified bytes, as `check` does.
 pub fn signed_evaluate(
@@ -78,12 +89,6 @@ pub fn manifest(version: &str, format: &str, url: &str, sha: &str) -> String {
     )
 }
 
-use std::collections::HashMap;
-use std::io::{BufRead as _, BufReader, Write};
-use std::net::{TcpListener, TcpStream};
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
-
 /// What the loopback server answers for one path.
 #[derive(Clone)]
 pub enum Reply {
@@ -120,32 +125,51 @@ impl Seen {
 
 type Routes = Arc<Mutex<HashMap<String, Reply>>>;
 
+/// How long a connection may sit idle in a read or a write before the server drops it.
+const IO_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// The longest request or header line the server reads, terminator included.
+const MAX_LINE: u64 = 8 * 1024;
+
 /// An HTTP/1.1 server on 127.0.0.1 that answers each path with its `Reply` (404 when none is
-/// set), one thread per connection, and records every request it reads.
+/// set), one thread per connection, and records every request it reads. Dropping it closes the
+/// listener and joins the accept thread; connection threads end with their client or timeout.
 pub struct Server {
-    base: String,
+    addr: SocketAddr,
     routes: Routes,
     seen: Arc<Mutex<Vec<Seen>>>,
+    stop: Arc<AtomicBool>,
+    accept: Option<JoinHandle<()>>,
 }
 
 impl Server {
     pub fn start() -> Server {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let base = format!("http://{}", listener.local_addr().unwrap());
+        let addr = listener.local_addr().unwrap();
         let routes: Routes = Arc::default();
         let seen: Arc<Mutex<Vec<Seen>>> = Arc::default();
-        let (r, s) = (Arc::clone(&routes), Arc::clone(&seen));
-        std::thread::spawn(move || {
+        let stop: Arc<AtomicBool> = Arc::default();
+        let (r, s, halt) = (Arc::clone(&routes), Arc::clone(&seen), Arc::clone(&stop));
+        let accept = std::thread::spawn(move || {
             for stream in listener.incoming().flatten() {
+                if halt.load(Ordering::SeqCst) {
+                    break;
+                }
                 let (r, s) = (Arc::clone(&r), Arc::clone(&s));
                 std::thread::spawn(move || serve(&stream, &r, &s));
             }
         });
-        Server { base, routes, seen }
+        Server {
+            addr,
+            routes,
+            seen,
+            stop,
+            accept: Some(accept),
+        }
     }
 
     pub fn url(&self, path: &str) -> String {
-        format!("{}{path}", self.base)
+        format!("http://{}{path}", self.addr)
     }
 
     pub fn route(&self, path: &str, reply: Reply) {
@@ -157,12 +181,41 @@ impl Server {
     }
 }
 
+impl Drop for Server {
+    // Raise the stop flag, then wake the blocked accept with a connection of our own so the
+    // thread sees it and drops the listener. If that wake cannot connect, the join would hang,
+    // so the thread is left behind instead.
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        let woke = TcpStream::connect_timeout(&self.addr, IO_TIMEOUT).is_ok();
+        if let Some(accept) = self.accept.take()
+            && woke
+        {
+            let _ = accept.join();
+        }
+    }
+}
+
+// Reads one line of at most MAX_LINE bytes into `buf`, refusing (None) a line that hits the cap
+// or the end of input before its newline, and any read error, including the idle timeout.
+fn read_line(reader: &mut impl BufRead, buf: &mut Vec<u8>) -> Option<()> {
+    buf.clear();
+    reader.take(MAX_LINE).read_until(b'\n', buf).ok()?;
+    buf.ends_with(b"\n").then_some(())
+}
+
 fn serve(stream: &TcpStream, routes: &Mutex<HashMap<String, Reply>>, seen: &Mutex<Vec<Seen>>) {
-    let mut reader = BufReader::new(stream);
-    let mut line = String::new();
-    if reader.read_line(&mut line).unwrap_or(0) == 0 {
+    if stream.set_read_timeout(Some(IO_TIMEOUT)).is_err()
+        || stream.set_write_timeout(Some(IO_TIMEOUT)).is_err()
+    {
         return;
     }
+    let mut reader = BufReader::new(stream);
+    let mut raw = Vec::new();
+    if read_line(&mut reader, &mut raw).is_none() {
+        return;
+    }
+    let line = String::from_utf8_lossy(&raw);
     let target = line.split_whitespace().nth(1).unwrap_or("/").to_owned();
     let (path, query) = match target.split_once('?') {
         Some((p, q)) => (p.to_owned(), Some(q.to_owned())),
@@ -171,11 +224,7 @@ fn serve(stream: &TcpStream, routes: &Mutex<HashMap<String, Reply>>, seen: &Mute
     let mut headers = Vec::new();
     // Read raw bytes so a non-UTF-8 line cannot end the header read, and keep a line without a
     // colon as a bare name, so every line the client sent shows in `Seen`.
-    loop {
-        let mut raw = Vec::new();
-        if reader.read_until(b'\n', &mut raw).unwrap_or(0) == 0 {
-            break;
-        }
+    while read_line(&mut reader, &mut raw).is_some() {
         let h = String::from_utf8_lossy(&raw);
         let h = h.trim_end();
         if h.is_empty() {
@@ -245,8 +294,6 @@ pub fn dead_port() -> u16 {
     listener.local_addr().unwrap().port()
 }
 
-use placemat_core::update::{UpdateConfig, build_config_with};
-
 /// A non-release config under the test feed override at `url`, trusting `key`.
 pub fn feed_config(url: &str, key: &TestKey, current: &str) -> UpdateConfig {
     let keys = key.key_line();
@@ -262,11 +309,7 @@ pub fn feed_config(url: &str, key: &TestKey, current: &str) -> UpdateConfig {
     .unwrap()
 }
 
-use placemat_core::update::{Available, Timeouts, check};
-use std::path::Path;
-
 pub fn sha256_hex(data: &[u8]) -> String {
-    use sha2::Digest as _;
     hex::encode(sha2::Sha256::digest(data))
 }
 
@@ -301,8 +344,6 @@ pub fn leftovers(dir: &Path) -> Vec<String> {
     names.sort();
     names
 }
-
-use placemat_core::update::{Claim, Staged, download};
 
 /// Stages `body` in `dir` as the 99.0.0 `format` release, through a real check and download.
 pub fn stage(dir: &Path, format: &str, body: &[u8]) -> Staged {

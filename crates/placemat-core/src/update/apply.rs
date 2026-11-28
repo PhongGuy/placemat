@@ -141,3 +141,64 @@ fn hand_off_installer(staged: &Staged) -> Result<Relaunch, InstallError> {
     let args = vec![OsString::from("/P")];
     Ok(Relaunch::Installer { program, args })
 }
+
+// Two attributes, not `all(test, unix)`: clippy's allow-unwrap-in-tests matches only `cfg(test)`.
+#[cfg(test)]
+#[cfg(unix)]
+mod tests {
+    use super::rehash;
+    use crate::update::{Format, InstallError, Staged};
+    use sha2::{Digest as _, Sha256};
+    use std::path::PathBuf;
+    use std::time::Duration;
+
+    const NEW: &[u8] = b"new";
+
+    fn staged(path: PathBuf) -> Staged {
+        Staged {
+            path,
+            version: "99.0.0".into(),
+            format: Format::AppImage,
+            sha256: hex::encode(Sha256::digest(NEW)),
+            size: NEW.len() as u64,
+            nonce: "n".into(),
+        }
+    }
+
+    // The link points at the very bytes the download verified, so opening and hashing through
+    // it would pass; only the lstat refuses it.
+    #[test]
+    fn rehash_lstat_refuses_a_link_to_the_right_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let twin = dir.path().join("twin");
+        std::fs::write(&twin, NEW).unwrap();
+        let link = dir.path().join("staged");
+        std::os::unix::fs::symlink(&twin, &link).unwrap();
+        let got = rehash(&staged(link));
+        assert!(
+            matches!(&got, Err(InstallError::Io { message, .. })
+                if message == "the staged update is not a regular file"),
+            "{got:?}"
+        );
+    }
+
+    // A sparse terabyte costs nothing to create but minutes to hash, so only the early size cap
+    // answers before the deadline. The read runs on its own thread: a missing cap fails, not hangs.
+    #[test]
+    fn rehash_size_cap_refuses_an_oversize_file_before_reading_it_all() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("staged");
+        std::fs::File::create(&path)
+            .unwrap()
+            .set_len(1 << 40)
+            .unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let st = staged(path);
+        std::thread::spawn(move || tx.send(rehash(&st)));
+        let got = rx.recv_timeout(Duration::from_secs(30));
+        assert!(
+            matches!(got, Ok(Err(InstallError::HashMismatch))),
+            "{got:?}"
+        );
+    }
+}

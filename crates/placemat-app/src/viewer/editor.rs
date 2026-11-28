@@ -9,19 +9,19 @@ use gpui_kit::{
     Styled as _, TestSupportExt as _, Window, div,
 };
 use placemat_core::board::Board;
-use placemat_core::scene::Camera;
+use placemat_core::scene::{Camera, Framing};
 
 use crate::viewer::FitBoard;
 use crate::viewer::element::BoardElement;
 use crate::viewer::input::{Wheel, wheel};
 use crate::viewer::open::OpenedBoard;
 
-/// The view state the editor shares with the canvas element, which fits the camera once it
-/// first learns the canvas bounds.
+/// The view state the editor shares with the canvas element, which fits the camera to the
+/// canvas bounds until the user pans or zooms.
 #[derive(Default)]
 pub(crate) struct ViewState {
-    /// The camera; None until the first frame fits the board to the canvas.
-    pub(crate) camera: Cell<Option<Camera>>,
+    /// Who owns the camera: the fit, which follows the canvas size, or the user.
+    pub(crate) framing: Cell<Framing>,
     /// The canvas bounds from the last frame, None before the first.
     pub(crate) canvas: Cell<Option<Bounds<Pixels>>>,
     /// Whether the last frame's budget cut any detail or label.
@@ -55,24 +55,26 @@ impl BoardEditor {
 
     /// The stored camera, or the default camera before the first frame fits one.
     pub fn camera(&self) -> Camera {
-        self.view.camera.get().unwrap_or_default()
+        self.view.framing.get().camera().unwrap_or_default()
     }
 
-    /// Stores `camera` and repaints.
+    /// Places `camera` as the user's own and repaints.
     pub fn set_camera(&mut self, camera: Camera, cx: &mut Context<Self>) {
-        self.view.camera.set(Some(camera));
+        let mut framing = self.view.framing.get();
+        framing.place(camera);
+        self.view.framing.set(framing);
         cx.notify();
     }
 
-    /// Clears the camera so the next frame fits the board to the canvas again.
+    /// Hands the camera back to the fit, which follows the canvas size until the next pan or zoom.
     pub fn fit(&mut self, cx: &mut Context<Self>) {
-        self.view.camera.set(None);
+        self.view.framing.set(Framing::Unfitted);
         cx.notify();
     }
 
-    /// Applies `change` to the stored camera; before the first frame fits one, input does nothing.
+    /// Applies `change` to the camera as the user's own; while no fit is drawn, input does nothing.
     fn change_camera(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut Camera)) {
-        if let Some(mut camera) = self.view.camera.get() {
+        if let Some(mut camera) = self.view.framing.get().camera() {
             change(&mut camera);
             self.set_camera(camera, cx);
         }

@@ -338,6 +338,7 @@ fn frame(id: &'static str, role: Role, label: SharedString, bg: Hsla, fg: Hsla) 
 
 /// A kit button whose session (accessibility) id equals its element id `id`, so session and
 /// headless trees name it alike.
+#[allow(clippy::disallowed_methods)]
 fn named_button(id: &'static str) -> Button {
     Button::new(id).accessibility_id(id)
 }

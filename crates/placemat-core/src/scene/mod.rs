@@ -20,7 +20,7 @@ mod rough;
 mod view;
 
 pub use view::{
-    Camera, DASHES_MAX, DOT_BELOW_PX, Detail, LABEL_MAX_PX, LABEL_MIN_PX, SIMPLE_BELOW_PX,
+    Camera, DASHES_MAX, DOT_BELOW_PX, Detail, Framing, LABEL_MAX_PX, LABEL_MIN_PX, SIMPLE_BELOW_PX,
     dash_array, detail, label_px,
 };
 

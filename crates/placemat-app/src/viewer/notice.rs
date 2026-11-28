@@ -4,6 +4,8 @@
 
 use std::path::Path;
 
+use gpui_kit::SharedString;
+
 use placemat_core::board::{End, LIMITS, OpenError, Warning};
 use placemat_core::text::{self, Piece};
 
@@ -76,22 +78,42 @@ pub fn error_text(path: &Path, e: &OpenError) -> String {
     clean(&format!("Could not open {}: {e}", name.to_string_lossy()))
 }
 
-/// One cleaned line per warning, the first [`WARNING_LINES`], then "and N more"; `None` when
-/// there are no warnings.
-pub fn warnings_text(warnings: &[Warning]) -> Option<String> {
+/// The repairs the warnings banner lists: the first [`WARNING_LINES`] cleaned sentences, and
+/// how many more there were.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct WarningList {
+    /// One cleaned sentence per shown repair, in load order.
+    pub items: Vec<SharedString>,
+    /// How many repairs follow the shown ones.
+    pub more: usize,
+}
+
+impl WarningList {
+    /// The banner's accessible name: one line per item, then "and N more" when some are not
+    /// shown.
+    pub fn label(&self) -> String {
+        let mut lines: Vec<&str> = self.items.iter().map(AsRef::as_ref).collect();
+        let more = format!("and {} more", self.more);
+        if self.more > 0 {
+            lines.push(&more);
+        }
+        lines.join("\n")
+    }
+}
+
+/// The list for `warnings`; `None` when there are none.
+pub fn warning_list(warnings: &[Warning]) -> Option<WarningList> {
     if warnings.is_empty() {
         return None;
     }
-    let mut lines: Vec<String> = warnings
+    let items = warnings
         .iter()
         .take(WARNING_LINES)
-        .map(|w| clean(&warning_line(w)))
+        .map(|w| clean(&warning_line(w)).into())
         .collect();
-    if warnings.len() > WARNING_LINES {
-        let rest = warnings.len() - WARNING_LINES;
-        lines.push(format!("and {rest} more"));
-    }
-    Some(lines.join("\n"))
+    let more = warnings.len().saturating_sub(WARNING_LINES);
+    Some(WarningList { items, more })
 }
 
 /// The sentence for one repair, before cleaning.

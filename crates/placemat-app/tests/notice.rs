@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use placemat_app::viewer::notice::{
-    NOTICE_CHARS, Tickets, WARNING_LINES, clean, error_text, readonly_text, warnings_text,
+    NOTICE_CHARS, Tickets, WARNING_LINES, clean, error_text, readonly_text, warning_list,
 };
 use placemat_core::board::{ElementId, End, LoadError, OpenError, Warning};
 
@@ -121,7 +121,7 @@ fn a_huge_input_is_cut_at_the_output_bound() {
 
 #[test]
 fn each_warning_names_what_was_repaired() {
-    let text = warnings_text(&[
+    let text = warning_list(&[
         Warning::DuplicateId {
             original: id("a1Xq"),
             renamed: id("a1Xq-2"),
@@ -139,6 +139,7 @@ fn each_warning_names_what_was_repaired() {
         Warning::SeedClamped { id: id("s1") },
         Warning::InvalidZ { id: id("z1") },
     ])
+    .map(|l| l.label())
     .unwrap();
     let lines: Vec<&str> = text.lines().collect();
     assert_eq!(lines.len(), 5, "{lines:?}");
@@ -165,7 +166,9 @@ fn each_warning_names_what_was_repaired() {
 
 #[test]
 fn the_team_limit_warning_gives_the_size_in_kib() {
-    let text = warnings_text(&[Warning::OverTeamLimit { bytes: 3 << 20 }]).unwrap();
+    let text = warning_list(&[Warning::OverTeamLimit { bytes: 3 << 20 }])
+        .map(|l| l.label())
+        .unwrap();
     assert!(
         text.contains("3072 KiB") && text.contains("1024 KiB"),
         "{text}"
@@ -179,11 +182,54 @@ fn a_long_warning_list_shows_the_first_lines_and_a_count() {
             id: id(&format!("e{i}")),
         })
         .collect();
-    let text = warnings_text(&many).unwrap();
+    let text = warning_list(&many).map(|l| l.label()).unwrap();
     let lines: Vec<&str> = text.lines().collect();
     assert_eq!(lines.len(), WARNING_LINES + 1, "{lines:?}");
     assert_eq!(lines[WARNING_LINES], "and 2 more");
-    assert!(warnings_text(&[]).is_none());
+    assert!(warning_list(&[]).map(|l| l.label()).is_none());
+}
+
+fn seeds(n: usize) -> Vec<Warning> {
+    (0..n)
+        .map(|i| Warning::SeedClamped {
+            id: id(&format!("e{i}")),
+        })
+        .collect()
+}
+
+#[test]
+fn an_over_cap_list_keeps_the_first_items_and_counts_the_rest() {
+    let list = warning_list(&seeds(WARNING_LINES + 3)).unwrap();
+    assert_eq!(list.items.len(), WARNING_LINES);
+    assert_eq!(list.more, 3);
+    assert!(list.items[0].contains("e0"), "{}", list.items[0]);
+    assert!(list.label().ends_with("\nand 3 more"), "{}", list.label());
+}
+
+#[test]
+fn a_list_at_or_under_the_cap_has_nothing_more() {
+    for n in [1, WARNING_LINES] {
+        let list = warning_list(&seeds(n)).unwrap();
+        assert_eq!(list.items.len(), n);
+        assert_eq!(list.more, 0);
+        assert!(!list.label().contains("more"), "{}", list.label());
+        assert_eq!(list.label().lines().count(), n);
+    }
+}
+
+#[test]
+fn each_item_is_the_cleaned_sentence() {
+    // An id cannot hold a hidden char, so the cleaning shows as an item equal to its own
+    // cleaned sentence, and the label carrying it unchanged.
+    let list = warning_list(&[Warning::SeedClamped { id: id("s1") }]).unwrap();
+    let sentence = "The seed of s1 was out of range and was clamped";
+    assert_eq!(list.items[0].as_ref(), clean(sentence));
+    assert_eq!(list.label(), sentence);
+}
+
+#[test]
+fn no_warnings_make_no_list() {
+    assert!(warning_list(&[]).is_none());
 }
 
 #[test]

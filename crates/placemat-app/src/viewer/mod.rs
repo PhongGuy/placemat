@@ -25,20 +25,24 @@ actions!(
     ]
 );
 
-/// Binds the viewer's keys; the fit key reaches a board editor once a click has focused it,
-/// the open key reaches the main view from anywhere inside it.
+/// Binds the viewer's keys to the main view, so the fit and open keys work from anywhere inside
+/// it, whether or not a click has focused the board.
 pub fn init(cx: &mut App) {
     // `secondary-` means Cmd or Ctrl only once the host OS is known, which `load` reads and
     // `KeyBinding::new` does not.
-    let context = KeyBindingContextPredicate::parse("BoardEditor")
-        .ok()
-        .map(Rc::new);
-    if let Ok(fit) = KeyBinding::load("secondary-0", Box::new(FitBoard), context, false, None, cx) {
-        cx.bind_keys([fit]);
-    }
     let context = KeyBindingContextPredicate::parse("MainView")
         .ok()
         .map(Rc::new);
+    if let Ok(fit) = KeyBinding::load(
+        "secondary-0",
+        Box::new(FitBoard),
+        context.clone(),
+        false,
+        None,
+        cx,
+    ) {
+        cx.bind_keys([fit]);
+    }
     if let Ok(open) = KeyBinding::load("secondary-o", Box::new(OpenBoard), context, false, None, cx)
     {
         cx.bind_keys([open]);

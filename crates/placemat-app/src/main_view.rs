@@ -16,11 +16,11 @@ use placemat_core::board::Access;
 
 use crate::theme;
 use crate::updates::{self, Notice, Updater, notice_text};
-use crate::viewer::OpenBoard;
 use crate::viewer::editor::BoardEditor;
 use crate::viewer::measure::GpuiMeasure;
 use crate::viewer::notice::{Tickets, error_text, readonly_text, warnings_text};
 use crate::viewer::open::open_board;
+use crate::viewer::{FitBoard, OpenBoard};
 
 /// The window's only view, which also keeps the theme on the OS appearance.
 pub struct MainView {
@@ -136,6 +136,13 @@ impl MainView {
             let _ = this.update(cx, |view, cx| view.open(path, cx));
         })
         .detach();
+    }
+
+    /// Fits the open board to its canvas; with no board open the fit key does nothing.
+    fn fit_board(&mut self, cx: &mut Context<Self>) {
+        if let Some(editor) = &self.board {
+            editor.update(cx, |editor, cx| editor.fit(cx));
+        }
     }
 
     /// The update notice with the buttons its state allows; absent without the updater or
@@ -275,6 +282,7 @@ impl Render for MainView {
             .track_focus(&self.focus)
             .key_context("MainView")
             .on_action(cx.listener(|view, _: &OpenBoard, _, cx| view.prompt_open(cx)))
+            .on_action(cx.listener(|view, _: &FitBoard, _, cx| view.fit_board(cx)))
             .size_full()
             .flex()
             .flex_col()

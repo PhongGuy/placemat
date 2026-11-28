@@ -188,6 +188,14 @@ fn assert_fit_insets(tree: &Value, tol: f64) {
     );
 }
 
+/// Reads the tree with `args` and requires the frame to have settled, so a slow frame after a
+/// resize or drag cannot hand back a stale layout.
+async fn settled_tree(pilot: &Pilot, args: Value) -> Value {
+    let tree = pilot.ok("tree", args).await;
+    assert_eq!(tree["settled"], json!(true), "{tree}");
+    tree
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn fit_insets_the_board_from_the_canvas_by_the_margin() {
     let pilot = Pilot::start().await;
@@ -205,14 +213,12 @@ async fn a_resize_refits_the_board_until_a_drag_moves_it() {
     let pilot = Pilot::start().await;
     let path = fixture("canonical/rect.board");
     pilot.ok("launch", launch_with("headless", &[&path])).await;
-    let first = pilot
-        .ok("tree", json!({"wait_for": {"id": ["board"]}}))
-        .await;
+    let first = settled_tree(&pilot, json!({"wait_for": {"id": ["board"]}})).await;
     let resized = pilot
         .ok("resize", json!({"width": 960, "height": 700}))
         .await;
     assert_eq!(resized["window"]["w"], json!(960.0), "{resized}");
-    let tree = pilot.ok("tree", json!({})).await;
+    let tree = settled_tree(&pilot, json!({})).await;
     let (before, _) = canvas_and_shapes(&first);
     let (after, _) = canvas_and_shapes(&tree);
     assert!(
@@ -230,11 +236,11 @@ async fn a_resize_refits_the_board_until_a_drag_moves_it() {
             json!({"from": {"x": cx, "y": cy}, "to": {"x": cx + 20.0, "y": cy + 20.0}}),
         )
         .await;
-    let panned = canvas_and_shapes(&pilot.ok("tree", json!({})).await).1;
+    let panned = canvas_and_shapes(&settled_tree(&pilot, json!({})).await).1;
     pilot
         .ok("resize", json!({"width": 1280, "height": 800}))
         .await;
-    let kept = canvas_and_shapes(&pilot.ok("tree", json!({})).await).1;
+    let kept = canvas_and_shapes(&settled_tree(&pilot, json!({})).await).1;
     assert_eq!(kept.len(), panned.len(), "{panned:?} -> {kept:?}");
     for (id, b) in &panned {
         let a = at(&kept, id).unwrap_or_else(|| panic!("{id} missing after the resize"));
@@ -253,12 +259,11 @@ async fn a_session_window_fits_the_board_to_its_settled_canvas() {
     let mut args = launch_with("session", &[&path]);
     args["replace"] = json!(true);
     pilot.ok("launch", args).await;
-    let tree = pilot
-        .ok(
-            "tree",
-            json!({"wait_for": {"id": ["board-canvas"]}, "timeout_ms": 30_000}),
-        )
-        .await;
+    let tree = settled_tree(
+        &pilot,
+        json!({"wait_for": {"id": ["board-canvas"]}, "timeout_ms": 30_000}),
+    )
+    .await;
     if let Some(dir) = std::env::var_os("PLACEMAT_QA_DIR") {
         let shot = std::path::Path::new(&dir).join("session-fit.png");
         pilot

@@ -66,7 +66,8 @@ impl BoardEditor {
         cx.notify();
     }
 
-    /// Hands the camera back to the fit, which follows the canvas size until the next pan or zoom.
+    /// Hands the camera back to the fit, which follows the canvas size until the next pan or
+    /// zoom.
     pub fn fit(&mut self, cx: &mut Context<Self>) {
         self.view.framing.set(Framing::Unfitted);
         cx.notify();

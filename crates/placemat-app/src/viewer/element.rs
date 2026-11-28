@@ -103,22 +103,16 @@ impl Element for BoardElement {
         window: &mut Window,
         cx: &mut App,
     ) -> Frame {
-        // The first frame to learn the canvas size fits the board to it; later frames keep
-        // whatever camera the editor holds.
+        // Until the user pans or zooms, the fit follows the canvas size, so a window that
+        // settles at a new size after its first frame still shows the whole board.
         self.view.canvas.set(Some(bounds));
         let viewport = (
             f64::from(f32::from(bounds.size.width)),
             f64::from(f32::from(bounds.size.height)),
         );
-        let camera = self.view.camera.get().unwrap_or_else(|| {
-            let fitted = self
-                .opened
-                .scene
-                .bounds()
-                .map_or_else(Camera::default, |b| Camera::fit(b, viewport));
-            self.view.camera.set(Some(fitted));
-            fitted
-        });
+        let mut framing = self.view.framing.get();
+        let camera = framing.camera_for(self.opened.scene.bounds(), viewport);
+        self.view.framing.set(framing);
         let corner = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
         let board = &self.opened.loaded.board;
         let scale = f64::from(window.scale_factor());
@@ -670,6 +664,7 @@ mod tests {
     use placemat_core::board::Colour;
     use placemat_core::board::{Boxed, FillStyle, Point, Size, read_file};
     use placemat_core::scene::FixedAdvance;
+    use placemat_core::scene::Framing;
     use placemat_core::scene::LabelLine;
 
     use super::board_util::{
@@ -684,9 +679,7 @@ mod tests {
     const MEASURE: FixedAdvance = FixedAdvance::new(0.6, LINE_HEIGHT_EM);
 
     fn fitted(scene: &Scene) -> View {
-        let camera = scene
-            .bounds()
-            .map_or_else(Camera::default, |b| Camera::fit(b, VIEWPORT));
+        let camera = Framing::default().camera_for(scene.bounds(), VIEWPORT);
         View {
             camera,
             viewport: VIEWPORT,

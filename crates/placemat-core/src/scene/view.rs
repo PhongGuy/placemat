@@ -123,6 +123,60 @@ impl Default for Camera {
     }
 }
 
+/// Who owns the camera: the fit, which follows the viewport until the user moves the view, or
+/// the user, whose camera stays put through any resize.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Framing {
+    /// No camera yet; the next frame fits the content.
+    #[default]
+    Unfitted,
+    /// The fit for `viewport`, refitted when the viewport size changes.
+    Fitted {
+        /// The viewport size the camera was fitted to.
+        viewport: (f64, f64),
+        /// The fitted camera.
+        camera: Camera,
+    },
+    /// A camera the user placed by panning or zooming.
+    Placed(Camera),
+}
+
+impl Framing {
+    /// The camera for this frame: fits when Unfitted, or when Fitted and the viewport changed.
+    /// No content gives the default camera, still recorded as the fit for `viewport`.
+    pub fn camera_for(&mut self, content: Option<Rect>, viewport: (f64, f64)) -> Camera {
+        match *self {
+            Self::Placed(camera) => camera,
+            Self::Fitted {
+                viewport: fitted,
+                camera,
+            } if fitted == viewport => camera,
+            Self::Unfitted | Self::Fitted { .. } => {
+                let camera = content.map_or_else(Camera::default, |c| Camera::fit(c, viewport));
+                *self = Self::Fitted { viewport, camera };
+                camera
+            }
+        }
+    }
+
+    /// The user's camera change; an equal camera leaves the framing as it was, so a zoom
+    /// clamped at its limit or a zero drag step does not stop the fit following the viewport.
+    pub fn place(&mut self, camera: Camera) {
+        if self.camera() != Some(camera) {
+            *self = Self::Placed(camera);
+        }
+    }
+
+    /// The current camera, None while Unfitted.
+    pub fn camera(&self) -> Option<Camera> {
+        match *self {
+            Self::Unfitted => None,
+            Self::Fitted { camera, .. } | Self::Placed(camera) => Some(camera),
+        }
+    }
+}
+
 fn clamp_zoom(zoom: f64) -> f64 {
     if zoom.is_finite() {
         zoom.clamp(Camera::MIN_ZOOM, Camera::MAX_ZOOM)
@@ -193,4 +247,87 @@ pub fn dash_array(dash: Dash, width_px: f32, path_px: f32) -> Option<[f32; 2]> {
     };
     let [on, off] = pattern;
     (path_px / (on + off) <= DASHES_MAX).then_some(pattern)
+}
+
+#[cfg(test)]
+mod framing_tests {
+    use super::{Camera, Framing};
+    use crate::scene::Rect;
+
+    const BOARD: Rect = Rect {
+        x0: 0.0,
+        y0: 0.0,
+        x1: 400.0,
+        y1: 200.0,
+    };
+
+    #[test]
+    fn the_first_call_fits_the_content() {
+        let mut framing = Framing::default();
+        let camera = framing.camera_for(Some(BOARD), (1494.0, 1019.0));
+        assert_eq!(camera, Camera::fit(BOARD, (1494.0, 1019.0)));
+        assert_eq!(framing.camera(), Some(camera));
+    }
+
+    #[test]
+    fn the_same_viewport_keeps_the_camera() {
+        let mut framing = Framing::default();
+        let first = framing.camera_for(Some(BOARD), (800.0, 600.0));
+        let moved = Rect::new(-50.0, -50.0, 900.0, 900.0);
+        assert_eq!(framing.camera_for(Some(moved), (800.0, 600.0)), first);
+    }
+
+    #[test]
+    fn a_new_viewport_refits_while_fitted() {
+        let mut framing = Framing::default();
+        framing.camera_for(Some(BOARD), (1494.0, 1019.0));
+        let camera = framing.camera_for(Some(BOARD), (1278.0, 764.0));
+        assert_eq!(camera, Camera::fit(BOARD, (1278.0, 764.0)));
+    }
+
+    #[test]
+    fn a_placed_camera_survives_a_resize() {
+        let mut framing = Framing::default();
+        framing.camera_for(Some(BOARD), (800.0, 600.0));
+        let placed = Camera::new((10.0, 20.0), 2.0);
+        framing.place(placed);
+        assert_eq!(framing.camera_for(Some(BOARD), (1200.0, 900.0)), placed);
+    }
+
+    #[test]
+    fn placing_an_equal_camera_stays_fitted() {
+        let mut framing = Framing::default();
+        let fitted = framing.camera_for(Some(BOARD), (800.0, 600.0));
+        framing.place(fitted);
+        let camera = framing.camera_for(Some(BOARD), (1200.0, 900.0));
+        assert_eq!(camera, Camera::fit(BOARD, (1200.0, 900.0)));
+    }
+
+    #[test]
+    fn unfitted_after_fitted_refits_on_the_next_call() {
+        let mut framing = Framing::default();
+        framing.camera_for(Some(BOARD), (800.0, 600.0));
+        framing.place(Camera::new((10.0, 20.0), 2.0));
+        framing = Framing::Unfitted;
+        assert_eq!(framing.camera(), None);
+        let camera = framing.camera_for(Some(BOARD), (800.0, 600.0));
+        assert_eq!(camera, Camera::fit(BOARD, (800.0, 600.0)));
+    }
+
+    #[test]
+    fn no_content_gives_the_default_camera_and_still_follows_the_viewport() {
+        let mut framing = Framing::default();
+        assert_eq!(framing.camera_for(None, (800.0, 600.0)), Camera::default());
+        assert!(matches!(
+            framing,
+            Framing::Fitted {
+                viewport: (800.0, 600.0),
+                ..
+            }
+        ));
+        assert_eq!(
+            framing.camera_for(Some(BOARD), (1200.0, 900.0)),
+            Camera::fit(BOARD, (1200.0, 900.0))
+        );
+    }
 }

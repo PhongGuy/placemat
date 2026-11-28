@@ -6,7 +6,7 @@ mod common;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use common::{Pilot, find_node, fixture, launch_args, launch_with, leaves, node, segment};
+use common::{Pilot, find_node, fixture, launch_args, launch_with, leaves, node, rect, segment};
 use placemat_core::board::{LoadError, OpenError, read_file};
 use serde_json::{Value, json};
 
@@ -246,4 +246,72 @@ async fn a_failed_open_keeps_the_warnings_banner() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_failed_open_keeps_the_read_only_note() {
     a_failed_open_keeps("readonly/newer.board", "board-readonly").await;
+}
+
+/// The warnings banner's node whose path ends in `tail` under the banner; the last segment
+/// alone repeats on every row.
+fn under_warnings<'a>(tree: &'a Value, tail: &[Value]) -> Option<&'a Value> {
+    tree["nodes"]
+        .as_array()
+        .expect("tree nodes")
+        .iter()
+        .find(|n| {
+            n["path"].as_array().is_some_and(|p| {
+                p.len() > tail.len()
+                    && p[p.len() - tail.len() - 1] == json!("board-warnings")
+                    && p[p.len() - tail.len()..] == *tail
+            })
+        })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn narrow_warning_rows_hang_wrapped_text_beside_the_marker() {
+    // duplicate.board repairs exactly WARNING_LINES things, so every row shows and none is
+    // counted; at 260 px the longer sentences wrap while the marker stays one line high.
+    const ROWS: usize = 5;
+    let pilot = Pilot::start().await;
+    let path = fixture("repair/duplicate.board");
+    pilot.ok("launch", launch_with("headless", &[&path])).await;
+    let resized = pilot
+        .ok("resize", json!({"width": 260, "height": 500}))
+        .await;
+    assert_eq!(resized["window"]["w"], json!(260.0), "{resized}");
+    // A settled tree, so a frame still laid out at the launch width cannot come back.
+    let tree = pilot
+        .ok("tree", json!({"wait_for": {"id": ["board-warnings"]}}))
+        .await;
+    assert_eq!(tree["settled"], json!(true), "{tree}");
+    let dismiss = rect(node(&tree, "board-warnings-dismiss"));
+    let mut wrapped = Vec::new();
+    for i in 0..ROWS {
+        let part = |s: &str| {
+            under_warnings(&tree, &[json!(i), json!(s)])
+                .unwrap_or_else(|| panic!("no row {i} {s}: {tree}"))
+        };
+        let (marker, text) = (rect(part("marker")), rect(part("text")));
+        assert!(
+            marker.0 + marker.2 <= text.0,
+            "row {i}: {marker:?} {text:?}"
+        );
+        assert!(
+            (marker.1 - text.1).abs() <= 1.0,
+            "row {i}: {marker:?} {text:?}"
+        );
+        assert!(
+            text.0 + text.2 <= dismiss.0,
+            "row {i} under Dismiss: {text:?}"
+        );
+        if text.3 > marker.3 {
+            wrapped.push(part("text")["name"].as_str().unwrap_or_default().to_owned());
+        }
+    }
+    assert!(
+        under_warnings(&tree, &[json!(ROWS), json!("marker")]).is_none(),
+        "{tree}"
+    );
+    assert!(find_node(&tree, "more").is_none(), "{tree}");
+    assert!(
+        wrapped.iter().any(|t| t.contains("bound to missing zz9")),
+        "{wrapped:?}"
+    );
 }

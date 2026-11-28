@@ -11,7 +11,6 @@ use gpui_kit::{
 use placemat_core::board::Board;
 use placemat_core::scene::{Camera, Framing};
 
-use crate::viewer::FitBoard;
 use crate::viewer::element::BoardElement;
 use crate::viewer::input::{Wheel, wheel};
 use crate::viewer::open::OpenedBoard;
@@ -130,7 +129,6 @@ impl Render for BoardEditor {
                 cx.listener(|this, _, _, _| this.drag = None),
             )
             .on_scroll(cx.listener(|this, e, _, cx| this.scroll(e, cx)))
-            .on_action(cx.listener(|this, _: &FitBoard, _, cx| this.fit(cx)))
             .child(BoardElement::new(
                 Rc::clone(&self.opened),
                 Rc::clone(&self.view),

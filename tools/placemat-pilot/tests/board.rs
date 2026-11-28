@@ -154,11 +154,8 @@ fn canvas_and_shapes(tree: &Value) -> (Bx, Vec<(String, Bx)>) {
     (rect(canvas), shapes)
 }
 
-/// Asserts the shapes' union sits [`Camera::FIT_MARGIN`] inside the canvas, within `tol`, on
-/// the limiting x axis (rect.board is wide) and at least that far on y.
-///
-/// [`Camera::FIT_MARGIN`]: placemat_core::scene::Camera::FIT_MARGIN
-fn assert_fit_insets(tree: &Value, tol: f64) {
+/// The shapes' union inset from the canvas as left, right, top and bottom.
+fn fit_insets(tree: &Value) -> [f64; 4] {
     let (board, all) = canvas_and_shapes(tree);
     assert!(!all.is_empty(), "{tree}");
     let left = all.iter().map(|(_, b)| b.0).fold(f64::INFINITY, f64::min);
@@ -171,17 +168,31 @@ fn assert_fit_insets(tree: &Value, tol: f64) {
         .iter()
         .map(|(_, b)| b.1 + b.3)
         .fold(f64::NEG_INFINITY, f64::max);
-    let margin = placemat_core::scene::Camera::FIT_MARGIN;
-    let insets = [
+    [
         left - board.0,
         board.0 + board.2 - right,
         top - board.1,
         board.1 + board.3 - bottom,
-    ];
-    assert!(
-        (insets[0] - margin).abs() <= tol && (insets[1] - margin).abs() <= tol,
-        "x insets {insets:?} in {board:?}"
-    );
+    ]
+}
+
+/// Whether the x insets both sit at [`Camera::FIT_MARGIN`] within `tol`.
+///
+/// [`Camera::FIT_MARGIN`]: placemat_core::scene::Camera::FIT_MARGIN
+fn x_at_fit(insets: [f64; 4], tol: f64) -> bool {
+    let margin = placemat_core::scene::Camera::FIT_MARGIN;
+    (insets[0] - margin).abs() <= tol && (insets[1] - margin).abs() <= tol
+}
+
+/// Asserts the shapes' union sits [`Camera::FIT_MARGIN`] inside the canvas, within `tol`, on
+/// the limiting x axis (rect.board is wide) and at least that far on y.
+///
+/// [`Camera::FIT_MARGIN`]: placemat_core::scene::Camera::FIT_MARGIN
+fn assert_fit_insets(tree: &Value, tol: f64) {
+    let insets = fit_insets(tree);
+    let board = canvas_and_shapes(tree).0;
+    let margin = placemat_core::scene::Camera::FIT_MARGIN;
+    assert!(x_at_fit(insets, tol), "x insets {insets:?} in {board:?}");
     assert!(
         insets[2] >= margin - tol && insets[3] >= margin - tol,
         "y insets {insets:?} in {board:?}"
@@ -328,6 +339,68 @@ async fn a_drag_pans_the_canvas_and_the_fit_key_brings_it_back() {
             "{i}: {a:?} vs {b:?}"
         );
     }
+}
+
+/// Zooms out with the wheel over the canvas until a wide board, which starts at its fit, is
+/// clearly off it. The wheel never focuses the canvas, so the window keeps the focus it had.
+async fn wheel_off_fit(pilot: &Pilot) {
+    let start = fit_insets(&settled_tree(pilot, json!({})).await);
+    assert!(
+        x_at_fit(start, 0.5),
+        "not a wide board at its fit: {start:?}"
+    );
+    for _ in 0..10 {
+        let tree = settled_tree(pilot, json!({})).await;
+        if !x_at_fit(fit_insets(&tree), 5.0) {
+            return;
+        }
+        let (cx, cy) = centre(canvas_and_shapes(&tree).0);
+        pilot
+            .ok(
+                "scroll",
+                json!({"target": {"x": cx, "y": cy}, "notches": 2}),
+            )
+            .await;
+    }
+    panic!("the wheel never moved the board off its fit");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_fit_key_fits_the_board_before_the_canvas_is_clicked() {
+    let pilot = Pilot::start().await;
+    let path = fixture("canonical/rect.board");
+    pilot.ok("launch", launch_with("headless", &[&path])).await;
+    settled_tree(&pilot, json!({"wait_for": {"id": ["board"]}})).await;
+    wheel_off_fit(&pilot).await;
+    pilot.ok("key", json!({"keys": "ctrl-0"})).await;
+    assert_fit_insets(&settled_tree(&pilot, json!({})).await, 0.5);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_fit_key_fits_a_replaced_board_once_focus_falls_back_to_the_window() {
+    let pilot = Pilot::start().await;
+    let path = fixture("canonical/ellipse.board");
+    pilot.ok("launch", launch_with("headless", &[&path])).await;
+    settled_tree(&pilot, json!({"wait_for": {"id": ["board"]}})).await;
+    // The click focuses the first board; the replace drops that focus with it. The wide rect
+    // board comes second because the fit check reads the x axis.
+    pilot
+        .ok("click", json!({"target": {"id": ["board"]}}))
+        .await;
+    pilot.ok("key", json!({"keys": "ctrl-o"})).await;
+    let answer = pilot
+        .ok(
+            "pick_file",
+            json!({"paths": [fixture("canonical/rect.board")]}),
+        )
+        .await;
+    assert_eq!(answer["answered"], json!("open"), "{answer}");
+    pilot
+        .ok("wait", json!({"target": {"id": ["shape-3kTq8wZp"]}}))
+        .await;
+    wheel_off_fit(&pilot).await;
+    pilot.ok("key", json!({"keys": "ctrl-0"})).await;
+    assert_fit_insets(&settled_tree(&pilot, json!({})).await, 0.5);
 }
 
 #[tokio::test(flavor = "multi_thread")]

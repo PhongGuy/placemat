@@ -18,7 +18,7 @@ use crate::theme;
 use crate::updates::{self, Notice, Updater, notice_text};
 use crate::viewer::editor::BoardEditor;
 use crate::viewer::measure::GpuiMeasure;
-use crate::viewer::notice::{Tickets, error_text, readonly_text, warnings_text};
+use crate::viewer::notice::{Tickets, WarningList, error_text, readonly_text, warning_list};
 use crate::viewer::open::open_board;
 use crate::viewer::{FitBoard, OpenBoard};
 
@@ -26,7 +26,7 @@ use crate::viewer::{FitBoard, OpenBoard};
 pub struct MainView {
     board: Option<Entity<BoardEditor>>,
     error: Option<SharedString>,
-    warnings: Option<SharedString>,
+    warnings: Option<WarningList>,
     readonly: Option<SharedString>,
     focus: FocusHandle,
     tickets: Tickets,
@@ -92,7 +92,7 @@ impl MainView {
                 }
                 match opened {
                     Ok(opened) => {
-                        view.warnings = warnings_text(&opened.loaded.warnings).map(Into::into);
+                        view.warnings = warning_list(&opened.loaded.warnings);
                         view.readonly = match opened.loaded.access {
                             Access::ReadOnly { found } => Some(readonly_text(found).into()),
                             Access::ReadWrite | _ => None,
@@ -219,12 +219,12 @@ impl MainView {
 
     /// What the load repaired in the shown board, one repair per row, until dismissed.
     fn warnings_banner(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        let text = self.warnings.clone()?;
+        let list = self.warnings.as_ref()?;
         let theme = cx.theme();
-        let row = banner(
+        let row = frame(
             "board-warnings",
             Role::Status,
-            &text,
+            list.label().into(),
             theme.warning,
             theme.warning_foreground,
         )
@@ -232,16 +232,19 @@ impl MainView {
         .items_start()
         .justify_between()
         .gap_2()
+        .child(warning_rows(list))
         .child(
-            Button::new("board-warnings-dismiss")
-                .ghost()
-                .small()
-                .label("Dismiss")
-                .text_color(theme.warning_foreground)
-                .on_click(cx.listener(|view, _, _, cx| {
-                    view.warnings = None;
-                    cx.notify();
-                })),
+            div().flex_none().child(
+                Button::new("board-warnings-dismiss")
+                    .ghost()
+                    .small()
+                    .label("Dismiss")
+                    .text_color(theme.warning_foreground)
+                    .on_click(cx.listener(|view, _, _, cx| {
+                        view.warnings = None;
+                        cx.notify();
+                    })),
+            ),
         );
         Some(row.test_support().into_any_element())
     }
@@ -309,20 +312,69 @@ impl Render for MainView {
 /// A full-width banner row named `id` whose accessible name is `text`, shown one line per row
 /// so long notes wrap inside the window rather than clip. The caller adds `test_support` last.
 fn banner(id: &'static str, role: Role, text: &SharedString, bg: Hsla, fg: Hsla) -> Stateful<Div> {
+    frame(id, role, text.clone(), bg, fg).child(
+        div().flex_1().min_w_0().flex().flex_col().children(
+            text.lines()
+                .map(|line| div().child(SharedString::from(line.to_owned()))),
+        ),
+    )
+}
+
+/// The empty banner row named `id` with its role, accessible name and colours; the caller adds
+/// the body.
+fn frame(id: &'static str, role: Role, label: SharedString, bg: Hsla, fg: Hsla) -> Stateful<Div> {
     div()
         .id(id)
         .role(role)
-        .aria_label(text.clone())
+        .aria_label(label)
         .flex_none()
         .px_3()
         .py_1()
         .text_sm()
         .bg(bg)
         .text_color(fg)
-        .child(
-            div().flex_1().min_w_0().flex().flex_col().children(
-                text.lines()
-                    .map(|line| div().child(SharedString::from(line.to_owned()))),
-            ),
-        )
+}
+
+/// One row per repair: a fixed marker, then a text column that shrinks and wraps on its own so
+/// a wrapped line hangs under the text, not the marker. The overflow count has no marker.
+fn warning_rows(list: &WarningList) -> Div {
+    let rows = list.items.iter().enumerate().map(|(i, item)| {
+        div()
+            .id(i)
+            .flex()
+            .items_start()
+            .gap_1()
+            .child(
+                div()
+                    .id("marker")
+                    .aria_label("\u{2022}")
+                    .flex_none()
+                    .child("\u{2022}")
+                    .test_support(),
+            )
+            .child(
+                div()
+                    .id("text")
+                    .aria_label(item.clone())
+                    .flex_1()
+                    .min_w_0()
+                    .child(item.clone())
+                    .test_support(),
+            )
+    });
+    let more = (list.more > 0).then(|| {
+        let text = SharedString::from(format!("and {} more", list.more));
+        div()
+            .id("more")
+            .aria_label(text.clone())
+            .child(text)
+            .test_support()
+    });
+    div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .children(rows)
+        .children(more)
 }

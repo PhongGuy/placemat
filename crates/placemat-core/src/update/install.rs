@@ -81,7 +81,9 @@ pub fn install_kind(
 
 // The app's layouts, checked so a mounted dmg or a translocated copy wins over its bundle.
 fn app_kind(os: Os, text: &str, exe: &Path, appimage_env: Option<&Path>) -> InstallKind {
-    if os == Os::Macos && text.starts_with("/Volumes/") {
+    // The first non-empty segment, so `//Volumes` is a mounted dmg like `/Volumes`.
+    let first = text.split('/').find(|seg| !seg.is_empty());
+    if os == Os::Macos && first == Some("Volumes") {
         return InstallKind::NotOwned(Reason::ReadOnlyVolume);
     }
     if os == Os::Macos && text.contains("/AppTranslocation/") {

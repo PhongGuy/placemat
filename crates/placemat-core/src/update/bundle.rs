@@ -253,7 +253,8 @@ pub(crate) fn failed(path: &Path, target: &Path, e: std::io::Error) -> InstallEr
 #[cfg(unix)]
 mod tests {
     use super::{
-        allow_owner_write, install_bundle, remove_tree, settle_aside, staging_paths, swap_dirs,
+        allow_owner_write, extract_bundle, install_bundle, remove_tree, settle_aside,
+        staging_paths, swap_dirs,
     };
     use crate::update::InstallError;
     use std::fs::Permissions;
@@ -529,6 +530,75 @@ mod tests {
         );
         assert_eq!(exe(&bundle), b"old exe");
         assert_eq!(leftovers(dir.path()), ["Placemat.app"]);
+    }
+
+    // Like `assert_refused`, but the refusal must carry `rule`'s message, so a later check that
+    // also refuses the archive cannot stand in for the rule under test.
+    fn assert_refused_by(rule: &str, cases: Vec<(&str, Vec<u8>)>) {
+        let dir = tempfile::tempdir().unwrap();
+        let bundle = bundle_in(dir.path());
+        for (name, body) in cases {
+            let got = install_bundle(&archive_in(dir.path(), &body), N, V, &bundle);
+            assert!(
+                matches!(&got, Err(InstallError::Io { message, .. }) if message == rule),
+                "{name}: {got:?}"
+            );
+            assert_eq!(exe(&bundle), b"old exe", "{name}");
+            assert_eq!(leftovers(dir.path()), ["Placemat.app"], "{name}");
+        }
+    }
+
+    // Without the rule a plain file would fail only later, for want of a bundle directory, and a
+    // regular entry named with a trailing `/` would unpack as a directory and install.
+    #[test]
+    fn bundle_first_entry_directory_rule_refuses_a_file() {
+        assert_refused_by(
+            "the update does not start with an app bundle directory",
+            vec![
+                (
+                    "file at the top",
+                    tarball(&[E::File("Placemat.app", b"x", 0o755)]),
+                ),
+                (
+                    "file named as a directory",
+                    tarball(&[
+                        E::File("Placemat.app/", b"", 0o755),
+                        E::File("Placemat.app/x", b"x", 0o644),
+                    ]),
+                ),
+            ],
+        );
+    }
+
+    // `unpack_in` would strip a leading `/` or `.` and unpack these inside the bundle, so only
+    // the plain-component rule refuses them.
+    #[test]
+    fn bundle_normal_component_rule_refuses_rooted_and_dotted_paths() {
+        assert_refused_by(
+            "the update has a path outside its bundle",
+            vec![
+                (
+                    "rooted",
+                    tarball(&[TOP, E::File("/Placemat.app/x", b"x", 0o644)]),
+                ),
+                (
+                    "dotted",
+                    tarball(&[TOP, E::File("./Placemat.app/x", b"x", 0o644)]),
+                ),
+            ],
+        );
+    }
+
+    // The unpacked update must not be open to others before it is swapped in.
+    #[test]
+    fn bundle_work_dir_is_created_owner_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let bundle = bundle_in(dir.path());
+        let archive = archive_in(dir.path(), &good("Placemat.app"));
+        let work = staging_paths(dir.path(), N, V).work;
+        extract_bundle(&archive, &work, &bundle).unwrap();
+        assert_eq!(mode(&work), 0o700);
+        remove_tree(&work);
     }
 
     #[test]

@@ -152,7 +152,7 @@ impl MainView {
         let theme = cx.theme();
         let fg = theme.info_foreground;
         let button = |id: &'static str, label: &'static str, click: fn(&mut App)| {
-            Button::new(id)
+            named_button(id)
                 .ghost()
                 .small()
                 .label(label)
@@ -235,7 +235,7 @@ impl MainView {
         .child(warning_rows(list))
         .child(
             div().flex_none().child(
-                Button::new("board-warnings-dismiss")
+                named_button("board-warnings-dismiss")
                     .ghost()
                     .small()
                     .label("Dismiss")
@@ -268,7 +268,7 @@ impl MainView {
                         .child("Placemat"),
                 )
                 .child(
-                    Button::new("open-board")
+                    named_button("open-board")
                         .primary()
                         .label("Open board")
                         .on_click(cx.listener(|view, _, _, cx| view.prompt_open(cx))),
@@ -325,6 +325,7 @@ fn banner(id: &'static str, role: Role, text: &SharedString, bg: Hsla, fg: Hsla)
 fn frame(id: &'static str, role: Role, label: SharedString, bg: Hsla, fg: Hsla) -> Stateful<Div> {
     div()
         .id(id)
+        .accessibility_id(id)
         .role(role)
         .aria_label(label)
         .flex_none()
@@ -333,6 +334,12 @@ fn frame(id: &'static str, role: Role, label: SharedString, bg: Hsla, fg: Hsla) 
         .text_sm()
         .bg(bg)
         .text_color(fg)
+}
+
+/// A kit button whose session (accessibility) id equals its element id `id`, so session and
+/// headless trees name it alike.
+fn named_button(id: &'static str) -> Button {
+    Button::new(id).accessibility_id(id)
 }
 
 /// One row per repair: a fixed marker, then a text column that shrinks and wraps on its own so
@@ -377,4 +384,46 @@ fn warning_rows(list: &WarningList) -> Div {
         .flex_col()
         .children(rows)
         .children(more)
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::accesskit::Node;
+    use gpui_kit::{Hsla, Role, SharedString};
+
+    use super::{banner, frame};
+
+    /// The accessibility node `element` writes, under the role it reports.
+    fn a11y(element: &impl gpui_kit::Element) -> Node {
+        let mut node = Node::new(element.a11y_role().unwrap_or(Role::GenericContainer));
+        element.write_a11y_info(&mut node);
+        node
+    }
+
+    #[test]
+    fn a_frame_names_its_session_node_by_its_element_id() {
+        let row = frame(
+            "board-warnings",
+            Role::Status,
+            "two repairs".into(),
+            Hsla::default(),
+            Hsla::default(),
+        );
+        let node = a11y(&row);
+        assert_eq!(node.author_id(), Some("board-warnings"));
+        assert_eq!(node.label(), Some("two repairs"));
+    }
+
+    #[test]
+    fn a_banner_names_its_session_node_by_its_element_id() {
+        let text = SharedString::from("made by a newer Placemat");
+        let row = banner(
+            "board-readonly",
+            Role::Status,
+            &text,
+            Hsla::default(),
+            Hsla::default(),
+        );
+        assert_eq!(a11y(&row).author_id(), Some("board-readonly"));
+    }
 }

@@ -1,12 +1,22 @@
 //! `cargo xtask packager-config`: the generated cargo-packager config.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use serde_json::{Value, json};
 use xtask::packager_config::{Signing, packager_config};
 
 const NOTICES: &str = "/n/THIRD-PARTY-NOTICES.html";
+const APP_DIR: &str = "/r/crates/placemat-app";
+
+// The config joins paths natively, so expectations join the same parts the same way and
+// read '\' on Windows where they read '/' here.
+fn joined(base: &str, parts: &[&str]) -> String {
+    let path = parts
+        .iter()
+        .fold(PathBuf::from(base), |path, part| path.join(part));
+    path.to_string_lossy().into_owned()
+}
 
 fn metadata(packager: Value) -> Value {
     json!({
@@ -45,12 +55,15 @@ fn fills_name_version_and_directories() {
     let c = unsigned(&metadata(base()), None);
     assert_eq!(c["name"], "placemat-app");
     assert_eq!(c["version"], "1.2.3");
-    assert_eq!(c["binariesDir"], "/t/release");
+    assert_eq!(c["binariesDir"], joined("/t", &["release"]));
     assert_eq!(c["outDir"], "/o");
     assert_eq!(c["productName"], "Placemat");
     assert_eq!(c["deb"]["depends"], json!(["libxcb1"]));
     let cross = unsigned(&metadata(base()), Some("aarch64-unknown-linux-gnu"));
-    assert_eq!(cross["binariesDir"], "/t/aarch64-unknown-linux-gnu/release");
+    assert_eq!(
+        cross["binariesDir"],
+        joined("/t", &["aarch64-unknown-linux-gnu", "release"])
+    );
 }
 
 #[test]
@@ -58,7 +71,7 @@ fn icons_resolve_against_the_manifest_directory() {
     assert_eq!(
         unsigned(&metadata(base()), None)["icons"],
         json!([
-            "/r/crates/placemat-app/../../assets/icon/generated/png/*.png",
+            joined(APP_DIR, &["../../assets/icon/generated/png/*.png"]),
             "/abs/placemat.icns"
         ])
     );
@@ -160,7 +173,7 @@ fn the_desktop_template_resolves_against_the_manifest_directory() {
     let c = unsigned(&metadata(p), None);
     assert_eq!(
         c["deb"]["desktopTemplate"],
-        "/r/crates/placemat-app/packaging/placemat.desktop"
+        joined(APP_DIR, &["packaging/placemat.desktop"])
     );
     assert_eq!(c["deb"]["depends"], json!(["libxcb1"]));
 }
@@ -185,8 +198,8 @@ fn resources_resolve_and_end_with_the_notices() {
     assert_eq!(
         unsigned(&metadata(p), None)["resources"],
         json!([
-            "/r/crates/placemat-app/../../licenses/*.txt",
-            { "src": "/r/crates/placemat-app/notes/README.txt", "target": "doc/README.txt" },
+            joined(APP_DIR, &["../../licenses/*.txt"]),
+            { "src": joined(APP_DIR, &["notes/README.txt"]), "target": "doc/README.txt" },
             "/abs/x.txt",
             NOTICES
         ])

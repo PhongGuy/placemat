@@ -4,7 +4,8 @@ use placemat_core::board::{
     Access, Board, Kind, LIMITS, LoadError, Loaded, Seed, Warning, WriteError, load, write,
 };
 
-use crate::util::{ALL_KINDS, all_kinds_board, id, labelled};
+use crate::fixtures::CANONICAL;
+use crate::util::{ALL_KINDS, all_kinds_board, fixture, id, labelled};
 
 const HEAD: &str = "placemat-board version=0\n\n";
 const RECT: &str = "rect \"a\" {\n    at 0 0\n    seed 1\n    size 1 1\n    fill none\n    stroke \"#000000\" width=1 roughness=0 dash=solid\n    z \"a1\"\n}\n";
@@ -288,4 +289,38 @@ fn a_newer_version_opens_read_only() {
     assert_eq!(loaded.board.version(), 1);
     assert_eq!(write(&loaded.board), Err(WriteError::ReadOnly { found: 1 }));
     assert!(invalid_at(err(&newer.replacen("seed 0", "seed #nan", 1))).is_some());
+}
+
+#[test]
+fn every_canonical_board_loads_the_same_with_crlf_line_endings() {
+    for name in CANONICAL {
+        let lf = fixture(&format!("canonical/{name}.board"));
+        let crlf = lf.replace('\n', "\r\n");
+        let loaded = load(crlf.as_bytes()).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        assert_eq!(loaded.access, Access::ReadWrite, "{name}");
+        assert!(loaded.warnings.is_empty(), "{name}: {:?}", loaded.warnings);
+        assert_eq!(loaded.board, ok(&lf).board, "{name}");
+        assert_eq!(write(&loaded.board).unwrap(), lf, "{name}");
+    }
+}
+
+#[test]
+fn a_multi_line_content_with_crlf_breaks_loads_with_lf_breaks() {
+    // A multi-line string's own line breaks become content, so CRLF there must not leak a '\r'.
+    let board = |eol: &str| {
+        format!(
+            "placemat-board version=0{eol}{eol}text \"t\" {{{eol}    at 0 0{eol}    seed 1{eol}    \
+             content \"\"\"{eol}        Sketch of the v1 request path.{eol}        Not to scale.{eol}        \
+             \"\"\"{eol}    font family=normal size=20 align=left{eol}    \
+             stroke \"#1e1e1e\" width=2 roughness=1 dash=solid{eol}    z \"a1\"{eol}}}{eol}"
+        )
+    };
+    let content = |text: &str| match ok(text).board.elements().next().map(|e| &e.kind) {
+        Some(Kind::Text(t)) => t.content.clone(),
+        other => panic!("not one text element: {other:?}"),
+    };
+    let crlf = content(&board("\r\n"));
+    assert!(!crlf.contains('\r'), "{crlf:?}");
+    assert_eq!(crlf, content(&board("\n")));
+    assert_eq!(crlf, "Sketch of the v1 request path.\nNot to scale.");
 }

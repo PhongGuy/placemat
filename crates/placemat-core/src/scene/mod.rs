@@ -118,8 +118,8 @@ impl Rect {
     }
 }
 
-/// What an [`OpSet`] paints: the stroke, a solid fill, a hachure-style sketch fill, or a
-/// region filled in the stroke colour.
+/// What an [`OpSet`] paints: the stroke, a solid fill, a hachure-style sketch fill, a region
+/// filled in the stroke colour, or a stroke that ignores the dash style.
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SetKind {
@@ -131,6 +131,9 @@ pub enum SetKind {
     Sketch,
     /// A closed region filled solid with the element's stroke colour.
     Solid,
+    /// Outline strokes in the element's stroke colour, always drawn solid whatever the
+    /// element's dash style (arrowheads).
+    Undashed,
 }
 
 /// One path command, in world units local to the element's origin.

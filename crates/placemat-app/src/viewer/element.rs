@@ -357,6 +357,7 @@ fn shape(set: &OpSet, stroke: &Stroke, origin: (f64, f64), view: View) -> Shape 
     let (width, dash) = match set.kind {
         SetKind::Fill | SetKind::Solid => (0.0, None),
         SetKind::Sketch => (paint::sketch_px(stroke.width, zoom), None),
+        SetKind::Undashed => (paint::stroke_px(stroke.width, zoom), None),
         SetKind::Stroke | _ => {
             let width = paint::stroke_px(stroke.width, zoom);
             (width, dash_array(stroke.dash, width, len))
@@ -366,7 +367,9 @@ fn shape(set: &OpSet, stroke: &Stroke, origin: (f64, f64), view: View) -> Shape 
     let s = view.scale;
     let curves = match set.kind {
         SetKind::Fill | SetKind::Solid => w.fill_curves,
-        SetKind::Sketch | SetKind::Stroke | _ => stroke_curves(w.segments, w.subpaths, dashes),
+        SetKind::Sketch | SetKind::Undashed | SetKind::Stroke | _ => {
+            stroke_curves(w.segments, w.subpaths, dashes)
+        }
     };
     // A stroke reaches half its width past the control points.
     let half = f64::from(width) / 2.0;
@@ -382,7 +385,7 @@ fn shape(set: &OpSet, stroke: &Stroke, origin: (f64, f64), view: View) -> Shape 
         bounds,
         l1: match set.kind {
             SetKind::Fill | SetKind::Solid => w.l1 * s,
-            SetKind::Sketch | SetKind::Stroke | _ => stroke_l1(
+            SetKind::Sketch | SetKind::Undashed | SetKind::Stroke | _ => stroke_l1(
                 w.l1 * s,
                 f64::from(width) * s,
                 w.segments,
@@ -459,7 +462,7 @@ fn build(
     }
 }
 
-/// The colour a set of `kind` paints in on `appearance`'s canvas: outlines and solid heads in
+/// The colour a set of `kind` paints in on `appearance`'s canvas: outlines and heads in
 /// the stroke colour, fills and fill lines in the fill colour, None when there is no fill.
 fn ink(kind: SetKind, stroke: &Stroke, fill: Fill, appearance: Appearance) -> Option<Rgba> {
     let fill_colour = match fill {
@@ -468,7 +471,9 @@ fn ink(kind: SetKind, stroke: &Stroke, fill: Fill, appearance: Appearance) -> Op
     };
     match kind {
         SetKind::Fill | SetKind::Sketch => fill_colour,
-        SetKind::Stroke | SetKind::Solid | _ => Some(paint::rgba(stroke.colour.shown(appearance))),
+        SetKind::Stroke | SetKind::Undashed | SetKind::Solid | _ => {
+            Some(paint::rgba(stroke.colour.shown(appearance)))
+        }
     }
 }
 
@@ -495,7 +500,7 @@ fn path_of(
     let mut b = match set.kind {
         SetKind::Fill | SetKind::Solid => PathBuilder::fill(),
         SetKind::Sketch => stroked(paint::sketch_px(stroke.width, zoom)),
-        SetKind::Stroke | _ => stroked(paint::stroke_px(stroke.width, zoom)),
+        SetKind::Stroke | SetKind::Undashed | _ => stroked(paint::stroke_px(stroke.width, zoom)),
     };
     if let Some([on, off]) = dash {
         b = b.dash_array(&[px(on), px(off)]);
@@ -800,6 +805,30 @@ mod tests {
     }
 
     #[test]
+    fn a_dashed_arrow_dashes_its_shaft_and_paints_its_heads_undashed() {
+        let board = heads_board();
+        let scene = Scene::build(&board, &MEASURE);
+        let view = fitted(&scene);
+        let v = scene
+            .visible(scene.bounds().unwrap())
+            .find(|v| v.id.as_str() == "dashed")
+            .unwrap();
+        let stroke = board.get(v.id).unwrap().stroke;
+        let dashes: Vec<_> = v
+            .geometry
+            .rough
+            .iter()
+            .map(|s| shape(s, &stroke, v.origin, view).dash)
+            .collect();
+        let (shaft, heads) = dashes.split_first().unwrap();
+        assert!(shaft.is_some(), "{dashes:?}");
+        assert!(
+            !heads.is_empty() && heads.iter().all(Option::is_none),
+            "{dashes:?}"
+        );
+    }
+
+    #[test]
     fn each_set_kind_paints_in_its_shown_ink() {
         let stroke_colour = Colour::rgb(0xe0, 0x31, 0x31);
         let fill_colour = Colour::rgb(0xa5, 0xd8, 0xff);
@@ -817,6 +846,10 @@ mod tests {
             );
             assert_eq!(
                 ink(SetKind::Solid, &stroke, filled, a),
+                shown(stroke_colour)
+            );
+            assert_eq!(
+                ink(SetKind::Undashed, &stroke, Fill::None, a),
                 shown(stroke_colour)
             );
             assert_eq!(

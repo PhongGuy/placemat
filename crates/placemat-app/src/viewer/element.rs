@@ -700,6 +700,26 @@ mod tests {
         view
     }
 
+    /// Zoom 30 centred on the first element's top-left corner, so its outline and fill both
+    /// cross the view; a sparse board's own centre can fall between elements.
+    fn on_first_element(scene: &Scene) -> View {
+        let mut view = fitted(scene);
+        let corner = scene
+            .visible(view.camera.view(VIEWPORT))
+            .next()
+            .map(|v| (v.bounds.x0, v.bounds.y0))
+            .unwrap();
+        let half = (VIEWPORT.0 / 2.0, VIEWPORT.1 / 2.0);
+        view.camera = Camera::new(
+            (
+                corner.0 - half.0 / Camera::MAX_ZOOM,
+                corner.1 - half.1 / Camera::MAX_ZOOM,
+            ),
+            Camera::MAX_ZOOM,
+        );
+        view
+    }
+
     fn granted_bytes(p: &Planned<'_>) -> u64 {
         match p.grant.detail {
             Detail::Full => p.cost.full,
@@ -1088,15 +1108,15 @@ mod tests {
         112 * paints.len() as u64 + 40 * curves.len() as u64 + 56 * tiles.len() as u64
     }
 
-    /// The sets of `board` in `view` whose binned bytes exceed their estimate, and the worst
-    /// ratio of binned bytes to estimate seen.
+    /// The sets of `board` in `view` whose binned bytes exceed their estimate, the worst
+    /// ratio of binned bytes to estimate seen, and how many sets binned any bytes.
     fn listing_overruns(
         name: &str,
         scene: &Scene,
         board: &Board,
         view: View,
-    ) -> (Vec<String>, f64) {
-        let (mut overruns, mut worst) = (Vec::new(), 0.0_f64);
+    ) -> (Vec<String>, f64, usize) {
+        let (mut overruns, mut worst, mut binned) = (Vec::new(), 0.0_f64, 0);
         for p in plan(scene, board, view) {
             let Some(e) = board.get(&p.item.id) else {
                 continue;
@@ -1116,6 +1136,7 @@ mod tests {
                     continue;
                 };
                 let real = binned_bytes(path, view);
+                binned += usize::from(real > 0);
                 worst = worst.max(real as f64 / estimate.bytes.max(1) as f64);
                 if real > estimate.bytes {
                     overruns.push(format!(
@@ -1125,25 +1146,27 @@ mod tests {
                 }
             }
         }
-        (overruns, worst)
+        (overruns, worst, binned)
     }
 
-    /// Asserts every set of `board` bins within its estimate in the view `at` frames, and
-    /// prints the worst real/estimate ratio.
-    fn assert_binned_within(name: &str, board: &Board, at: (&str, fn(&Scene) -> View)) {
+    /// Asserts every set of `board` bins within its estimate in the view `at` frames, prints
+    /// the worst real/estimate ratio, and returns how many sets binned any bytes.
+    fn assert_binned_within(name: &str, board: &Board, at: (&str, fn(&Scene) -> View)) -> usize {
         let scene = Scene::build(board, &MEASURE);
         let name = format!("{name} at {}", at.0);
-        let (overruns, ratio) = listing_overruns(&name, &scene, board, (at.1)(&scene));
+        let (overruns, ratio, binned) = listing_overruns(&name, &scene, board, (at.1)(&scene));
         eprintln!("PERF binned {name}: worst real/estimate {ratio:.3}");
         assert!(
             overruns.is_empty(),
             "{} overruns: {overruns:#?}",
             overruns.len()
         );
+        binned
     }
 
     const FIT: (&str, fn(&Scene) -> View) = ("fit", fitted);
     const ZOOM: (&str, fn(&Scene) -> View) = ("zoom 30", at_max_zoom);
+    const ZOOM_ON_ELEMENT: (&str, fn(&Scene) -> View) = ("zoom 30", on_first_element);
 
     /// The first three boxes of a stack: each set is priced alone, so more copies only
     /// repeat the measurement, while three seeds still vary the hachure.
@@ -1160,7 +1183,8 @@ mod tests {
         for name in ["grid-1000.board", "grid-10000.board"] {
             let board = grid(name);
             assert_binned_within(name, &board, FIT);
-            assert_binned_within(name, &board, ZOOM);
+            let binned = assert_binned_within(name, &board, ZOOM_ON_ELEMENT);
+            assert!(binned > 0, "{name} at zoom 30 binned no set");
         }
     }
 

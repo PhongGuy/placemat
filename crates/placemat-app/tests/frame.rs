@@ -243,6 +243,17 @@ fn a_zero_width_shape_off_the_canvas_gets_no_leaf() {
 }
 
 #[test]
+fn a_zero_width_shape_on_the_canvas_edge_gets_a_half_pixel_leaf() {
+    // Only the inside half of its 1 px stroke is on the canvas, so only that half is a leaf.
+    let canvas = Rect::new(100.0, 40.0, 500.0, 340.0);
+    let edge = leaf_bounds(Rect::new(0.0, 10.0, 0.0, 50.0), canvas, 2.0).unwrap();
+    assert_eq!(
+        (edge.x0, edge.y0, edge.x1, edge.y1),
+        (200.0, 100.0, 201.0, 180.0)
+    );
+}
+
+#[test]
 fn a_zero_area_point_on_the_canvas_gets_a_one_pixel_leaf() {
     let canvas = Rect::new(100.0, 40.0, 500.0, 340.0);
     let point = leaf_bounds(Rect::new(10.0, 10.0, 10.0, 10.0), canvas, 1.0).unwrap();

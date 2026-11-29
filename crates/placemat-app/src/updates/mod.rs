@@ -140,7 +140,7 @@ pub fn start_install(cx: &mut App) {
     // The claim is taken only once an offer is downloading, so an Install with nothing to
     // download leaves no lock file behind.
     let started = cx.update_global::<Updater, _>(|u, _| {
-        let payload = u.model.start_download().cloned()?;
+        let payload = u.model.start_download()?;
         Some((payload, staging_claim(&mut u.claim, u.model.kind())))
     });
     let Some((payload, claim)) = started else {

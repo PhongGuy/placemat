@@ -25,7 +25,7 @@ fn install_offered_only_when_kind_accepts_format() {
     assert_eq!(m.notice(), Some(Notice::Offered("1.2.0")));
     assert_eq!(
         m.start_download(),
-        Some(&"1.2.0"),
+        Some("1.2.0"),
         "Install downloads the offer"
     );
     assert_eq!(m.notice(), Some(Notice::Downloading("1.2.0")));
@@ -132,7 +132,7 @@ fn a_failed_or_empty_check_changes_nothing() {
         Some(Notice::Offered("1.2.0")),
         "a quiet tick hid the offer"
     );
-    assert_eq!(m.start_download(), Some(&"1.2.0"));
+    assert_eq!(m.start_download(), Some("1.2.0"));
 }
 
 #[test]
@@ -144,7 +144,7 @@ fn a_newer_tick_replaces_the_offer() {
     assert_eq!(m.notice(), Some(Notice::Offered("1.3.0")));
     assert_eq!(
         m.start_download(),
-        Some(&"1.3.0"),
+        Some("1.3.0"),
         "Install downloads the offer it shows"
     );
 }
@@ -153,7 +153,7 @@ fn a_newer_tick_replaces_the_offer() {
 fn a_tick_while_downloading_changes_nothing() {
     let mut m = Model::new(appimage());
     m.checked(found("1.2.0", Format::AppImage));
-    assert_eq!(m.start_download(), Some(&"1.2.0"));
+    assert_eq!(m.start_download(), Some("1.2.0"));
     assert!(!m.should_check(), "no check while downloading");
     m.checked(found("1.3.0", Format::AppImage));
     assert_eq!(m.notice(), Some(Notice::Downloading("1.2.0")));

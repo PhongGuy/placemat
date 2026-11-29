@@ -46,6 +46,16 @@ fn many_changes_match_a_fresh_build() {
     assert_eq!(rows(&scene, everything()), rows(&fresh, everything()));
     // y was not in the set but follows c, so it was regenerated.
     assert_ne!(scene.bounds_of(&id("y")).unwrap(), y_before);
+
+    // The arrow links must survive the batch: single moves of each endpoint redraw x and y.
+    board.insert(rect("a", "a1", 50, 600)).unwrap();
+    scene.invalidate(&board, &STUB, &id("a"));
+    board.insert(rect("c", "a05", 1200, 200)).unwrap();
+    scene.invalidate(&board, &STUB, &id("c"));
+    assert_eq!(
+        rows(&scene, everything()),
+        rows(&Scene::build(&board, &STUB), everything())
+    );
 }
 
 #[test]

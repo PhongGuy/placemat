@@ -1,0 +1,358 @@
+//! Editing a loaded board: [`Document`] owns the board, its scene and the selection, applies
+//! [`Edit`]s as single undo steps, and tracks whether the board differs from its saved state.
+
+mod history;
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use history::{Change, Entry, History};
+
+use crate::board::{
+    ArrowEnd, Board, COORD_MAX, Element, ElementId, Kind, LimitReached, Loaded, Point,
+};
+use crate::scene::{Scene, TextMeasure};
+
+/// One state of a document's board. Ids never repeat within a document, so equal ids mean
+/// the same board.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct StateId(u64);
+
+impl StateId {
+    /// The board as it was loaded.
+    pub const LOADED: StateId = StateId(0);
+}
+
+/// A change to the board that undo takes back in one step.
+#[non_exhaustive]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Edit {
+    /// Moves each listed element by `(dx, dy)` board units; bound arrow ends stay bound.
+    Translate {
+        /// The elements to move; ids not on the board are skipped.
+        ids: Vec<ElementId>,
+        /// Rightward offset.
+        dx: i32,
+        /// Downward offset.
+        dy: i32,
+    },
+    /// Removes each listed element; ids not on the board are skipped.
+    Delete {
+        /// The elements to remove.
+        ids: Vec<ElementId>,
+    },
+}
+
+/// Why an edit was refused. A refused edit leaves the document unchanged.
+#[non_exhaustive]
+#[derive(Debug, thiserror::Error)]
+pub enum EditError {
+    /// The board's format is newer than this build writes.
+    #[error("the board was made by a newer Placemat and is read-only")]
+    ReadOnly,
+    /// The move would carry `id` past the board's coordinate range.
+    #[error("moving {id} would leave the board's coordinate range")]
+    OutOfRange {
+        /// The first element found out of range.
+        id: ElementId,
+    },
+    /// The edit would break a board limit.
+    #[error(transparent)]
+    Limit(#[from] LimitReached),
+}
+
+/// The selected elements, in id order.
+#[non_exhaustive]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Selection(BTreeSet<ElementId>);
+
+impl Selection {
+    /// The selected ids, in id order.
+    pub fn iter(&self) -> impl Iterator<Item = &ElementId> {
+        self.0.iter()
+    }
+
+    /// Whether `id` is selected.
+    pub fn contains(&self, id: &ElementId) -> bool {
+        self.0.contains(id)
+    }
+
+    /// How many elements are selected.
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    /// Whether nothing is selected.
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+impl FromIterator<ElementId> for Selection {
+    fn from_iter<I: IntoIterator<Item = ElementId>>(iter: I) -> Self {
+        Self(iter.into_iter().collect())
+    }
+}
+
+/// A board being edited: the board, its scene kept in step, the selection, and the undo
+/// history of per-element snapshots.
+#[derive(Debug)]
+pub struct Document {
+    board: Board,
+    scene: Scene,
+    selection: Selection,
+    history: History,
+    state: StateId,
+    saved: StateId,
+    /// The next fresh state id; ids count up from here and are never reused.
+    next: u64,
+}
+
+impl Document {
+    /// A document over a loaded board and the scene built from it, with nothing selected.
+    pub fn new(loaded: Loaded, scene: Scene) -> Self {
+        Self {
+            board: loaded.board,
+            scene,
+            selection: Selection::default(),
+            history: History::new(usize::MAX, usize::MAX),
+            state: StateId::LOADED,
+            saved: StateId::LOADED,
+            next: 1,
+        }
+    }
+
+    /// The board as edited so far.
+    pub fn board(&self) -> &Board {
+        &self.board
+    }
+
+    /// The scene, current with the board.
+    pub fn scene(&self) -> &Scene {
+        &self.scene
+    }
+
+    /// The selected elements.
+    pub fn selection(&self) -> &Selection {
+        &self.selection
+    }
+
+    /// Replaces the selection. Selecting is not an undo step.
+    pub fn select(&mut self, s: Selection) {
+        self.selection = s;
+    }
+
+    /// Applies `e` as one undo step and returns whether any element changed; an edit that
+    /// changes nothing records nothing. A refused edit leaves the board untouched.
+    pub fn apply(&mut self, e: Edit, m: &dyn TextMeasure) -> Result<bool, EditError> {
+        let changes = match e {
+            Edit::Translate { ids, dx, dy } => self.translated(&ids, dx, dy)?,
+            Edit::Delete { ids } => self.deleted(&ids),
+        };
+        if changes.is_empty() {
+            return Ok(false);
+        }
+        put(&mut self.board, &changes, Side::After)?;
+        self.scene
+            .invalidate_many(&self.board, m, &changes.keys().cloned().collect());
+        let state = StateId(self.next);
+        self.next += 1;
+        self.history.push(Entry {
+            changes,
+            before: self.selection.clone(),
+            after: self.selection.clone(),
+            prior: self.state,
+            state,
+            bytes: 0,
+        });
+        self.state = state;
+        Ok(true)
+    }
+
+    /// Takes back the newest undoable edit; false when there is none.
+    pub fn undo(&mut self, m: &dyn TextMeasure) -> bool {
+        let Some(entry) = self.history.undo() else {
+            return false;
+        };
+        if put(&mut self.board, &entry.changes, Side::Before).is_err() {
+            self.history.redo();
+            return false;
+        }
+        self.scene
+            .invalidate_many(&self.board, m, &entry.changes.keys().cloned().collect());
+        self.state = entry.prior;
+        true
+    }
+
+    /// Reapplies the oldest undone edit; false when there is none.
+    pub fn redo(&mut self, m: &dyn TextMeasure) -> bool {
+        let Some(entry) = self.history.redo() else {
+            return false;
+        };
+        if put(&mut self.board, &entry.changes, Side::After).is_err() {
+            self.history.undo();
+            return false;
+        }
+        self.scene
+            .invalidate_many(&self.board, m, &entry.changes.keys().cloned().collect());
+        self.state = entry.state;
+        true
+    }
+
+    /// The board's current state.
+    pub fn state(&self) -> StateId {
+        self.state
+    }
+
+    /// Records the current state as the one on disk.
+    pub fn mark_saved(&mut self) {
+        self.saved = self.state;
+    }
+
+    /// Whether the board differs from the state last marked saved (at first, the loaded one).
+    pub fn is_dirty(&self) -> bool {
+        self.state != self.saved
+    }
+
+    /// How many edits can be undone.
+    pub fn history_len(&self) -> usize {
+        self.history.len()
+    }
+
+    /// The estimated memory the undo history holds, in bytes.
+    pub fn history_bytes(&self) -> usize {
+        self.history.bytes()
+    }
+
+    /// Every element `ids` would move, before and after, range-checked before anything is
+    /// written. Elements the move leaves equal, such as fully bound arrows, are left out.
+    fn translated(
+        &self,
+        ids: &[ElementId],
+        dx: i32,
+        dy: i32,
+    ) -> Result<BTreeMap<ElementId, Change>, EditError> {
+        let mut changes = BTreeMap::new();
+        for id in ids {
+            let Some(e) = self.board.get(id) else {
+                continue;
+            };
+            let moved = shifted(e, i64::from(dx), i64::from(dy))
+                .ok_or_else(|| EditError::OutOfRange { id: id.clone() })?;
+            if moved != *e {
+                let change = Change {
+                    before: Some(e.clone()),
+                    after: Some(moved),
+                };
+                changes.insert(id.clone(), change);
+            }
+        }
+        Ok(changes)
+    }
+
+    /// Every element `ids` would remove, with its snapshot.
+    fn deleted(&self, ids: &[ElementId]) -> BTreeMap<ElementId, Change> {
+        ids.iter()
+            .filter_map(|id| self.board.get(id))
+            .map(|e| {
+                (
+                    e.id.clone(),
+                    Change {
+                        before: Some(e.clone()),
+                        after: None,
+                    },
+                )
+            })
+            .collect()
+    }
+}
+
+/// Which snapshot of a change to write.
+#[derive(Clone, Copy)]
+enum Side {
+    Before,
+    After,
+}
+
+impl Side {
+    fn of(self, c: &Change) -> Option<&Element> {
+        match self {
+            Side::Before => c.before.as_ref(),
+            Side::After => c.after.as_ref(),
+        }
+    }
+
+    fn other(self) -> Side {
+        match self {
+            Side::Before => Side::After,
+            Side::After => Side::Before,
+        }
+    }
+}
+
+/// Writes one side of `changes` to the board, removals first so no insert is checked against
+/// an element on its way out. If an insert is refused, the other side is written back.
+fn put(
+    board: &mut Board,
+    changes: &BTreeMap<ElementId, Change>,
+    side: Side,
+) -> Result<(), LimitReached> {
+    for (id, c) in changes {
+        if side.of(c).is_none() {
+            board.remove(id);
+        }
+    }
+    for c in changes.values() {
+        if let Some(e) = side.of(c)
+            && let Err(err) = board.insert(e.clone())
+        {
+            restore(board, changes, side.other());
+            return Err(err);
+        }
+    }
+    Ok(())
+}
+
+/// Puts back one side of `changes` after a refused write. That side was on the board before,
+/// within every limit, so its inserts fit and their results carry nothing.
+fn restore(board: &mut Board, changes: &BTreeMap<ElementId, Change>, side: Side) {
+    for (id, c) in changes {
+        if side.of(c).is_none() {
+            board.remove(id);
+        }
+    }
+    for c in changes.values() {
+        if let Some(e) = side.of(c) {
+            let _ = board.insert(e.clone());
+        }
+    }
+}
+
+/// A copy of `e` moved by `(dx, dy)`, or `None` when a moved position leaves the coordinate
+/// range. Bound arrow ends follow their targets, so they stay as they are.
+fn shifted(e: &Element, dx: i64, dy: i64) -> Option<Element> {
+    let shift = |p: &mut Point| -> Option<()> {
+        let max = i64::from(COORD_MAX);
+        let (x, y) = (i64::from(p.x) + dx, i64::from(p.y) + dy);
+        if !(-max..=max).contains(&x) || !(-max..=max).contains(&y) {
+            return None;
+        }
+        *p = Point::new(i32::try_from(x).ok()?, i32::try_from(y).ok()?);
+        Some(())
+    };
+    let mut copy = e.clone();
+    match &mut copy.kind {
+        Kind::Rect(b) | Kind::Ellipse(b) | Kind::Diamond(b) => shift(&mut b.at)?,
+        Kind::Line(p) | Kind::Freedraw(p) => shift(&mut p.at)?,
+        Kind::Text(t) => shift(&mut t.at)?,
+        Kind::Arrow(a) => {
+            for end in [&mut a.from, &mut a.to] {
+                match end {
+                    ArrowEnd::Free(p) => shift(p)?,
+                    ArrowEnd::Bound { .. } => {}
+                }
+            }
+        }
+    }
+    Some(copy)
+}

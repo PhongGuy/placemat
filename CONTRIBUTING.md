@@ -63,7 +63,7 @@ Every push to `master` and every pull request runs the gate, macos-clippy and pi
 - **gate:** `make workflows-lint script-test check windows-check icons-check notices-check` with `LOCKED=--locked`, so a stale `Cargo.lock` fails.
 - **macos-clippy:** clippy on macOS.
 - **pilot:** `make pilot-check` against gpui-pilot on software Vulkan.
-- **windows** (manual): run the workflow from the Actions tab with `windows` ticked for clippy and the whole test suite of the workspace on `windows-latest`.
+- **windows** (manual): run the workflow from the Actions tab with `windows` ticked for clippy and the whole test suite of the workspace on `windows-latest`, except the kdl robustness tests until #125 sizes their stack for Windows.
 
 `zizmor.yml` audits the workflows on every push to `master` and every pull request, and `attribution.yml` fails a pull request whose title, body or commits credit an AI agent. On a schedule, `advisories.yml` scans both lockfiles daily and `weekly.yml` runs clippy on beta and a check after `cargo update`.
 

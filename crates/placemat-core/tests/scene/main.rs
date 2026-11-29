@@ -13,6 +13,7 @@ mod cull;
 mod extreme;
 mod fill;
 mod golden;
+mod hit;
 mod layout;
 mod perf;
 mod util;

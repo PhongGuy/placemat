@@ -13,8 +13,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::board::{ArrowEnd, Board, Element, ElementId, Kind, ZKey};
+use crate::board::{ArrowEnd, Board, Element, ElementId, Fill, Kind, ZKey};
 
+mod hit;
 mod label;
 mod rough;
 mod view;
@@ -300,6 +301,52 @@ impl Scene {
                 geometry: &e.built.geometry,
             })
         })
+    }
+
+    /// The topmost element whose outline (or interior, when solid) lies within `margin_world`
+    /// plus half its own stroke width of `at`; text hits on its bounds.
+    pub fn hit(&self, board: &Board, at: (f64, f64), margin_world: f64) -> Option<&ElementId> {
+        // Top of paint order first; a cheap inflated-bounds check guards the outline walk.
+        self.entries.iter().rev().find_map(|e| {
+            let el = board.get(&e.id)?;
+            let tol = margin_world + f64::from(el.stroke.width) / 20.0;
+            let b = e.built.bounds;
+            let near = b.x0 - tol <= at.0
+                && at.0 <= b.x1 + tol
+                && b.y0 - tol <= at.1
+                && at.1 <= b.y1 + tol;
+            if !near {
+                return None;
+            }
+            // The scene stores no fill, so solidity comes from the board element.
+            let solid = e.built.geometry.fallback
+                || match &el.kind {
+                    Kind::Rect(x) | Kind::Ellipse(x) | Kind::Diamond(x) => {
+                        !matches!(x.fill, Fill::None)
+                    }
+                    Kind::Line(_) | Kind::Arrow(_) | Kind::Text(_) | Kind::Freedraw(_) => false,
+                };
+            let landed = matches!(el.kind, Kind::Text(_))
+                || hit::touches(&e.built.geometry, e.built.origin, at, tol, solid);
+            landed.then_some(&e.id)
+        })
+    }
+
+    /// Elements whose bounds lie wholly inside `area`, in paint order.
+    pub fn contained(&self, area: Rect) -> impl Iterator<Item = &ElementId> {
+        self.entries
+            .iter()
+            .filter(move |e| {
+                let b = e.built.bounds;
+                area.x0 <= b.x0 && b.x1 <= area.x1 && area.y0 <= b.y0 && b.y1 <= area.y1
+            })
+            .map(|e| &e.id)
+    }
+
+    /// One element's world bounds.
+    pub fn bounds_of(&self, id: &ElementId) -> Option<Rect> {
+        let &i = self.index.get(id)?;
+        self.entries.get(i).map(|e| e.built.bounds)
     }
 
     fn reindex(&mut self) {

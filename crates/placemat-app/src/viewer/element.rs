@@ -217,31 +217,26 @@ struct Planned<'a> {
     grant: Grant,
     /// Each of `v.geometry.rough`'s sets priced, empty when the item cannot paint at Full.
     rough: Vec<Priced>,
-    /// Each of `v.geometry.outline`'s sets priced, empty when the item paints as a dot.
-    outline: Vec<Priced>,
+    /// Each of `v.geometry.outline`'s Stroke sets priced in outline order, empty when the
+    /// item paints as a dot.
+    simple: Vec<Priced>,
 }
 
 impl Planned<'_> {
-    /// The sets to paint at the granted detail with their dash patterns: Full all `rough`,
-    /// Simple the `outline`'s Stroke sets, as `paint::painted` chooses them.
+    /// The sets `paint::painted` chooses at the granted detail, with their dash patterns.
     fn sets(&self) -> Vec<(&OpSet, Option<[f32; 2]>)> {
-        let g = self.v.geometry;
-        match self.grant.detail {
-            Detail::Full => g
-                .rough
-                .iter()
-                .zip(&self.rough)
-                .map(|(s, p)| (s, p.dash))
-                .collect(),
-            Detail::Simple => g
-                .outline
-                .iter()
-                .zip(&self.outline)
-                .filter(|(s, _)| s.kind == SetKind::Stroke)
-                .map(|(s, p)| (s, p.dash))
-                .collect(),
-            Detail::Dot | _ => Vec::new(),
-        }
+        let detail = self.grant.detail;
+        // `painted` yields Simple's sets in outline order through the same `is_stroke` filter
+        // that built `simple`, so the two zip set for set.
+        let priced: &[Priced] = match detail {
+            Detail::Full => &self.rough,
+            Detail::Simple => &self.simple,
+            Detail::Dot | _ => &[],
+        };
+        paint::painted(self.v.geometry, detail)
+            .zip(priced)
+            .map(|(s, p)| (s, p.dash))
+            .collect()
     }
 }
 
@@ -281,10 +276,8 @@ struct TagColours {
 /// Culls the scene through the camera, prices each visible element and grants it what the
 /// frame budget allows, in paint order.
 fn plan<'a>(scene: &'a Scene, board: &Board, view: View) -> Vec<Planned<'a>> {
-    let mut seen: Vec<Planned<'a>> = scene
-        .visible(view.camera.view(view.viewport))
-        .map(|v| {
-            let item = frame::item(&v, view.camera);
+    let mut seen: Vec<Planned<'a>> = frame::cull(scene, view.camera, view.viewport)
+        .map(|(v, item)| {
             let natural = item.detail;
             let (rough, outline) = match board.get(v.id) {
                 Some(e) => price_sets(&v, natural, &e.stroke, view),
@@ -296,7 +289,7 @@ fn plan<'a>(scene: &'a Scene, board: &Board, view: View) -> Vec<Planned<'a>> {
                 .outline
                 .iter()
                 .zip(&outline)
-                .filter(|(s, _)| s.kind == SetKind::Stroke)
+                .filter(|(s, _)| paint::is_stroke(s.kind))
                 .map(|(_, p)| *p)
                 .collect();
             let glyphs = v
@@ -312,7 +305,7 @@ fn plan<'a>(scene: &'a Scene, board: &Board, view: View) -> Vec<Planned<'a>> {
                 cost,
                 grant: Grant::new(Detail::Dot, false),
                 rough,
-                outline,
+                simple,
             }
         })
         .collect();
@@ -670,14 +663,15 @@ mod board_util;
 
 #[cfg(test)]
 mod tests {
+    use gpui_kit::{Background, PaintedPath};
     use placemat_core::board::Colour;
-    use placemat_core::board::{Boxed, FillStyle, Point, Size, read_file};
+    use placemat_core::board::{FillStyle, read_file};
     use placemat_core::scene::FixedAdvance;
     use placemat_core::scene::Framing;
     use placemat_core::scene::LabelLine;
 
     use super::board_util::{
-        all_kinds_board, el, extremes_board, limits_board, stacked_hachure_board,
+        all_kinds_board, extremes_board, hachured_box, limits_board, stacked_hachure_board,
         stacked_hachure_boxes,
     };
     use super::*;
@@ -703,6 +697,26 @@ mod tests {
         let factor = Camera::MAX_ZOOM / view.camera.zoom;
         view.camera
             .zoom_about((VIEWPORT.0 / 2.0, VIEWPORT.1 / 2.0), factor);
+        view
+    }
+
+    /// Zoom 30 centred on the first element's top-left corner, so its outline and fill both
+    /// cross the view; a sparse board's own centre can fall between elements.
+    fn on_first_element(scene: &Scene) -> View {
+        let mut view = fitted(scene);
+        let corner = scene
+            .visible(view.camera.view(VIEWPORT))
+            .next()
+            .map(|v| (v.bounds.x0, v.bounds.y0))
+            .unwrap();
+        let half = (VIEWPORT.0 / 2.0, VIEWPORT.1 / 2.0);
+        view.camera = Camera::new(
+            (
+                corner.0 - half.0 / Camera::MAX_ZOOM,
+                corner.1 - half.1 / Camera::MAX_ZOOM,
+            ),
+            Camera::MAX_ZOOM,
+        );
         view
     }
 
@@ -865,20 +879,6 @@ mod tests {
             assert_eq!(ink(SetKind::Fill, &stroke, Fill::None, a), None);
             assert_eq!(ink(SetKind::Sketch, &stroke, Fill::None, a), None);
         }
-    }
-
-    /// One hachured, dashed box `side` units square, centred on the origin.
-    fn hachured_box(side: i32) -> Board {
-        let mut body = Boxed::new(Point::new(-side / 2, -side / 2), Size::new(side, side));
-        body.fill = Fill::Colour {
-            colour: placemat_core::board::Colour::rgb(0xa5, 0xd8, 0xff),
-            style: FillStyle::Hachure,
-        };
-        let mut e = el("box", 1, "a1", Kind::Rect(body));
-        e.stroke.dash = placemat_core::board::Dash::Dashed;
-        let mut b = Board::new();
-        b.insert(e).unwrap();
-        b
     }
 
     #[test]
@@ -1090,6 +1090,157 @@ mod tests {
             "{} breaches: {breaches:#?}",
             breaches.len()
         );
+    }
+
+    /// The bytes GPUI uploads for `path` once binned on the CPU under the canvas clip, in
+    /// the units `path_cost` estimates: one paint, each curve listing and each kept tile.
+    fn binned_bytes(path: Path, view: View) -> u64 {
+        let clip = ContentMask {
+            bounds: Bounds::new(
+                point(px(0.0), px(0.0)),
+                size(px(view.viewport.0 as f32), px(view.viewport.1 as f32)),
+            ),
+        };
+        let ink = Background::from(Rgba::default());
+        let painted = PaintedPath::new(path, view.scale as f32, clip, ink);
+        let (mut paints, mut curves, mut tiles) = (Vec::new(), Vec::new(), Vec::new());
+        painted.append_to(&mut paints, &mut curves, &mut tiles);
+        112 * paints.len() as u64 + 40 * curves.len() as u64 + 56 * tiles.len() as u64
+    }
+
+    /// The sets of `board` in `view` whose binned bytes exceed their estimate, the worst
+    /// ratio of binned bytes to estimate seen, and how many sets binned any bytes.
+    fn listing_overruns(
+        name: &str,
+        scene: &Scene,
+        board: &Board,
+        view: View,
+    ) -> (Vec<String>, f64, usize) {
+        let (mut overruns, mut worst, mut binned) = (Vec::new(), 0.0_f64, 0);
+        for p in plan(scene, board, view) {
+            let Some(e) = board.get(&p.item.id) else {
+                continue;
+            };
+            for set in paint::painted(p.v.geometry, p.cost.natural) {
+                let estimate = price(set, &e.stroke, p.v.origin, view);
+                let built = path_of(
+                    set,
+                    &e.stroke,
+                    estimate.dash,
+                    p.v.origin,
+                    view.camera,
+                    (0.0, 0.0),
+                    view.scale,
+                );
+                let Some(path) = built else {
+                    continue;
+                };
+                let real = binned_bytes(path, view);
+                binned += usize::from(real > 0);
+                worst = worst.max(real as f64 / estimate.bytes.max(1) as f64);
+                if real > estimate.bytes {
+                    overruns.push(format!(
+                        "{name} {} {:?}: {real} bytes binned over an estimate of {}",
+                        p.item.id, set.kind, estimate.bytes
+                    ));
+                }
+            }
+        }
+        (overruns, worst, binned)
+    }
+
+    /// Asserts every set of `board` bins within its estimate in the view `at` frames, prints
+    /// the worst real/estimate ratio, and returns how many sets binned any bytes.
+    fn assert_binned_within(name: &str, board: &Board, at: (&str, fn(&Scene) -> View)) -> usize {
+        let scene = Scene::build(board, &MEASURE);
+        let name = format!("{name} at {}", at.0);
+        let (overruns, ratio, binned) = listing_overruns(&name, &scene, board, (at.1)(&scene));
+        eprintln!("PERF binned {name}: worst real/estimate {ratio:.3}");
+        assert!(
+            overruns.is_empty(),
+            "{} overruns: {overruns:#?}",
+            overruns.len()
+        );
+        binned
+    }
+
+    const FIT: (&str, fn(&Scene) -> View) = ("fit", fitted);
+    const ZOOM: (&str, fn(&Scene) -> View) = ("zoom 30", at_max_zoom);
+    const ZOOM_ON_ELEMENT: (&str, fn(&Scene) -> View) = ("zoom 30", on_first_element);
+
+    /// The first three boxes of a stack: each set is priced alone, so more copies only
+    /// repeat the measurement, while three seeds still vary the hachure.
+    fn three_of(stack: &Board) -> Board {
+        let mut b = Board::new();
+        for e in stack.elements().take(3) {
+            b.insert(e.clone()).unwrap();
+        }
+        b
+    }
+
+    #[test]
+    fn binned_grids_stay_within_their_estimate() {
+        for name in ["grid-1000.board", "grid-10000.board"] {
+            let board = grid(name);
+            assert_binned_within(name, &board, FIT);
+            let binned = assert_binned_within(name, &board, ZOOM_ON_ELEMENT);
+            assert!(binned > 0, "{name} at zoom 30 binned no set");
+        }
+    }
+
+    #[test]
+    fn binned_limits_at_fit_stay_within_their_estimate() {
+        assert_binned_within("limits", &limits_board(), FIT);
+    }
+
+    #[test]
+    fn binned_limits_at_full_zoom_stay_within_their_estimate() {
+        assert_binned_within("limits", &limits_board(), ZOOM);
+    }
+
+    #[test]
+    fn binned_kinds_stay_within_their_estimate() {
+        let board = all_kinds_board();
+        assert_binned_within("all kinds", &board, FIT);
+        assert_binned_within("all kinds", &board, ZOOM);
+    }
+
+    #[test]
+    fn binned_extremes_at_fit_stay_within_their_estimate() {
+        assert_binned_within("extremes", &extremes_board(), FIT);
+    }
+
+    #[test]
+    fn binned_extremes_at_full_zoom_stay_within_their_estimate() {
+        assert_binned_within("extremes", &extremes_board(), ZOOM);
+    }
+
+    #[test]
+    fn binned_stacked_boxes_stay_within_their_estimate() {
+        for (name, stack) in [
+            ("stacked hachure", stacked_hachure_board()),
+            ("small stacked", stacked_hachure_boxes(1000)),
+        ] {
+            let board = three_of(&stack);
+            assert_binned_within(name, &board, FIT);
+            assert_binned_within(name, &board, ZOOM);
+        }
+    }
+
+    #[test]
+    fn binned_hachured_boxes_stay_within_their_estimate() {
+        for (name, side) in [("hachured box", 1000), ("largest box", 1 << 24)] {
+            let board = hachured_box(side);
+            assert_binned_within(name, &board, FIT);
+            assert_binned_within(name, &board, ZOOM);
+        }
+    }
+
+    #[test]
+    fn binned_heads_stay_within_their_estimate() {
+        let board = heads_board();
+        assert_binned_within("heads", &board, FIT);
+        assert_binned_within("heads", &board, ZOOM);
     }
 
     fn colours() -> (Hsla, TagColours) {

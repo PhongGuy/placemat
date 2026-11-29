@@ -277,16 +277,29 @@ pub fn stacked_hachure_board() -> Board {
 pub fn stacked_hachure_boxes(side: i32) -> Board {
     let mut b = Board::new();
     for i in 0..STACKED_BOXES {
-        let mut body = Boxed::new(Point::new(-side / 2, -side / 2), Size::new(side, side));
-        body.fill = Fill::Colour {
-            colour: Colour::rgb(0xa5, 0xd8, 0xff),
-            style: FillStyle::Hachure,
-        };
-        let mut e = el(&format!("s{i:04}"), 1 + i as u32, "a1", Kind::Rect(body));
-        e.stroke.dash = Dash::Dashed;
-        b.insert(e).unwrap();
+        b.insert(hachured(&format!("s{i:04}"), 1 + i as u32, side))
+            .unwrap();
     }
     b
+}
+
+/// One hachured, dashed box `side` units square, centred on the origin.
+pub fn hachured_box(side: i32) -> Board {
+    let mut b = Board::new();
+    b.insert(hachured("box", 1, side)).unwrap();
+    b
+}
+
+/// A hachured, dashed rect `side` units square, centred on the origin.
+fn hachured(i: &str, s: u32, side: i32) -> Element {
+    let mut body = Boxed::new(Point::new(-side / 2, -side / 2), Size::new(side, side));
+    body.fill = Fill::Colour {
+        colour: Colour::rgb(0xa5, 0xd8, 0xff),
+        style: FillStyle::Hachure,
+    };
+    let mut e = el(i, s, "a1", Kind::Rect(body));
+    e.stroke.dash = Dash::Dashed;
+    e
 }
 
 /// How many boxes `stacked_hachure_board` stacks.

@@ -249,12 +249,7 @@ impl Scene {
     /// removed, and regenerates every arrow bound to it.
     pub fn invalidate(&mut self, board: &Board, m: &dyn TextMeasure, id: &ElementId) {
         // Drop the stale entry and its links, then file the fresh one at its paint position.
-        if let Some(old) = self
-            .index
-            .get(id)
-            .copied()
-            .filter(|&i| i < self.entries.len())
-        {
+        if let Some(&old) = self.index.get(id) {
             let old = self.entries.remove(old);
             unlink(&mut self.arrows, &old);
         }

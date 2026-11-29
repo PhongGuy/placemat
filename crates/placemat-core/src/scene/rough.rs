@@ -58,10 +58,12 @@ pub(crate) fn build(e: &Element, board: &Board, measure: &dyn TextMeasure) -> Bu
         Kind::Rect(b) => boxed(b, Shape::Rect, &style, measure),
         Kind::Ellipse(b) => boxed(b, Shape::Ellipse, &style, measure),
         Kind::Diamond(b) => boxed(b, Shape::Diamond, &style, measure),
-        Kind::Line(p) => with_no_label(path(p, false, &style)),
-        Kind::Freedraw(p) => with_no_label(path(p, true, &style)),
+        Kind::Line(p) => with_no_label(path(p, &style, |v| polyline(v, false, &style))),
+        Kind::Freedraw(p) => with_no_label(path(p, &style, |v| polyline(v, true, &style))),
         Kind::Text(t) => return text(t, measure),
-        Kind::Arrow(a) => arrow(a, board, &style, measure),
+        Kind::Arrow(a) => arrow(a, board, &style, measure, |dx, dy| {
+            shaft(dx, dy, a.heads.start, a.heads.end, &style)
+        }),
     };
     let bounds = bounds(origin, &geometry, style.width, block);
     Built {
@@ -193,10 +195,15 @@ fn boxed(b: &Boxed, shape: Shape, style: &Style, measure: &dyn TextMeasure) -> S
     (origin, geometry, block)
 }
 
-/// An arrow from its resolved start: the shaft, one set per arrow or bar head and two per
-/// triangle or dot head, its outline the plain shaft, a dot when both ends meet, and a label
-/// centred on the shaft's midpoint.
-fn arrow(a: &Arrow, board: &Board, style: &Style, measure: &dyn TextMeasure) -> Shaped {
+/// An arrow from its resolved start: `generate` draws the shaft and heads over the span (see
+/// [`shaft`]), a dot when both ends meet, and a label centred on the shaft's midpoint.
+fn arrow(
+    a: &Arrow,
+    board: &Board,
+    style: &Style,
+    measure: &dyn TextMeasure,
+    generate: impl FnOnce(f32, f32) -> Geometry,
+) -> Shaped {
     let start = resolve(&a.from, board, measure);
     let end = resolve(&a.to, board, measure);
     let (dx, dy) = ((end.0 - start.0) as f32, (end.1 - start.1) as f32);
@@ -204,11 +211,7 @@ fn arrow(a: &Arrow, board: &Board, style: &Style, measure: &dyn TextMeasure) -> 
         dot((0.0, 0.0), style.width)
     } else {
         // The fallback box spans both ends, so it is built at (0, 0) and moved there.
-        let g = guarded(
-            || shaft(dx, dy, a.heads.start, a.heads.end, style),
-            dx.abs(),
-            dy.abs(),
-        );
+        let g = guarded(|| generate(dx, dy), dx.abs(), dy.abs());
         if g.fallback {
             shifted(g, dx.min(0.0), dy.min(0.0))
         } else {
@@ -220,6 +223,8 @@ fn arrow(a: &Arrow, board: &Board, style: &Style, measure: &dyn TextMeasure) -> 
     (start, geometry, block)
 }
 
+/// The shaft from (0, 0) to the span, one set per arrow or bar head and two per triangle or dot
+/// head, its outline the plain shaft.
 fn shaft(dx: f32, dy: f32, start: Head, end: Head, style: &Style) -> Geometry {
     let options = Some(options(style, None, 0.0));
     let mut rough = sets(Generator::default().line(0.0, 0.0, dx, dy, &options));
@@ -423,8 +428,12 @@ fn line_filled(
 }
 
 /// A path from its origin: tenths become world units and consecutive repeats are dropped.
-/// Under two vertices it is a dot; a line is roughr's linear path, a freedraw one smooth pass.
-fn path(p: &Path, smooth: bool, style: &Style) -> ((f64, f64), Geometry) {
+/// Under two vertices it is a dot; otherwise `generate` draws the vertices (see [`polyline`]).
+fn path(
+    p: &Path,
+    style: &Style,
+    generate: impl FnOnce(&[(f32, f32)]) -> Geometry,
+) -> ((f64, f64), Geometry) {
     let origin = (f64::from(p.at.x), f64::from(p.at.y));
     let mut points = p.points.clone();
     points.dedup();
@@ -449,13 +458,14 @@ fn path(p: &Path, smooth: bool, style: &Style) -> ((f64, f64), Geometry) {
                 ),
                 |(a, b, c, d), &(x, y)| (a.min(x), b.min(y), c.max(x), d.max(y)),
             );
-            let g = guarded(|| polyline(&vertices, smooth, style), x1 - x0, y1 - y0);
+            let g = guarded(|| generate(&vertices), x1 - x0, y1 - y0);
             if g.fallback { shifted(g, x0, y0) } else { g }
         }
     };
     (origin, geometry)
 }
 
+/// A line as roughr's linear path, a freedraw as one smooth pass; the outline is the vertices.
 fn polyline(vertices: &[(f32, f32)], smooth: bool, style: &Style) -> Geometry {
     let generator = Generator::default();
     let points: Vec<Point2D<f32>> = vertices.iter().map(|&(x, y)| Point2D::new(x, y)).collect();

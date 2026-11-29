@@ -8,7 +8,7 @@ JOBS ?= 4
 LOCKED :=
 
 .DEFAULT_GOAL := run
-.PHONY: run install uninstall check advisories fmt fmt-check lint test pilot-check pilot-check-ci pilot-perf icons-check notices-check script-test package clean workflows-lint windows-check
+.PHONY: run install uninstall check advisories fmt fmt-check lint test pilot-check pilot-check-ci pilot-perf core-perf icons-check notices-check script-test package clean workflows-lint windows-check
 
 run:
 	CARGO_BUILD_JOBS="$(JOBS)" $(CARGO) run -p placemat-app
@@ -61,6 +61,10 @@ pilot-check: pilot-check-ci
 pilot-perf:
 	$(CARGO) build $(LOCKED) -p placemat-app --bin placemat --profile timing
 	env -u WAYLAND_DISPLAY -u DISPLAY $(CARGO) test $(LOCKED) $(PILOT) --test perf -- --ignored --nocapture
+
+# The scene's scan benchmark, timed in release on this machine and never in CI.
+core-perf:
+	env -u WAYLAND_DISPLAY -u DISPLAY $(CARGO) test $(LOCKED) --release -p placemat-core --test scene scan_benchmark -- --ignored --nocapture
 
 icons-check:
 	$(CARGO) xtask icons --check

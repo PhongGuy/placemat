@@ -97,7 +97,8 @@ pub fn path_cost(curves: u64, bounds: Rect, l1: f64, clip: Rect) -> u64 {
         return u64::MAX;
     }
     // Every curve is listed in the cells it crosses, uploaded whether visible or not; only
-    // the tiles inside the clip survive, and never more than the grid holds.
+    // the tiles inside the clip survive, and never more than the grid holds. The listing
+    // margin is checked against GPUI's own binning by element.rs's `assert_binned_within`.
     let c = cell_min(bounds.width(), bounds.height());
     let listings = (curves as f64) * 3.0 + (l1 / c).ceil();
     let span = |lo: f64, hi: f64, clip_lo: f64, clip_hi: f64| {
@@ -251,6 +252,16 @@ mod tests {
             [Detail::Dot, Detail::Simple, Detail::Full],
             "{c:?}"
         );
+    }
+
+    #[test]
+    fn a_full_cost_equal_to_the_bytes_left_is_granted_full() {
+        let exact = Cost::new(Detail::Full, 1000, 100, 0);
+        let granted = allocate_within(&[exact], 0, 1000)[0].detail;
+        assert_eq!(granted, Detail::Full, "an exact fit is a fit");
+        let over = Cost::new(Detail::Full, 1001, 100, 0);
+        let granted = allocate_within(&[over], 0, 1000)[0].detail;
+        assert_eq!(granted, Detail::Simple, "one byte over steps down");
     }
 
     #[test]

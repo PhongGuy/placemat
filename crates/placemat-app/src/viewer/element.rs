@@ -663,6 +663,7 @@ mod board_util;
 
 #[cfg(test)]
 mod tests {
+    use gpui_kit::{Background, PaintedPath};
     use placemat_core::board::Colour;
     use placemat_core::board::{Boxed, FillStyle, Point, Size, read_file};
     use placemat_core::scene::FixedAdvance;
@@ -1083,6 +1084,153 @@ mod tests {
             "{} breaches: {breaches:#?}",
             breaches.len()
         );
+    }
+
+    /// The bytes GPUI uploads for `path` once binned on the CPU under the canvas clip, in
+    /// the units `path_cost` estimates: one paint, each curve listing and each kept tile.
+    fn binned_bytes(path: Path, view: View) -> u64 {
+        let clip = ContentMask {
+            bounds: Bounds::new(
+                point(px(0.0), px(0.0)),
+                size(px(view.viewport.0 as f32), px(view.viewport.1 as f32)),
+            ),
+        };
+        let ink = Background::from(Rgba::default());
+        let painted = PaintedPath::new(path, view.scale as f32, clip, ink);
+        let (mut paints, mut curves, mut tiles) = (Vec::new(), Vec::new(), Vec::new());
+        painted.append_to(&mut paints, &mut curves, &mut tiles);
+        112 * paints.len() as u64 + 40 * curves.len() as u64 + 56 * tiles.len() as u64
+    }
+
+    /// The sets of `board` in `view` whose binned bytes exceed their estimate, and the worst
+    /// ratio of binned bytes to estimate seen.
+    fn listing_overruns(
+        name: &str,
+        scene: &Scene,
+        board: &Board,
+        view: View,
+    ) -> (Vec<String>, f64) {
+        let (mut overruns, mut worst) = (Vec::new(), 0.0_f64);
+        for p in plan(scene, board, view) {
+            let Some(e) = board.get(&p.item.id) else {
+                continue;
+            };
+            for set in paint::painted(p.v.geometry, p.cost.natural) {
+                let estimate = price(set, &e.stroke, p.v.origin, view);
+                let built = path_of(
+                    set,
+                    &e.stroke,
+                    estimate.dash,
+                    p.v.origin,
+                    view.camera,
+                    (0.0, 0.0),
+                    view.scale,
+                );
+                let Some(path) = built else {
+                    continue;
+                };
+                let real = binned_bytes(path, view);
+                worst = worst.max(real as f64 / estimate.bytes.max(1) as f64);
+                if real > estimate.bytes {
+                    overruns.push(format!(
+                        "{name} {} {:?}: {real} bytes binned over an estimate of {}",
+                        p.item.id, set.kind, estimate.bytes
+                    ));
+                }
+            }
+        }
+        (overruns, worst)
+    }
+
+    /// Asserts every set of `board` bins within its estimate in the view `at` frames, and
+    /// prints the worst real/estimate ratio.
+    fn assert_binned_within(name: &str, board: &Board, at: (&str, fn(&Scene) -> View)) {
+        let scene = Scene::build(board, &MEASURE);
+        let name = format!("{name} at {}", at.0);
+        let (overruns, ratio) = listing_overruns(&name, &scene, board, (at.1)(&scene));
+        eprintln!("PERF binned {name}: worst real/estimate {ratio:.3}");
+        assert!(
+            overruns.is_empty(),
+            "{} overruns: {overruns:#?}",
+            overruns.len()
+        );
+    }
+
+    const FIT: (&str, fn(&Scene) -> View) = ("fit", fitted);
+    const ZOOM: (&str, fn(&Scene) -> View) = ("zoom 30", at_max_zoom);
+
+    /// The first three boxes of a stack: each set is priced alone, so more copies only
+    /// repeat the measurement, while three seeds still vary the hachure.
+    fn three_of(stack: &Board) -> Board {
+        let mut b = Board::new();
+        for e in stack.elements().take(3) {
+            b.insert(e.clone()).unwrap();
+        }
+        b
+    }
+
+    #[test]
+    fn binned_grids_stay_within_their_estimate() {
+        for name in ["grid-1000.board", "grid-10000.board"] {
+            let board = grid(name);
+            assert_binned_within(name, &board, FIT);
+            assert_binned_within(name, &board, ZOOM);
+        }
+    }
+
+    #[test]
+    fn binned_limits_at_fit_stay_within_their_estimate() {
+        assert_binned_within("limits", &limits_board(), FIT);
+    }
+
+    #[test]
+    fn binned_limits_at_full_zoom_stay_within_their_estimate() {
+        assert_binned_within("limits", &limits_board(), ZOOM);
+    }
+
+    #[test]
+    fn binned_kinds_stay_within_their_estimate() {
+        let board = all_kinds_board();
+        assert_binned_within("all kinds", &board, FIT);
+        assert_binned_within("all kinds", &board, ZOOM);
+    }
+
+    #[test]
+    fn binned_extremes_at_fit_stay_within_their_estimate() {
+        assert_binned_within("extremes", &extremes_board(), FIT);
+    }
+
+    #[test]
+    fn binned_extremes_at_full_zoom_stay_within_their_estimate() {
+        assert_binned_within("extremes", &extremes_board(), ZOOM);
+    }
+
+    #[test]
+    fn binned_stacked_boxes_stay_within_their_estimate() {
+        for (name, stack) in [
+            ("stacked hachure", stacked_hachure_board()),
+            ("small stacked", stacked_hachure_boxes(1000)),
+        ] {
+            let board = three_of(&stack);
+            assert_binned_within(name, &board, FIT);
+            assert_binned_within(name, &board, ZOOM);
+        }
+    }
+
+    #[test]
+    fn binned_hachured_boxes_stay_within_their_estimate() {
+        for (name, side) in [("hachured box", 1000), ("largest box", 1 << 24)] {
+            let board = hachured_box(side);
+            assert_binned_within(name, &board, FIT);
+            assert_binned_within(name, &board, ZOOM);
+        }
+    }
+
+    #[test]
+    fn binned_heads_stay_within_their_estimate() {
+        let board = heads_board();
+        assert_binned_within("heads", &board, FIT);
+        assert_binned_within("heads", &board, ZOOM);
     }
 
     fn colours() -> (Hsla, TagColours) {

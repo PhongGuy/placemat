@@ -169,6 +169,14 @@ async fn board_render_perf() {
     let gate = pan(&pilot, at, None).await;
     println!("PERF pan-1000 {gate}");
     let steady = gpu_mib();
+    // Refit so the a11y pan starts from the gate's view; perf runs on Linux only, hence ctrl.
+    pilot.ok("key", json!({"keys": "ctrl-0"})).await;
+    let tree = pilot.ok("tree", json!({})).await;
+    assert_eq!(
+        tree["settled"],
+        json!(true),
+        "no settled tree after the refit"
+    );
     let with_leaves = pan(&pilot, at, Some(true)).await;
     println!("PERF pan-1000-a11y {with_leaves}");
     println!(

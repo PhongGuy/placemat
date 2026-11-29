@@ -59,7 +59,7 @@ pub fn clean(s: &str) -> String {
     for piece in text::pieces(s) {
         let more = if let Piece::Text(t) = piece {
             t.chars().all(|c| {
-                let c = if c == '\n' || c == '\t' { ' ' } else { c };
+                let c = if c == '\n' { ' ' } else { text::shown(c) };
                 b.push(c.encode_utf8(&mut buf))
             })
         } else if let Piece::Hidden(c) = piece {

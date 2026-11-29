@@ -102,3 +102,9 @@ fn a_label_line_of_plain_text_has_no_hidden_ranges() {
     let line = LabelLine::new("plain");
     assert_eq!((line.text.as_str(), line.hidden.len()), ("plain", 0));
 }
+
+#[test]
+fn a_label_line_reads_as_the_display_text() {
+    let s = "a\tb\u{202E}\tc";
+    assert_eq!(LabelLine::new(s).text, crate::text::display(s));
+}

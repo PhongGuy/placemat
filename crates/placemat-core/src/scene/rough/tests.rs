@@ -496,3 +496,74 @@ fn a_dot_head_is_a_filled_circle_as_wide_as_the_chevron() {
     );
     assert!(b.bounds.x1 >= f64::from(300.0 + 0.9 * r), "{:?}", b.bounds);
 }
+
+/// Every canonical filled box's sets as roughr's generator draws them, with the fill set left
+/// out, against the same sets from [`build`].
+#[test]
+fn line_fills_leave_every_outline_set_as_roughrs_generator_draws_it() {
+    use roughr::Point2D;
+    use roughr::generator::Generator;
+
+    let dir =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/boards/canonical");
+    let mut checked = 0;
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let bytes = std::fs::read(entry.unwrap().path()).unwrap();
+        let board = crate::board::load(&bytes).unwrap().board;
+        for e in board.elements() {
+            let (Kind::Rect(b) | Kind::Ellipse(b) | Kind::Diamond(b)) = &e.kind else {
+                continue;
+            };
+            let Fill::Colour { style, .. } = b.fill else {
+                continue;
+            };
+            let (w, h) = (
+                b.size.w.unsigned_abs() as f32,
+                b.size.h.unsigned_abs() as f32,
+            );
+            if w == 0.0 || h == 0.0 {
+                continue;
+            }
+            let s = super::Style {
+                seed: u64::from(e.seed.get()),
+                width: f32::from(e.stroke.width) / 10.0,
+                roughness: f32::from(e.stroke.roughness) / 10.0,
+            };
+            let o = Some(super::options(&s, Some(style), w.max(h)));
+            let g = Generator::default();
+            let drawn = match &e.kind {
+                Kind::Rect(_) => g.rectangle(0.0, 0.0, w, h, &o),
+                Kind::Ellipse(_) => g.ellipse(w / 2.0, h / 2.0, w, h, &o),
+                Kind::Line(_) | Kind::Freedraw(_) | Kind::Text(_) | Kind::Arrow(_) => continue,
+                Kind::Diamond(_) => {
+                    let c = [(w / 2.0, 0.0), (w, h / 2.0), (w / 2.0, h), (0.0, h / 2.0)];
+                    let p: Vec<Point2D<f32>> = c.iter().map(|&(x, y)| Point2D::new(x, y)).collect();
+                    g.polygon(&p, &o)
+                }
+            };
+            let unfilled = |sets: Vec<OpSet>| -> Vec<OpSet> {
+                sets.into_iter()
+                    .filter(|s| s.kind != SetKind::Sketch)
+                    .collect()
+            };
+            let ours = build(e, &board, &STUB).geometry.rough;
+            assert_eq!(unfilled(ours), unfilled(super::sets(drawn)), "{:?}", e.id);
+            checked += 1;
+        }
+    }
+    assert!(checked >= 3, "only {checked} canonical filled boxes");
+}
+
+#[test]
+fn every_line_fill_is_deterministic() {
+    for style in [FillStyle::Hachure, FillStyle::CrossHatch, FillStyle::Zigzag] {
+        for kind in [
+            Kind::Rect(boxed((0, 0), (200, 100), Some(style))),
+            Kind::Ellipse(boxed((0, 0), (160, 90), Some(style))),
+            Kind::Diamond(boxed((0, 0), (200, 100), Some(style))),
+        ] {
+            let a = built(&el(7, kind.clone())).geometry;
+            assert_eq!(a, built(&el(7, kind)).geometry, "{style:?}");
+        }
+    }
+}

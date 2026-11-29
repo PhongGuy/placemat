@@ -11,6 +11,7 @@ mod board_util;
 mod boardgen;
 mod cull;
 mod extreme;
+mod fill;
 mod golden;
 mod perf;
 mod util;

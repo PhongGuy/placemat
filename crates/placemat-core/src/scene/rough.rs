@@ -2,10 +2,16 @@
 //! the element's origin, with the hachure gap capped and a plain box standing in for any
 //! generation that panics or produces a non-finite value.
 
+mod hachure;
+
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use roughr::core::{Drawable, FillStyle as RoughFill, Op as RoughOp, OpSetType, OpType, Options};
+use roughr::core::{
+    Drawable, FillStyle as RoughFill, Op as RoughOp, OpSet as RoughOpSet, OpSetType, OpType,
+    Options,
+};
 use roughr::generator::Generator;
+use roughr::renderer;
 use roughr::{Point2D, Srgba};
 
 use super::label::{BOX_LABEL_SIZE, layout};
@@ -354,32 +360,66 @@ fn nominal(kind: &Kind, measure: &dyn TextMeasure) -> Option<(f64, f64, f64, f64
 }
 
 fn full_box(shape: Shape, w: f32, h: f32, options: Options) -> Geometry {
-    let generator = Generator::default();
-    let options = Some(options);
-    let (rough, outline) = match shape {
-        Shape::Rect => (
-            generator.rectangle(0.0, 0.0, w, h, &options),
-            rect_ops(w, h),
-        ),
-        Shape::Ellipse => (
-            generator.ellipse(w / 2.0, h / 2.0, w, h, &options),
-            ellipse_ops((w / 2.0, h / 2.0), w / 2.0, h / 2.0),
-        ),
+    let corners = [(w / 2.0, 0.0), (w, h / 2.0), (w / 2.0, h), (0.0, h / 2.0)];
+    let diamond: Vec<Point2D<f32>> = corners.iter().map(|&(x, y)| Point2D::new(x, y)).collect();
+    let line_fill = matches!(
+        options.fill_style,
+        Some(RoughFill::Hachure | RoughFill::CrossHatch | RoughFill::ZigZag)
+    );
+    let rough = if line_fill && options.fill.is_some() {
+        line_filled(shape, w, h, &diamond, options)
+    } else {
+        let generator = Generator::default();
+        let options = Some(options);
+        sets(match shape {
+            Shape::Rect => generator.rectangle(0.0, 0.0, w, h, &options),
+            Shape::Ellipse => generator.ellipse(w / 2.0, h / 2.0, w, h, &options),
+            Shape::Diamond => generator.polygon(&diamond, &options),
+        })
+    };
+    let outline = match shape {
+        Shape::Rect => rect_ops(w, h),
+        Shape::Ellipse => ellipse_ops((w / 2.0, h / 2.0), w / 2.0, h / 2.0),
         Shape::Diamond => {
-            let corners = [(w / 2.0, 0.0), (w, h / 2.0), (w / 2.0, h), (0.0, h / 2.0)];
-            let points: Vec<Point2D<f32>> =
-                corners.iter().map(|&(x, y)| Point2D::new(x, y)).collect();
             let mut ops = vec![Op::Move(w / 2.0, 0.0)];
             ops.extend(corners.iter().skip(1).map(|&(x, y)| Op::Line(x, y)));
             ops.push(Op::Line(w / 2.0, 0.0));
-            (generator.polygon(&points, &options), ops)
+            ops
         }
     };
     Geometry {
-        rough: sets(rough),
+        rough,
         outline: vec![stroke(outline)],
         ..Geometry::default()
     }
+}
+
+/// A line-filled box in the generator's set order, fill then outline. The outline is drawn first
+/// on the one random stream, as the generator does, so it matches the generator's exactly and
+/// only the fill, cut by [`hachure::fill`], differs.
+fn line_filled(
+    shape: Shape,
+    w: f32,
+    h: f32,
+    diamond: &[Point2D<f32>],
+    mut o: Options,
+) -> Vec<OpSet> {
+    let (outline, polygon) = match shape {
+        Shape::Rect => {
+            let corners = [(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)];
+            let polygon = corners.iter().map(|&(x, y)| Point2D::new(x, y)).collect();
+            (renderer::rectangle(0.0, 0.0, w, h, &mut o), polygon)
+        }
+        Shape::Ellipse => {
+            let params = renderer::generate_ellipse_params(w, h, &mut o);
+            let drawn = renderer::ellipse_with_params(w / 2.0, h / 2.0, &mut o, &params);
+            (drawn.opset, drawn.estimated_points)
+        }
+        Shape::Diamond => (renderer::polygon(diamond, &mut o), diamond.to_vec()),
+    };
+    let fill = hachure::fill(&polygon, &mut o);
+    let stroked = o.stroke.is_some().then_some(outline);
+    op_sets(std::iter::once(fill).chain(stroked))
 }
 
 /// A path from its origin: tenths become world units and consecutive repeats are dropped.
@@ -468,8 +508,11 @@ fn options(style: &Style, fill: Option<FillStyle>, extent: f32) -> Options {
 }
 
 fn sets(d: Drawable<f32>) -> Vec<OpSet> {
-    d.sets
-        .iter()
+    op_sets(d.sets)
+}
+
+fn op_sets(sets: impl IntoIterator<Item = RoughOpSet<f32>>) -> Vec<OpSet> {
+    sets.into_iter()
         .map(|s| OpSet {
             kind: match s.op_set_type {
                 OpSetType::Path => SetKind::Stroke,

@@ -1,9 +1,9 @@
 //! roughr behind Placemat's op type: determinism, local coordinates, degenerate shapes, the caps.
 
-use super::{Built, build, checked, guarded, hachure_gap};
+use super::{Built, Style, arrow, build, checked, guarded, hachure_gap, path};
 use crate::board::{
-    Anchor, Arrow, ArrowEnd, Board, Boxed, Colour, Dash, Element, ElementId, Fill, FillStyle, Head,
-    Kind, Path, Point, Seed, Size, Text, ZKey,
+    Anchor, Arrow, ArrowEnd, Board, Boxed, COORD_MAX, Colour, Dash, Element, ElementId, Fill,
+    FillStyle, Head, Kind, Path, Point, Seed, Size, Text, ZKey,
 };
 use crate::scene::{FixedAdvance, Geometry, Op, OpSet, Rect, SetKind};
 
@@ -570,5 +570,159 @@ fn every_line_fill_is_deterministic() {
             let a = built(&el(7, kind.clone())).geometry;
             assert_eq!(a, built(&el(7, kind)).geometry, "{style:?}");
         }
+    }
+}
+
+/// A generator whose output is never finite, so the builder must take its fallback.
+fn failing() -> Geometry {
+    let ops = vec![Op::Move(f32::NAN, 0.0)];
+    Geometry {
+        rough: vec![OpSet {
+            kind: SetKind::Stroke,
+            ops,
+        }],
+        ..Geometry::default()
+    }
+}
+
+fn flat(roughness: f32) -> Style {
+    Style {
+        seed: 7,
+        width: 1.0,
+        roughness,
+    }
+}
+
+/// The plain closed box from `(x0, y0)` to `(x1, y1)`, drawn rough and as the outline.
+fn closed_box(x0: f32, y0: f32, x1: f32, y1: f32) -> Vec<OpSet> {
+    let ops = vec![
+        Op::Move(x0, y0),
+        Op::Line(x1, y0),
+        Op::Line(x1, y1),
+        Op::Line(x0, y1),
+        Op::Line(x0, y0),
+    ];
+    vec![OpSet {
+        kind: SetKind::Stroke,
+        ops,
+    }]
+}
+
+#[test]
+fn a_failed_path_falls_back_to_the_box_over_its_vertices() {
+    let points = [(-50, 30), (200, -100), (70, 80)].map(|(x, y)| Point::new(x, y));
+    let p = Path::new(Point::new(9, 9), points.to_vec());
+    let (origin, g) = path(&p, &flat(1.0), |_| failing());
+    assert_eq!(origin, (9.0, 9.0));
+    assert!(g.fallback, "{g:?}");
+    let expected = closed_box(-5.0, -10.0, 20.0, 8.0);
+    assert_eq!((&g.rough, &g.outline), (&expected, &expected));
+}
+
+#[test]
+fn a_failed_arrow_falls_back_to_the_box_over_its_span_in_any_direction() {
+    for (dx, dy) in [(40, 30), (-40, 30), (40, -30), (-40, -30)] {
+        let a = Arrow::new(
+            ArrowEnd::Free(Point::new(10, 20)),
+            ArrowEnd::Free(Point::new(10 + dx, 20 + dy)),
+        );
+        let (origin, g, _) = arrow(&a, &Board::new(), &flat(1.0), &STUB, |_, _| failing());
+        assert_eq!(origin, (10.0, 20.0));
+        assert!(g.fallback, "{g:?}");
+        let (dx, dy) = (dx as f32, dy as f32);
+        let expected = closed_box(dx.min(0.0), dy.min(0.0), dx.max(0.0), dy.max(0.0));
+        assert_eq!((&g.rough, &g.outline), (&expected, &expected), "{dx} {dy}");
+    }
+}
+
+/// Every span an arrow can take along one axis: a unit, a free end's reach, a box corner's
+/// reach (a coordinate plus a size), and the gap between two opposite corners.
+fn extreme_spans() -> [f32; 4] {
+    let reach = COORD_MAX as f32;
+    [1.0, reach, 2.0 * reach, 4.0 * reach]
+}
+
+#[test]
+fn the_widest_arrow_a_board_holds_spans_both_extreme_corners() {
+    let far = |id: &str, sign: i32| {
+        named(
+            id,
+            Kind::Rect(boxed((sign * M, sign * M), (sign * M, sign * M), None)),
+        )
+    };
+    let mut board = Board::new();
+    board.insert(far("lo", -1)).unwrap();
+    board.insert(far("hi", 1)).unwrap();
+    let e = straight(bound("lo", 10_000, 10_000), bound("hi", 10_000, 10_000));
+    let b = build(&e, &board, &STUB);
+    let widest = f64::from(extreme_spans()[3]);
+    assert_eq!(b.origin, (-widest / 2.0, -widest / 2.0));
+    assert!(within_caps(&b.geometry), "{:?}", b.geometry);
+    let w = widest as f32;
+    assert_eq!(b.geometry.outline, shaft(w, w));
+}
+
+#[test]
+fn heads_at_extreme_spans_stay_finite_and_within_their_size_of_the_tip() {
+    // Sets each head adds, as head_sets draws them: line heads one, filled heads two.
+    let heads = [
+        (Head::None, 0),
+        (Head::Arrow, 1),
+        (Head::Bar, 1),
+        (Head::Triangle, 2),
+        (Head::Dot, 2),
+    ];
+    let style = flat(0.0);
+    for span in extreme_spans() {
+        for (sx, sy) in [
+            (1.0, 0.0),
+            (0.0, 1.0),
+            (1.0, 1.0),
+            (-1.0, 0.0),
+            (0.0, -1.0),
+            (-1.0, -1.0),
+            (1.0, -1.0),
+            (-1.0, 1.0),
+        ] {
+            let (dx, dy): (f32, f32) = (sx * span, sy * span);
+            let size = 10f32.min(dx.hypot(dy) / 2.0);
+            for (head, count) in heads {
+                let g = guarded(
+                    || super::shaft(dx, dy, head, head, &style),
+                    dx.abs(),
+                    dy.abs(),
+                );
+                let case = format!("{head:?} over ({dx}, {dy})");
+                assert!(
+                    !g.fallback && values(&g).iter().all(|v| v.is_finite()),
+                    "{case}"
+                );
+                assert_eq!(g.rough.len(), 1 + 2 * count, "{case}");
+                // The start head points at (0, 0), the end head at the far end of the span.
+                let (start, end) = g.rough.get(1..).unwrap().split_at(count);
+                for (sets, tip) in [(start, (0.0, 0.0)), (end, (dx, dy))] {
+                    let ulp = |v: f32| f32::from_bits(v.abs().to_bits() + 1) - v.abs();
+                    let slack = 2.0 * ulp(tip.0).max(ulp(tip.1));
+                    for (x, y) in sets.iter().flat_map(|s| &s.ops).flat_map(super::points) {
+                        let off = (x - tip.0).hypot(y - tip.1);
+                        assert!(
+                            off <= size + slack,
+                            "{case}: ({x}, {y}) is {off} from {tip:?}, size {size}, slack {slack}"
+                        );
+                    }
+                    if head == Head::Triangle {
+                        let outline = &sets.get(1).unwrap().ops;
+                        let ends = [outline.first(), outline.last()].map(|op| op.map(end_of));
+                        assert_eq!(ends, [Some(tip); 2], "{case}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn end_of(op: &Op) -> (f32, f32) {
+    match *op {
+        Op::Move(x, y) | Op::Line(x, y) | Op::Cubic([.., x, y]) => (x, y),
     }
 }

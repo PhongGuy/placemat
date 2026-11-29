@@ -9,7 +9,7 @@ use placemat_core::scene::{Geometry, Op, Scene, SetKind};
 use crate::board_util::fixture;
 use crate::util::{STUB, bless_or_compare, everything};
 
-const BOARDS: [&str; 11] = [
+pub(crate) const BOARDS: [&str; 11] = [
     "arrow", "diamond", "ellipse", "empty", "escapes", "freedraw", "heads", "line", "rect", "text",
     "unknown",
 ];

@@ -266,3 +266,9 @@ fn a_dialog_failure_supersedes_an_open_still_in_flight() {
         "a stale open's success must not clear the dialog error"
     );
 }
+
+#[test]
+fn a_clean_line_reads_as_the_display_text() {
+    let s = "a\tb\u{202E}\tc";
+    assert_eq!(clean(s), placemat_core::text::display(s));
+}

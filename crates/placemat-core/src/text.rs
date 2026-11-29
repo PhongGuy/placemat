@@ -74,12 +74,17 @@ pub fn tag(c: char) -> String {
     format!("<U+{:04X}>", u32::from(c))
 }
 
+/// How a char of shown text is drawn: a tab as one space, any other char as itself.
+pub fn shown(c: char) -> char {
+    if c == '\t' { ' ' } else { c }
+}
+
 /// `s` with every hidden code point replaced by its tag and every tab by one space.
 pub fn display(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for piece in pieces(s) {
         match piece {
-            Piece::Text(t) => out.extend(t.chars().map(|c| if c == '\t' { ' ' } else { c })),
+            Piece::Text(t) => out.extend(t.chars().map(shown)),
             Piece::Hidden(c) => out.push_str(&tag(c)),
         }
     }

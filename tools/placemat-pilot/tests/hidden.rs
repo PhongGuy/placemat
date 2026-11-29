@@ -39,11 +39,17 @@ async fn tags_show(appearance: &str, muted: [u8; 3]) {
         json!("مرحبا\u{200F} \u{1F3F4}\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}"),
         "marks and a well-formed flag pass through"
     );
+    assert_eq!(
+        by("shape-hidFam01")["name"],
+        json!("\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}"),
+        "a joined emoji sequence passes through"
+    );
     let path = dir.path().join(format!("hidden-{appearance}.png"));
     pilot.ok("screenshot", json!({"save_to": path})).await;
     let shot = decode(&path);
     let tags = near(&shot, rect(by("shape-hidTags1")), muted, BAND_TOL);
     let plain = near(&shot, rect(by("shape-hidText1")), muted, BAND_TOL);
+    let family = near(&shot, rect(by("shape-hidFam01")), muted, BAND_TOL);
     assert!(
         tags >= 500,
         "the background pass paints the tag band: {tags} muted pixels"
@@ -51,6 +57,10 @@ async fn tags_show(appearance: &str, muted: [u8; 3]) {
     assert!(
         plain < 20,
         "no band where there is no tag: {plain} muted pixels"
+    );
+    assert!(
+        family < 20,
+        "no band under a joined emoji: {family} muted pixels"
     );
 }
 

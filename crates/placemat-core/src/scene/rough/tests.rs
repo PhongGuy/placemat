@@ -644,6 +644,7 @@ fn extreme_spans() -> [f32; 4] {
 
 #[test]
 fn the_widest_arrow_a_board_holds_spans_both_extreme_corners() {
+    // "lo" has a negative size on purpose, so its anchor (1, 1) is the far corner at -2^25.
     let far = |id: &str, sign: i32| {
         named(
             id,
@@ -685,6 +686,7 @@ fn heads_at_extreme_spans_stay_finite_and_within_their_size_of_the_tip() {
             (-1.0, 1.0),
         ] {
             let (dx, dy): (f32, f32) = (sx * span, sy * span);
+            // Width 1.0 keeps the head at its 10-unit floor, halved on a short shaft.
             let size = 10f32.min(dx.hypot(dy) / 2.0);
             for (head, count) in heads {
                 let g = guarded(
@@ -702,7 +704,8 @@ fn heads_at_extreme_spans_stay_finite_and_within_their_size_of_the_tip() {
                 let (start, end) = g.rough.get(1..).unwrap().split_at(count);
                 for (sets, tip) in [(start, (0.0, 0.0)), (end, (dx, dy))] {
                     let ulp = |v: f32| f32::from_bits(v.abs().to_bits() + 1) - v.abs();
-                    let slack = 2.0 * ulp(tip.0).max(ulp(tip.1));
+                    // An ulp of the size too, so a zero tip does not rest on libm's last bit.
+                    let slack = 2.0 * ulp(size) + 2.0 * ulp(tip.0).max(ulp(tip.1));
                     for (x, y) in sets.iter().flat_map(|s| &s.ops).flat_map(super::points) {
                         let off = (x - tip.0).hypot(y - tip.1);
                         assert!(

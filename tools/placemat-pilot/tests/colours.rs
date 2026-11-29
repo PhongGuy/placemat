@@ -14,6 +14,9 @@ const FLAT_TOL: u8 = 2;
 /// Glyph stems are solid in their cores; this keeps most antialiased edge pixels out.
 const INK_TOL: u8 = 8;
 
+/// The label's footprint holds at most this many pixels per pixel of its ink.
+const INK_SHARE: usize = 3;
+
 /// The part of box `b` starting at fractions `(fx, fy)` of its size, `f` of its size across.
 fn part(b: (f64, f64, f64, f64), fx: f64, fy: f64, f: f64) -> (f64, f64, f64, f64) {
     (b.0 + b.2 * fx, b.1 + b.3 * fy, b.2 * f, b.3 * f)
@@ -60,9 +63,14 @@ async fn colours_show(appearance: &str, fill: [u8; 3], ink: [u8; 3], absent: [[u
     // The middle fifth holds the whole label and none of the stroke.
     let middle = part(shape, 0.4, 0.4, 0.2);
     let inked = near(&shot, middle, ink, INK_TOL);
+    let footprint = area(&shot, middle) - near(&shot, middle, fill, FLAT_TOL);
     assert!(
-        inked >= 200,
-        "{appearance}: the label paints {inked} pixels of ink {ink:02x?}"
+        footprint > 0,
+        "{appearance}: the label covers some of the middle fill"
+    );
+    assert!(
+        inked * INK_SHARE >= footprint,
+        "{appearance}: the label paints {inked} pixels of ink {ink:02x?} over a {footprint}-pixel footprint"
     );
     assert_eq!(
         near(&shot, middle, absent[1], INK_TOL),

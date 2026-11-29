@@ -421,21 +421,10 @@ fn build(
     corner: (f32, f32),
     window: &mut Window,
 ) {
-    let (v, item, camera, scale) = (&p.v, &p.item, view.camera, view.scale);
+    let (v, camera, scale) = (&p.v, view.camera, view.scale);
     let stroke = e.stroke;
     if matches!(p.grant.detail, Detail::Dot) {
-        let (x, y) = (
-            corner.0 + ((item.screen.x0 + item.screen.x1) / 2.0) as f32,
-            corner.1 + ((item.screen.y0 + item.screen.y1) / 2.0) as f32,
-        );
-        let at = Bounds::new(
-            point(px(x - DOT_PX / 2.0), px(y - DOT_PX / 2.0)),
-            size(px(DOT_PX), px(DOT_PX)),
-        );
-        draws.push(Draw::Dot(
-            at,
-            paint::rgba(stroke.colour.shown(view.appearance)),
-        ));
+        draws.push(dot(p, &stroke, view, corner));
         return;
     }
     let fill = fill_of(e);
@@ -460,6 +449,21 @@ fn build(
         };
         label_lines(draws, label, align, &stroke, v.origin, view, corner, window);
     }
+}
+
+/// The dot `p` shrinks to: a `DOT_PX` square centred on its screen box, offset by `corner`,
+/// in its stroke colour as `view.appearance` shows it.
+fn dot(p: &Planned<'_>, stroke: &Stroke, view: View, corner: (f32, f32)) -> Draw {
+    let item = &p.item;
+    let (x, y) = (
+        corner.0 + ((item.screen.x0 + item.screen.x1) / 2.0) as f32,
+        corner.1 + ((item.screen.y0 + item.screen.y1) / 2.0) as f32,
+    );
+    let at = Bounds::new(
+        point(px(x - DOT_PX / 2.0), px(y - DOT_PX / 2.0)),
+        size(px(DOT_PX), px(DOT_PX)),
+    );
+    Draw::Dot(at, paint::rgba(stroke.colour.shown(view.appearance)))
 }
 
 /// The colour a set of `kind` paints in on `appearance`'s canvas: outlines and heads in
@@ -1133,6 +1137,38 @@ mod tests {
         );
         let only = label_runs(&LabelLine::new("\u{7}"), ink, tags);
         assert_eq!(spans(&only), [(8, tags.fg, Some(tags.bg))]);
+    }
+
+    #[test]
+    fn a_dot_paints_its_shown_stroke_colour_in_dark() {
+        let board = limits_board();
+        let scene = Scene::build(&board, &MEASURE);
+        let view = View {
+            appearance: Appearance::Dark,
+            ..fitted(&scene)
+        };
+        let planned = plan(&scene, &board, view);
+        let (p, stroke) = planned
+            .iter()
+            .filter(|p| p.grant.detail == Detail::Dot)
+            .map(|p| (p, board.get(p.v.id).unwrap().stroke))
+            .find(|(_, s)| s.colour.shown(Appearance::Dark) != s.colour)
+            .expect("the limits board at fit dots an item whose colour dark mode changes");
+        let corner = (3.0, 5.0);
+        let Draw::Dot(at, colour) = dot(p, &stroke, view, corner) else {
+            panic!("a dot grant paints a dot");
+        };
+        assert_eq!(colour, paint::rgba(stroke.colour.shown(Appearance::Dark)));
+        assert_ne!(colour, paint::rgba(stroke.colour));
+        let (x, y) = (
+            corner.0 + ((p.item.screen.x0 + p.item.screen.x1) / 2.0) as f32,
+            corner.1 + ((p.item.screen.y0 + p.item.screen.y1) / 2.0) as f32,
+        );
+        let centred = Bounds::new(
+            point(px(x - DOT_PX / 2.0), px(y - DOT_PX / 2.0)),
+            size(px(DOT_PX), px(DOT_PX)),
+        );
+        assert_eq!(at, centred);
     }
 
     #[test]

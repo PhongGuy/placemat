@@ -285,6 +285,28 @@ mod framing_tests {
         assert_eq!(camera, Camera::fit(BOARD, (1278.0, 764.0)));
     }
 
+    // A window can lay out a zero-width or zero-height canvas before it settles; that
+    // degenerate fit must give way to a real fit once a usable size arrives.
+    fn refit_after(degenerate: [(f64, f64); 2]) {
+        let mut framing = Framing::default();
+        for viewport in degenerate {
+            framing.camera_for(Some(BOARD), viewport);
+        }
+        let camera = framing.camera_for(Some(BOARD), (1280.0, 800.0));
+        assert_eq!(camera, Camera::fit(BOARD, (1280.0, 800.0)));
+        assert_ne!(camera, Camera::fit(BOARD, (0.0, 0.0)));
+    }
+
+    #[test]
+    fn a_real_size_refits_after_zero_width_then_zero_height() {
+        refit_after([(0.0, 800.0), (1280.0, 0.0)]);
+    }
+
+    #[test]
+    fn a_real_size_refits_after_zero_height_then_zero_width() {
+        refit_after([(1280.0, 0.0), (0.0, 800.0)]);
+    }
+
     #[test]
     fn a_placed_camera_survives_a_resize() {
         let mut framing = Framing::default();

@@ -66,6 +66,7 @@ fn the_perf_fixtures_match_their_generator() {
 }
 
 #[test]
+#[ignore = "release timing: heavy make core-perf"]
 fn scan_benchmark() {
     let board = load(
         std::fs::read_to_string(perf_path(10_000))

@@ -9,7 +9,7 @@ use placemat_core::board::{
 };
 use placemat_core::scene::{Rect, Scene};
 
-use crate::util::{STUB, everything, id, z};
+use crate::util::{STUB, bless_or_compare, everything, id, z};
 
 pub fn grid(n: usize) -> Board {
     let cols = (1..=n).find(|c| c * c >= n).unwrap_or(1);
@@ -60,25 +60,13 @@ fn perf_path(n: usize) -> PathBuf {
 fn the_perf_fixtures_match_their_generator() {
     for n in [1000, 10_000] {
         let (path, text) = (perf_path(n), write(&grid(n)).unwrap());
-        if std::env::var("PLACEMAT_BLESS").as_deref() == Ok("1") {
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(&path, &text).unwrap();
-        }
-        let committed = std::fs::read_to_string(&path).unwrap_or_else(|e| {
-            panic!(
-                "{}: {e}; bless it once with PLACEMAT_BLESS=1",
-                path.display()
-            )
-        });
-        assert!(
-            committed == text,
-            "grid-{n}.board drifted from its generator"
-        );
+        let committed = bless_or_compare(&path, &text, "drifted from its generator");
         assert_eq!(load(committed.as_bytes()).unwrap().board.len(), n);
     }
 }
 
 #[test]
+#[ignore = "release timing: heavy make core-perf"]
 fn scan_benchmark() {
     let board = load(
         std::fs::read_to_string(perf_path(10_000))

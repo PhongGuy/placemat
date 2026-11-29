@@ -1,6 +1,85 @@
-//! The value types: rectangles and the fixed-advance measurer.
+//! The value types, and how invalidate keeps the private arrow links current.
 
-use super::{FixedAdvance, Rect, TextMeasure};
+use super::{FixedAdvance, Geometry, Rect, Scene, TextMeasure};
+use crate::board::{
+    Anchor, Arrow, ArrowEnd, Board, Boxed, Element, ElementId, Kind, Point, Seed, Size, ZKey,
+};
+
+const STUB: FixedAdvance = FixedAdvance::new(0.5, 1.25);
+
+fn id(s: &str) -> ElementId {
+    ElementId::new(s).unwrap()
+}
+
+fn rect(i: &str, x: i32) -> Element {
+    let body = Boxed::new(Point::new(x, 0), Size::new(200, 100));
+    Element::new(
+        id(i),
+        Seed::new(1).unwrap(),
+        ZKey::new("a1").unwrap(),
+        Kind::Rect(body),
+    )
+}
+
+fn arrow(from: &str, to: &str) -> Element {
+    let end = |t: &str, x| ArrowEnd::Bound {
+        target: id(t),
+        anchor: Anchor::new(x, 5_000),
+    };
+    let a = Arrow::new(end(from, 10_000), end(to, 0));
+    Element::new(
+        id("x"),
+        Seed::new(2).unwrap(),
+        ZKey::new("a2").unwrap(),
+        Kind::Arrow(a),
+    )
+}
+
+type Row = (String, u32, Rect, (f64, f64), Geometry);
+
+/// Everything `visible` reports for the whole scene, since `Scene` has no equality of its own.
+fn rows(scene: &Scene) -> Vec<Row> {
+    let all = Rect::new(-1e12, -1e12, 1e12, 1e12);
+    let row = |v: super::Visible<'_>| {
+        (
+            v.id.to_string(),
+            v.rank,
+            v.bounds,
+            v.origin,
+            v.geometry.clone(),
+        )
+    };
+    scene.visible(all).map(row).collect()
+}
+
+fn targets_of<'a>(scene: &'a Scene, arrow: &str) -> Vec<&'a str> {
+    let arrow = id(arrow);
+    let under = scene.arrows.iter().filter(|(_, set)| set.contains(&arrow));
+    under.map(|(t, _)| t.as_str()).collect()
+}
+
+#[test]
+fn invalidate_relinks_a_rebound_arrow() {
+    let mut board = Board::new();
+    for (i, x) in [("a", 0), ("b", 400), ("c", 800)] {
+        board.insert(rect(i, x)).unwrap();
+    }
+    board.insert(arrow("a", "b")).unwrap();
+    let mut scene = Scene::build(&board, &STUB);
+    assert_eq!(targets_of(&scene, "x"), ["a", "b"]);
+
+    // Rebinding moves the arrow from under b to under c, so moving c must now redraw it.
+    board.insert(arrow("a", "c")).unwrap();
+    scene.invalidate(&board, &STUB, &id("x"));
+    assert_eq!(targets_of(&scene, "x"), ["a", "c"]);
+
+    board.insert(rect("c", 1600)).unwrap();
+    scene.invalidate(&board, &STUB, &id("c"));
+    let fresh = Scene::build(&board, &STUB);
+    assert_eq!(rows(&scene), rows(&fresh));
+    // An emptied set left under b would never show in the rows, only in the map.
+    assert_eq!(scene.arrows, fresh.arrows);
+}
 
 #[test]
 fn rect_new_sorts_each_axis() {

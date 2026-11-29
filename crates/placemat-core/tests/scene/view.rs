@@ -159,3 +159,124 @@ fn dash_patterns_scale_with_width_and_fall_back_to_solid() {
     assert_eq!(dash_array(Dash::Dashed, 1.0, f32::NAN), None);
     assert_eq!(dash_array(Dash::Dotted, f32::INFINITY, 100.0), None);
 }
+
+#[test]
+fn a_pan_that_would_overflow_the_origin_is_refused() {
+    let mut c = Camera::new((0.0, 0.0), 0.1);
+    c.pan(1e308, 0.0);
+    assert_eq!(c, Camera::new((0.0, 0.0), 0.1));
+    let mut c = Camera::default();
+    c.pan(1e300, 0.0);
+    assert_eq!(c, Camera::default(), "finite but past ORIGIN_MAX");
+}
+
+#[test]
+fn a_zoom_that_would_overflow_the_origin_is_refused() {
+    let mut c = Camera::new((0.0, 0.0), 0.1);
+    c.zoom_about((1e308, 0.0), 2.0);
+    assert_eq!(c, Camera::new((0.0, 0.0), 0.1));
+}
+
+#[test]
+fn an_overflowing_dash_pattern_draws_solid() {
+    assert_eq!(dash_array(Dash::Dashed, f32::MAX, 1.0), None);
+    assert_eq!(dash_array(Dash::Dotted, f32::MAX, 1.0), None);
+}
+
+// A finite magnitude spread across every exponent up to `max`, either sign.
+fn magnitude(r: &mut fastrand::Rng, max: f64) -> f64 {
+    let m = (10f64.powf(r.f64() * 309.0)).min(max) * r.f64();
+    if r.bool() { m } else { -m }
+}
+
+// Half the time a size a real pan or zoom could produce, so the accept path is sampled as well
+// as the refuse path; otherwise any finite magnitude.
+fn step(r: &mut fastrand::Rng) -> f64 {
+    if r.bool() {
+        let m = 10f64.powf(r.f64() * 14.0 - 3.0);
+        if r.bool() { m } else { -m }
+    } else {
+        magnitude(r, f64::MAX)
+    }
+}
+
+#[test]
+fn camera_origin_stays_finite_and_bounded_under_any_finite_input() {
+    let mut r = fastrand::Rng::with_seed(0x5ca1e);
+    // Applied and refused steps for pan and zoom, so the sweep cannot quietly stop sampling one.
+    let [mut pans, mut zooms] = [[0u32; 2]; 2];
+    for run in 0..200 {
+        let mut c = Camera::default();
+        for step_no in 0..50 {
+            let before = c;
+            if r.bool() {
+                c.pan(step(&mut r), step(&mut r));
+                pans[usize::from(c == before)] += 1;
+            } else {
+                let screen = (step(&mut r), step(&mut r));
+                let factor = if r.bool() {
+                    10f64.powf(r.f64() * 2.0 - 1.0)
+                } else {
+                    magnitude(&mut r, f64::MAX).abs()
+                };
+                let under = before.to_world(screen);
+                c.zoom_about(screen, factor);
+                zooms[usize::from(c == before)] += 1;
+                // A committed zoom keeps the world point under the cursor, to rounding.
+                if c != before && under.0.is_finite() && under.1.is_finite() {
+                    let after = c.to_world(screen);
+                    for (a, u, s) in [(after.0, under.0, screen.0), (after.1, under.1, screen.1)] {
+                        let scale = 1f64.max(u.abs()).max((s / c.zoom).abs());
+                        assert!(
+                            (a - u).abs() <= 1e-12 * scale,
+                            "run {run} step {step_no}: {c:?}"
+                        );
+                    }
+                }
+            }
+            let (x, y) = c.origin;
+            assert!(
+                x.is_finite()
+                    && y.is_finite()
+                    && x.abs() <= Camera::ORIGIN_MAX
+                    && y.abs() <= Camera::ORIGIN_MAX,
+                "run {run} step {step_no}: {before:?} -> {c:?}"
+            );
+        }
+    }
+    for n in pans.into_iter().chain(zooms) {
+        assert!(n >= 1000, "applied/refused: pans {pans:?} zooms {zooms:?}");
+    }
+}
+
+#[test]
+fn normal_pans_and_zooms_still_move_the_camera() {
+    let mut c = Camera::new((1e11, -1e11), 1.0);
+    c.pan(100.0, -100.0);
+    assert_eq!(c.origin, (1e11 - 100.0, -1e11 + 100.0));
+    let under = c.to_world((640.0, 360.0));
+    c.zoom_about((640.0, 360.0), 2.0);
+    assert_eq!(c.zoom, 2.0);
+    let after = c.to_world((640.0, 360.0));
+    assert!(
+        (after.0 - under.0).abs() < 1e-3 && (after.1 - under.1).abs() < 1e-3,
+        "{c:?}"
+    );
+}
+
+#[test]
+fn dash_output_is_finite_or_solid_under_any_finite_input() {
+    let mut r = fastrand::Rng::with_seed(0xda5);
+    for _ in 0..20_000 {
+        let width = magnitude(&mut r, f64::from(f32::MAX)) as f32;
+        let path = magnitude(&mut r, f64::from(f32::MAX)).abs() as f32;
+        for dash in [Dash::Solid, Dash::Dashed, Dash::Dotted] {
+            if let Some([on, off]) = dash_array(dash, width, path) {
+                assert!(
+                    on.is_finite() && off.is_finite() && (on + off).is_finite(),
+                    "{dash:?} {width} {path}: [{on}, {off}]"
+                );
+            }
+        }
+    }
+}

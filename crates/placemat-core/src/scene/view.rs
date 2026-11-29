@@ -22,6 +22,9 @@ impl Camera {
     /// The clear border [`Camera::fit`] leaves around the content, in logical pixels (the
     /// window's own units, never scaled by the display's scale factor).
     pub const FIT_MARGIN: f64 = 32.0;
+    /// The largest origin coordinate a pan or zoom may reach; one that would go past it, or
+    /// overflow, is refused, so the origin stays finite for any finite input.
+    pub const ORIGIN_MAX: f64 = 1e12;
 
     /// A camera at `origin` with `zoom` clamped to the allowed range; a non-finite zoom is 1.
     pub fn new(origin: (f64, f64), zoom: f64) -> Self {
@@ -47,27 +50,40 @@ impl Camera {
         )
     }
 
-    /// Moves the content by a screen-space drag; a non-finite delta is ignored.
+    /// Moves the content by a screen-space drag. A non-finite delta, or one that would put the
+    /// origin past [`Camera::ORIGIN_MAX`], is ignored.
     pub fn pan(&mut self, screen_dx: f64, screen_dy: f64) {
         if !(screen_dx.is_finite() && screen_dy.is_finite()) {
             return;
         }
-        self.origin.0 -= screen_dx / self.zoom;
-        self.origin.1 -= screen_dy / self.zoom;
+        let origin = (
+            self.origin.0 - screen_dx / self.zoom,
+            self.origin.1 - screen_dy / self.zoom,
+        );
+        self.commit(origin, self.zoom);
     }
 
     /// Scales the zoom by `factor`, clamped, keeping the world point under `screen` fixed.
-    /// A factor that is not finite and positive, or a non-finite `screen`, is ignored.
+    /// A factor that is not finite and positive, a non-finite `screen`, or a zoom that would
+    /// put the origin past [`Camera::ORIGIN_MAX`] is ignored, leaving zoom and origin unchanged.
     pub fn zoom_about(&mut self, screen: (f64, f64), factor: f64) {
         if !(factor.is_finite() && factor > 0.0 && screen.0.is_finite() && screen.1.is_finite()) {
             return;
         }
         let world = self.to_world(screen);
-        self.zoom = clamp_zoom(self.zoom * factor);
-        self.origin = (
-            world.0 - screen.0 / self.zoom,
-            world.1 - screen.1 / self.zoom,
-        );
+        let zoom = clamp_zoom(self.zoom * factor);
+        let origin = (world.0 - screen.0 / zoom, world.1 - screen.1 / zoom);
+        self.commit(origin, zoom);
+    }
+
+    // Refuse rather than clamp: clamping the origin would break the cursor-fixed zoom, and a
+    // move that far out has no meaning on a board anyway. NaN fails the bound check too.
+    fn commit(&mut self, origin: (f64, f64), zoom: f64) {
+        let within = |v: f64| v.abs() <= Self::ORIGIN_MAX;
+        if within(origin.0) && within(origin.1) {
+            self.origin = origin;
+            self.zoom = zoom;
+        }
     }
 
     /// The world rectangle a viewport of the given pixel size shows.
@@ -234,7 +250,8 @@ pub const DASHES_MAX: f32 = 2000.0;
 
 /// The `[on, off]` dash pattern in pixels for a stroke `width_px` wide along a path `path_px`
 /// long, scaled from Excalidraw's patterns. `None` means draw solid: a solid dash, a non-finite
-/// input, or a path that would need more than [`DASHES_MAX`] periods.
+/// input, a pattern whose lengths or period overflow, or a path that would need more than
+/// [`DASHES_MAX`] periods.
 pub fn dash_array(dash: Dash, width_px: f32, path_px: f32) -> Option<[f32; 2]> {
     if !(width_px.is_finite() && path_px.is_finite()) {
         return None;
@@ -246,6 +263,9 @@ pub fn dash_array(dash: Dash, width_px: f32, path_px: f32) -> Option<[f32; 2]> {
         Dash::Dotted => [0.75 * w, 4.0 * w],
     };
     let [on, off] = pattern;
+    if !(on.is_finite() && off.is_finite() && (on + off).is_finite()) {
+        return None;
+    }
     (path_px / (on + off) <= DASHES_MAX).then_some(pattern)
 }
 

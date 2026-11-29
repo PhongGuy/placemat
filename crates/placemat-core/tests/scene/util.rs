@@ -4,6 +4,7 @@ use placemat_core::board::{
     Anchor, Arrow, ArrowEnd, Board, Boxed, Element, ElementId, Kind, Point, Seed, Size, Text, ZKey,
 };
 use placemat_core::scene::{FixedAdvance, Geometry, Rect, Scene};
+use std::path::Path;
 
 pub const STUB: FixedAdvance = FixedAdvance::new(0.5, 1.25);
 
@@ -90,4 +91,112 @@ pub fn small_board(r: &mut fastrand::Rng) -> Board {
         b.insert(e).unwrap();
     }
     b
+}
+
+/// Whether this run rewrites the committed fixtures, given `PLACEMAT_BLESS` and `CI`. Err when a
+/// bless is asked for under CI, where it would hide drift by rewriting the file it compares against.
+pub fn bless(flag: Option<&str>, ci: Option<&str>) -> Result<bool, String> {
+    let wanted = flag == Some("1");
+    if wanted && ci.is_some() {
+        return Err(
+            "PLACEMAT_BLESS=1 is refused under CI: bless locally and commit the result".into(),
+        );
+    }
+    Ok(wanted)
+}
+
+/// Rewrites `path` with `now` when blessing, then panics with `drift` unless the committed file
+/// equals `now`. Returns the committed text.
+pub fn bless_or_compare(path: &Path, now: &str, drift: &str) -> String {
+    let flag = std::env::var("PLACEMAT_BLESS").ok();
+    // Presence alone marks CI, so a non-UTF-8 value still counts as set.
+    let ci = std::env::var_os("CI");
+    let ci = ci.as_ref().map(|v| v.to_str().unwrap_or(""));
+    if bless(flag.as_deref(), ci).unwrap_or_else(|e| panic!("{e}")) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, now).unwrap();
+    }
+    let committed = std::fs::read_to_string(path).unwrap_or_else(|e| {
+        panic!(
+            "{}: {e}; bless it once with PLACEMAT_BLESS=1",
+            path.display()
+        )
+    });
+    if let Some(at) = first_drift(&committed, now) {
+        panic!("{}: {drift}; {at}", path.display());
+    }
+    committed
+}
+
+/// The first line where `now` departs from `committed`, with its number and both texts, or None
+/// when they are equal.
+pub fn first_drift(committed: &str, now: &str) -> Option<String> {
+    if committed == now {
+        return None;
+    }
+    let (mut old, mut new) = (committed.lines(), now.lines());
+    let shown = |l: Option<&str>| l.map_or("<end of file>".to_owned(), |l| format!("{l:?}"));
+    for n in 1.. {
+        let (o, w) = (old.next(), new.next());
+        // Same lines throughout: either one side lacks the last newline or the endings differ.
+        if o.is_none() && w.is_none() {
+            let why = if committed.ends_with('\n') == now.ends_with('\n') {
+                "only the line endings differ"
+            } else {
+                "only the final newline differs"
+            };
+            return Some(why.into());
+        }
+        if o != w {
+            return Some(format!(
+                "first difference at line {n}: expected {}, actual {}",
+                shown(o),
+                shown(w)
+            ));
+        }
+    }
+    None
+}
+
+#[test]
+fn bless_follows_the_flag_and_refuses_under_ci() {
+    assert_eq!(bless(None, None), Ok(false));
+    assert_eq!(bless(Some("1"), None), Ok(true));
+    assert_eq!(bless(Some("0"), None), Ok(false));
+    assert_eq!(bless(None, Some("true")), Ok(false));
+    let err = bless(Some("1"), Some("true")).unwrap_err();
+    assert!(
+        err.contains("CI") && err.contains("PLACEMAT_BLESS"),
+        "{err}"
+    );
+    assert!(
+        bless(Some("1"), Some("")).is_err(),
+        "an empty CI still counts as CI"
+    );
+}
+
+#[test]
+fn drift_names_the_first_differing_line() {
+    assert_eq!(first_drift("a\nb\nc\n", "a\nb\nc\n"), None);
+    let d = first_drift("a\nb\nc\n", "a\nB\nc\n").unwrap();
+    assert!(
+        d.contains("line 2") && d.contains("\"b\"") && d.contains("\"B\""),
+        "{d}"
+    );
+    let short = first_drift("a\nb\n", "a\n").unwrap();
+    assert!(
+        short.contains("line 2") && short.contains("<end of file>"),
+        "{short}"
+    );
+    assert_eq!(
+        first_drift("a\r\n", "a\n").as_deref(),
+        Some("only the line endings differ")
+    );
+    for (committed, now) in [("a\n", "a"), ("a", "a\n")] {
+        assert_eq!(
+            first_drift(committed, now).as_deref(),
+            Some("only the final newline differs"),
+            "{committed:?} vs {now:?}"
+        );
+    }
 }

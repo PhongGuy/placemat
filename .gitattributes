@@ -1,5 +1,6 @@
 # Every text file checks out with LF on every platform, so Windows tests read the same bytes as Linux.
 * text=auto eol=lf
 assets/icon/generated/** binary
+*.ttf binary
 # The trusted update keys must keep their exact bytes on every checkout.
 assets/update/* -text

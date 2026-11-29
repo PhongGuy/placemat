@@ -105,10 +105,14 @@ impl<A, S> UpdateModel<A, S> {
         &self.kind
     }
 
-    /// Whether a tick should check the feed: not while downloading, once staged, or after
-    /// the user dismissed the notice.
+    /// Whether a tick should check the feed: not while downloading, once staged, after a
+    /// failed download (whose notice already links the download page), or once dismissed.
     pub fn should_check(&self) -> bool {
-        !self.dismissed && !matches!(self.state, State::Downloading(_) | State::Ready { .. })
+        !self.dismissed
+            && !matches!(
+                self.state,
+                State::Downloading(_) | State::Ready { .. } | State::DownloadFailed(_)
+            )
     }
 
     /// Records a check result. Only a found release changes anything, and only while the

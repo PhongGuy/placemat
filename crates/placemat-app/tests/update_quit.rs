@@ -286,7 +286,8 @@ fn installer_command_runs_the_program_with_its_args() {
 }
 
 // The installer must not hold the app's terminal: all three standard streams are null.
-// The shell's own fds ($$) are read, since readlink's stdout is redirected to the file.
+// The shell's own fds ($$) are read before anything is redirected, so the probe holds
+// whatever order the shell applies redirects and execs in.
 #[cfg(target_os = "linux")]
 #[test]
 fn installer_command_starts_with_null_stdio() {
@@ -294,7 +295,10 @@ fn installer_command_starts_with_null_stdio() {
     let out = dir.path().join("fds");
     let args = [
         OsString::from("-c"),
-        OsString::from("readlink /proc/$$/fd/0 /proc/$$/fd/1 /proc/$$/fd/2 > \"$0\""),
+        OsString::from(
+            "fds=$(readlink /proc/$$/fd/0 /proc/$$/fd/1 /proc/$$/fd/2); \
+             printf '%s\\n' \"$fds\" > \"$0\"",
+        ),
         out.clone().into_os_string(),
     ];
     let status = installer_command(Path::new("/bin/sh"), &args)

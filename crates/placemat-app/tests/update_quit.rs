@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use placemat_app::updates::{
-    Launcher, Offer, QuitInstall, UpdateModel, install_at_quit, relaunch_command,
+    Launcher, Offer, QuitInstall, UpdateModel, install_at_quit, installer_command, relaunch_command,
 };
 use placemat_core::update::{Format, InstallError, InstallKind, Os, Relaunch};
 
@@ -273,4 +273,37 @@ fn relaunch_command_runs_the_target_when_the_wait_runs_out() {
         waited < Duration::from_secs(10),
         "the wait was not bounded: {waited:?}"
     );
+}
+
+#[test]
+fn installer_command_runs_the_program_with_its_args() {
+    let program = Path::new(r"C:\Temp\placemat-update-1.2.0-setup.exe");
+    let args = [OsString::from("/P"), OsString::from("/R")];
+    let c = installer_command(program, &args);
+    assert_eq!(c.get_program(), program.as_os_str());
+    let got: Vec<_> = c.get_args().collect();
+    assert_eq!(got, ["/P", "/R"]);
+}
+
+// The installer must not hold the app's terminal: all three standard streams are null.
+// The shell's own fds ($$) are read, since readlink's stdout is redirected to the file.
+#[cfg(target_os = "linux")]
+#[test]
+fn installer_command_starts_with_null_stdio() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("fds");
+    let args = [
+        OsString::from("-c"),
+        OsString::from("readlink /proc/$$/fd/0 /proc/$$/fd/1 /proc/$$/fd/2 > \"$0\""),
+        out.clone().into_os_string(),
+    ];
+    let status = installer_command(Path::new("/bin/sh"), &args)
+        .spawn()
+        .unwrap()
+        .wait()
+        .unwrap();
+    assert!(status.success(), "{status}");
+    let fds = std::fs::read_to_string(&out).unwrap();
+    let lines: Vec<_> = fds.lines().collect();
+    assert_eq!(lines, ["/dev/null"; 3], "{fds:?}");
 }

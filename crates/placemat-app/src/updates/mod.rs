@@ -15,7 +15,9 @@ use placemat_core::update::{
 };
 
 pub use model::{Armed, Notice, Offer, UpdateModel};
-pub use quit::{Launcher, QuitInstall, SystemLauncher, install_at_quit, relaunch_command};
+pub use quit::{
+    Launcher, QuitInstall, SystemLauncher, install_at_quit, installer_command, relaunch_command,
+};
 pub use text::notice_text;
 
 /// How long the checker waits between feed checks.

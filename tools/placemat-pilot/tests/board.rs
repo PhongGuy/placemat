@@ -557,3 +557,51 @@ async fn a_hachured_box_paints_at_fit_and_full_zoom() {
 async fn a_hundred_stacked_hachured_boxes_paint_at_full_zoom() {
     paint_at_fit_and_full_zoom(&board_util::stacked_hachure_boxes(1000)).await;
 }
+
+/// The session tree once every id in `ids` names a node, polled because a session tree has no
+/// way to wait on several ids; fails listing the missing ids beside the ones it did find.
+async fn session_tree_with(pilot: &Pilot, ids: &[&str]) -> Value {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        let tree = pilot.ok("tree", json!({})).await;
+        let found: Vec<&str> = tree["nodes"]
+            .as_array()
+            .expect("tree nodes")
+            .iter()
+            .filter_map(|n| n["id"].as_str())
+            .collect();
+        let missing: Vec<&str> = ids.iter().copied().filter(|i| !found.contains(i)).collect();
+        if missing.is_empty() {
+            return tree;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "session ids missing {missing:?}; found {found:?}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    }
+}
+
+/// Launches the session app on `path`, replacing any window the pilot already drives.
+async fn launch_session(pilot: &Pilot, path: &std::path::Path) {
+    let mut args = launch_with("session", &[path]);
+    args["replace"] = json!(true);
+    pilot.ok("launch", args).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a session window; runs in the local make pilot-check"]
+async fn a_session_window_names_its_banners_and_buttons_by_element_id() {
+    let pilot = Pilot::start().await;
+    launch_session(&pilot, &fixture("repair/duplicate.board")).await;
+    session_tree_with(
+        &pilot,
+        &["board-canvas", "board-warnings", "board-warnings-dismiss"],
+    )
+    .await;
+    launch_session(&pilot, &fixture("readonly/newer.board")).await;
+    session_tree_with(&pilot, &["board-readonly"]).await;
+    // A directory is not a board, so the open fails and the empty state stays.
+    launch_session(&pilot, &fixture("canonical")).await;
+    session_tree_with(&pilot, &["board-error", "open-board"]).await;
+}

@@ -1,11 +1,11 @@
 //! Line fills stay inside their shape: hachure and cross-hatch end on the edge, zigzag within
 //! its half-gap start offset.
 
-use placemat_core::board::load;
+use placemat_core::board::{Board, Colour, Fill, FillStyle, Kind, load};
 use placemat_core::scene::{Geometry, Op, Scene, SetKind};
 
 use crate::board_util::fixture;
-use crate::util::{STUB, everything};
+use crate::util::{STUB, everything, rect};
 
 /// roughr's default max_randomness_offset, the furthest one endpoint jitters at roughness 1.
 const MAX_RANDOMNESS_OFFSET: f32 = 2.0;
@@ -71,4 +71,23 @@ fn a_zigzag_stays_within_half_a_gap_and_its_jitter_of_its_ellipse() {
         worst <= 1.0,
         "zigzag reaches {worst} of its allowed ellipse"
     );
+}
+
+#[test]
+fn a_smooth_zigzag_stays_within_half_a_gap_of_its_box() {
+    // Width 2 gives gap 8; at roughness 0 only zigzag's own half-gap start offset may leave the box.
+    let mut e = rect("zig", "a1", 0, 0);
+    (e.stroke.width, e.stroke.roughness) = (20, 0);
+    if let Kind::Rect(b) = &mut e.kind {
+        b.fill = Fill::Colour {
+            colour: Colour::rgb(0, 0, 0),
+            style: FillStyle::Zigzag,
+        };
+    }
+    let mut board = Board::new();
+    board.insert(e).unwrap();
+    let scene = Scene::build(&board, &STUB);
+    let v = scene.visible(everything()).next().unwrap();
+    let past = past_box(v.geometry);
+    assert!(past <= 4.0 + 1e-3, "zigzag reaches {past} past its box");
 }

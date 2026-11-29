@@ -1,6 +1,8 @@
 //! Hachure, cross-hatch and zigzag fills, ported from roughr 0.14.0 (MIT; filler/
-//! scan_line_hachure.rs, hatch_filler.rs, zig_zag_filler.rs). One fix: an edge joining the
-//! active table is advanced to the current scan line, so every line ends on the shape's edge.
+//! scan_line_hachure.rs, hatch_filler.rs, zig_zag_filler.rs), with two differences. An edge
+//! joining the active table is advanced to the current scan line, so every line ends on the
+//! shape's edge; and cross-hatch's second pass cuts the original polygon, not roughr's copy
+//! rotated there and back.
 
 use std::cmp::Ordering;
 
@@ -82,7 +84,7 @@ fn render(lines: &[Line<f32>], o: &mut Options) -> Vec<Op<f32>> {
 
 /// The hachure lines across `polygon`, `gap` apart (at least 0.1) at `angle` degrees: the
 /// polygon is turned so the lines run level, cut by scan lines, and the cuts turned back.
-pub(crate) fn lines(polygon: &[Point2D<f32>], gap: f32, angle: f32) -> Vec<Line<f32>> {
+fn lines(polygon: &[Point2D<f32>], gap: f32, angle: f32) -> Vec<Line<f32>> {
     let angle = angle + 90.0;
     let gap = gap.max(0.1);
     let centre = Point2D::new(0.0, 0.0);

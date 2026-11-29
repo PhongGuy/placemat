@@ -8,9 +8,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use history::{Change, Entry, History};
 
 use crate::board::{
-    ArrowEnd, Board, COORD_MAX, Element, ElementId, Kind, LimitReached, Loaded, Point,
+    Access, ArrowEnd, Board, COORD_MAX, Element, ElementId, Kind, LimitReached, Loaded, Point,
 };
-use crate::scene::{Scene, TextMeasure};
+use crate::scene::{Scene, TextMeasure, resolve};
 
 /// One state of a document's board. Ids never repeat within a document, so equal ids mean
 /// the same board.
@@ -101,6 +101,7 @@ pub struct Document {
     board: Board,
     scene: Scene,
     selection: Selection,
+    access: Access,
     history: History,
     state: StateId,
     saved: StateId,
@@ -115,6 +116,7 @@ impl Document {
             board: loaded.board,
             scene,
             selection: Selection::default(),
+            access: loaded.access,
             history: History::new(usize::MAX, usize::MAX),
             state: StateId::LOADED,
             saved: StateId::LOADED,
@@ -137,17 +139,25 @@ impl Document {
         &self.selection
     }
 
-    /// Replaces the selection. Selecting is not an undo step.
+    /// Replaces the selection, dropping ids not on the board. Selecting is not an undo step,
+    /// so it keeps the redo stack.
     pub fn select(&mut self, s: Selection) {
-        self.selection = s;
+        self.selection =
+            s.0.into_iter()
+                .filter(|id| self.board.get(id).is_some())
+                .collect();
     }
 
     /// Applies `e` as one undo step and returns whether any element changed; an edit that
-    /// changes nothing records nothing. A refused edit leaves the board untouched.
+    /// changes nothing records nothing. A refused edit leaves the board untouched, and a
+    /// read-only board refuses every edit.
     pub fn apply(&mut self, e: Edit, m: &dyn TextMeasure) -> Result<bool, EditError> {
+        if matches!(self.access, Access::ReadOnly { .. }) {
+            return Err(EditError::ReadOnly);
+        }
         let changes = match e {
             Edit::Translate { ids, dx, dy } => self.translated(&ids, dx, dy)?,
-            Edit::Delete { ids } => self.deleted(&ids),
+            Edit::Delete { ids } => self.deleted(&ids, m),
         };
         if changes.is_empty() {
             return Ok(false);
@@ -155,11 +165,14 @@ impl Document {
         put(&mut self.board, &changes, Side::After)?;
         self.scene
             .invalidate_many(&self.board, m, &changes.keys().cloned().collect());
+        // Whatever the edit removed leaves the selection; undo brings the old selection back.
+        let before = self.selection.clone();
+        self.selection.0.retain(|id| self.board.get(id).is_some());
         let state = StateId(self.next);
         self.next += 1;
         self.history.push(Entry {
             changes,
-            before: self.selection.clone(),
+            before,
             after: self.selection.clone(),
             prior: self.state,
             state,
@@ -180,6 +193,7 @@ impl Document {
         }
         self.scene
             .invalidate_many(&self.board, m, &entry.changes.keys().cloned().collect());
+        self.selection = entry.before.clone();
         self.state = entry.prior;
         true
     }
@@ -195,6 +209,7 @@ impl Document {
         }
         self.scene
             .invalidate_many(&self.board, m, &entry.changes.keys().cloned().collect());
+        self.selection = entry.after.clone();
         self.state = entry.state;
         true
     }
@@ -250,20 +265,51 @@ impl Document {
         Ok(changes)
     }
 
-    /// Every element `ids` would remove, with its snapshot.
-    fn deleted(&self, ids: &[ElementId]) -> BTreeMap<ElementId, Change> {
-        ids.iter()
+    /// Every element `ids` would remove, with its snapshot, plus each surviving arrow bound
+    /// to one of them with that end set free where the scene drew it.
+    fn deleted(&self, ids: &[ElementId], m: &dyn TextMeasure) -> BTreeMap<ElementId, Change> {
+        let mut changes: BTreeMap<ElementId, Change> = ids
+            .iter()
             .filter_map(|id| self.board.get(id))
             .map(|e| {
-                (
-                    e.id.clone(),
-                    Change {
-                        before: Some(e.clone()),
-                        after: None,
-                    },
-                )
+                let change = Change {
+                    before: Some(e.clone()),
+                    after: None,
+                };
+                (e.id.clone(), change)
             })
-            .collect()
+            .collect();
+        // Ends resolve against the board before anything goes, so they land where they were.
+        let doomed: BTreeSet<ElementId> = changes.keys().cloned().collect();
+        let gone = |end: &ArrowEnd| match end {
+            ArrowEnd::Bound { target, .. } => doomed.contains(target),
+            ArrowEnd::Free(_) => false,
+        };
+        for e in self.board.elements() {
+            if doomed.contains(&e.id) {
+                continue;
+            }
+            let Kind::Arrow(a) = &e.kind else {
+                continue;
+            };
+            if !gone(&a.from) && !gone(&a.to) {
+                continue;
+            }
+            let mut freed = e.clone();
+            if let Kind::Arrow(f) = &mut freed.kind {
+                for end in [&mut f.from, &mut f.to] {
+                    if gone(end) {
+                        *end = ArrowEnd::Free(snapped(resolve(end, &self.board, m)));
+                    }
+                }
+            }
+            let change = Change {
+                before: Some(e.clone()),
+                after: Some(freed),
+            };
+            changes.insert(e.id.clone(), change);
+        }
+        changes
     }
 }
 
@@ -326,6 +372,13 @@ fn restore(board: &mut Board, changes: &BTreeMap<ElementId, Change>, side: Side)
             let _ = board.insert(e.clone());
         }
     }
+}
+
+/// A world point rounded to board units and clamped into the coordinate range.
+fn snapped((x, y): (f64, f64)) -> Point {
+    let max = f64::from(COORD_MAX);
+    let unit = |v: f64| v.round().clamp(-max, max) as i32;
+    Point::new(unit(x), unit(y))
 }
 
 /// A copy of `e` moved by `(dx, dy)`, or `None` when a moved position leaves the coordinate

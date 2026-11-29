@@ -18,9 +18,7 @@ pub(crate) struct Change {
 #[derive(Debug, Clone)]
 pub(crate) struct Entry {
     pub(crate) changes: BTreeMap<ElementId, Change>,
-    #[expect(dead_code, reason = "undo does not restore the selection yet")]
     pub(crate) before: Selection,
-    #[expect(dead_code, reason = "redo does not restore the selection yet")]
     pub(crate) after: Selection,
     pub(crate) prior: StateId,
     pub(crate) state: StateId,

@@ -4,6 +4,7 @@
 #[allow(dead_code)]
 #[path = "../board/util.rs"]
 mod board_util;
+mod delete;
 mod document;
 #[allow(dead_code)]
 mod util;

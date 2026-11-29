@@ -43,6 +43,7 @@ fn a_read_only_board_refuses_every_edit() {
         .replacen("version=0", "version=1", 1);
     assert!(load(newer.as_bytes()).is_ok());
     let mut d = doc_from_text(&newer);
+    let before = d.board().clone();
     d.select(sel(&["a"]));
     assert_eq!(d.selection(), &sel(&["a"]));
     assert!(matches!(
@@ -53,6 +54,8 @@ fn a_read_only_board_refuses_every_edit() {
         d.apply(delete(&["a"]), &STUB),
         Err(EditError::ReadOnly)
     ));
+    assert_eq!(d.history_len(), 0);
+    assert_eq!(d.board(), &before);
 }
 
 #[test]

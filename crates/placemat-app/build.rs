@@ -3,7 +3,8 @@
 use std::{env, io, path::Path};
 
 fn main() -> io::Result<()> {
-    // An absolute path, because resource compilers resolve relative paths from their own cwd.
+    // winresource copies this path verbatim into a .rc under OUT_DIR and runs the compiler outside
+    // this crate, so a relative path would hinge on each compiler's include-path search.
     let manifest_dir = env::var("CARGO_MANIFEST_DIR").map_err(io::Error::other)?;
     let icon = Path::new(&manifest_dir).join("../../assets/icon/generated/placemat.ico");
     let icon = icon

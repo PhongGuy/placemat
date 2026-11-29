@@ -69,9 +69,9 @@ pub fn build_config_with(
     };
     let keys = trusted_keys(keys_text).map_err(|_| CheckError::Disabled)?;
     if !url_allowed(manifest_url, allow_loopback_http) {
-        return Err(CheckError::ManifestInvalid(format!(
-            "the manifest URL must be https: {:?}",
-            without_userinfo(manifest_url)
+        return Err(CheckError::ManifestInvalid(refused_url(
+            "the manifest URL must be https",
+            manifest_url,
         )));
     }
     Ok(UpdateConfig {
@@ -128,9 +128,23 @@ pub(crate) fn url_allowed(url: &str, allow_loopback_http: bool) -> bool {
     }
 }
 
-/// `text` with the userinfo (username and password) cut from every `scheme://` URL in it, so
-/// an error that quotes a URL never prints its credentials. The authority ends where a URL
-/// parser ends it, and its last `@` closes the userinfo.
+/// `rule` followed by `url` without its username and password, or `rule` alone when the URL
+/// does not parse, since only a parsed URL can be cleaned for certain.
+pub(crate) fn refused_url(rule: &str, url: &str) -> String {
+    let clean = Url::parse(url).ok().and_then(|mut u| {
+        u.set_username("").ok()?;
+        u.set_password(None).ok()?;
+        Some(u)
+    });
+    match clean {
+        Some(u) => format!("{rule}: {:?}", u.as_str()),
+        None => rule.to_owned(),
+    }
+}
+
+/// `text` with the userinfo cut from every `scheme://` URL in it, for error text quoted from a
+/// request that already parsed its URL. The authority ends at `/`, `\`, `?`, `#`, `"` or
+/// whitespace, and its last `@` closes the userinfo.
 pub(crate) fn without_userinfo(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;

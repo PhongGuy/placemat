@@ -199,3 +199,29 @@ fn config_error_keeps_url_credentials_out() {
         "{text}"
     );
 }
+
+// URLs a text scrubber cannot read: an authority split by `/`, `?` or `#` inside the
+// password, characters a URL parser escapes, or no scheme at all.
+#[test]
+fn config_error_keeps_unparsable_url_credentials_out() {
+    let leaky = [
+        "https://user:hun/ter2@h/x",
+        "https://user:hun?ter2@h/x",
+        "https://user:hun#ter2@h/x",
+        "http://us er:hunter2@example.com/x",
+        "http://us\"er:hunter2@example.com/x",
+        "user:hunter2@h/x",
+    ];
+    let secrets = [
+        "hun", "ter2", "user", "us er", "us\"er", "us%20er", "us%22er",
+    ];
+    let mut leaked = Vec::new();
+    for url in leaky {
+        let text = source(Some(url), Some(KEY_LINE)).err().unwrap().to_string();
+        assert!(text.starts_with("the update manifest is invalid"), "{text}");
+        if secrets.iter().any(|s| text.contains(s)) {
+            leaked.push(text);
+        }
+    }
+    assert!(leaked.is_empty(), "{leaked:#?}");
+}

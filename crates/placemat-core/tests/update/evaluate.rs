@@ -175,3 +175,19 @@ fn evaluate_error_keeps_download_url_credentials_out() {
         "{text}"
     );
 }
+
+#[test]
+fn evaluate_error_keeps_unparsable_url_credentials_out() {
+    for url in [
+        "http://user:hun/ter2@example.com/a",
+        "http://us er:hunter2@example.com/a",
+    ] {
+        let m = manifest("2.0.0", "appimage", url, SHA);
+        let text = signed_evaluate(m.as_bytes(), &release("0.1.0"))
+            .unwrap_err()
+            .to_string();
+        for secret in ["hun", "ter2", "user", "us er", "us%20er"] {
+            assert!(!text.contains(secret), "{url}: {text}");
+        }
+    }
+}

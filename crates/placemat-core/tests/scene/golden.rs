@@ -7,7 +7,7 @@ use placemat_core::board::load;
 use placemat_core::scene::{Geometry, Op, Scene, SetKind};
 
 use crate::board_util::fixture;
-use crate::util::{STUB, bless_or_compare, everything};
+use crate::util::{STUB, everything};
 
 pub(crate) const BOARDS: [&str; 11] = [
     "arrow", "diamond", "ellipse", "empty", "escapes", "freedraw", "heads", "line", "rect", "text",
@@ -91,6 +91,8 @@ fn building_the_same_boards_twice_gives_identical_ops() {
 #[cfg(target_os = "linux")]
 #[test]
 fn canonical_ops_match_the_golden_hashes() {
+    use crate::util::bless_or_compare;
+
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/scene/golden.txt");
     bless_or_compare(
         &path,

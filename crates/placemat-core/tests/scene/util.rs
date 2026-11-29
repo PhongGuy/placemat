@@ -4,6 +4,7 @@ use placemat_core::board::{
     Anchor, Arrow, ArrowEnd, Board, Boxed, Element, ElementId, Kind, Point, Seed, Size, Text, ZKey,
 };
 use placemat_core::scene::{FixedAdvance, Geometry, Rect, Scene};
+use std::path::Path;
 
 pub const STUB: FixedAdvance = FixedAdvance::new(0.5, 1.25);
 
@@ -90,4 +91,52 @@ pub fn small_board(r: &mut fastrand::Rng) -> Board {
         b.insert(e).unwrap();
     }
     b
+}
+
+/// Whether this run rewrites the committed fixtures, given `PLACEMAT_BLESS` and `CI`. Err when a
+/// bless is asked for under CI, where it would hide drift by rewriting the file it compares against.
+pub fn bless(flag: Option<&str>, ci: Option<&str>) -> Result<bool, String> {
+    let wanted = flag == Some("1");
+    if wanted && ci.is_some() {
+        return Err(
+            "PLACEMAT_BLESS=1 is refused under CI: bless locally and commit the result".into(),
+        );
+    }
+    Ok(wanted)
+}
+
+/// Rewrites `path` with `now` when blessing, then panics with `drift` unless the committed file
+/// equals `now`. Returns the committed text.
+pub fn bless_or_compare(path: &Path, now: &str, drift: &str) -> String {
+    let flag = std::env::var("PLACEMAT_BLESS").ok();
+    let ci = std::env::var("CI").ok();
+    if bless(flag.as_deref(), ci.as_deref()).unwrap_or_else(|e| panic!("{e}")) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, now).unwrap();
+    }
+    let committed = std::fs::read_to_string(path).unwrap_or_else(|e| {
+        panic!(
+            "{}: {e}; bless it once with PLACEMAT_BLESS=1",
+            path.display()
+        )
+    });
+    assert!(committed == now, "{}: {drift}", path.display());
+    committed
+}
+
+#[test]
+fn bless_follows_the_flag_and_refuses_under_ci() {
+    assert_eq!(bless(None, None), Ok(false));
+    assert_eq!(bless(Some("1"), None), Ok(true));
+    assert_eq!(bless(Some("0"), None), Ok(false));
+    assert_eq!(bless(None, Some("true")), Ok(false));
+    let err = bless(Some("1"), Some("true")).unwrap_err();
+    assert!(
+        err.contains("CI") && err.contains("PLACEMAT_BLESS"),
+        "{err}"
+    );
+    assert!(
+        bless(Some("1"), Some("")).is_err(),
+        "an empty CI still counts as CI"
+    );
 }

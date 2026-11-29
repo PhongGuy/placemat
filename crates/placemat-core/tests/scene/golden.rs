@@ -7,7 +7,7 @@ use placemat_core::board::load;
 use placemat_core::scene::{Geometry, Op, Scene, SetKind};
 
 use crate::board_util::fixture;
-use crate::util::{STUB, everything};
+use crate::util::{STUB, bless_or_compare, everything};
 
 const BOARDS: [&str; 11] = [
     "arrow", "diamond", "ellipse", "empty", "escapes", "freedraw", "heads", "line", "rect", "text",
@@ -92,18 +92,9 @@ fn building_the_same_boards_twice_gives_identical_ops() {
 #[test]
 fn canonical_ops_match_the_golden_hashes() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/scene/golden.txt");
-    let now = render();
-    if std::env::var("PLACEMAT_BLESS").as_deref() == Ok("1") {
-        std::fs::write(&path, &now).unwrap();
-    }
-    let golden = std::fs::read_to_string(&path).unwrap_or_else(|e| {
-        panic!(
-            "{}: {e}; bless it once with PLACEMAT_BLESS=1",
-            path.display()
-        )
-    });
-    assert_eq!(
-        now, golden,
-        "roughr ops changed: a roughr, rand or sanitisation change is a format event"
+    bless_or_compare(
+        &path,
+        &render(),
+        "roughr ops changed: a roughr, rand or sanitisation change is a format event",
     );
 }

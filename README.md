@@ -22,7 +22,7 @@ A release build checks GitHub for a newer release at launch and then every 24 ho
 
 A download is staged as `placemat-update-*` files beside the AppImage or app bundle, or in the temp directory for the Windows installer, and each launch cleans up what an earlier run left there. On a filesystem that refuses file locks, such as some NFS mounts, that cleanup keeps the files rather than deleting them; they are safe to delete by hand while Placemat is not running.
 
-Checks and downloads go through the proxy named in `ALL_PROXY`, `HTTPS_PROXY` or `HTTP_PROXY` (upper or lower case, first set in that order wins) and skip it for hosts listed in `NO_PROXY`.
+Checks and downloads go through the HTTP proxy named in `ALL_PROXY`, `HTTPS_PROXY` or `HTTP_PROXY` (upper or lower case; the first in that order holding a valid proxy URL wins) and skip it for hosts listed in `NO_PROXY`. SOCKS proxies are not supported: a `socks` URL in one of these variables still wins, and the request then goes direct or fails.
 
 Set `PLACEMAT_NO_UPDATE_CHECK=1` in the environment to turn the check off. Builds from source, `make install` included, never check unless `PLACEMAT_UPDATE_MANIFEST_URL` points them at a test feed, and a test feed never goes through a proxy.
 

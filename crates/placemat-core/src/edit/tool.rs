@@ -86,7 +86,8 @@ enum State {
     },
     /// Pressed on empty canvas; a drag draws a marquee, a click clears unless Shift.
     PointingCanvas { start: (f64, f64), shift: bool },
-    /// A Shift press deselected a shape; the rest of the gesture does nothing.
+    /// A Shift press deselected a shape, or a drag began on a read-only board; the rest of
+    /// the gesture does nothing.
     Ignoring,
     Translating {
         start: (f64, f64),
@@ -113,7 +114,7 @@ impl SelectTool {
     pub fn pointer(&mut self, doc: &Document, ev: Pointer, zoom: f64) -> Effect {
         match ev {
             Pointer::Down { at, button, shift } => self.down(doc, at, button, shift, zoom),
-            Pointer::Move { at, held } => self.moved(at, held, zoom),
+            Pointer::Move { at, held } => self.moved(doc, at, held, zoom),
             Pointer::Up { at, button } => self.up(doc, at, button),
         }
     }
@@ -204,7 +205,7 @@ impl SelectTool {
         }
     }
 
-    fn moved(&mut self, at: (f64, f64), held: bool, zoom: f64) -> Effect {
+    fn moved(&mut self, doc: &Document, at: (f64, f64), held: bool, zoom: f64) -> Effect {
         // A move with nothing held means the release went elsewhere: cancel, never commit.
         if !held {
             return self.escape_gesture();
@@ -214,6 +215,11 @@ impl SelectTool {
             State::PointingShape { start } | State::PointingSelection { start, .. } => {
                 let start = *start;
                 if !past_threshold(start, at, zoom) {
+                    return Effect::None;
+                }
+                // A read-only board can be selected but not moved, so no preview snaps back.
+                if doc.is_read_only() {
+                    self.state = State::Ignoring;
                     return Effect::None;
                 }
                 self.state = State::Translating {

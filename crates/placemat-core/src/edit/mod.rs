@@ -142,6 +142,11 @@ impl Document {
         &self.scene
     }
 
+    /// Whether the board's format is newer than this build writes, so every edit is refused.
+    pub fn is_read_only(&self) -> bool {
+        matches!(self.access, Access::ReadOnly { .. })
+    }
+
     /// The selected elements.
     pub fn selection(&self) -> &Selection {
         &self.selection
@@ -160,7 +165,7 @@ impl Document {
     /// changes nothing records nothing. A refused edit leaves the board untouched, and a
     /// read-only board refuses every edit.
     pub fn apply(&mut self, e: Edit, m: &dyn TextMeasure) -> Result<bool, EditError> {
-        if matches!(self.access, Access::ReadOnly { .. }) {
+        if self.is_read_only() {
             return Err(EditError::ReadOnly);
         }
         let changes = match e {

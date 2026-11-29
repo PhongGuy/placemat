@@ -3,7 +3,9 @@
 use placemat_core::edit::{Button, Document, Edit, Effect, Pointer, SelectTool};
 use placemat_core::scene::Rect;
 
-use crate::util::{board_of, doc, filled, id, rect, sel};
+use placemat_core::board::write;
+
+use crate::util::{board_of, doc, doc_from_text, filled, id, rect, sel};
 
 fn down(x: f64, y: f64, shift: bool) -> Pointer {
     Pointer::Down {
@@ -233,4 +235,73 @@ fn releasing_on_a_selected_shape_without_dragging_selects_only_it() {
         feed(&mut t, &mut d, up(100.0, 50.0), 1.0),
         Effect::Select(sel(&["a"]))
     );
+}
+
+/// The two filled shapes on a board from a newer format, which loads read-only.
+fn read_only() -> Document {
+    let text = write(&board_of(vec![
+        filled("a", "a1", 0, 0),
+        filled("b", "a2", 300, 0),
+    ]))
+    .unwrap()
+    .replacen("version=0", "version=1", 1);
+    let d = doc_from_text(&text);
+    assert!(d.is_read_only());
+    d
+}
+
+#[test]
+fn a_writable_board_is_not_read_only() {
+    assert!(!two_filled().is_read_only());
+}
+
+#[test]
+fn a_drag_on_a_read_only_board_selects_but_never_moves() {
+    let (mut d, mut t) = (read_only(), SelectTool::default());
+    assert_eq!(
+        feed(&mut t, &mut d, down(100.0, 50.0, false), 1.0),
+        Effect::Select(sel(&["a"]))
+    );
+    assert_eq!(feed(&mut t, &mut d, mv(140.0, 50.0), 1.0), Effect::None);
+    assert_eq!(t.preview(), None);
+    assert_eq!(feed(&mut t, &mut d, up(140.0, 50.0), 1.0), Effect::None);
+    assert!(t.is_idle());
+    assert_eq!(d.selection(), &sel(&["a"]));
+}
+
+#[test]
+fn a_drag_from_inside_the_selection_on_a_read_only_board_never_moves() {
+    let (mut d, mut t) = (read_only(), SelectTool::default());
+    d.select(sel(&["a", "b"]));
+    assert_eq!(
+        feed(&mut t, &mut d, down(100.0, 50.0, false), 1.0),
+        Effect::None
+    );
+    assert_eq!(feed(&mut t, &mut d, mv(140.0, 50.0), 1.0), Effect::None);
+    assert_eq!(t.preview(), None);
+    // No click-narrowing after a drag either.
+    assert_eq!(feed(&mut t, &mut d, up(140.0, 50.0), 1.0), Effect::None);
+    assert_eq!(d.selection(), &sel(&["a", "b"]));
+}
+
+#[test]
+fn a_marquee_on_a_read_only_board_selects() {
+    let (mut d, mut t) = (read_only(), SelectTool::default());
+    feed(&mut t, &mut d, down(-20.0, -20.0, false), 1.0);
+    assert_eq!(feed(&mut t, &mut d, mv(250.0, 150.0), 1.0), Effect::Redraw);
+    assert_eq!(
+        feed(&mut t, &mut d, up(250.0, 150.0), 1.0),
+        Effect::Select(sel(&["a"]))
+    );
+}
+
+#[test]
+fn a_click_on_a_read_only_board_selects() {
+    let (mut d, mut t) = (read_only(), SelectTool::default());
+    assert_eq!(
+        feed(&mut t, &mut d, down(400.0, 50.0, false), 1.0),
+        Effect::Select(sel(&["b"]))
+    );
+    assert_eq!(feed(&mut t, &mut d, up(400.0, 50.0), 1.0), Effect::None);
+    assert_eq!(d.selection(), &sel(&["b"]));
 }

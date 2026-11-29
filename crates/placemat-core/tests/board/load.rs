@@ -295,6 +295,10 @@ fn a_newer_version_opens_read_only() {
 fn every_canonical_board_loads_the_same_with_crlf_line_endings() {
     for name in CANONICAL {
         let lf = fixture(&format!("canonical/{name}.board"));
+        assert!(
+            !lf.contains('\r'),
+            "{name} has CR line endings; it must check out LF"
+        );
         let crlf = lf.replace('\n', "\r\n");
         let loaded = load(crlf.as_bytes()).unwrap_or_else(|e| panic!("{name}: {e:?}"));
         assert_eq!(loaded.access, Access::ReadWrite, "{name}");

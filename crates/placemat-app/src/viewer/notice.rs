@@ -15,11 +15,13 @@ pub const NOTICE_CHARS: usize = 240;
 /// How many repairs the warnings banner lists before it counts the rest.
 pub const WARNING_LINES: usize = 5;
 
-/// Banner text under construction; `fit` is the byte length of the last cut that leaves room
-/// for the ellipsis.
+/// Banner text under construction.
 struct Bounded {
+    /// The text so far.
     out: String,
+    /// How many chars `out` holds.
     count: usize,
+    /// The byte length of the last cut that leaves room for the ellipsis.
     fit: usize,
 }
 

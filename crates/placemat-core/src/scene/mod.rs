@@ -279,6 +279,65 @@ impl Scene {
         }
     }
 
+    /// Brings the cache in line with `board` after every id in `ids` was added, changed or
+    /// removed, and regenerates each arrow bound to any of them once.
+    pub fn invalidate_many(
+        &mut self,
+        board: &Board,
+        m: &dyn TextMeasure,
+        ids: &BTreeSet<ElementId>,
+    ) {
+        // One linear pass each: drop the stale entries, then merge the fresh ones, already in
+        // paint order, into the survivors, so a select-all move never goes quadratic.
+        let arrows = &mut self.arrows;
+        self.entries.retain(|e| {
+            let keep = !ids.contains(&e.id);
+            if !keep {
+                unlink(arrows, e);
+            }
+            keep
+        });
+        let mut fresh: Vec<Entry> = ids
+            .iter()
+            .filter_map(|id| board.get(id))
+            .map(|e| entry(e, board, m))
+            .collect();
+        fresh.sort_by(|a, b| (&a.z, &a.id).cmp(&(&b.z, &b.id)));
+        for e in &fresh {
+            link(&mut self.arrows, e);
+        }
+        let old = std::mem::take(&mut self.entries);
+        let mut merged = Vec::with_capacity(old.len() + fresh.len());
+        let (mut old, mut fresh) = (old.into_iter().peekable(), fresh.into_iter().peekable());
+        loop {
+            let take_old = match (old.peek(), fresh.peek()) {
+                (Some(a), Some(b)) => (&a.z, &a.id) < (&b.z, &b.id),
+                (Some(_), None) => true,
+                (None, Some(_)) => false,
+                (None, None) => break,
+            };
+            merged.extend(if take_old { old.next() } else { fresh.next() });
+        }
+        self.entries = merged;
+        self.reindex();
+        // Arrows that were members of the set were just built from the final board.
+        let bound: BTreeSet<ElementId> = ids
+            .iter()
+            .filter_map(|id| self.arrows.get(id))
+            .flatten()
+            .filter(|arrow| !ids.contains(*arrow))
+            .cloned()
+            .collect();
+        for arrow in bound {
+            let (Some(e), Some(&i)) = (board.get(&arrow), self.index.get(&arrow)) else {
+                continue;
+            };
+            if let Some(slot) = self.entries.get_mut(i) {
+                slot.built = rough::build(e, board, m);
+            }
+        }
+    }
+
     /// The union of every element's bounds, or `None` for an empty scene.
     pub fn bounds(&self) -> Option<Rect> {
         self.entries

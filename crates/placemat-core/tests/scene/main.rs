@@ -15,6 +15,7 @@ mod fill;
 mod golden;
 mod hit;
 mod layout;
+mod many;
 mod perf;
 mod util;
 mod view;

@@ -1,8 +1,8 @@
 # The gate on every push to master and every pull request. The Linux job runs what `make check`
 # runs locally, with a locked Cargo.lock, plus the workflow lint, the script tests, the icons
 # and the notices. macOS runs clippy only, and the pilot job drives the app through the headless
-# gpui-pilot scenarios on software Vulkan. A manual run with `windows` ticked also runs clippy,
-# the core updater tests and the exe's icon and version resource check on windows-latest.
+# gpui-pilot scenarios on software Vulkan. A manual run with `windows` ticked also runs clippy
+# and the whole workspace test suite on windows-latest.
 name: CI
 
 on:
@@ -12,7 +12,7 @@ on:
   workflow_dispatch:
     inputs:
       windows:
-        description: Also run clippy, the updater tests and the exe resource check on windows-latest
+        description: Also run clippy and the whole test suite on windows-latest
         type: boolean
         default: false
 
@@ -125,8 +125,8 @@ jobs:
   windows:
     if: inputs.windows
     runs-on: windows-latest
-    # Cold runs took 5 to 8 minutes in November 2026; 20 bounds a hung run.
-    timeout-minutes: 20
+    # ASSUMED until the first full test run is measured; 45 bounds a hung run.
+    timeout-minutes: 45
     defaults:
       run:
         shell: bash
@@ -140,15 +140,9 @@ jobs:
           components: clippy
       - name: Clippy
         run: cargo clippy --locked --workspace --all-targets --all-features -- -Dwarnings
-      # Only the updater tests: a Windows checkout rewrites line endings, which breaks the
-      # golden fixtures the other suites compare byte for byte.
-      - name: Updater tests
-        run: |
-          cargo test --locked -p placemat-core --test update --test update_keys
-          cargo test --locked -p placemat-core --lib update::
-      # Builds placemat.exe and reads its icon and version resources back.
-      - name: Windows resources
-        run: cargo test --locked -p placemat-app --test windows_resources
+      # The pilot host is its own workspace and is not run here.
+      - name: Tests
+        run: cargo test --locked --workspace --no-fail-fast
 
   pilot:
     runs-on: ubuntu-26.04

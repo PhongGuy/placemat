@@ -1,0 +1,236 @@
+//! Pointer gestures through the select tool: click, shift, drag, marquee, pan and cancels.
+
+use placemat_core::edit::{Button, Document, Edit, Effect, Pointer, SelectTool};
+use placemat_core::scene::Rect;
+
+use crate::util::{board_of, doc, filled, id, rect, sel};
+
+fn down(x: f64, y: f64, shift: bool) -> Pointer {
+    Pointer::Down {
+        at: (x, y),
+        button: Button::Left,
+        shift,
+    }
+}
+fn mv(x: f64, y: f64) -> Pointer {
+    Pointer::Move {
+        at: (x, y),
+        held: true,
+    }
+}
+fn up(x: f64, y: f64) -> Pointer {
+    Pointer::Up {
+        at: (x, y),
+        button: Button::Left,
+    }
+}
+
+/// Feeds one event and applies a Select effect, as the app does.
+fn feed(t: &mut SelectTool, d: &mut Document, ev: Pointer, zoom: f64) -> Effect {
+    let effect = t.pointer(d, ev, zoom);
+    if let Effect::Select(s) = &effect {
+        d.select(s.clone());
+    }
+    effect
+}
+
+fn two_filled() -> Document {
+    doc(&board_of(vec![
+        filled("a", "a1", 0, 0),
+        filled("b", "a2", 300, 0),
+    ]))
+}
+
+#[test]
+fn a_click_selects_the_shape_under_the_pointer() {
+    let (mut d, mut t) = (two_filled(), SelectTool::default());
+    assert_eq!(
+        feed(&mut t, &mut d, down(100.0, 50.0, false), 1.0),
+        Effect::Select(sel(&["a"]))
+    );
+    assert!(!t.is_idle());
+    assert_eq!(feed(&mut t, &mut d, up(100.0, 50.0), 1.0), Effect::None);
+    assert!(t.is_idle());
+    assert_eq!(d.selection(), &sel(&["a"]));
+}
+
+#[test]
+fn shift_click_adds_then_toggles_off() {
+    let (mut d, mut t) = (two_filled(), SelectTool::default());
+    feed(&mut t, &mut d, down(100.0, 50.0, false), 1.0);
+    feed(&mut t, &mut d, up(100.0, 50.0), 1.0);
+    assert_eq!(
+        feed(&mut t, &mut d, down(400.0, 50.0, true), 1.0),
+        Effect::Select(sel(&["a", "b"]))
+    );
+    feed(&mut t, &mut d, up(400.0, 50.0), 1.0);
+    assert_eq!(
+        feed(&mut t, &mut d, down(100.0, 50.0, true), 1.0),
+        Effect::Select(sel(&["b"]))
+    );
+    // The rest of a deselecting gesture does nothing, even past the threshold.
+    assert_eq!(feed(&mut t, &mut d, mv(150.0, 50.0), 1.0), Effect::None);
+    assert_eq!(feed(&mut t, &mut d, up(150.0, 50.0), 1.0), Effect::None);
+    assert!(t.is_idle());
+}
+
+#[test]
+fn a_drag_past_the_threshold_commits_one_translate_from_the_gesture_start() {
+    let (mut d, mut t) = (two_filled(), SelectTool::default());
+    let zoom = 2.0;
+    feed(&mut t, &mut d, down(100.0, 50.0, false), zoom);
+    // 0.5 world units at zoom 2 is 1 px: under the 4 px threshold.
+    assert_eq!(feed(&mut t, &mut d, mv(100.5, 50.0), zoom), Effect::None);
+    assert_eq!(t.preview(), None);
+    assert_eq!(feed(&mut t, &mut d, mv(103.3, 51.2), zoom), Effect::Redraw);
+    assert_eq!(t.preview(), Some((3, 1)));
+    assert_eq!(feed(&mut t, &mut d, mv(110.6, 50.0), zoom), Effect::Redraw);
+    assert_eq!(t.preview(), Some((11, 0)));
+    let commit = Effect::Commit(Edit::Translate {
+        ids: vec![id("a")],
+        dx: 11,
+        dy: 0,
+    });
+    assert_eq!(feed(&mut t, &mut d, up(110.6, 50.0), zoom), commit);
+    assert!(t.is_idle());
+    assert_eq!(t.preview(), None);
+}
+
+#[test]
+fn escape_mid_drag_commits_nothing() {
+    let (mut d, mut t) = (two_filled(), SelectTool::default());
+    feed(&mut t, &mut d, down(100.0, 50.0, false), 1.0);
+    feed(&mut t, &mut d, mv(140.0, 50.0), 1.0);
+    assert_eq!(t.escape(&d), Effect::Redraw);
+    assert!(t.is_idle());
+    assert_eq!(t.preview(), None);
+    assert_eq!(feed(&mut t, &mut d, up(140.0, 50.0), 1.0), Effect::None);
+    assert_eq!(d.selection(), &sel(&["a"]));
+}
+
+#[test]
+fn escape_when_idle_clears_the_selection() {
+    let (mut d, mut t) = (two_filled(), SelectTool::default());
+    assert_eq!(t.escape(&d), Effect::None);
+    d.select(sel(&["a"]));
+    assert_eq!(t.escape(&d), Effect::Select(sel(&[])));
+}
+
+#[test]
+fn a_move_with_no_button_cancels_the_drag() {
+    let (mut d, mut t) = (two_filled(), SelectTool::default());
+    feed(&mut t, &mut d, down(100.0, 50.0, false), 1.0);
+    feed(&mut t, &mut d, mv(140.0, 50.0), 1.0);
+    let lost = Pointer::Move {
+        at: (150.0, 50.0),
+        held: false,
+    };
+    assert_eq!(feed(&mut t, &mut d, lost, 1.0), Effect::Redraw);
+    assert!(t.is_idle());
+    assert_eq!(feed(&mut t, &mut d, up(150.0, 50.0), 1.0), Effect::None);
+}
+
+#[test]
+fn a_click_on_empty_canvas_clears_unless_shift() {
+    let (mut d, mut t) = (two_filled(), SelectTool::default());
+    d.select(sel(&["a"]));
+    feed(&mut t, &mut d, down(1000.0, 1000.0, true), 1.0);
+    assert_eq!(feed(&mut t, &mut d, up(1000.0, 1000.0), 1.0), Effect::None);
+    assert_eq!(d.selection(), &sel(&["a"]));
+    feed(&mut t, &mut d, down(1000.0, 1000.0, false), 1.0);
+    assert_eq!(
+        feed(&mut t, &mut d, up(1000.0, 1000.0), 1.0),
+        Effect::Select(sel(&[]))
+    );
+}
+
+#[test]
+fn a_marquee_selects_only_what_it_contains_and_shift_adds() {
+    let (mut d, mut t) = (two_filled(), SelectTool::default());
+    feed(&mut t, &mut d, down(-20.0, -20.0, false), 1.0);
+    assert_eq!(feed(&mut t, &mut d, mv(250.0, 150.0), 1.0), Effect::Redraw);
+    assert_eq!(t.marquee(), Some(Rect::new(-20.0, -20.0, 250.0, 150.0)));
+    // b spans 300..500, partly outside: not selected.
+    assert_eq!(
+        feed(&mut t, &mut d, up(250.0, 150.0), 1.0),
+        Effect::Select(sel(&["a"]))
+    );
+    assert_eq!(t.marquee(), None);
+    feed(&mut t, &mut d, down(600.0, 150.0, true), 1.0);
+    feed(&mut t, &mut d, mv(280.0, -20.0), 1.0);
+    assert_eq!(t.marquee(), Some(Rect::new(280.0, -20.0, 600.0, 150.0)));
+    assert_eq!(
+        feed(&mut t, &mut d, up(280.0, -20.0), 1.0),
+        Effect::Select(sel(&["a", "b"]))
+    );
+}
+
+#[test]
+fn a_middle_drag_pans_in_screen_pixels() {
+    let (mut d, mut t) = (two_filled(), SelectTool::default());
+    let press = Pointer::Down {
+        at: (0.0, 0.0),
+        button: Button::Middle,
+        shift: false,
+    };
+    assert_eq!(feed(&mut t, &mut d, press, 2.0), Effect::None);
+    assert_eq!(
+        feed(&mut t, &mut d, mv(5.0, 0.0), 2.0),
+        Effect::Pan {
+            screen_dx: 10.0,
+            screen_dy: 0.0
+        }
+    );
+    // The app panned, so the grabbed world point (0,0) is under the pointer again; one more
+    // pixel right and down reads as world (0.5, 0.5).
+    assert_eq!(
+        feed(&mut t, &mut d, mv(0.5, 0.5), 2.0),
+        Effect::Pan {
+            screen_dx: 1.0,
+            screen_dy: 1.0
+        }
+    );
+    let release = Pointer::Up {
+        at: (0.5, 0.5),
+        button: Button::Middle,
+    };
+    assert_eq!(feed(&mut t, &mut d, release, 2.0), Effect::None);
+    assert!(t.is_idle());
+    assert!(d.selection().is_empty());
+}
+
+#[test]
+fn a_press_inside_a_selected_shape_drags_the_whole_selection() {
+    // Unfilled: the press at the centre misses the outline but is inside a's bounds.
+    let mut d = doc(&board_of(vec![
+        rect("a", "a1", 0, 0),
+        rect("b", "a2", 300, 0),
+    ]));
+    let mut t = SelectTool::default();
+    d.select(sel(&["a", "b"]));
+    assert_eq!(
+        feed(&mut t, &mut d, down(100.0, 50.0, false), 1.0),
+        Effect::None
+    );
+    feed(&mut t, &mut d, mv(120.0, 60.0), 1.0);
+    let commit = Effect::Commit(Edit::Translate {
+        ids: vec![id("a"), id("b")],
+        dx: 20,
+        dy: 10,
+    });
+    assert_eq!(feed(&mut t, &mut d, up(120.0, 60.0), 1.0), commit);
+}
+
+#[test]
+fn releasing_on_a_selected_shape_without_dragging_selects_only_it() {
+    let (mut d, mut t) = (two_filled(), SelectTool::default());
+    d.select(sel(&["a", "b"]));
+    assert_eq!(
+        feed(&mut t, &mut d, down(100.0, 50.0, false), 1.0),
+        Effect::None
+    );
+    assert_eq!(
+        feed(&mut t, &mut d, up(100.0, 50.0), 1.0),
+        Effect::Select(sel(&["a"]))
+    );
+}

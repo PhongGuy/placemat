@@ -2,10 +2,12 @@
 //! [`Edit`]s as single undo steps, and tracks whether the board differs from its saved state.
 
 mod history;
+mod tool;
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use history::{Change, Entry, History};
+pub use tool::*;
 
 use crate::board::{
     Access, ArrowEnd, Board, COORD_MAX, Element, ElementId, Kind, LimitReached, Loaded, Point,

@@ -665,13 +665,13 @@ mod board_util;
 mod tests {
     use gpui_kit::{Background, PaintedPath};
     use placemat_core::board::Colour;
-    use placemat_core::board::{Boxed, FillStyle, Point, Size, read_file};
+    use placemat_core::board::{FillStyle, read_file};
     use placemat_core::scene::FixedAdvance;
     use placemat_core::scene::Framing;
     use placemat_core::scene::LabelLine;
 
     use super::board_util::{
-        all_kinds_board, el, extremes_board, limits_board, stacked_hachure_board,
+        all_kinds_board, extremes_board, hachured_box, limits_board, stacked_hachure_board,
         stacked_hachure_boxes,
     };
     use super::*;
@@ -859,20 +859,6 @@ mod tests {
             assert_eq!(ink(SetKind::Fill, &stroke, Fill::None, a), None);
             assert_eq!(ink(SetKind::Sketch, &stroke, Fill::None, a), None);
         }
-    }
-
-    /// One hachured, dashed box `side` units square, centred on the origin.
-    fn hachured_box(side: i32) -> Board {
-        let mut body = Boxed::new(Point::new(-side / 2, -side / 2), Size::new(side, side));
-        body.fill = Fill::Colour {
-            colour: placemat_core::board::Colour::rgb(0xa5, 0xd8, 0xff),
-            style: FillStyle::Hachure,
-        };
-        let mut e = el("box", 1, "a1", Kind::Rect(body));
-        e.stroke.dash = placemat_core::board::Dash::Dashed;
-        let mut b = Board::new();
-        b.insert(e).unwrap();
-        b
     }
 
     #[test]

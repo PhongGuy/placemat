@@ -40,7 +40,7 @@ impl LabelLine {
         let mut hidden = Vec::new();
         for piece in text::pieces(line) {
             match piece {
-                Piece::Text(t) => out.extend(t.chars().map(|c| if c == '\t' { ' ' } else { c })),
+                Piece::Text(t) => out.extend(t.chars().map(text::shown)),
                 Piece::Hidden(c) => {
                     let start = out.len();
                     out.push_str(&text::tag(c));

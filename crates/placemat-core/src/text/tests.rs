@@ -1,6 +1,6 @@
 //! The hidden set: every table edge, the kept contexts, flags, and the round trip.
 
-use super::{HIDDEN, Piece, UNIFIED_IDEOGRAPH, display, is_hidden, pieces, tag};
+use super::{HIDDEN, Piece, UNIFIED_IDEOGRAPH, display, is_hidden, pieces, shown, tag};
 
 const ENGLAND: &str = "\u{1F3F4}\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}";
 
@@ -230,4 +230,11 @@ fn pieces_reproduce_the_input_and_split_out_each_hidden_code_point() {
         .collect();
     assert_eq!(back, s);
     assert_eq!(pieces("").count(), 0);
+}
+
+#[test]
+fn shown_draws_a_tab_as_a_space_and_keeps_everything_else() {
+    assert_eq!(shown('\t'), ' ');
+    assert_eq!(shown('\n'), '\n');
+    assert_eq!(shown('a'), 'a');
 }

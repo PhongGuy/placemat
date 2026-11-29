@@ -15,11 +15,13 @@ pub const NOTICE_CHARS: usize = 240;
 /// How many repairs the warnings banner lists before it counts the rest.
 pub const WARNING_LINES: usize = 5;
 
-/// Banner text under construction; `fit` is the byte length of the last cut that leaves room
-/// for the ellipsis.
+/// Banner text under construction.
 struct Bounded {
+    /// The text so far.
     out: String,
+    /// How many chars `out` holds.
     count: usize,
+    /// The byte length of the last cut that leaves room for the ellipsis.
     fit: usize,
 }
 
@@ -57,7 +59,7 @@ pub fn clean(s: &str) -> String {
     for piece in text::pieces(s) {
         let more = if let Piece::Text(t) = piece {
             t.chars().all(|c| {
-                let c = if c == '\n' || c == '\t' { ' ' } else { c };
+                let c = if c == '\n' { ' ' } else { text::shown(c) };
                 b.push(c.encode_utf8(&mut buf))
             })
         } else if let Piece::Hidden(c) = piece {

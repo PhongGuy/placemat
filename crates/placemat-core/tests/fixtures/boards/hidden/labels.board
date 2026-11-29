@@ -28,3 +28,12 @@ text "hidText1" {
     stroke "#e03131" width=2 roughness=0 dash=solid
     z "a3"
 }
+
+text "hidFam01" {
+    at 0 600
+    seed 4
+    content "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}"
+    font family=normal size=20 align=left
+    stroke "#e03131" width=2 roughness=0 dash=solid
+    z "a4"
+}

@@ -25,7 +25,9 @@ fn cull_maps_visible_bounds_through_the_camera_in_paint_order() {
     let board = canonical("rect.board");
     let scene = Scene::build(&board, &FixedAdvance::new(0.5, 1.25));
     let camera = Camera::new((50.0, 100.0), 2.0);
-    let items = cull(&scene, camera, (2000.0, 1000.0));
+    let items: Vec<_> = cull(&scene, camera, (2000.0, 1000.0))
+        .map(|(_, i)| i)
+        .collect();
     let ids: Vec<&str> = items.iter().map(|i| i.id.as_str()).collect();
     assert_eq!(ids, ["3kTq8wZp", "7hWc4nRd"]);
     let world = scene
@@ -50,12 +52,16 @@ fn cull_maps_visible_bounds_through_the_camera_in_paint_order() {
 fn cull_drops_what_the_viewport_misses_and_simplifies_small_shapes() {
     let board = canonical("rect.board");
     let scene = Scene::build(&board, &FixedAdvance::new(0.5, 1.25));
-    let left = cull(&scene, Camera::new((0.0, 0.0), 1.0), (400.0, 400.0));
+    let left: Vec<_> = cull(&scene, Camera::new((0.0, 0.0), 1.0), (400.0, 400.0))
+        .map(|(_, i)| i)
+        .collect();
     assert_eq!(
         left.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(),
         ["3kTq8wZp"]
     );
-    let far = cull(&scene, Camera::new((0.0, 0.0), 0.1), (400.0, 400.0));
+    let far: Vec<_> = cull(&scene, Camera::new((0.0, 0.0), 0.1), (400.0, 400.0))
+        .map(|(_, i)| i)
+        .collect();
     assert_eq!(far.len(), 2);
     assert!(
         far.iter().all(|i| i.detail == Detail::Simple),
@@ -160,7 +166,9 @@ rect "mid" {
 fn leaves_come_in_paint_order_not_screen_order() {
     let board = load(STACKED.as_bytes()).unwrap().board;
     let scene = Scene::build(&board, &FixedAdvance::new(0.5, 1.25));
-    let items = cull(&scene, Camera::new((0.0, 0.0), 1.0), (800.0, 600.0));
+    let items: Vec<_> = cull(&scene, Camera::new((0.0, 0.0), 1.0), (800.0, 600.0))
+        .map(|(_, i)| i)
+        .collect();
     let canvas = Rect::new(10.0, 20.0, 810.0, 620.0);
     let found = leaves(&items, &board, canvas, 2.0);
     let authors: Vec<&str> = found.iter().map(|l| l.author.as_str()).collect();
@@ -180,7 +188,9 @@ fn leaves_come_in_paint_order_not_screen_order() {
 fn leaves_skip_items_wholly_off_the_canvas() {
     let board = load(STACKED.as_bytes()).unwrap().board;
     let scene = Scene::build(&board, &FixedAdvance::new(0.5, 1.25));
-    let items = cull(&scene, Camera::new((0.0, 0.0), 1.0), (800.0, 600.0));
+    let items: Vec<_> = cull(&scene, Camera::new((0.0, 0.0), 1.0), (800.0, 600.0))
+        .map(|(_, i)| i)
+        .collect();
     let narrow = Rect::new(0.0, 0.0, 800.0, 40.0);
     let found = leaves(&items, &board, narrow, 1.0);
     assert_eq!(

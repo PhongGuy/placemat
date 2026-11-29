@@ -33,12 +33,17 @@ pub fn item(v: &Visible<'_>, camera: Camera) -> Item {
     }
 }
 
-/// Every element a `viewport`-sized canvas shows through `camera`, in paint order.
-pub fn cull(scene: &Scene, camera: Camera, viewport: (f64, f64)) -> Vec<Item> {
-    scene
-        .visible(camera.view(viewport))
-        .map(|v| item(&v, camera))
-        .collect()
+/// Every element a `viewport`-sized canvas shows through `camera`, in paint order, each with
+/// its placement on the canvas.
+pub fn cull(
+    scene: &Scene,
+    camera: Camera,
+    viewport: (f64, f64),
+) -> impl Iterator<Item = (Visible<'_>, Item)> {
+    scene.visible(camera.view(viewport)).map(move |v| {
+        let placed = item(&v, camera);
+        (v, placed)
+    })
 }
 
 /// Names the canvas node `board-canvas` (author id) and `Board` (label). Session trees carry

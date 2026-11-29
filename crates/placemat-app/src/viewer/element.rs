@@ -217,31 +217,26 @@ struct Planned<'a> {
     grant: Grant,
     /// Each of `v.geometry.rough`'s sets priced, empty when the item cannot paint at Full.
     rough: Vec<Priced>,
-    /// Each of `v.geometry.outline`'s sets priced, empty when the item paints as a dot.
-    outline: Vec<Priced>,
+    /// Each of `v.geometry.outline`'s Stroke sets priced in outline order, empty when the
+    /// item paints as a dot.
+    simple: Vec<Priced>,
 }
 
 impl Planned<'_> {
-    /// The sets to paint at the granted detail with their dash patterns: Full all `rough`,
-    /// Simple the `outline`'s Stroke sets, as `paint::painted` chooses them.
+    /// The sets `paint::painted` chooses at the granted detail, with their dash patterns.
     fn sets(&self) -> Vec<(&OpSet, Option<[f32; 2]>)> {
-        let g = self.v.geometry;
-        match self.grant.detail {
-            Detail::Full => g
-                .rough
-                .iter()
-                .zip(&self.rough)
-                .map(|(s, p)| (s, p.dash))
-                .collect(),
-            Detail::Simple => g
-                .outline
-                .iter()
-                .zip(&self.outline)
-                .filter(|(s, _)| s.kind == SetKind::Stroke)
-                .map(|(s, p)| (s, p.dash))
-                .collect(),
-            Detail::Dot | _ => Vec::new(),
-        }
+        let detail = self.grant.detail;
+        // `painted` yields Simple's sets in outline order with the same Stroke filter that
+        // built `simple`, so the two zip set for set.
+        let priced: &[Priced] = match detail {
+            Detail::Full => &self.rough,
+            Detail::Simple => &self.simple,
+            Detail::Dot | _ => &[],
+        };
+        paint::painted(self.v.geometry, detail)
+            .zip(priced)
+            .map(|(s, p)| (s, p.dash))
+            .collect()
     }
 }
 
@@ -281,10 +276,8 @@ struct TagColours {
 /// Culls the scene through the camera, prices each visible element and grants it what the
 /// frame budget allows, in paint order.
 fn plan<'a>(scene: &'a Scene, board: &Board, view: View) -> Vec<Planned<'a>> {
-    let mut seen: Vec<Planned<'a>> = scene
-        .visible(view.camera.view(view.viewport))
-        .map(|v| {
-            let item = frame::item(&v, view.camera);
+    let mut seen: Vec<Planned<'a>> = frame::cull(scene, view.camera, view.viewport)
+        .map(|(v, item)| {
             let natural = item.detail;
             let (rough, outline) = match board.get(v.id) {
                 Some(e) => price_sets(&v, natural, &e.stroke, view),
@@ -312,7 +305,7 @@ fn plan<'a>(scene: &'a Scene, board: &Board, view: View) -> Vec<Planned<'a>> {
                 cost,
                 grant: Grant::new(Detail::Dot, false),
                 rough,
-                outline,
+                simple,
             }
         })
         .collect();

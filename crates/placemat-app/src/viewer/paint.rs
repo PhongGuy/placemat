@@ -29,11 +29,6 @@ pub fn to_px(local: (f32, f32), origin: (f64, f64), camera: Camera) -> (f32, f32
     (x as f32, y as f32)
 }
 
-/// Summed screen length of the set's control polygon, from each Move.
-pub fn screen_len(ops: &[Op], origin: (f64, f64), camera: Camera) -> f32 {
-    walk(ops, origin, camera, 1.0).len as f32
-}
-
 /// A set's control polygon on screen, in canvas logical pixels, from one walk over its ops.
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq)]

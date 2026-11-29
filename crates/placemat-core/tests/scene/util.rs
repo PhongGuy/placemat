@@ -109,8 +109,10 @@ pub fn bless(flag: Option<&str>, ci: Option<&str>) -> Result<bool, String> {
 /// equals `now`. Returns the committed text.
 pub fn bless_or_compare(path: &Path, now: &str, drift: &str) -> String {
     let flag = std::env::var("PLACEMAT_BLESS").ok();
-    let ci = std::env::var("CI").ok();
-    if bless(flag.as_deref(), ci.as_deref()).unwrap_or_else(|e| panic!("{e}")) {
+    // Presence alone marks CI, so a non-UTF-8 value still counts as set.
+    let ci = std::env::var_os("CI");
+    let ci = ci.as_ref().map(|v| v.to_str().unwrap_or(""));
+    if bless(flag.as_deref(), ci).unwrap_or_else(|e| panic!("{e}")) {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, now).unwrap();
     }
@@ -120,8 +122,34 @@ pub fn bless_or_compare(path: &Path, now: &str, drift: &str) -> String {
             path.display()
         )
     });
-    assert!(committed == now, "{}: {drift}", path.display());
+    if let Some(at) = first_drift(&committed, now) {
+        panic!("{}: {drift}; {at}", path.display());
+    }
     committed
+}
+
+/// The first line where `now` departs from `committed`, with its number and both texts, or None
+/// when they are equal.
+pub fn first_drift(committed: &str, now: &str) -> Option<String> {
+    if committed == now {
+        return None;
+    }
+    let (mut old, mut new) = (committed.lines(), now.lines());
+    let shown = |l: Option<&str>| l.map_or("<end of file>".to_owned(), |l| format!("{l:?}"));
+    for n in 1.. {
+        let (o, w) = (old.next(), new.next());
+        if o.is_none() && w.is_none() {
+            return Some("only the line endings differ".into());
+        }
+        if o != w {
+            return Some(format!(
+                "first difference at line {n}: expected {}, actual {}",
+                shown(o),
+                shown(w)
+            ));
+        }
+    }
+    None
 }
 
 #[test]
@@ -138,5 +166,24 @@ fn bless_follows_the_flag_and_refuses_under_ci() {
     assert!(
         bless(Some("1"), Some("")).is_err(),
         "an empty CI still counts as CI"
+    );
+}
+
+#[test]
+fn drift_names_the_first_differing_line() {
+    assert_eq!(first_drift("a\nb\nc\n", "a\nb\nc\n"), None);
+    let d = first_drift("a\nb\nc\n", "a\nB\nc\n").unwrap();
+    assert!(
+        d.contains("line 2") && d.contains("\"b\"") && d.contains("\"B\""),
+        "{d}"
+    );
+    let short = first_drift("a\nb\n", "a\n").unwrap();
+    assert!(
+        short.contains("line 2") && short.contains("<end of file>"),
+        "{short}"
+    );
+    assert_eq!(
+        first_drift("a\r\n", "a\n").as_deref(),
+        Some("only the line endings differ")
     );
 }

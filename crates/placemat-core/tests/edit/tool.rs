@@ -305,3 +305,95 @@ fn a_click_on_a_read_only_board_selects() {
     assert_eq!(feed(&mut t, &mut d, up(400.0, 50.0), 1.0), Effect::None);
     assert_eq!(d.selection(), &sel(&["b"]));
 }
+
+#[test]
+fn a_click_inside_the_selection_off_every_shape_clears_unless_shift() {
+    // Unfilled: the centre is inside a's bounds but on no outline.
+    let mut d = doc(&board_of(vec![
+        rect("a", "a1", 0, 0),
+        rect("b", "a2", 300, 0),
+    ]));
+    let mut t = SelectTool::default();
+    d.select(sel(&["a", "b"]));
+    feed(&mut t, &mut d, down(100.0, 50.0, true), 1.0);
+    assert_eq!(feed(&mut t, &mut d, up(100.0, 50.0), 1.0), Effect::None);
+    assert_eq!(d.selection(), &sel(&["a", "b"]));
+    assert_eq!(
+        feed(&mut t, &mut d, down(100.0, 50.0, false), 1.0),
+        Effect::None
+    );
+    assert_eq!(
+        feed(&mut t, &mut d, up(100.0, 50.0), 1.0),
+        Effect::Select(sel(&[]))
+    );
+}
+
+#[test]
+fn a_drag_released_where_it_started_redraws_and_commits_nothing() {
+    let (mut d, mut t) = (two_filled(), SelectTool::default());
+    feed(&mut t, &mut d, down(100.0, 50.0, false), 1.0);
+    assert_eq!(feed(&mut t, &mut d, mv(140.0, 50.0), 1.0), Effect::Redraw);
+    assert_eq!(feed(&mut t, &mut d, up(100.2, 49.9), 1.0), Effect::Redraw);
+    assert!(t.is_idle());
+    assert_eq!(d.history_len(), 0);
+}
+
+#[test]
+fn a_marquee_that_picks_the_current_selection_only_redraws() {
+    let (mut d, mut t) = (two_filled(), SelectTool::default());
+    d.select(sel(&["a"]));
+    feed(&mut t, &mut d, down(-20.0, -20.0, false), 1.0);
+    feed(&mut t, &mut d, mv(250.0, 150.0), 1.0);
+    assert_eq!(feed(&mut t, &mut d, up(250.0, 150.0), 1.0), Effect::Redraw);
+    assert_eq!(t.marquee(), None);
+}
+
+#[test]
+fn a_release_of_the_other_button_is_ignored() {
+    let (mut d, mut t) = (two_filled(), SelectTool::default());
+    feed(&mut t, &mut d, down(100.0, 50.0, false), 1.0);
+    let middle_up = Pointer::Up {
+        at: (100.0, 50.0),
+        button: Button::Middle,
+    };
+    assert_eq!(feed(&mut t, &mut d, middle_up, 1.0), Effect::None);
+    assert!(!t.is_idle());
+    feed(&mut t, &mut d, up(100.0, 50.0), 1.0);
+    assert!(t.is_idle());
+
+    let press = Pointer::Down {
+        at: (0.0, 0.0),
+        button: Button::Middle,
+        shift: false,
+    };
+    feed(&mut t, &mut d, press, 1.0);
+    assert_eq!(feed(&mut t, &mut d, up(0.0, 0.0), 1.0), Effect::None);
+    assert!(!t.is_idle());
+    assert_eq!(feed(&mut t, &mut d, middle_up, 1.0), Effect::None);
+    assert!(t.is_idle());
+}
+
+#[test]
+fn a_move_with_no_button_cancels_every_gesture_without_committing() {
+    let lost = |x: f64, y: f64| Pointer::Move {
+        at: (x, y),
+        held: false,
+    };
+    let (mut d, mut t) = (two_filled(), SelectTool::default());
+    // Pressed on a shape, before any drag: no click-narrow, nothing to redraw.
+    feed(&mut t, &mut d, down(100.0, 50.0, false), 1.0);
+    assert_eq!(feed(&mut t, &mut d, lost(140.0, 50.0), 1.0), Effect::None);
+    assert!(t.is_idle());
+    assert_eq!(feed(&mut t, &mut d, up(140.0, 50.0), 1.0), Effect::None);
+    // Mid-marquee: the marquee goes and the selection stays.
+    feed(&mut t, &mut d, down(-20.0, -20.0, false), 1.0);
+    feed(&mut t, &mut d, mv(600.0, 150.0), 1.0);
+    assert_eq!(
+        feed(&mut t, &mut d, lost(600.0, 150.0), 1.0),
+        Effect::Redraw
+    );
+    assert_eq!(t.marquee(), None);
+    assert_eq!(feed(&mut t, &mut d, up(600.0, 150.0), 1.0), Effect::None);
+    assert_eq!(d.selection(), &sel(&["a"]));
+    assert_eq!(d.history_len(), 0);
+}

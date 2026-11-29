@@ -138,8 +138,14 @@ pub fn first_drift(committed: &str, now: &str) -> Option<String> {
     let shown = |l: Option<&str>| l.map_or("<end of file>".to_owned(), |l| format!("{l:?}"));
     for n in 1.. {
         let (o, w) = (old.next(), new.next());
+        // Same lines throughout: either one side lacks the last newline or the endings differ.
         if o.is_none() && w.is_none() {
-            return Some("only the line endings differ".into());
+            let why = if committed.ends_with('\n') == now.ends_with('\n') {
+                "only the line endings differ"
+            } else {
+                "only the final newline differs"
+            };
+            return Some(why.into());
         }
         if o != w {
             return Some(format!(
@@ -186,4 +192,11 @@ fn drift_names_the_first_differing_line() {
         first_drift("a\r\n", "a\n").as_deref(),
         Some("only the line endings differ")
     );
+    for (committed, now) in [("a\n", "a"), ("a", "a\n")] {
+        assert_eq!(
+            first_drift(committed, now).as_deref(),
+            Some("only the final newline differs"),
+            "{committed:?} vs {now:?}"
+        );
+    }
 }

@@ -72,15 +72,13 @@ fn text_and_label_layout_match_the_golden() {
     if let Ok(on_disk) = std::fs::read_to_string(&path) {
         assert!(
             !on_disk.contains('\r'),
-            "{} holds a CR: .gitattributes must keep \
-             `crates/placemat-core/tests/fixtures/scene/*.txt text eol=lf` and \
-             tests/fixtures/scene/.gitattributes its `* -text`",
+            "{} holds a CR: tests/fixtures/scene/.gitattributes must keep its `* -text`",
             path.display()
         );
     }
     bless_or_compare(
         &path,
         &render(),
-        "text or label layout changed: line breaking, caps, tags or placement moved",
+        "text or label layout changed: line splitting, tags, measurement or placement moved",
     );
 }

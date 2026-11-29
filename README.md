@@ -10,11 +10,11 @@ Early, not usable yet. The app opens one empty window; none of the features abov
 
 You need Rust 1.99 or newer, a C compiler, and on Linux the system libraries listed in [CONTRIBUTING.md](CONTRIBUTING.md#requirements). From a checkout:
 
-    make run
+    make
 
-That builds and opens the app, the same as `cargo run -p placemat-app`. `cargo build --release` puts the `placemat` binary in `target/release`.
+That installs `placemat` in `~/.cargo/bin` (or `PREFIX=<dir>` for `<dir>/bin`) and, on Linux, adds a desktop entry and icons under `~/.local/share`. `make uninstall` removes them.
 
-`make install` puts `placemat` in `~/.cargo/bin` (or `PREFIX=<dir>` for `<dir>/bin`) and, on Linux, adds a desktop entry and icons under `~/.local/share`. `make uninstall` removes them.
+`make run` builds and opens the app without installing it, the same as `cargo run -p placemat-app`. `cargo build --release` puts the `placemat` binary in `target/release`.
 
 ## Updates
 

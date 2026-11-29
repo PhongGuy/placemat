@@ -189,20 +189,39 @@ fn magnitude(r: &mut fastrand::Rng, max: f64) -> f64 {
     if r.bool() { m } else { -m }
 }
 
+// Half the time a size a real pan or zoom could produce, so the accept path is sampled as well
+// as the refuse path; otherwise any finite magnitude.
+fn step(r: &mut fastrand::Rng) -> f64 {
+    if r.bool() {
+        let m = 10f64.powf(r.f64() * 14.0 - 3.0);
+        if r.bool() { m } else { -m }
+    } else {
+        magnitude(r, f64::MAX)
+    }
+}
+
 #[test]
 fn camera_origin_stays_finite_and_bounded_under_any_finite_input() {
     let mut r = fastrand::Rng::with_seed(0x5ca1e);
+    // Applied and refused steps for pan and zoom, so the sweep cannot quietly stop sampling one.
+    let [mut pans, mut zooms] = [[0u32; 2]; 2];
     for run in 0..200 {
         let mut c = Camera::default();
-        for step in 0..50 {
+        for step_no in 0..50 {
             let before = c;
             if r.bool() {
-                c.pan(magnitude(&mut r, f64::MAX), magnitude(&mut r, f64::MAX));
+                c.pan(step(&mut r), step(&mut r));
+                pans[usize::from(c == before)] += 1;
             } else {
-                let screen = (magnitude(&mut r, f64::MAX), magnitude(&mut r, f64::MAX));
-                let factor = magnitude(&mut r, f64::MAX).abs();
+                let screen = (step(&mut r), step(&mut r));
+                let factor = if r.bool() {
+                    10f64.powf(r.f64() * 2.0 - 1.0)
+                } else {
+                    magnitude(&mut r, f64::MAX).abs()
+                };
                 let under = before.to_world(screen);
                 c.zoom_about(screen, factor);
+                zooms[usize::from(c == before)] += 1;
                 // A committed zoom keeps the world point under the cursor, to rounding.
                 if c != before && under.0.is_finite() && under.1.is_finite() {
                     let after = c.to_world(screen);
@@ -210,7 +229,7 @@ fn camera_origin_stays_finite_and_bounded_under_any_finite_input() {
                         let scale = 1f64.max(u.abs()).max((s / c.zoom).abs());
                         assert!(
                             (a - u).abs() <= 1e-12 * scale,
-                            "run {run} step {step}: {c:?}"
+                            "run {run} step {step_no}: {c:?}"
                         );
                     }
                 }
@@ -221,9 +240,12 @@ fn camera_origin_stays_finite_and_bounded_under_any_finite_input() {
                     && y.is_finite()
                     && x.abs() <= Camera::ORIGIN_MAX
                     && y.abs() <= Camera::ORIGIN_MAX,
-                "run {run} step {step}: {before:?} -> {c:?}"
+                "run {run} step {step_no}: {before:?} -> {c:?}"
             );
         }
+    }
+    for n in pans.into_iter().chain(zooms) {
+        assert!(n >= 1000, "applied/refused: pans {pans:?} zooms {zooms:?}");
     }
 }
 

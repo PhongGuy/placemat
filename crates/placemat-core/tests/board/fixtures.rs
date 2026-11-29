@@ -4,8 +4,8 @@ use placemat_core::board::{Access, Board, LIMITS, Warning, WriteError, load, wri
 
 use crate::boardgen;
 use crate::util::{
-    STACKED_BOXES, all_kinds_board, extremes_board, fixture, limit, limits_board, rect,
-    stacked_hachure_board, stacked_hachure_boxes,
+    STACKED_BOXES, all_kinds_board, extremes_board, fixture, hachured_box, limit, limits_board,
+    rect, stacked_hachure_board, stacked_hachure_boxes,
 };
 
 pub(crate) const CANONICAL: [&str; 11] = [
@@ -112,6 +112,27 @@ fn the_stacked_hachure_board_is_within_the_limits_and_reopens() {
     assert_eq!(again.board, b, "it round-trips");
     let small = stacked_hachure_boxes(1000);
     assert_eq!(small.len(), STACKED_BOXES, "every small box went in");
+}
+
+#[test]
+fn the_hachured_box_is_one_dashed_hachured_rect_and_reopens() {
+    use placemat_core::board::{Dash, Fill, FillStyle, Kind};
+    let b = hachured_box(1000);
+    let shapes: Vec<_> = b.elements().collect();
+    assert_eq!(shapes.len(), 1);
+    assert_eq!(shapes[0].stroke.dash, Dash::Dashed);
+    let Kind::Rect(body) = &shapes[0].kind else {
+        panic!("not a rect: {:?}", shapes[0].kind);
+    };
+    assert!(matches!(
+        body.fill,
+        Fill::Colour {
+            style: FillStyle::Hachure,
+            ..
+        }
+    ));
+    let again = load(write(&b).unwrap().as_bytes()).unwrap();
+    assert_eq!(again.board, b, "it round-trips");
 }
 
 #[test]

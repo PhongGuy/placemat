@@ -14,14 +14,16 @@ pub enum SaveError {
     /// The board cannot be written at all; no file was touched.
     #[error(transparent)]
     Write(#[from] WriteError),
-    /// The file system refused a step; the original file is untouched and no temp file remains.
+    /// The file system refused a step. No temp file remains, and the original is untouched unless
+    /// only the final directory sync failed. Saving again is safe.
     #[error("cannot save the board: {0}")]
     Io(#[from] std::io::Error),
 }
 
 /// Writes `board`'s canonical text over the existing file at `path`, following symlinks, through
 /// a temp file in the same directory that is synced and renamed into place. The original is never
-/// truncated; on failure it is untouched and the temp file is removed.
+/// truncated. On failure the temp file is removed and the original is untouched, except when only
+/// the final directory sync fails: the new text is then already in place but not confirmed durable.
 pub fn save(path: &Path, board: &Board) -> Result<(), SaveError> {
     // Refuse a read-only or oversized board before any file work, and resolve links so the
     // rename replaces the real file rather than the link.

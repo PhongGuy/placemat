@@ -1,8 +1,9 @@
 //! A board turned into cached, sanitised, hand-drawn world geometry. [`Scene`] holds one entry
 //! per element in paint order, answers what a view rectangle touches with a flat bounds scan,
-//! and stays current only through [`Scene::invalidate`], which also redraws bound arrows. Text
-//! is laid out through an injected [`TextMeasure`]; [`Camera`] and the view rules map world
-//! units to screen pixels and pick the detail level, dash pattern and label size.
+//! and stays current only through [`Scene::invalidate`] and [`Scene::invalidate_many`], which
+//! also redraw bound arrows. Text is laid out through an injected [`TextMeasure`]; [`Camera`]
+//! and the view rules map world units to screen pixels and pick the detail level, dash pattern
+//! and label size.
 #![deny(
     clippy::indexing_slicing,
     clippy::string_slice,
@@ -207,8 +208,8 @@ struct Entry {
 
 /// A board's cached geometry in paint order, culled by a flat bounds scan.
 ///
-/// Edits reach it only through [`Scene::invalidate`], which also regenerates every arrow bound
-/// to the changed element.
+/// Edits reach it only through [`Scene::invalidate`] and [`Scene::invalidate_many`], which also
+/// regenerate every arrow bound to a changed element.
 #[derive(Debug, Clone, Default)]
 pub struct Scene {
     entries: Vec<Entry>,

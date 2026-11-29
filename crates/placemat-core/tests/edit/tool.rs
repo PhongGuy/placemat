@@ -246,7 +246,7 @@ fn read_only() -> Document {
     .unwrap()
     .replacen("version=0", "version=1", 1);
     let d = doc_from_text(&text);
-    assert!(d.is_read_only());
+    assert!(d.is_read_only(), "a newer format must load read-only");
     d
 }
 

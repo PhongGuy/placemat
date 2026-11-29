@@ -31,6 +31,18 @@ fn write_all(dir: &Path, names: &[String]) {
     }
 }
 
+/// Sweeps `dir` until it holds exactly `want`, failing after 10 s. A gone claim's entries go
+/// once no process holds its lock; a briefly inherited lock (a child between fork and exec)
+/// may delay that removal but must not prevent it.
+fn sweep_until_gone(dir: &Path, want: &[String]) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while names(dir) != want && std::time::Instant::now() < deadline {
+        sweep_staged(dir);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(names(dir), want, "a gone claim's entries stayed");
+}
+
 fn age(path: &Path, by: Duration) {
     let f = File::options().write(true).open(path).unwrap();
     f.set_modified(SystemTime::now() - by).unwrap();
@@ -58,6 +70,11 @@ fn claim_holds_its_lock_until_dropped() {
         "a second handle took a live claim's lock"
     );
     drop(claim);
+    // A concurrent test's spawned child may briefly hold an inherited copy, so allow it to exec.
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while other.try_lock().is_err() && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
     assert!(other.try_lock().is_ok(), "the lock outlived its claim");
 }
 
@@ -111,8 +128,24 @@ fn sweep_removes_a_gone_claims_files_but_keeps_its_fresh_lock() {
     write_all(dir.path(), &data_names(claim.nonce()));
     let lock = lock_name(&claim);
     drop(claim);
-    sweep_staged(dir.path());
-    assert_eq!(names(dir.path()), [lock]);
+    sweep_until_gone(dir.path(), &[lock]);
+}
+
+#[test]
+fn sweep_removes_a_gone_claims_files_once_a_transient_holder_lets_go() {
+    let dir = tempfile::tempdir().unwrap();
+    let claim = Claim::new(dir.path()).unwrap();
+    write_all(dir.path(), &data_names(claim.nonce()));
+    let lock = lock_name(&claim);
+    drop(claim);
+    // Stand in for a spawned child that inherited the lock and lets go at its exec.
+    let holder = File::open(dir.path().join(&lock)).unwrap();
+    holder.lock().unwrap();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(200));
+        drop(holder);
+    });
+    sweep_until_gone(dir.path(), &[lock]);
 }
 
 #[test]
@@ -122,8 +155,7 @@ fn sweep_removes_an_aged_unlocked_lock() {
     let lock = dir.path().join(lock_name(&claim));
     drop(claim);
     age(&lock, Duration::from_secs(120));
-    sweep_staged(dir.path());
-    assert!(names(dir.path()).is_empty(), "{:?}", names(dir.path()));
+    sweep_until_gone(dir.path(), &[]);
 }
 
 #[test]
@@ -268,8 +300,7 @@ fn sweep_removes_a_gone_claims_work_dir() {
     drop(work);
     let lock = lock_name(&claim);
     drop(claim);
-    sweep_staged(dir.path());
-    assert_eq!(names(dir.path()), [lock]);
+    sweep_until_gone(dir.path(), &[lock]);
 }
 
 #[test]
@@ -298,7 +329,15 @@ fn sweep_keeps_an_aside_copy_of_a_gone_claim() {
         .join(format!(".placemat-old-{}-99.0.0.app", claim.nonce()));
     std::fs::create_dir_all(aside.join("Contents")).unwrap();
     std::fs::write(aside.join("Contents/Info.plist"), b"keep").unwrap();
+    // A data file that does go proves the sweep acted on this claim rather than kept it all.
+    write_all(dir.path(), &data_names(claim.nonce())[..1]);
+    let mut left = vec![
+        lock_name(&claim),
+        aside.file_name().unwrap().to_str().unwrap().to_owned(),
+    ];
+    left.sort();
     drop(claim);
+    sweep_until_gone(dir.path(), &left);
     sweep_staged(dir.path());
     assert_eq!(
         std::fs::read(aside.join("Contents/Info.plist")).unwrap(),

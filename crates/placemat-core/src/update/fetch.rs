@@ -6,6 +6,7 @@ use std::time::Duration;
 use ureq::tls::{RootCerts, TlsConfig};
 use ureq::{Agent, Body, http::Response};
 
+use super::config::without_userinfo;
 use super::{Available, CheckError, Timeouts, UpdateConfig, evaluate, verify_manifest};
 
 const MANIFEST_CAP: u64 = 64 * 1024;
@@ -73,12 +74,13 @@ fn get(agent: &Agent, url: &str) -> Result<Response<Body>, CheckError> {
 }
 
 /// Maps a request or body error: a time limit is `Timeout`, anything else (a refused http
-/// hop or too many redirects included) means the server could not be reached.
+/// hop or too many redirects included) means the server could not be reached. A URL the
+/// error quotes loses its credentials.
 pub(crate) fn transport(e: ureq::Error) -> CheckError {
     if matches!(e, ureq::Error::Timeout(_)) {
         CheckError::Timeout
     } else {
-        CheckError::Offline(e.to_string())
+        CheckError::Offline(without_userinfo(&e.to_string()))
     }
 }
 
@@ -155,5 +157,26 @@ mod tests {
         let got = check(&cfg);
         assert!(matches!(got, Err(CheckError::Offline(_))), "{got:?}");
         assert!(nothing_arrived(&listener), "the request reached the server");
+    }
+
+    // The refused hop's error names the URL; its credentials must not reach the printed text.
+    #[test]
+    fn check_error_keeps_url_credentials_out() {
+        let (_listener, url) = silent();
+        let cfg = UpdateConfig {
+            manifest_url: url.replace("http://", "http://user:hunter2@"),
+            download_page: String::new(),
+            keys: Vec::new(),
+            current_version: "1.0.0".into(),
+            target_id: "app-linux-x86_64".into(),
+            timeouts: short(),
+            allow_loopback_http: false,
+        };
+        let text = check(&cfg).unwrap_err().to_string();
+        assert!(text.contains("127.0.0.1"), "{text}");
+        assert!(
+            !text.contains("user") && !text.contains("hunter2"),
+            "{text}"
+        );
     }
 }

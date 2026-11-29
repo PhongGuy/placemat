@@ -185,3 +185,17 @@ fn os_current_follows_the_host() {
     };
     assert_eq!(Os::current(), expected);
 }
+
+#[test]
+fn config_error_keeps_url_credentials_out() {
+    let got = source(
+        Some("http://user:hunter2@example.com/latest.json"),
+        Some(KEY_LINE),
+    );
+    let text = got.err().unwrap().to_string();
+    assert!(text.contains("example.com/latest.json"), "{text}");
+    assert!(
+        !text.contains("user") && !text.contains("hunter2"),
+        "{text}"
+    );
+}

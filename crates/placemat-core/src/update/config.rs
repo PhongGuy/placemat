@@ -70,7 +70,8 @@ pub fn build_config_with(
     let keys = trusted_keys(keys_text).map_err(|_| CheckError::Disabled)?;
     if !url_allowed(manifest_url, allow_loopback_http) {
         return Err(CheckError::ManifestInvalid(format!(
-            "the manifest URL must be https: {manifest_url:?}"
+            "the manifest URL must be https: {:?}",
+            without_userinfo(manifest_url)
         )));
     }
     Ok(UpdateConfig {
@@ -127,9 +128,47 @@ pub(crate) fn url_allowed(url: &str, allow_loopback_http: bool) -> bool {
     }
 }
 
+/// `text` with the userinfo (username and password) cut from every `scheme://` URL in it, so
+/// an error that quotes a URL never prints its credentials. The authority ends where a URL
+/// parser ends it, and its last `@` closes the userinfo.
+pub(crate) fn without_userinfo(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find("://") {
+        let (head, tail) = rest.split_at(at + 3);
+        out.push_str(head);
+        let end = tail
+            .find(|c: char| matches!(c, '/' | '\\' | '?' | '#' | '"') || c.is_whitespace())
+            .unwrap_or(tail.len());
+        let (authority, after) = tail.split_at(end);
+        out.push_str(
+            authority
+                .rsplit_once('@')
+                .map_or(authority, |(_, host)| host),
+        );
+        rest = after;
+    }
+    out.push_str(rest);
+    out
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{is_one, url_allowed};
+    use super::{is_one, url_allowed, without_userinfo};
+
+    #[test]
+    fn userinfo_is_cut_from_every_url_in_the_text() {
+        let text = r#"a "http://u:p@h:1/x@y" then https://only@h2?q=a@b and ftp://h3/"#;
+        assert_eq!(
+            without_userinfo(text),
+            r#"a "http://h:1/x@y" then https://h2?q=a@b and ftp://h3/"#
+        );
+    }
+
+    #[test]
+    fn userinfo_cut_takes_the_last_at_sign() {
+        assert_eq!(without_userinfo("http://a@b:c@h/p"), "http://h/p");
+    }
 
     #[test]
     fn loopback_http_needs_the_allowance() {

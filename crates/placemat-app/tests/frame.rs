@@ -224,6 +224,64 @@ fn leaf_bounds_move_onto_the_window_clip_to_the_canvas_and_scale() {
 }
 
 #[test]
+fn a_zero_width_shape_on_the_canvas_gets_a_one_pixel_wide_leaf() {
+    let canvas = Rect::new(100.0, 40.0, 500.0, 340.0);
+    let line = leaf_bounds(Rect::new(10.0, 10.0, 10.0, 50.0), canvas, 2.0).unwrap();
+    assert_eq!(
+        (line.x0, line.y0, line.x1, line.y1),
+        (219.0, 100.0, 221.0, 180.0)
+    );
+}
+
+#[test]
+fn a_zero_width_shape_off_the_canvas_gets_no_leaf() {
+    let canvas = Rect::new(100.0, 40.0, 500.0, 340.0);
+    assert_eq!(
+        leaf_bounds(Rect::new(-50.0, 10.0, -50.0, 50.0), canvas, 1.0),
+        None
+    );
+}
+
+#[test]
+fn a_zero_area_point_on_the_canvas_gets_a_one_pixel_leaf() {
+    let canvas = Rect::new(100.0, 40.0, 500.0, 340.0);
+    let point = leaf_bounds(Rect::new(10.0, 10.0, 10.0, 10.0), canvas, 1.0).unwrap();
+    assert_eq!(
+        (point.x0, point.y0, point.x1, point.y1),
+        (109.5, 49.5, 110.5, 50.5)
+    );
+}
+
+/// A smooth hairline: no stroke width or roughness to give it any height.
+const FLAT: &str = r##"placemat-board version=0
+
+line "flat" {
+    at 100 100
+    seed 1
+    points 0 0 200 0
+    stroke "#1e1e1e" width=0 roughness=0 dash=solid
+    z "a1"
+}
+"##;
+
+#[test]
+fn a_flat_hairline_still_publishes_its_leaf() {
+    let board = load(FLAT.as_bytes()).unwrap().board;
+    let scene = Scene::build(&board, &FixedAdvance::new(0.5, 1.25));
+    let items: Vec<_> = cull(&scene, Camera::new((0.0, 0.0), 1.0), (800.0, 600.0))
+        .map(|(_, i)| i)
+        .collect();
+    assert_eq!(items.len(), 1);
+    let found = leaves(&items, &board, Rect::new(0.0, 0.0, 800.0, 600.0), 1.0);
+    assert_eq!(
+        found.iter().map(|l| l.author.as_str()).collect::<Vec<_>>(),
+        ["shape-flat"]
+    );
+    let b = found[0].bounds;
+    assert_eq!((b.y1 - b.y0), 1.0, "{b:?}");
+}
+
+#[test]
 fn the_canvas_node_is_named_board_canvas_for_session_trees() {
     let mut node = accesskit::Node::new(Role::Canvas);
     canvas_info(&mut node);

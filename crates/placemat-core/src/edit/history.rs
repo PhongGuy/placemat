@@ -88,3 +88,53 @@ impl History {
         self.bytes
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{Entry, History};
+    use crate::edit::{Selection, StateId};
+    use std::collections::BTreeMap;
+
+    fn entry(n: u64, bytes: usize) -> Entry {
+        Entry {
+            changes: BTreeMap::new(),
+            before: Selection::default(),
+            after: Selection::default(),
+            prior: StateId(n),
+            state: StateId(n + 1),
+            bytes,
+        }
+    }
+
+    #[test]
+    fn the_byte_cap_evicts_oldest_first() {
+        let mut h = History::new(100, 1000);
+        for n in 0..5 {
+            h.push(entry(n, 300));
+        }
+        assert_eq!(h.len(), 3);
+        assert!(h.bytes() <= 1000);
+        assert_eq!(h.undo().map(|e| e.state), Some(StateId(5)));
+    }
+
+    #[test]
+    fn an_oversized_entry_is_kept_alone() {
+        let mut h = History::new(100, 1000);
+        h.push(entry(0, 300));
+        h.push(entry(1, 5000));
+        assert_eq!(h.len(), 1);
+        assert_eq!(h.undo().map(|e| e.state), Some(StateId(2)));
+        assert!(h.undo().is_none());
+    }
+
+    #[test]
+    fn redo_entries_count_until_dropped() {
+        let mut h = History::new(100, 1000);
+        h.push(entry(0, 300));
+        h.push(entry(1, 300));
+        h.undo();
+        assert_eq!(h.bytes(), 600);
+        h.push(entry(5, 300));
+        assert_eq!(h.bytes(), 600);
+    }
+}

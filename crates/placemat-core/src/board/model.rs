@@ -545,4 +545,29 @@ impl Element {
             unknown: Unknown::default(),
         }
     }
+
+    /// A rough heap and inline size: a fixed per-element overhead, 8 B per path point, and the
+    /// bytes of every string the element holds (id, z, label or content, unknown text).
+    pub fn approx_bytes(&self) -> usize {
+        let kind = match &self.kind {
+            Kind::Rect(b) | Kind::Ellipse(b) | Kind::Diamond(b) => {
+                b.label.as_deref().map_or(0, str::len)
+            }
+            Kind::Line(p) | Kind::Freedraw(p) => p.points.len() * size_of::<Point>(),
+            Kind::Arrow(a) => a.label.as_deref().map_or(0, str::len),
+            Kind::Text(t) => t.content.len(),
+        };
+        let u = &self.unknown;
+        let unknown = u
+            .opener
+            .iter()
+            .chain(&u.lines)
+            .map(String::len)
+            .sum::<usize>()
+            + u.entries
+                .iter()
+                .map(|(k, v)| k.len() + v.iter().map(String::len).sum::<usize>())
+                .sum::<usize>();
+        size_of::<Self>() + self.id.as_str().len() + self.z.as_str().len() + kind + unknown
+    }
 }

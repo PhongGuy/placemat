@@ -12,6 +12,12 @@ use crate::board::{
 };
 use crate::scene::{Scene, TextMeasure, resolve};
 
+/// The most undo steps a document keeps.
+pub const HISTORY_ENTRIES: usize = 100;
+
+/// The most estimated bytes the undo history keeps, though the newest entry always stays.
+pub const HISTORY_BYTES: usize = 64 << 20;
+
 /// One state of a document's board. Ids never repeat within a document, so equal ids mean
 /// the same board.
 #[non_exhaustive]
@@ -117,7 +123,7 @@ impl Document {
             scene,
             selection: Selection::default(),
             access: loaded.access,
-            history: History::new(usize::MAX, usize::MAX),
+            history: History::new(HISTORY_ENTRIES, HISTORY_BYTES),
             state: StateId::LOADED,
             saved: StateId::LOADED,
             next: 1,
@@ -170,13 +176,15 @@ impl Document {
         self.selection.0.retain(|id| self.board.get(id).is_some());
         let state = StateId(self.next);
         self.next += 1;
+        let after = self.selection.clone();
+        let bytes = entry_bytes(&changes, &before, &after);
         self.history.push(Entry {
             changes,
             before,
-            after: self.selection.clone(),
+            after,
             prior: self.state,
             state,
-            bytes: 0,
+            bytes,
         });
         self.state = state;
         Ok(true)
@@ -311,6 +319,27 @@ impl Document {
         }
         changes
     }
+}
+
+/// An entry's estimated size: every stored snapshot, plus 64 B and the id's length for each id
+/// in either selection.
+fn entry_bytes(
+    changes: &BTreeMap<ElementId, Change>,
+    before: &Selection,
+    after: &Selection,
+) -> usize {
+    let snapshots = changes
+        .values()
+        .flat_map(|c| c.before.iter().chain(&c.after))
+        .map(Element::approx_bytes)
+        .sum::<usize>();
+    let ids = before
+        .0
+        .iter()
+        .chain(&after.0)
+        .map(|id| 64 + id.as_str().len())
+        .sum::<usize>();
+    snapshots + ids
 }
 
 /// Which snapshot of a change to write.

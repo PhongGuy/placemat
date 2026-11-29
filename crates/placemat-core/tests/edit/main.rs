@@ -6,5 +6,6 @@
 mod board_util;
 mod delete;
 mod document;
+mod history;
 #[allow(dead_code)]
 mod util;

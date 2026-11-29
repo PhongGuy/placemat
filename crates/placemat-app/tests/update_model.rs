@@ -25,7 +25,7 @@ fn install_offered_only_when_kind_accepts_format() {
     assert_eq!(m.notice(), Some(Notice::Offered("1.2.0")));
     assert_eq!(
         m.start_download(),
-        Some(&"1.2.0"),
+        Some("1.2.0"),
         "Install downloads the offer"
     );
     assert_eq!(m.notice(), Some(Notice::Downloading("1.2.0")));
@@ -104,6 +104,7 @@ fn later_hides_for_session_and_ticks_stay_quiet() {
     assert!(m.start_download().is_some(), "an offered release downloads");
     m.downloaded(None);
     assert_eq!(m.notice(), Some(Notice::DownloadFailed("1.2.0")));
+    assert!(!m.should_check(), "a failed download needs no more checks");
     m.checked(found("1.3.0", Format::AppImage));
     assert_eq!(
         m.notice(),
@@ -131,7 +132,7 @@ fn a_failed_or_empty_check_changes_nothing() {
         Some(Notice::Offered("1.2.0")),
         "a quiet tick hid the offer"
     );
-    assert_eq!(m.start_download(), Some(&"1.2.0"));
+    assert_eq!(m.start_download(), Some("1.2.0"));
 }
 
 #[test]
@@ -143,7 +144,7 @@ fn a_newer_tick_replaces_the_offer() {
     assert_eq!(m.notice(), Some(Notice::Offered("1.3.0")));
     assert_eq!(
         m.start_download(),
-        Some(&"1.3.0"),
+        Some("1.3.0"),
         "Install downloads the offer it shows"
     );
 }
@@ -152,7 +153,7 @@ fn a_newer_tick_replaces_the_offer() {
 fn a_tick_while_downloading_changes_nothing() {
     let mut m = Model::new(appimage());
     m.checked(found("1.2.0", Format::AppImage));
-    assert_eq!(m.start_download(), Some(&"1.2.0"));
+    assert_eq!(m.start_download(), Some("1.2.0"));
     assert!(!m.should_check(), "no check while downloading");
     m.checked(found("1.3.0", Format::AppImage));
     assert_eq!(m.notice(), Some(Notice::Downloading("1.2.0")));
@@ -195,4 +196,40 @@ fn restart_now_arms_the_relaunch_only_when_ready() {
         "Restart now was pressed"
     );
     assert!(m.take_armed().is_none(), "an install is taken once");
+}
+
+#[test]
+fn install_outside_an_offer_changes_nothing() {
+    let mut downloading = Model::new(appimage());
+    downloading.checked(found("1.2.0", Format::AppImage));
+    assert!(
+        downloading.start_download().is_some(),
+        "an offered release downloads"
+    );
+
+    let mut ready = Model::new(appimage());
+    ready.checked(found("1.2.0", Format::AppImage));
+    assert!(
+        ready.start_download().is_some(),
+        "an offered release downloads"
+    );
+    ready.downloaded(Some("staged-1.2.0"));
+
+    let mut failed = Model::new(appimage());
+    failed.checked(found("1.2.0", Format::AppImage));
+    assert!(
+        failed.start_download().is_some(),
+        "an offered release downloads"
+    );
+    failed.downloaded(None);
+
+    for (name, mut m) in [
+        ("downloading", downloading),
+        ("ready", ready),
+        ("failed", failed),
+    ] {
+        let before = format!("{:?}", m.notice());
+        assert_eq!(m.start_download(), None, "{name} started a download");
+        assert_eq!(format!("{:?}", m.notice()), before, "{name} notice moved");
+    }
 }

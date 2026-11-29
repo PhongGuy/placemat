@@ -76,6 +76,26 @@ fn contains(haystack: &[u8], needle: &[u8]) -> bool {
     haystack.windows(needle.len()).any(|w| w == needle)
 }
 
+/// The value of one StringFileInfo entry: the NUL-terminated key, padding to a 32-bit boundary,
+/// then the NUL-terminated UTF-16 value. Alignment counts from the payload start, VS_VERSIONINFO.
+fn version_string(blob: &[u8], key: &str) -> String {
+    let mut needle = utf16le(key);
+    needle.extend([0, 0]);
+    let start = blob
+        .windows(needle.len())
+        .position(|w| w == needle)
+        .unwrap_or_else(|| panic!("VERSIONINFO has no {key:?} entry"));
+    let value = (start + needle.len()).next_multiple_of(4);
+    let units: Vec<u16> = blob[value..]
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|&c| u16::from_le_bytes(c))
+        .take_while(|&u| u != 0)
+        .collect();
+    String::from_utf16(&units).unwrap()
+}
+
 #[test]
 fn one_icon_group_lists_every_image_in_the_ico() {
     let groups = payloads(&exe(), pe::RT_GROUP_ICON);
@@ -105,6 +125,7 @@ fn the_embedded_icon_images_are_the_committed_ico() {
 fn the_version_info_names_placemat_and_the_crate_version() {
     let versions = payloads(&exe(), pe::RT_VERSION);
     assert_eq!(versions.len(), 1, "expected exactly one RT_VERSION");
+    assert_eq!(version_string(&versions[0], "ProductName"), "Placemat");
     for text in [
         "Placemat",
         "placemat.exe",

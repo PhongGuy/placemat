@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use sha2::{Digest as _, Sha256};
 
 use super::claim::{Claim, PREFIX};
+use super::config::without_userinfo;
 use super::fetch::agent;
 use super::{Available, DownloadError, Format, Staged};
 
@@ -138,7 +139,7 @@ fn transport(e: ureq::Error) -> DownloadError {
     if matches!(e, ureq::Error::Timeout(_)) {
         DownloadError::Timeout
     } else {
-        DownloadError::Offline(e.to_string())
+        DownloadError::Offline(without_userinfo(&e.to_string()))
     }
 }
 
@@ -186,6 +187,37 @@ mod tests {
             left,
             [format!("placemat-update-{}.lock", claim.nonce())],
             "a file was left"
+        );
+    }
+
+    // The refused hop's error names the URL; its credentials must not reach the printed text.
+    #[test]
+    fn download_error_keeps_url_credentials_out() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let a = Available {
+            version: "99.0.0".into(),
+            pub_date: None,
+            format: Format::AppImage,
+            url: format!(
+                "http://user:hunter2@{}/artifact",
+                listener.local_addr().unwrap()
+            ),
+            sha256: "0".repeat(64),
+            size: 1,
+            timeouts: Timeouts {
+                connect: Duration::from_secs(2),
+                manifest: Duration::from_secs(2),
+                artifact: Duration::from_secs(2),
+            },
+            allow_loopback_http: false,
+        };
+        let claim = crate::update::Claim::new(dir.path()).unwrap();
+        let text = download(&a, &claim, |_, _| {}).unwrap_err().to_string();
+        assert!(text.contains("127.0.0.1"), "{text}");
+        assert!(
+            !text.contains("user") && !text.contains("hunter2"),
+            "{text}"
         );
     }
 

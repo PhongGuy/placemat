@@ -26,25 +26,37 @@ const RELAUNCH_WAIT: Duration = Duration::from_secs(30);
 pub struct SystemLauncher;
 
 impl Launcher for SystemLauncher {
-    // The waiting shell runs in its own process group with no stdio, so it outlives this
-    // process and the terminal it may have been started from.
     fn restart(&self, path: &Path) -> std::io::Result<()> {
         let os = Os::current().ok_or_else(|| std::io::Error::other("unsupported system"))?;
         let mut command = relaunch_command(path, std::process::id(), os, RELAUNCH_WAIT)
             .ok_or_else(|| std::io::Error::other("this system relaunches through its installer"))?;
-        #[cfg(unix)]
-        std::os::unix::process::CommandExt::process_group(&mut command, 0);
-        command
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .map(drop)
+        detach(&mut command);
+        command.spawn().map(drop)
     }
 
     fn start_installer(&self, program: &Path, args: &[OsString]) -> std::io::Result<()> {
-        Command::new(program).args(args).spawn().map(drop)
+        installer_command(program, args).spawn().map(drop)
     }
+}
+
+// What follows an install runs with no stdio, and on Unix in its own process group, so it
+// outlives this process and the terminal it may have been started from.
+fn detach(command: &mut Command) {
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(command, 0);
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+}
+
+/// The command that starts the installer `program` with `args`, detached from this
+/// process's stdio.
+pub fn installer_command(program: &Path, args: &[OsString]) -> Command {
+    let mut command = Command::new(program);
+    command.args(args);
+    detach(&mut command);
+    command
 }
 
 /// A shell command that waits for process `pid` to exit, at most `wait`, then starts the

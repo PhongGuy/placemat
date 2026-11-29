@@ -105,10 +105,14 @@ impl<A, S> UpdateModel<A, S> {
         &self.kind
     }
 
-    /// Whether a tick should check the feed: not while downloading, once staged, or after
-    /// the user dismissed the notice.
+    /// Whether a tick should check the feed: not while downloading, once staged, after a
+    /// failed download (whose notice already links the download page), or once dismissed.
     pub fn should_check(&self) -> bool {
-        !self.dismissed && !matches!(self.state, State::Downloading(_) | State::Ready { .. })
+        !self.dismissed
+            && !matches!(
+                self.state,
+                State::Downloading(_) | State::Ready { .. } | State::DownloadFailed(_)
+            )
     }
 
     /// Records a check result. Only a found release changes anything, and only while the
@@ -147,20 +151,28 @@ impl<A, S> UpdateModel<A, S> {
 
     /// Moves an installable offer to Downloading and returns its payload; `None` when there
     /// is nothing this install may download.
-    pub fn start_download(&mut self) -> Option<&A> {
-        let State::Offered(offer) = &self.state else {
-            return None;
-        };
-        if self.dismissed || !self.kind.accepts(offer.format) {
+    pub fn start_download(&mut self) -> Option<A>
+    where
+        A: Clone,
+    {
+        if self.dismissed {
             return None;
         }
-        if let State::Offered(offer) = mem::replace(&mut self.state, State::Idle) {
-            self.state = State::Downloading(offer);
-        }
-        if let State::Downloading(offer) = &self.state {
-            Some(&offer.payload)
-        } else {
-            None
+        // Take the state to move the offer by value, and put it back on any mismatch.
+        match mem::replace(&mut self.state, State::Idle) {
+            State::Offered(offer) if self.kind.accepts(offer.format) => {
+                let payload = offer.payload.clone();
+                self.state = State::Downloading(offer);
+                Some(payload)
+            }
+            other @ (State::Idle
+            | State::Offered(_)
+            | State::Downloading(_)
+            | State::Ready { .. }
+            | State::DownloadFailed(_)) => {
+                self.state = other;
+                None
+            }
         }
     }
 
@@ -193,16 +205,17 @@ impl<A, S> UpdateModel<A, S> {
 
     /// Hands the staged install to quit, once; `None` unless an update is staged.
     pub fn take_armed(&mut self) -> Option<Armed<S>> {
-        if !matches!(self.state, State::Ready { .. }) {
-            return None;
-        }
-        if let State::Ready {
-            staged, restart, ..
-        } = mem::replace(&mut self.state, State::Idle)
-        {
-            Some(Armed { staged, restart })
-        } else {
-            None
+        match mem::replace(&mut self.state, State::Idle) {
+            State::Ready {
+                staged, restart, ..
+            } => Some(Armed { staged, restart }),
+            other @ (State::Idle
+            | State::Offered(_)
+            | State::Downloading(_)
+            | State::DownloadFailed(_)) => {
+                self.state = other;
+                None
+            }
         }
     }
 

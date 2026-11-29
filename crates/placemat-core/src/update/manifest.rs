@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use semver::Version;
 use serde::Deserialize;
 
-use super::config::url_allowed;
+use super::config::{refused_url, url_allowed};
 use super::{Available, CheckError, Format, UpdateConfig, Verified};
 
 // Unknown fields are ignored so later manifests can add to the format.
@@ -60,9 +60,9 @@ pub fn evaluate(
         other => return Err(invalid(format!("unknown format {other:?}"))),
     };
     if !url_allowed(&entry.url, cfg.allow_loopback_http()) {
-        return Err(invalid(format!(
-            "the download URL must be https: {:?}",
-            entry.url
+        return Err(invalid(refused_url(
+            "the download URL must be https",
+            &entry.url,
         )));
     }
     if !is_sha256(&entry.sha256) {

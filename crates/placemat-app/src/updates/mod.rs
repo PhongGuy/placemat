@@ -15,7 +15,9 @@ use placemat_core::update::{
 };
 
 pub use model::{Armed, Notice, Offer, UpdateModel};
-pub use quit::{Launcher, QuitInstall, SystemLauncher, install_at_quit, relaunch_command};
+pub use quit::{
+    Launcher, QuitInstall, SystemLauncher, install_at_quit, installer_command, relaunch_command,
+};
 pub use text::notice_text;
 
 /// How long the checker waits between feed checks.
@@ -140,7 +142,7 @@ pub fn start_install(cx: &mut App) {
     // The claim is taken only once an offer is downloading, so an Install with nothing to
     // download leaves no lock file behind.
     let started = cx.update_global::<Updater, _>(|u, _| {
-        let payload = u.model.start_download().cloned()?;
+        let payload = u.model.start_download()?;
         Some((payload, staging_claim(&mut u.claim, u.model.kind())))
     });
     let Some((payload, claim)) = started else {

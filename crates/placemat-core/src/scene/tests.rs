@@ -75,7 +75,10 @@ fn invalidate_relinks_a_rebound_arrow() {
 
     board.insert(rect("c", 1600)).unwrap();
     scene.invalidate(&board, &STUB, &id("c"));
-    assert_eq!(rows(&scene), rows(&Scene::build(&board, &STUB)));
+    let fresh = Scene::build(&board, &STUB);
+    assert_eq!(rows(&scene), rows(&fresh));
+    // An emptied set left under b would never show in the rows, only in the map.
+    assert_eq!(scene.arrows, fresh.arrows);
 }
 
 #[test]

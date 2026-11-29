@@ -226,8 +226,8 @@ impl Planned<'_> {
     /// The sets `paint::painted` chooses at the granted detail, with their dash patterns.
     fn sets(&self) -> Vec<(&OpSet, Option<[f32; 2]>)> {
         let detail = self.grant.detail;
-        // `painted` yields Simple's sets in outline order with the same Stroke filter that
-        // built `simple`, so the two zip set for set.
+        // `painted` yields Simple's sets in outline order through the same `is_stroke` filter
+        // that built `simple`, so the two zip set for set.
         let priced: &[Priced] = match detail {
             Detail::Full => &self.rough,
             Detail::Simple => &self.simple,
@@ -289,7 +289,7 @@ fn plan<'a>(scene: &'a Scene, board: &Board, view: View) -> Vec<Planned<'a>> {
                 .outline
                 .iter()
                 .zip(&outline)
-                .filter(|(s, _)| s.kind == SetKind::Stroke)
+                .filter(|(s, _)| paint::is_stroke(s.kind))
                 .map(|(_, p)| *p)
                 .collect();
             let glyphs = v

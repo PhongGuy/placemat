@@ -111,7 +111,8 @@ pub fn walk(ops: &[Op], origin: (f64, f64), camera: Camera, scale: f64) -> Walk 
 pub fn cubic_segments(p: [(f32, f32); 4], scale: f64) -> u32 {
     // n lines stray at most |B''| / (8 n^2) = 6 |d| / (8 n^2), |d| the larger second difference.
     // n solves |d| / (8 n^2) = CURVATURE_STEP without the 6, so the bound is 6 CURVATURE_STEP =
-    // 1.5 px; pricing relies on it. CURVATURE_STEP is that curvature parameter, not a tolerance in pixels.
+    // 1.5 px; pricing relies on it. CURVATURE_STEP is that curvature parameter, not a tolerance
+    // in pixels.
     const CURVATURE_STEP: f64 = 0.25;
     let [a, b, c, e] = p.map(|(x, y)| (f64::from(x) * scale, f64::from(y) * scale));
     let second = |p: (f64, f64), q: (f64, f64), r: (f64, f64)| {
@@ -136,7 +137,8 @@ pub fn painted(g: &Geometry, detail: Detail) -> impl Iterator<Item = &OpSet> {
     sets
 }
 
-fn is_stroke(kind: SetKind) -> bool {
+/// Whether a set of `kind` is drawn at Simple detail: only the outline's Stroke sets are.
+pub(crate) fn is_stroke(kind: SetKind) -> bool {
     match kind {
         SetKind::Stroke => true,
         SetKind::Fill | SetKind::Sketch | SetKind::Solid | _ => false,

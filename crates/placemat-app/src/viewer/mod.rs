@@ -28,8 +28,11 @@ actions!(
 /// The key context the main view declares; the viewer's keys are bound inside it.
 pub const KEY_CONTEXT: &str = "MainView";
 
-/// The viewer's keys, in the order `init` binds them: fit the board, then open a board.
-const KEYS: [&str; 2] = ["secondary-0", "secondary-o"];
+/// The key that fits the board to the canvas.
+const FIT_KEY: &str = "secondary-0";
+
+/// The key that opens a board file.
+const OPEN_KEY: &str = "secondary-o";
 
 /// Binds the viewer's keys to the main view, so the fit and open keys work from anywhere inside
 /// it, whether or not a click has focused the board. A key that fails to load is reported and
@@ -44,9 +47,10 @@ pub fn init(cx: &mut App) {
             None
         }
     };
-    let [fit, open] = KEYS;
-    let actions: [(&str, Box<dyn Action>); 2] =
-        [(fit, Box::new(FitBoard)), (open, Box::new(OpenBoard))];
+    let actions: [(&str, Box<dyn Action>); 2] = [
+        (FIT_KEY, Box::new(FitBoard)),
+        (OPEN_KEY, Box::new(OpenBoard)),
+    ];
     for (key, action) in actions {
         // `secondary-` means Cmd or Ctrl only once the host OS is known, which `load` reads and
         // `KeyBinding::new` does not.
@@ -61,7 +65,7 @@ pub fn init(cx: &mut App) {
 mod tests {
     use gpui_kit::{KeyBindingContextPredicate, Keystroke, OperatingSystem};
 
-    use super::{KEY_CONTEXT, KEYS};
+    use super::{FIT_KEY, KEY_CONTEXT, OPEN_KEY};
 
     #[test]
     fn key_context_parses() {
@@ -75,7 +79,7 @@ mod tests {
             OperatingSystem::Windows,
             OperatingSystem::Linux,
         ] {
-            for key in KEYS {
+            for key in [FIT_KEY, OPEN_KEY] {
                 for stroke in key.split_whitespace() {
                     let parsed = Keystroke::parse_with_os(stroke, os);
                     assert!(parsed.is_ok(), "{key} on {os:?}: {parsed:?}");

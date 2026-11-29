@@ -21,7 +21,7 @@ pub struct Item {
 }
 
 /// `v` mapped through `camera`, its detail chosen by its larger side on screen.
-pub fn item(v: &Visible<'_>, camera: Camera) -> Item {
+fn item(v: &Visible<'_>, camera: Camera) -> Item {
     let (x0, y0) = camera.to_screen((v.bounds.x0, v.bounds.y0));
     let (x1, y1) = camera.to_screen((v.bounds.x1, v.bounds.y1));
     let screen = Rect::new(x0, y0, x1, y1);

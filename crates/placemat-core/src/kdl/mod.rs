@@ -17,8 +17,8 @@ use lexer::{Event, Parser};
 /// document; `max_string_bytes` caps each name, key, type, string value and number text.
 ///
 /// The derived `Clone`, `Debug` and `Drop` of [`Node`] recurse once per level, so `max_depth`
-/// also bounds their stack use: they are tested to 150 levels (`Clone`, `Debug`) and 1,000
-/// (`Drop`) on a 256 KiB stack.
+/// also bounds their stack use: on Linux they are tested to 150 levels (`Clone`, `Debug`) and
+/// 1,000 (`Drop`) on a 256 KiB stack. Windows figures are not measured yet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ReadLimits {

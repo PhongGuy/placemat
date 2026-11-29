@@ -1,4 +1,5 @@
 //! `cargo xtask notices`: the cargo-about version gate, its arguments and the committed config.
+// Unix-only: the suite stands in for cargo with a bash script made executable by chmod.
 #![cfg(unix)]
 
 use std::ffi::OsString;

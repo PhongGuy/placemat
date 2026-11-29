@@ -71,11 +71,15 @@ fn claim_holds_its_lock_until_dropped() {
     );
     drop(claim);
     // A concurrent test's spawned child may briefly hold an inherited copy, so allow it to exec.
+    // Lock once and keep the result: Windows locks do not stack, so a second try_lock on this
+    // same handle would block on the lock it already holds.
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
-    while other.try_lock().is_err() && std::time::Instant::now() < deadline {
+    let mut released = other.try_lock().is_ok();
+    while !released && std::time::Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(10));
+        released = other.try_lock().is_ok();
     }
-    assert!(other.try_lock().is_ok(), "the lock outlived its claim");
+    assert!(released, "the lock outlived its claim");
 }
 
 #[test]

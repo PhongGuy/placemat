@@ -409,3 +409,110 @@ fn shifted(e: &Element, dx: i64, dy: i64) -> Option<Element> {
     }
     Some(copy)
 }
+
+#[cfg(test)]
+mod tests {
+    //! The rollback paths a public board cannot reach: a write the board refuses part way.
+
+    use super::history::{Change, Entry};
+    use super::{Document, Side, StateId, put};
+    use crate::board::{
+        Board, Boxed, COORD_MAX, Element, ElementId, Kind, Point, Seed, Size, ZKey, load, write,
+    };
+    use crate::scene::{FixedAdvance, Scene};
+    use std::collections::BTreeMap;
+
+    const STUB: FixedAdvance = FixedAdvance::new(0.5, 1.25);
+
+    fn rect(i: &str, x: i32) -> Element {
+        let body = Boxed::new(Point::new(x, 0), Size::new(200, 100));
+        let id = ElementId::new(i).unwrap();
+        Element::new(
+            id,
+            Seed::new(1).unwrap(),
+            ZKey::new("a1").unwrap(),
+            Kind::Rect(body),
+        )
+    }
+
+    /// A rect past the coordinate range, which the board refuses to insert.
+    fn refused(i: &str) -> Element {
+        rect(i, COORD_MAX + 1)
+    }
+
+    fn change(before: Option<Element>, after: Option<Element>) -> Change {
+        Change { before, after }
+    }
+
+    fn board() -> Board {
+        let mut b = Board::new();
+        b.insert(rect("a", 0)).unwrap();
+        b.insert(rect("b", 400)).unwrap();
+        b
+    }
+
+    fn entry(changes: BTreeMap<ElementId, Change>) -> Entry {
+        Entry {
+            changes,
+            before: Default::default(),
+            after: Default::default(),
+            prior: StateId::LOADED,
+            state: StateId(1),
+            bytes: 0,
+        }
+    }
+
+    #[test]
+    fn a_refused_insert_writes_the_other_side_back() {
+        let mut b = board();
+        let original = write(&b).unwrap();
+        // "a" is removed before "b"'s refused insert runs, so only the rollback brings it back.
+        let changes = BTreeMap::from([
+            (
+                ElementId::new("a").unwrap(),
+                change(Some(rect("a", 0)), None),
+            ),
+            (
+                ElementId::new("b").unwrap(),
+                change(Some(rect("b", 400)), Some(refused("b"))),
+            ),
+        ]);
+        assert!(put(&mut b, &changes, Side::After).is_err());
+        assert_eq!(write(&b).unwrap(), original);
+    }
+
+    fn document() -> Document {
+        let loaded = load(write(&board()).unwrap().as_bytes()).unwrap();
+        let scene = Scene::build(&loaded.board, &STUB);
+        Document::new(loaded, scene)
+    }
+
+    #[test]
+    fn a_refused_undo_keeps_the_entry_undoable() {
+        let mut d = document();
+        let original = write(d.board()).unwrap();
+        let a = ElementId::new("a").unwrap();
+        d.history.push(entry(BTreeMap::from([(
+            a,
+            change(Some(refused("a")), Some(rect("a", 0))),
+        )])));
+        assert!(!d.undo(&STUB));
+        assert_eq!(d.history_len(), 1);
+        assert_eq!(write(d.board()).unwrap(), original);
+    }
+
+    #[test]
+    fn a_refused_redo_keeps_the_entry_redoable() {
+        let mut d = document();
+        let original = write(d.board()).unwrap();
+        let a = ElementId::new("a").unwrap();
+        d.history.push(entry(BTreeMap::from([(
+            a,
+            change(Some(rect("a", 0)), Some(refused("a"))),
+        )])));
+        assert!(d.history.undo().is_some());
+        assert!(!d.redo(&STUB));
+        assert_eq!(d.history_len(), 0);
+        assert_eq!(write(d.board()).unwrap(), original);
+    }
+}

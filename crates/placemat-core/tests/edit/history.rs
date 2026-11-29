@@ -3,7 +3,7 @@
 use placemat_core::board::{Kind, Path, Point};
 use placemat_core::edit::{Edit, HISTORY_ENTRIES};
 
-use crate::util::{STUB, board_of, doc, el, id, rect};
+use crate::util::{STUB, arrow, board_of, bound, doc, el, free, id, rect};
 
 #[test]
 fn only_the_newest_hundred_entries_undo() {
@@ -46,6 +46,14 @@ fn approx_bytes_grows_with_points_and_strings() {
         b.label = Some("x".repeat(1000));
     }
     assert!(labelled.approx_bytes() >= small.approx_bytes() + 1000);
+}
+
+#[test]
+fn approx_bytes_counts_bound_arrow_targets() {
+    let (from, to) = ("source_box".repeat(3), "target_box".repeat(3));
+    let loose = arrow("x", "a1", free(0, 0), free(9, 9));
+    let tied = arrow("x", "a1", bound(&from, 0, 0), bound(&to, 0, 0));
+    assert!(tied.approx_bytes() >= loose.approx_bytes() + from.len() + to.len());
 }
 
 #[test]

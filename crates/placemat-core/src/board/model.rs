@@ -554,7 +554,13 @@ impl Element {
                 b.label.as_deref().map_or(0, str::len)
             }
             Kind::Line(p) | Kind::Freedraw(p) => p.points.len() * size_of::<Point>(),
-            Kind::Arrow(a) => a.label.as_deref().map_or(0, str::len),
+            Kind::Arrow(a) => {
+                let target = |end: &ArrowEnd| match end {
+                    ArrowEnd::Bound { target, .. } => target.as_str().len(),
+                    ArrowEnd::Free(_) => 0,
+                };
+                a.label.as_deref().map_or(0, str::len) + target(&a.from) + target(&a.to)
+            }
             Kind::Text(t) => t.content.len(),
         };
         let u = &self.unknown;

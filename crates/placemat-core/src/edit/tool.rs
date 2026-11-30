@@ -1,0 +1,346 @@
+//! The select tool: world-space pointer events in, [`Effect`]s out. A drag never touches the
+//! board while it runs; it holds a preview offset and commits one translate on release.
+
+use super::{Document, Edit, Selection};
+use crate::board::ElementId;
+use crate::scene::Rect;
+
+/// How far, in screen pixels, the pointer must travel from the press before a drag starts.
+pub const DRAG_THRESHOLD_PX: f64 = 4.0;
+
+/// How near, in screen pixels, a press must land to an outline to hit it.
+pub const HIT_MARGIN_PX: f64 = 4.5;
+
+/// A pointer button the tool reacts to.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Button {
+    /// Selects, drags and marquees.
+    Left,
+    /// Pans.
+    Middle,
+}
+
+/// A pointer event, with its position in world units.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug)]
+pub enum Pointer {
+    /// A button went down.
+    Down {
+        /// Where, in world units.
+        at: (f64, f64),
+        /// Which button.
+        button: Button,
+        /// Whether Shift was held.
+        shift: bool,
+    },
+    /// The pointer moved.
+    Move {
+        /// Where, in world units.
+        at: (f64, f64),
+        /// Whether the gesture's button is still held; false means its release was lost.
+        held: bool,
+    },
+    /// A button came up.
+    Up {
+        /// Where, in world units.
+        at: (f64, f64),
+        /// Which button.
+        button: Button,
+    },
+}
+
+/// What the caller should do after an event.
+#[non_exhaustive]
+#[derive(Clone, Debug, PartialEq)]
+pub enum Effect {
+    /// Nothing changed.
+    None,
+    /// The preview or marquee changed; repaint.
+    Redraw,
+    /// Pan the camera by this many screen pixels so the grabbed point follows the pointer.
+    Pan {
+        /// Rightward pixels.
+        screen_dx: f64,
+        /// Downward pixels.
+        screen_dy: f64,
+    },
+    /// Replace the document's selection before the next event.
+    Select(Selection),
+    /// Apply this edit through [`Document::apply`].
+    Commit(Edit),
+}
+
+/// Where a gesture stands. Every non-idle state ends on its button's release.
+#[derive(Debug, Default)]
+enum State {
+    #[default]
+    Idle,
+    /// Pressed on a shape the press just selected; a drag moves the selection.
+    PointingShape { start: (f64, f64) },
+    /// Pressed inside an already selected element; a click narrows the selection to `hit`.
+    PointingSelection {
+        start: (f64, f64),
+        hit: Option<ElementId>,
+        shift: bool,
+    },
+    /// Pressed on empty canvas; a drag draws a marquee, a click clears unless Shift.
+    PointingCanvas { start: (f64, f64), shift: bool },
+    /// A Shift press deselected a shape, or a drag began on a read-only board; the rest of
+    /// the gesture does nothing.
+    Ignoring,
+    Translating {
+        start: (f64, f64),
+        offset: (i32, i32),
+    },
+    Brushing {
+        start: (f64, f64),
+        end: (f64, f64),
+        shift: bool,
+    },
+    /// Middle drag; `grabbed` is the world point pressed, which the caller keeps under the
+    /// pointer by panning.
+    Panning { grabbed: (f64, f64) },
+}
+
+/// The select tool's gesture state between pointer events.
+#[derive(Debug, Default)]
+pub struct SelectTool {
+    state: State,
+}
+
+impl SelectTool {
+    /// Advances the gesture by one event at the given zoom (screen pixels per world unit).
+    pub fn pointer(&mut self, doc: &Document, ev: Pointer, zoom: f64) -> Effect {
+        match ev {
+            Pointer::Down { at, button, shift } => self.down(doc, at, button, shift, zoom),
+            Pointer::Move { at, held } => self.moved(doc, at, held, zoom),
+            Pointer::Up { at, button } => self.up(doc, at, button),
+        }
+    }
+
+    /// Cancels the gesture in progress, committing nothing; when idle, clears the selection.
+    pub fn escape(&mut self, doc: &Document) -> Effect {
+        if self.is_idle() && !doc.selection().is_empty() {
+            return Effect::Select(Selection::default());
+        }
+        self.escape_gesture()
+    }
+
+    /// Whether no gesture is in progress.
+    pub fn is_idle(&self) -> bool {
+        matches!(self.state, State::Idle)
+    }
+
+    /// The whole-unit offset to paint the selection at while it is dragged.
+    pub fn preview(&self) -> Option<(i32, i32)> {
+        if let State::Translating { offset, .. } = self.state {
+            Some(offset)
+        } else {
+            None
+        }
+    }
+
+    /// The marquee in world units, corners ordered, while one is drawn.
+    pub fn marquee(&self) -> Option<Rect> {
+        if let State::Brushing { start, end, .. } = self.state {
+            Some(spanned(start, end))
+        } else {
+            None
+        }
+    }
+
+    fn down(
+        &mut self,
+        doc: &Document,
+        at: (f64, f64),
+        button: Button,
+        shift: bool,
+        zoom: f64,
+    ) -> Effect {
+        if !self.is_idle() {
+            return Effect::None;
+        }
+        if button == Button::Middle {
+            self.state = State::Panning { grabbed: at };
+            return Effect::None;
+        }
+        // A shape under the pointer decides first; otherwise a press inside any selected
+        // element's bounds grabs the selection, and anything else is canvas.
+        let hit = doc
+            .scene()
+            .hit(doc.board(), at, HIT_MARGIN_PX / zoom)
+            .cloned();
+        let selected = doc.selection();
+        match hit {
+            Some(id) if selected.contains(&id) && shift => {
+                self.state = State::Ignoring;
+                Effect::Select(selected.iter().filter(|s| **s != id).cloned().collect())
+            }
+            Some(id) if selected.contains(&id) => {
+                self.state = State::PointingSelection {
+                    start: at,
+                    hit: Some(id),
+                    shift,
+                };
+                Effect::None
+            }
+            Some(id) => {
+                self.state = State::PointingShape { start: at };
+                let kept = selected.iter().filter(|_| shift).cloned();
+                Effect::Select(kept.chain([id]).collect())
+            }
+            None if inside_selection(doc, at) => {
+                self.state = State::PointingSelection {
+                    start: at,
+                    hit: None,
+                    shift,
+                };
+                Effect::None
+            }
+            None => {
+                self.state = State::PointingCanvas { start: at, shift };
+                Effect::None
+            }
+        }
+    }
+
+    fn moved(&mut self, doc: &Document, at: (f64, f64), held: bool, zoom: f64) -> Effect {
+        // A move with nothing held means the release went elsewhere: cancel, never commit.
+        if !held {
+            return self.escape_gesture();
+        }
+        match &mut self.state {
+            State::Idle | State::Ignoring => Effect::None,
+            State::PointingShape { start } | State::PointingSelection { start, .. } => {
+                let start = *start;
+                if !past_threshold(start, at, zoom) {
+                    return Effect::None;
+                }
+                // A read-only board can be selected but not moved, so no preview snaps back.
+                if doc.is_read_only() {
+                    self.state = State::Ignoring;
+                    return Effect::None;
+                }
+                self.state = State::Translating {
+                    start,
+                    offset: offset(start, at),
+                };
+                Effect::Redraw
+            }
+            State::PointingCanvas { start, shift } => {
+                let (start, shift) = (*start, *shift);
+                if !past_threshold(start, at, zoom) {
+                    return Effect::None;
+                }
+                self.state = State::Brushing {
+                    start,
+                    end: at,
+                    shift,
+                };
+                Effect::Redraw
+            }
+            State::Translating { start, offset: o } => {
+                *o = offset(*start, at);
+                Effect::Redraw
+            }
+            State::Brushing { end, .. } => {
+                *end = at;
+                Effect::Redraw
+            }
+            State::Panning { grabbed } => Effect::Pan {
+                screen_dx: (at.0 - grabbed.0) * zoom,
+                screen_dy: (at.1 - grabbed.1) * zoom,
+            },
+        }
+    }
+
+    fn up(&mut self, doc: &Document, at: (f64, f64), button: Button) -> Effect {
+        let own = if matches!(self.state, State::Panning { .. }) {
+            Button::Middle
+        } else {
+            Button::Left
+        };
+        if self.is_idle() || button != own {
+            return Effect::None;
+        }
+        let selected = doc.selection();
+        match std::mem::take(&mut self.state) {
+            State::Idle | State::Ignoring | State::Panning { .. } | State::PointingShape { .. } => {
+                Effect::None
+            }
+            // A click inside the selection narrows it to what is under the pointer.
+            State::PointingSelection { hit, shift, .. } => {
+                let only: Selection = hit.into_iter().collect();
+                if shift || only == *selected {
+                    Effect::None
+                } else {
+                    Effect::Select(only)
+                }
+            }
+            State::PointingCanvas { shift, .. } => {
+                if shift || selected.is_empty() {
+                    Effect::None
+                } else {
+                    Effect::Select(Selection::default())
+                }
+            }
+            State::Translating { start, .. } => match offset(start, at) {
+                // Back where it started: just drop the preview.
+                (0, 0) => Effect::Redraw,
+                (dx, dy) => Effect::Commit(Edit::Translate {
+                    ids: selected.iter().cloned().collect(),
+                    dx,
+                    dy,
+                }),
+            },
+            State::Brushing { start, shift, .. } => {
+                let inside = doc.scene().contained(spanned(start, at)).cloned();
+                let kept = selected.iter().filter(|_| shift).cloned();
+                let picked: Selection = kept.chain(inside).collect();
+                if picked == *selected {
+                    Effect::Redraw
+                } else {
+                    Effect::Select(picked)
+                }
+            }
+        }
+    }
+
+    /// Drops the gesture in progress; a visible preview or marquee needs a repaint.
+    fn escape_gesture(&mut self) -> Effect {
+        let was = std::mem::take(&mut self.state);
+        if matches!(was, State::Translating { .. } | State::Brushing { .. }) {
+            Effect::Redraw
+        } else {
+            Effect::None
+        }
+    }
+}
+
+/// Whether `at` lies within the scene bounds of any selected element.
+fn inside_selection(doc: &Document, (x, y): (f64, f64)) -> bool {
+    doc.selection().iter().any(|id| {
+        doc.scene()
+            .bounds_of(id)
+            .is_some_and(|b| b.x0 <= x && x <= b.x1 && b.y0 <= y && y <= b.y1)
+    })
+}
+
+/// Whether the pointer has travelled the drag threshold in screen pixels.
+fn past_threshold(start: (f64, f64), at: (f64, f64), zoom: f64) -> bool {
+    (at.0 - start.0).hypot(at.1 - start.1) * zoom >= DRAG_THRESHOLD_PX
+}
+
+/// The whole-unit offset from the gesture's start, never summed per move so it cannot drift.
+fn offset(start: (f64, f64), at: (f64, f64)) -> (i32, i32) {
+    (
+        (at.0 - start.0).round() as i32,
+        (at.1 - start.1).round() as i32,
+    )
+}
+
+/// The rectangle two corners span, ordered as [`Rect::new`] expects.
+fn spanned(a: (f64, f64), b: (f64, f64)) -> Rect {
+    Rect::new(a.0.min(b.0), a.1.min(b.1), a.0.max(b.0), a.1.max(b.1))
+}

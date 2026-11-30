@@ -310,7 +310,7 @@ fn solid_then_outline(d: Drawable<f32>) -> Vec<OpSet> {
 
 /// Where an arrow end sits in the world: a free end's point, or the anchor fraction of the
 /// target's nominal box; an arrow or missing target gives the board origin, as repair does.
-fn resolve(end: &ArrowEnd, board: &Board, measure: &dyn TextMeasure) -> (f64, f64) {
+pub(crate) fn resolve(end: &ArrowEnd, board: &Board, measure: &dyn TextMeasure) -> (f64, f64) {
     match end {
         ArrowEnd::Free(p) => (f64::from(p.x), f64::from(p.y)),
         ArrowEnd::Bound { target, anchor } => {

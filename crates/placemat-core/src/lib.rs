@@ -3,6 +3,7 @@
 #![deny(missing_docs)]
 
 pub mod board;
+pub mod edit;
 mod fsx;
 pub mod kdl;
 pub mod scene;

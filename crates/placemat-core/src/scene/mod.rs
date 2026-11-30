@@ -1,8 +1,9 @@
 //! A board turned into cached, sanitised, hand-drawn world geometry. [`Scene`] holds one entry
 //! per element in paint order, answers what a view rectangle touches with a flat bounds scan,
-//! and stays current only through [`Scene::invalidate`], which also redraws bound arrows. Text
-//! is laid out through an injected [`TextMeasure`]; [`Camera`] and the view rules map world
-//! units to screen pixels and pick the detail level, dash pattern and label size.
+//! and stays current only through [`Scene::invalidate`] and [`Scene::invalidate_many`], which
+//! also redraw bound arrows. Text is laid out through an injected [`TextMeasure`]; [`Camera`]
+//! and the view rules map world units to screen pixels and pick the detail level, dash pattern
+//! and label size.
 #![deny(
     clippy::indexing_slicing,
     clippy::string_slice,
@@ -13,12 +14,14 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::board::{ArrowEnd, Board, Element, ElementId, Kind, ZKey};
+use crate::board::{ArrowEnd, Board, Element, ElementId, Fill, Kind, ZKey};
 
+mod hit;
 mod label;
 mod rough;
 mod view;
 
+pub(crate) use rough::resolve;
 pub use view::{
     Camera, DASHES_MAX, DOT_BELOW_PX, Detail, Framing, LABEL_MAX_PX, LABEL_MIN_PX, SIMPLE_BELOW_PX,
     dash_array, detail, label_px,
@@ -206,8 +209,8 @@ struct Entry {
 
 /// A board's cached geometry in paint order, culled by a flat bounds scan.
 ///
-/// Edits reach it only through [`Scene::invalidate`], which also regenerates every arrow bound
-/// to the changed element.
+/// Edits reach it only through [`Scene::invalidate`] and [`Scene::invalidate_many`], which also
+/// regenerate every arrow bound to a changed element.
 #[derive(Debug, Clone, Default)]
 pub struct Scene {
     entries: Vec<Entry>,
@@ -278,6 +281,65 @@ impl Scene {
         }
     }
 
+    /// Brings the cache in line with `board` after every id in `ids` was added, changed or
+    /// removed, and regenerates each arrow bound to any of them once.
+    pub fn invalidate_many(
+        &mut self,
+        board: &Board,
+        m: &dyn TextMeasure,
+        ids: &BTreeSet<ElementId>,
+    ) {
+        // One linear pass each: drop the stale entries, then merge the fresh ones, already in
+        // paint order, into the survivors, so a select-all move never goes quadratic.
+        let arrows = &mut self.arrows;
+        self.entries.retain(|e| {
+            let keep = !ids.contains(&e.id);
+            if !keep {
+                unlink(arrows, e);
+            }
+            keep
+        });
+        let mut fresh: Vec<Entry> = ids
+            .iter()
+            .filter_map(|id| board.get(id))
+            .map(|e| entry(e, board, m))
+            .collect();
+        fresh.sort_by(|a, b| (&a.z, &a.id).cmp(&(&b.z, &b.id)));
+        for e in &fresh {
+            link(&mut self.arrows, e);
+        }
+        let old = std::mem::take(&mut self.entries);
+        let mut merged = Vec::with_capacity(old.len() + fresh.len());
+        let (mut old, mut fresh) = (old.into_iter().peekable(), fresh.into_iter().peekable());
+        loop {
+            let take_old = match (old.peek(), fresh.peek()) {
+                (Some(a), Some(b)) => (&a.z, &a.id) < (&b.z, &b.id),
+                (Some(_), None) => true,
+                (None, Some(_)) => false,
+                (None, None) => break,
+            };
+            merged.extend(if take_old { old.next() } else { fresh.next() });
+        }
+        self.entries = merged;
+        self.reindex();
+        // Arrows that were members of the set were just built from the final board.
+        let bound: BTreeSet<ElementId> = ids
+            .iter()
+            .filter_map(|id| self.arrows.get(id))
+            .flatten()
+            .filter(|arrow| !ids.contains(*arrow))
+            .cloned()
+            .collect();
+        for arrow in bound {
+            let (Some(e), Some(&i)) = (board.get(&arrow), self.index.get(&arrow)) else {
+                continue;
+            };
+            if let Some(slot) = self.entries.get_mut(i) {
+                slot.built = rough::build(e, board, m);
+            }
+        }
+    }
+
     /// The union of every element's bounds, or `None` for an empty scene.
     pub fn bounds(&self) -> Option<Rect> {
         self.entries
@@ -300,6 +362,52 @@ impl Scene {
                 geometry: &e.built.geometry,
             })
         })
+    }
+
+    /// The topmost element whose outline (or interior, when solid) lies within `margin_world`
+    /// plus half its own stroke width of `at`; text hits on its bounds.
+    pub fn hit(&self, board: &Board, at: (f64, f64), margin_world: f64) -> Option<&ElementId> {
+        // Top of paint order first; a cheap inflated-bounds check guards the outline walk.
+        self.entries.iter().rev().find_map(|e| {
+            let el = board.get(&e.id)?;
+            let tol = margin_world + f64::from(el.stroke.width) / 20.0;
+            let b = e.built.bounds;
+            let near = b.x0 - tol <= at.0
+                && at.0 <= b.x1 + tol
+                && b.y0 - tol <= at.1
+                && at.1 <= b.y1 + tol;
+            if !near {
+                return None;
+            }
+            // The scene stores no fill, so solidity comes from the board element.
+            let solid = e.built.geometry.fallback
+                || match &el.kind {
+                    Kind::Rect(x) | Kind::Ellipse(x) | Kind::Diamond(x) => {
+                        !matches!(x.fill, Fill::None)
+                    }
+                    Kind::Line(_) | Kind::Arrow(_) | Kind::Text(_) | Kind::Freedraw(_) => false,
+                };
+            let landed = matches!(el.kind, Kind::Text(_))
+                || hit::touches(&e.built.geometry, e.built.origin, at, tol, solid);
+            landed.then_some(&e.id)
+        })
+    }
+
+    /// Elements whose bounds lie wholly inside `area`, in paint order.
+    pub fn contained(&self, area: Rect) -> impl Iterator<Item = &ElementId> {
+        self.entries
+            .iter()
+            .filter(move |e| {
+                let b = e.built.bounds;
+                area.x0 <= b.x0 && b.x1 <= area.x1 && area.y0 <= b.y0 && b.y1 <= area.y1
+            })
+            .map(|e| &e.id)
+    }
+
+    /// One element's world bounds.
+    pub fn bounds_of(&self, id: &ElementId) -> Option<Rect> {
+        let &i = self.index.get(id)?;
+        self.entries.get(i).map(|e| e.built.bounds)
     }
 
     fn reindex(&mut self) {

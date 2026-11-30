@@ -1,0 +1,13 @@
+//! The edit integration suite. A new test file must be declared below, or it never runs.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+#[allow(dead_code)]
+#[path = "../board/util.rs"]
+mod board_util;
+mod delete;
+mod document;
+mod history;
+mod memory;
+mod tool;
+#[allow(dead_code)]
+mod util;

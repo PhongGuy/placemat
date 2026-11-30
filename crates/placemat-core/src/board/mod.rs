@@ -9,6 +9,7 @@ mod model;
 mod open;
 mod repair;
 mod rng;
+mod save;
 mod write;
 mod zkey;
 
@@ -21,6 +22,7 @@ pub use model::{
 };
 pub use open::{OpenError, read_file};
 pub use rng::Rng;
+pub use save::{SaveError, save};
 pub use write::{WriteError, write};
 pub use zkey::ZKey;
 

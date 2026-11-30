@@ -1,21 +1,24 @@
 //! The board editor: the view that owns an opened board, its camera and the canvas focus.
 
 use std::cell::Cell;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui_kit::{
     Bounds, Context, FocusHandle, InteractiveElement as _, IntoElement, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Render, ScrollEvent,
-    Styled as _, TestSupportExt as _, Window, div,
+    SharedString, Styled as _, TestSupportExt as _, Window, div,
 };
-use placemat_core::board::Board;
-use placemat_core::edit::{Document, Effect, Pointer, SelectTool};
+use placemat_core::board::{Board, save};
+use placemat_core::edit::{Document, Edit, Effect, Pointer, SelectTool};
 use placemat_core::scene::{Camera, Framing, TextMeasure};
 
 use crate::viewer::element::BoardElement;
 use crate::viewer::input::{Wheel, move_pointer, tool_button, wheel, window_px, world_at};
+use crate::viewer::notice;
 use crate::viewer::open::OpenedBoard;
+use crate::viewer::{Cancel, DeleteSelection, EDITOR_CONTEXT, Redo, SaveBoard, Undo};
 
 /// The view state the editor shares with the canvas element, which fits the camera to the
 /// canvas bounds until the user pans or zooms.
@@ -39,6 +42,10 @@ pub struct BoardEditor {
     tool: SelectTool,
     /// Lays out label text when an edit rebuilds part of the scene.
     measure: Arc<dyn TextMeasure>,
+    /// The file the board was opened from, which a save writes over.
+    path: PathBuf,
+    /// Why the last save failed, until a save succeeds.
+    save_error: Option<SharedString>,
 }
 
 impl BoardEditor {
@@ -51,6 +58,8 @@ impl BoardEditor {
             doc: Document::new(opened.loaded, opened.scene),
             tool: SelectTool::default(),
             measure,
+            path: opened.path,
+            save_error: None,
         }
     }
 
@@ -67,6 +76,11 @@ impl BoardEditor {
     /// The select tool, for painting its drag preview and marquee.
     pub(crate) fn tool(&self) -> &SelectTool {
         &self.tool
+    }
+
+    /// Why the last save failed, cleaned for a banner; None once a save succeeds.
+    pub fn save_error(&self) -> Option<&SharedString> {
+        self.save_error.as_ref()
     }
 
     /// The stored camera, or the default camera before the first frame fits one.
@@ -133,10 +147,16 @@ impl BoardEditor {
         self.pointer(Pointer::Up { at, button }, cx);
     }
 
-    /// Feeds one pointer event to the tool at the current zoom and carries out its effect. A
-    /// refused edit is dropped: the read-only banner already says why.
+    /// Feeds one pointer event to the tool at the current zoom and carries out its effect.
     fn pointer(&mut self, ev: Pointer, cx: &mut Context<Self>) {
-        match self.tool.pointer(&self.doc, ev, self.camera().zoom) {
+        let effect = self.tool.pointer(&self.doc, ev, self.camera().zoom);
+        self.effect(effect, cx);
+    }
+
+    /// Carries out one effect of the tool. A refused edit is dropped: the read-only banner
+    /// already says why.
+    fn effect(&mut self, effect: Effect, cx: &mut Context<Self>) {
+        match effect {
             Effect::None => {}
             Effect::Select(s) => {
                 self.doc.select(s);
@@ -152,6 +172,51 @@ impl BoardEditor {
             } => self.change_camera(cx, |c| c.pan(screen_dx, screen_dy)),
             Effect::Redraw | _ => cx.notify(),
         }
+    }
+
+    /// Deletes the selection as one undo step. Like undo and redo, it waits for the gesture in
+    /// progress to end, so a key never edits under a drag.
+    fn delete_selection(&mut self, cx: &mut Context<Self>) {
+        if !self.tool.is_idle() || self.doc.selection().is_empty() {
+            return;
+        }
+        let ids = self.doc.selection().iter().cloned().collect();
+        self.effect(Effect::Commit(Edit::Delete { ids }), cx);
+    }
+
+    /// Takes back the newest edit, or reapplies the newest undone one, while no gesture runs.
+    fn history(&mut self, redo: bool, cx: &mut Context<Self>) {
+        if !self.tool.is_idle() {
+            return;
+        }
+        let m = &*self.measure;
+        let changed = if redo {
+            self.doc.redo(m)
+        } else {
+            self.doc.undo(m)
+        };
+        if changed {
+            cx.notify();
+        }
+    }
+
+    /// Cancels the gesture in progress, or clears the selection when idle.
+    fn cancel(&mut self, cx: &mut Context<Self>) {
+        let effect = self.tool.escape(&self.doc);
+        self.effect(effect, cx);
+    }
+
+    /// Writes the committed board over its file; a drag's preview is never saved. A failure
+    /// keeps the board dirty and shows why until a later save succeeds.
+    fn save(&mut self, cx: &mut Context<Self>) {
+        match save(&self.path, self.doc.board()) {
+            Ok(()) => {
+                self.doc.mark_saved();
+                self.save_error = None;
+            }
+            Err(e) => self.save_error = Some(notice::clean(&e.to_string()).into()),
+        }
+        cx.notify();
     }
 
     /// The wheel zooms about the cursor, or pans with Shift.
@@ -174,7 +239,12 @@ impl Render for BoardEditor {
             .id("board")
             .test_support()
             .track_focus(&self.focus)
-            .key_context("BoardEditor")
+            .key_context(EDITOR_CONTEXT)
+            .on_action(cx.listener(|this, _: &DeleteSelection, _, cx| this.delete_selection(cx)))
+            .on_action(cx.listener(|this, _: &Undo, _, cx| this.history(false, cx)))
+            .on_action(cx.listener(|this, _: &Redo, _, cx| this.history(true, cx)))
+            .on_action(cx.listener(|this, _: &Cancel, _, cx| this.cancel(cx)))
+            .on_action(cx.listener(|this, _: &SaveBoard, _, cx| this.save(cx)))
             .size_full()
             .on_mouse_down(MouseButton::Left, cx.listener(Self::press))
             .on_mouse_down(MouseButton::Middle, cx.listener(Self::press))

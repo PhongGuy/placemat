@@ -1,6 +1,7 @@
 //! The wheel (zoom by notches, Shift to pan) and the pointer mapping into the select tool.
 
 use gpui_kit::{MouseButton, MouseMoveEvent, ScrollDelta, point, px};
+use placemat_app::viewer::board_bindings;
 use placemat_app::viewer::input::{Wheel, move_pointer, tool_button, wheel, world_at};
 use placemat_core::edit::{Button, Pointer};
 use placemat_core::scene::Camera;
@@ -71,4 +72,24 @@ fn a_move_is_held_while_any_button_is_down_so_a_middle_pan_survives_it() {
     assert_eq!(moved_with(Some(MouseButton::Middle)), ((110.0, 60.0), true));
     assert_eq!(moved_with(Some(MouseButton::Left)), ((110.0, 60.0), true));
     assert_eq!(moved_with(None), ((110.0, 60.0), false));
+}
+
+#[test]
+fn the_board_keys_dispatch_the_edit_actions() {
+    let got: Vec<(&str, &str)> = board_bindings()
+        .iter()
+        .map(|(k, a)| (*k, a.name()))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            ("delete", "placemat::DeleteSelection"),
+            ("backspace", "placemat::DeleteSelection"),
+            ("secondary-z", "placemat::Undo"),
+            ("secondary-shift-z", "placemat::Redo"),
+            ("ctrl-y", "placemat::Redo"),
+            ("escape", "placemat::Cancel"),
+            ("secondary-s", "placemat::SaveBoard"),
+        ]
+    );
 }

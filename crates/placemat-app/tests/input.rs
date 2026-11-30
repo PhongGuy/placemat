@@ -59,7 +59,7 @@ fn moved_with(pressed: Option<MouseButton>) -> ((f64, f64), bool) {
         pressed_button: pressed,
         ..Default::default()
     };
-    let Pointer::Move { at, held } =
+    let Pointer::Move { at, held, .. } =
         move_pointer(&event, (10.0, 20.0), Camera::new((100.0, 50.0), 2.0))
     else {
         panic!("not a move")

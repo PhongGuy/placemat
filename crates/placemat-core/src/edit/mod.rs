@@ -1,13 +1,17 @@
 //! Editing a loaded board: [`Document`] owns the board, its scene and the selection, applies
 //! [`Edit`]s as single undo steps, and tracks whether the board differs from its saved state.
 
+mod create;
 mod history;
 mod tool;
+mod tools;
 
 use std::collections::{BTreeMap, BTreeSet};
 
+pub use create::Style;
 use history::{Change, Entry, History};
 pub use tool::*;
+pub use tools::{ToolKind, Tools};
 
 use crate::board::{
     Access, ArrowEnd, Board, COORD_MAX, Element, ElementId, Kind, LimitReached, Loaded, Point,

@@ -83,6 +83,12 @@ impl BoardEditor {
         self.save_error.as_ref()
     }
 
+    /// Hides the save failure until the next save fails again.
+    pub fn dismiss_save_error(&mut self, cx: &mut Context<Self>) {
+        self.save_error = None;
+        cx.notify();
+    }
+
     /// The stored camera, or the default camera before the first frame fits one.
     pub fn camera(&self) -> Camera {
         self.view.framing.get().camera().unwrap_or_default()

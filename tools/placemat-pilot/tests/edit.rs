@@ -177,3 +177,55 @@ async fn escape_clears_the_selection_and_redo_replays_a_delete() {
     pilot.ok("key", json!({"keys": "ctrl-shift-z"})).await;
     assert!(find(&now(&pilot).await, "shape-c").is_none());
 }
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_save_that_cannot_write_shows_why_and_keeps_the_file() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::TempDir::new().unwrap();
+    let path = dir.path().join("edit.board");
+    let original = write(&edit_board()).unwrap();
+    std::fs::write(&path, &original).unwrap();
+    let pilot = Pilot::start().await;
+    pilot.ok("launch", launch_with("headless", &[&path])).await;
+    let start = shapes(
+        &pilot
+            .ok("tree", json!({"wait_for": {"id": ["board"]}}))
+            .await,
+    );
+    let a = find(&start, "shape-a").unwrap();
+    let from = centre(a);
+    pilot.ok("click", json!({"target": from.clone()})).await;
+    let to = json!({"x": from["x"].as_f64().unwrap() + 40.0, "y": from["y"]});
+    pilot.ok("drag", json!({"from": from, "to": to})).await;
+
+    /// Restores the directory's mode even when an assertion panics, so the TempDir can be removed.
+    struct Writable<'a>(&'a std::path::Path);
+    impl Drop for Writable<'_> {
+        fn drop(&mut self) {
+            let _ = std::fs::set_permissions(self.0, std::fs::Permissions::from_mode(0o700));
+        }
+    }
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o500)).unwrap();
+    let restore = Writable(dir.path());
+    pilot.ok("key", json!({"keys": "ctrl-s"})).await;
+    let tree = pilot
+        .ok("tree", json!({"wait_for": {"id": ["board-save-error"]}}))
+        .await;
+    drop(restore);
+    assert!(common::find_node(&tree, "board-save-error").is_some());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+    let names: Vec<_> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(names.len(), 1, "no temp file left: {names:?}");
+
+    pilot.ok("key", json!({"keys": "ctrl-s"})).await;
+    let saved = pilot.ok("tree", json!({})).await;
+    assert!(
+        common::find_node(&saved, "board-save-error").is_none(),
+        "a good save clears it"
+    );
+    assert_ne!(std::fs::read_to_string(&path).unwrap(), original);
+}

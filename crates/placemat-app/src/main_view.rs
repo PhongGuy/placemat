@@ -26,6 +26,8 @@ use crate::viewer::{FitBoard, KEY_CONTEXT, OpenBoard};
 /// The window's only view, which also keeps the theme on the OS appearance.
 pub struct MainView {
     board: Option<Entity<BoardEditor>>,
+    /// Re-renders on the board editor's changes, so its save failure shows here.
+    _board_changes: Option<Subscription>,
     error: Option<SharedString>,
     warnings: Option<WarningList>,
     readonly: Option<SharedString>,
@@ -56,6 +58,7 @@ impl MainView {
         let updates = cx.observe_global::<Updater>(|_, cx| cx.notify());
         let mut view = MainView {
             board: None,
+            _board_changes: None,
             error: None,
             warnings: None,
             readonly: None,
@@ -100,7 +103,9 @@ impl MainView {
                             Access::ReadOnly { found } => Some(readonly_text(found).into()),
                             Access::ReadWrite | _ => None,
                         };
-                        view.board = Some(cx.new(|cx| BoardEditor::new(opened, measure, cx)));
+                        let editor = cx.new(|cx| BoardEditor::new(opened, measure, cx));
+                        view._board_changes = Some(cx.observe(&editor, |_, _, cx| cx.notify()));
+                        view.board = Some(editor);
                         view.error = None;
                     }
                     Err(e) => view.error = Some(error_text(&path, &e).into()),
@@ -220,6 +225,37 @@ impl MainView {
         Some(row.test_support().into_any_element())
     }
 
+    /// Why the last save of the shown board failed, until a save succeeds or it is dismissed.
+    fn save_error_banner(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let editor = self.board.clone()?;
+        let text = editor.read(cx).save_error()?.clone();
+        let theme = cx.theme();
+        let row = banner(
+            "board-save-error",
+            Role::Alert,
+            &text,
+            theme.danger,
+            theme.danger_foreground,
+        )
+        .flex()
+        .items_start()
+        .justify_between()
+        .gap_2()
+        .child(
+            div().flex_none().child(
+                named_button("board-save-error-dismiss")
+                    .ghost()
+                    .small()
+                    .label("Dismiss")
+                    .text_color(theme.danger_foreground)
+                    .on_click(move |_, _, cx| {
+                        editor.update(cx, |editor, cx| editor.dismiss_save_error(cx));
+                    }),
+            ),
+        );
+        Some(row.test_support().into_any_element())
+    }
+
     /// What the load repaired in the shown board, one repair per row, until dismissed.
     fn warnings_banner(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let list = self.warnings.as_ref()?;
@@ -297,6 +333,7 @@ impl Render for MainView {
             .child(TitleBar::new())
             .children(self.update_banner(cx))
             .children(self.error_banner(cx))
+            .children(self.save_error_banner(cx))
             .children(self.readonly_banner(cx))
             .children(self.warnings_banner(cx))
             .child(

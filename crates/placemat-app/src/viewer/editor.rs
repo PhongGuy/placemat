@@ -216,7 +216,7 @@ impl BoardEditor {
     /// keeps the board dirty and shows why until a later save succeeds.
     fn save(&mut self, cx: &mut Context<Self>) {
         match save(&self.path, self.doc.board()) {
-            Ok(()) => {
+            Ok(_) => {
                 self.doc.mark_saved();
                 self.save_error = None;
             }

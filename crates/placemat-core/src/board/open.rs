@@ -3,7 +3,7 @@
 use std::io::Read;
 use std::path::Path;
 
-use super::{LIMITS, LoadError, Loaded, load};
+use super::{DiskStamp, LIMITS, LoadError, Loaded, load};
 
 /// Why a board file could not be opened.
 #[derive(Debug, thiserror::Error)]
@@ -27,6 +27,12 @@ pub enum OpenError {
 /// file, before or after opening it, and a board over [`LIMITS`]`.hard_bytes` whether that shows
 /// in its metadata or only while reading; fails on I/O or load errors.
 pub fn read_file(path: &Path) -> Result<Loaded, OpenError> {
+    Ok(read_file_stamped(path)?.0)
+}
+
+/// [`read_file`], also returning the stamp of the file as read: its resolved path, the opened
+/// handle's metadata and the hash of the bytes loaded.
+pub fn read_file_stamped(path: &Path) -> Result<(Loaded, DiskStamp), OpenError> {
     let max = u64::try_from(LIMITS.hard_bytes).unwrap_or(u64::MAX);
     // The open never blocks, so a FIFO swapped in after the stat is caught by the fstat; the
     // capped read then catches a file that grew past the limit after both checks.
@@ -34,7 +40,9 @@ pub fn read_file(path: &Path) -> Result<Loaded, OpenError> {
     if meta.len() > max {
         return Err(OpenError::TooLarge);
     }
-    Ok(load(&read_capped(file, max)?)?)
+    let bytes = read_capped(file, max)?;
+    let stamp = DiskStamp::new(std::fs::canonicalize(path)?, &meta, &bytes);
+    Ok((load(&bytes)?, stamp))
 }
 
 /// Reads all of `r`, refusing it as [`OpenError::TooLarge`] once more than `max` bytes come back.

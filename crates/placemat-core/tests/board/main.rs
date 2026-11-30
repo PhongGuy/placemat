@@ -7,6 +7,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 mod boardgen;
+#[cfg(unix)]
+mod crash;
 mod edit;
 mod fixtures;
 mod load;

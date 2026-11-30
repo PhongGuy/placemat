@@ -3,6 +3,7 @@
 //! Ids, seeds, z keys and colours check their format when built. Coordinates, tenths and
 //! anchors are plain numbers; [`Board`]'s mutators check them and every limit in [`LIMITS`].
 
+pub mod disk;
 mod escape;
 mod load;
 mod model;
@@ -15,14 +16,15 @@ mod zkey;
 
 use std::collections::BTreeMap;
 
+pub use disk::DiskStamp;
 pub use load::{Access, End, LoadError, Loaded, Warning, load};
 pub use model::{
     Align, Anchor, Appearance, Arrow, ArrowEnd, Boxed, Colour, Dash, Element, ElementId, Fill,
     FillStyle, Font, FontFamily, Head, Heads, Kind, Path, Point, Seed, Size, Stroke, Text,
 };
-pub use open::{OpenError, read_file};
+pub use open::{OpenError, read_file, read_file_stamped};
 pub use rng::Rng;
-pub use save::{SaveError, save};
+pub use save::{SaveError, Saved, save, write_target};
 pub use write::{WriteError, write};
 pub use zkey::ZKey;
 

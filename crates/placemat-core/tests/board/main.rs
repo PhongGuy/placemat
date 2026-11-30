@@ -9,6 +9,7 @@
 mod boardgen;
 #[cfg(unix)]
 mod crash;
+mod disk;
 mod edit;
 mod fixtures;
 mod load;

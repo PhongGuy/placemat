@@ -16,7 +16,7 @@ mod zkey;
 
 use std::collections::BTreeMap;
 
-pub use disk::DiskStamp;
+pub use disk::{DiskCheck, DiskStamp, check};
 pub use load::{Access, End, LoadError, Loaded, Warning, load};
 pub use model::{
     Align, Anchor, Appearance, Arrow, ArrowEnd, Boxed, Colour, Dash, Element, ElementId, Fill,
@@ -105,7 +105,7 @@ pub(crate) struct Usage {
 
 /// The element's usage, or the limit it breaks on its own: a value outside its format, or
 /// more points or string bytes than one element may hold.
-pub(crate) fn check(e: &Element) -> Result<Usage, LimitReached> {
+pub(crate) fn check_element(e: &Element) -> Result<Usage, LimitReached> {
     let point_ok = |p: &Point, max: i32| (-max..=max).contains(&p.x) && (-max..=max).contains(&p.y);
     let size_ok = |s: &Size| point_ok(&Point::new(s.w, s.h), COORD_MAX);
     let end_ok = |end: &ArrowEnd| match end {
@@ -234,7 +234,7 @@ impl Board {
     /// Inserts the element, replacing any element with the same id. Refuses it, leaving the board
     /// unchanged, when it would break a limit in [`LIMITS`] or hold a value outside its format.
     pub fn insert(&mut self, e: Element) -> Result<(), LimitReached> {
-        let new = check(&e)?;
+        let new = check_element(&e)?;
         // Totals are figured as if the replaced element were already gone, so an edit that
         // keeps a full board at its limit still fits.
         let old = match self.elements.get(&e.id) {

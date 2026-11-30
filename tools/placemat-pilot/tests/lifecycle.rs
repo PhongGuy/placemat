@@ -274,3 +274,71 @@ async fn a_clean_board_is_replaced_without_asking() {
     let none = pilot.ok("dialog", json!({})).await;
     assert!(none.get("dialog").is_none(), "{none}");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn closing_a_dirty_window_is_refused_until_answered() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let a = dir.path().join("a.board");
+    std::fs::write(&a, shapes(&["a", "b"])).unwrap();
+    let pilot = launched_on(&a).await;
+    dirty(&pilot).await;
+    let refused = pilot.ok("close", json!({"mode": "window"})).await;
+    assert_eq!(refused["closed"], json!(false), "{refused}");
+    let again = pilot.ok("close", json!({"mode": "window"})).await;
+    assert_eq!(
+        again["closed"],
+        json!(false),
+        "a second close while asking is ignored: {again}"
+    );
+    let shown = pilot.ok("dialog", json!({})).await;
+    assert_eq!(
+        shown["dialog"]["message"],
+        json!("Save changes to a.board?"),
+        "{shown}"
+    );
+    pilot.ok("dialog", json!({"button": "Cancel"})).await;
+    assert!(find_node(&pilot.ok("tree", json!({})).await, "board").is_some());
+    let refused = pilot.ok("close", json!({"mode": "window"})).await;
+    assert_eq!(refused["closed"], json!(false), "{refused}");
+    pilot.ok("dialog", json!({"button": "Save"})).await;
+    let mut kept = 0;
+    for _ in 0..40 {
+        kept = load(&std::fs::read(&a).unwrap()).unwrap().board.len();
+        if kept == 1 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    }
+    assert_eq!(kept, 1, "Save wrote the edit before the window went");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_clean_window_closes_at_once() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let a = dir.path().join("a.board");
+    std::fs::write(&a, shapes(&["a"])).unwrap();
+    let pilot = launched_on(&a).await;
+    let closed = pilot.ok("close", json!({"mode": "window"})).await;
+    assert_eq!(closed["closed"], json!(true), "{closed}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn quit_on_a_dirty_board_asks_first() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let a = dir.path().join("a.board");
+    std::fs::write(&a, shapes(&["a", "b"])).unwrap();
+    let pilot = launched_on(&a).await;
+    dirty(&pilot).await;
+    pilot.ok("key", json!({"keys": "ctrl-q"})).await;
+    let shown = pilot.ok("dialog", json!({})).await;
+    assert_eq!(
+        shown["dialog"]["message"],
+        json!("Save changes to a.board?"),
+        "{shown}"
+    );
+    pilot.ok("dialog", json!({"button": "Cancel"})).await;
+    assert!(find_node(&pilot.ok("tree", json!({})).await, "board").is_some());
+    pilot.ok("key", json!({"keys": "ctrl-q"})).await;
+    pilot.ok("dialog", json!({"button": "Don't Save"})).await;
+    assert_eq!(std::fs::read_to_string(&a).unwrap(), shapes(&["a", "b"]));
+}

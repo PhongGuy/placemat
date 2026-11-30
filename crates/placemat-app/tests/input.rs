@@ -107,6 +107,7 @@ fn the_window_keys_dispatch_the_file_actions() {
             ("secondary-s", "placemat::SaveBoard"),
             ("secondary-n", "placemat::NewBoard"),
             ("secondary-shift-s", "placemat::SaveBoardAs"),
+            ("secondary-q", "placemat::Quit"),
         ]
     );
 }

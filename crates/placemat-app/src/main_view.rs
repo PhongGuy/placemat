@@ -22,7 +22,7 @@ use crate::viewer::editor::BoardEditor;
 use crate::viewer::measure::GpuiMeasure;
 use crate::viewer::notice::{self, Tickets, WarningList, error_text, readonly_text, warning_list};
 use crate::viewer::open::{OpenedBoard, open_board};
-use crate::viewer::{FitBoard, KEY_CONTEXT, NewBoard, OpenBoard, SaveBoard, SaveBoardAs};
+use crate::viewer::{FitBoard, KEY_CONTEXT, NewBoard, OpenBoard, Quit, SaveBoard, SaveBoardAs};
 
 /// The file the shown board belongs to.
 struct FileState {
@@ -43,6 +43,9 @@ enum Then {
     Nothing,
     New,
     Land(Box<OpenedBoard>),
+    Close,
+    Quit,
+    Restart,
 }
 
 /// The window's only view, which also keeps the theme on the OS appearance.
@@ -102,10 +105,30 @@ impl MainView {
             _focus_lost: focus_lost,
             _updates: updates,
         };
+        // The OS close request asks the view first; a view already dropped lets the window go.
+        let weak = cx.entity().downgrade();
+        window.on_window_should_close(cx, move |window, cx| {
+            weak.update(cx, |view, cx| view.should_close(window, cx))
+                .unwrap_or(true)
+        });
         if let Some(path) = path {
             view.open(path, window, cx);
         }
         view
+    }
+
+    /// Whether the window may close now. A clean or empty window may; a dirty one may not, and
+    /// the guard asks instead, closing it once the answer lets the board go. While another
+    /// prompt or dialog is up the request is refused and nothing new is asked.
+    fn should_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.pending.is_some() {
+            return false;
+        }
+        if !self.is_dirty(cx) {
+            return true;
+        }
+        self.guard(Then::Close, window, cx);
+        false
     }
 
     /// Opens the board at `path` in the background and lands it through the guard once it
@@ -174,7 +197,7 @@ impl MainView {
             return;
         }
         if !self.is_dirty(cx) {
-            self.run_then(then, cx);
+            self.run_then(then, window, cx);
             return;
         }
         let name = self
@@ -200,7 +223,7 @@ impl MainView {
                 view.pending = None;
                 match answer {
                     Ok(0) => view.save(then, window, cx),
-                    Ok(1) => view.run_then(then, cx),
+                    Ok(1) => view.run_then(then, window, cx),
                     _ => {}
                 }
                 cx.notify();
@@ -210,7 +233,7 @@ impl MainView {
     }
 
     /// Carries out a continuation the guard or a save let through.
-    fn run_then(&mut self, then: Then, cx: &mut Context<Self>) {
+    fn run_then(&mut self, then: Then, window: &mut Window, cx: &mut Context<Self>) {
         match then {
             Then::Nothing => {}
             Then::New => self.new_board(cx),
@@ -218,6 +241,10 @@ impl MainView {
                 self.show(*opened, measure(cx), cx);
                 cx.notify();
             }
+            Then::Close => window.remove_window(),
+            // Quitting skips every window's close check, so it only ever runs past the guard.
+            Then::Quit => cx.quit(),
+            Then::Restart => updates::restart_now(cx),
         }
     }
 
@@ -261,7 +288,7 @@ impl MainView {
             Some(file) => {
                 let path = file.path.clone();
                 if self.pending.is_none() && self.write_to(path, cx) {
-                    self.run_then(then, cx);
+                    self.run_then(then, window, cx);
                 }
             }
             None => self.save_as(then, window, cx),
@@ -327,12 +354,12 @@ impl MainView {
                 Some(path)
             }
             .await;
-            let _ = this.update(cx, |view, cx| {
+            let _ = this.update_in(cx, |view, window, cx| {
                 view.pending = None;
                 if let Some(path) = target
                     && view.write_to(path, cx)
                 {
-                    view.run_then(then, cx);
+                    view.run_then(then, window, cx);
                 }
                 cx.notify();
             });
@@ -408,7 +435,15 @@ impl MainView {
             ],
             Notice::Downloading(_) => vec![],
             Notice::Ready(_) => vec![
-                button("update-restart", "Restart now", updates::restart_now),
+                // Restarting quits, so it asks about unsaved changes first.
+                named_button("update-restart")
+                    .ghost()
+                    .small()
+                    .label("Restart now")
+                    .text_color(fg)
+                    .on_click(cx.listener(|view, _, window, cx| {
+                        view.guard(Then::Restart, window, cx);
+                    })),
                 later,
             ],
             Notice::DownloadFailed(_) | Notice::HowTo { .. } => vec![
@@ -589,20 +624,30 @@ impl Render for MainView {
             .on_action(cx.listener(|view, _: &NewBoard, window, cx| {
                 view.guard(Then::New, window, cx);
             }))
+            .on_action(cx.listener(|view, _: &Quit, window, cx| {
+                view.guard(Then::Quit, window, cx);
+            }))
             .size_full()
             .flex()
             .flex_col()
             .bg(theme.background)
             .text_color(theme.foreground)
             .child(
-                TitleBar::new().child(
-                    div()
-                        .id("window-title")
-                        .aria_label(title.clone())
-                        .test_support()
-                        .text_sm()
-                        .child(title),
-                ),
+                // Client-side decorations close from this button without asking the OS hook.
+                TitleBar::new()
+                    .on_close_window(cx.listener(|view, _, window, cx| {
+                        if view.should_close(window, cx) {
+                            window.remove_window();
+                        }
+                    }))
+                    .child(
+                        div()
+                            .id("window-title")
+                            .aria_label(title.clone())
+                            .test_support()
+                            .text_sm()
+                            .child(title),
+                    ),
             )
             .children(self.update_banner(cx))
             .children(self.error_banner(cx))

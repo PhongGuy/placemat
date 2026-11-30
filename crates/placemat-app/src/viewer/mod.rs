@@ -35,7 +35,9 @@ actions!(
         /// Replaces the shown board with a new, empty one that has no file yet.
         NewBoard,
         /// Asks for a new file and saves the board there; the window then follows that file.
-        SaveBoardAs
+        SaveBoardAs,
+        /// Quits the app, once any unsaved changes are saved or let go.
+        Quit
     ]
 );
 
@@ -73,12 +75,13 @@ pub fn main_bindings() -> Vec<(&'static str, Box<dyn Action>)> {
         ("secondary-s", Box::new(SaveBoard)),
         ("secondary-n", Box::new(NewBoard)),
         ("secondary-shift-s", Box::new(SaveBoardAs)),
+        ("secondary-q", Box::new(Quit)),
     ]
 }
 
-/// Binds the viewer's keys: fit, open, new and the saves to the main view, so they work from
-/// anywhere inside it whether or not a click has focused the board, and the edit keys to the
-/// board editor. A key that fails to load is reported and skipped; the rest still bind.
+/// Binds the viewer's keys: fit, open, new, the saves and quit to the main view, so they work
+/// from anywhere inside it whether or not a click has focused the board, and the edit keys to
+/// the board editor. A key that fails to load is reported and skipped; the rest still bind.
 pub fn init(cx: &mut App) {
     bind(KEY_CONTEXT, main_bindings(), cx);
     bind(EDITOR_CONTEXT, board_bindings(), cx);

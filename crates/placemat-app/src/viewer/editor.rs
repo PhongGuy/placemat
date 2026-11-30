@@ -1,24 +1,23 @@
 //! The board editor: the view that owns an opened board, its camera and the canvas focus.
 
 use std::cell::Cell;
-use std::path::PathBuf;
+use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui_kit::{
     Bounds, Context, FocusHandle, InteractiveElement as _, IntoElement, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Render, ScrollEvent,
-    SharedString, Styled as _, TestSupportExt as _, Window, div,
+    Styled as _, TestSupportExt as _, Window, div,
 };
-use placemat_core::board::{Board, save};
+use placemat_core::board::{Board, SaveError, Saved, save};
 use placemat_core::edit::{Document, Edit, Effect, Pointer, SelectTool};
 use placemat_core::scene::{Camera, Framing, TextMeasure};
 
 use crate::viewer::element::BoardElement;
 use crate::viewer::input::{Wheel, move_pointer, tool_button, wheel, window_px, world_at};
-use crate::viewer::notice;
 use crate::viewer::open::OpenedBoard;
-use crate::viewer::{Cancel, DeleteSelection, EDITOR_CONTEXT, Redo, SaveBoard, Undo};
+use crate::viewer::{Cancel, DeleteSelection, EDITOR_CONTEXT, Redo, Undo};
 
 /// The view state the editor shares with the canvas element, which fits the camera to the
 /// canvas bounds until the user pans or zooms.
@@ -42,10 +41,6 @@ pub struct BoardEditor {
     tool: SelectTool,
     /// Lays out label text when an edit rebuilds part of the scene.
     measure: Arc<dyn TextMeasure>,
-    /// The file the board was opened from, which a save writes over.
-    path: PathBuf,
-    /// Why the last save failed, until a save succeeds.
-    save_error: Option<SharedString>,
 }
 
 impl BoardEditor {
@@ -58,8 +53,6 @@ impl BoardEditor {
             doc: Document::new(opened.loaded, opened.scene),
             tool: SelectTool::default(),
             measure,
-            path: opened.path,
-            save_error: None,
         }
     }
 
@@ -76,17 +69,6 @@ impl BoardEditor {
     /// The select tool, for painting its drag preview and marquee.
     pub(crate) fn tool(&self) -> &SelectTool {
         &self.tool
-    }
-
-    /// Why the last save failed, cleaned for a banner; None once a save succeeds.
-    pub fn save_error(&self) -> Option<&SharedString> {
-        self.save_error.as_ref()
-    }
-
-    /// Hides the save failure until the next save fails again.
-    pub fn dismiss_save_error(&mut self, cx: &mut Context<Self>) {
-        self.save_error = None;
-        cx.notify();
     }
 
     /// The stored camera, or the default camera before the first frame fits one.
@@ -212,17 +194,13 @@ impl BoardEditor {
         self.effect(effect, cx);
     }
 
-    /// Writes the committed board over its file; a drag's preview is never saved. A failure
-    /// keeps the board dirty and shows why until a later save succeeds.
-    fn save(&mut self, cx: &mut Context<Self>) {
-        match save(&self.path, self.doc.board()) {
-            Ok(_) => {
-                self.doc.mark_saved();
-                self.save_error = None;
-            }
-            Err(e) => self.save_error = Some(notice::clean(&e.to_string()).into()),
-        }
+    /// Writes the committed board to `path`; a drag's preview is never saved. Success marks the
+    /// board saved; a failure leaves it dirty and is returned for the window to show.
+    pub fn save_to(&mut self, path: &Path, cx: &mut Context<Self>) -> Result<Saved, SaveError> {
+        let saved = save(path, self.doc.board())?;
+        self.doc.mark_saved();
         cx.notify();
+        Ok(saved)
     }
 
     /// The wheel zooms about the cursor, or pans with Shift.
@@ -250,7 +228,6 @@ impl Render for BoardEditor {
             .on_action(cx.listener(|this, _: &Undo, _, cx| this.history(false, cx)))
             .on_action(cx.listener(|this, _: &Redo, _, cx| this.history(true, cx)))
             .on_action(cx.listener(|this, _: &Cancel, _, cx| this.cancel(cx)))
-            .on_action(cx.listener(|this, _: &SaveBoard, _, cx| this.save(cx)))
             .size_full()
             .on_mouse_down(MouseButton::Left, cx.listener(Self::press))
             .on_mouse_down(MouseButton::Middle, cx.listener(Self::press))

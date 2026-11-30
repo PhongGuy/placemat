@@ -15,20 +15,33 @@ use gpui_kit::{
 use placemat_core::board::Access;
 use placemat_core::scene::TextMeasure;
 
+use crate::lifecycle;
 use crate::theme;
 use crate::updates::{self, Notice, Updater, notice_text};
 use crate::viewer::editor::BoardEditor;
 use crate::viewer::measure::GpuiMeasure;
-use crate::viewer::notice::{Tickets, WarningList, error_text, readonly_text, warning_list};
+use crate::viewer::notice::{self, Tickets, WarningList, error_text, readonly_text, warning_list};
 use crate::viewer::open::open_board;
-use crate::viewer::{FitBoard, KEY_CONTEXT, OpenBoard};
+use crate::viewer::{FitBoard, KEY_CONTEXT, OpenBoard, SaveBoard};
+
+/// The file the shown board belongs to.
+struct FileState {
+    /// The path a save writes to.
+    path: PathBuf,
+}
 
 /// The window's only view, which also keeps the theme on the OS appearance.
 pub struct MainView {
     board: Option<Entity<BoardEditor>>,
-    /// Re-renders on the board editor's changes, so its save failure shows here.
+    /// The shown board's file; None while no board is shown or the board has no file yet.
+    file: Option<FileState>,
+    /// Re-renders on the board editor's changes, so the title follows its unsaved state.
     _board_changes: Option<Subscription>,
     error: Option<SharedString>,
+    /// Why the last save failed, until a save succeeds or it is dismissed.
+    save_error: Option<SharedString>,
+    /// The title last handed to the window, so it is set only when it changes.
+    window_title: String,
     warnings: Option<WarningList>,
     readonly: Option<SharedString>,
     focus: FocusHandle,
@@ -58,8 +71,11 @@ impl MainView {
         let updates = cx.observe_global::<Updater>(|_, cx| cx.notify());
         let mut view = MainView {
             board: None,
+            file: None,
             _board_changes: None,
             error: None,
+            save_error: None,
+            window_title: String::new(),
             warnings: None,
             readonly: None,
             focus,
@@ -98,6 +114,8 @@ impl MainView {
                 }
                 match opened {
                     Ok(opened) => {
+                        view.file = opened.path.clone().map(|path| FileState { path });
+                        view.save_error = None;
                         view.warnings = warning_list(&opened.loaded.warnings);
                         view.readonly = match opened.loaded.access {
                             Access::ReadOnly { found } => Some(readonly_text(found).into()),
@@ -144,6 +162,37 @@ impl MainView {
             let _ = this.update(cx, |view, cx| view.open(path, cx));
         })
         .detach();
+    }
+
+    /// Writes the shown board to its file; a board without a file does nothing yet. A failure
+    /// keeps the board dirty and shows why until a later save succeeds or it is dismissed.
+    fn save(&mut self, cx: &mut Context<Self>) {
+        let (Some(editor), Some(file)) = (&self.board, &self.file) else {
+            return;
+        };
+        let path = file.path.clone();
+        match editor.update(cx, |editor, cx| editor.save_to(&path, cx)) {
+            Ok(_) => self.save_error = None,
+            Err(e) => self.save_error = Some(notice::clean(&e.to_string()).into()),
+        }
+        cx.notify();
+    }
+
+    /// The window title for the shown board and its unsaved state.
+    fn title(&self, cx: &Context<Self>) -> String {
+        let name = self
+            .file
+            .as_ref()
+            .and_then(|f| f.path.file_name())
+            .map(|n| n.to_string_lossy());
+        lifecycle::title(name.as_deref(), self.is_dirty(cx), self.board.is_some())
+    }
+
+    /// Whether the shown board has changes its file does not hold.
+    fn is_dirty(&self, cx: &Context<Self>) -> bool {
+        self.board
+            .as_ref()
+            .is_some_and(|editor| editor.read(cx).document().is_dirty())
     }
 
     /// Fits the open board to its canvas; with no board open the fit key does nothing.
@@ -227,8 +276,7 @@ impl MainView {
 
     /// Why the last save of the shown board failed, until a save succeeds or it is dismissed.
     fn save_error_banner(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        let editor = self.board.clone()?;
-        let text = editor.read(cx).save_error()?.clone();
+        let text = self.save_error.clone()?;
         let theme = cx.theme();
         let row = banner(
             "board-save-error",
@@ -248,9 +296,10 @@ impl MainView {
                     .small()
                     .label("Dismiss")
                     .text_color(theme.danger_foreground)
-                    .on_click(move |_, _, cx| {
-                        editor.update(cx, |editor, cx| editor.dismiss_save_error(cx));
-                    }),
+                    .on_click(cx.listener(|view, _, _, cx| {
+                        view.save_error = None;
+                        cx.notify();
+                    })),
             ),
         );
         Some(row.test_support().into_any_element())
@@ -318,19 +367,36 @@ impl MainView {
 }
 
 impl Render for MainView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let title = self.title(cx);
+        if title != self.window_title {
+            window.set_window_title(&title);
+            self.window_title.clone_from(&title);
+        }
+        #[cfg(target_os = "macos")]
+        window.set_window_edited(self.is_dirty(cx));
         let theme = cx.theme();
         div()
             .track_focus(&self.focus)
             .key_context(KEY_CONTEXT)
             .on_action(cx.listener(|view, _: &OpenBoard, _, cx| view.prompt_open(cx)))
             .on_action(cx.listener(|view, _: &FitBoard, _, cx| view.fit_board(cx)))
+            .on_action(cx.listener(|view, _: &SaveBoard, _, cx| view.save(cx)))
             .size_full()
             .flex()
             .flex_col()
             .bg(theme.background)
             .text_color(theme.foreground)
-            .child(TitleBar::new())
+            .child(
+                TitleBar::new().child(
+                    div()
+                        .id("window-title")
+                        .aria_label(title.clone())
+                        .test_support()
+                        .text_sm()
+                        .child(title),
+                ),
+            )
             .children(self.update_banner(cx))
             .children(self.error_banner(cx))
             .children(self.save_error_banner(cx))

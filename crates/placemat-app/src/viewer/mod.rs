@@ -57,19 +57,24 @@ pub fn board_bindings() -> Vec<(&'static str, Box<dyn Action>)> {
         ("secondary-shift-z", Box::new(Redo)),
         ("ctrl-y", Box::new(Redo)),
         ("escape", Box::new(Cancel)),
+    ]
+}
+
+/// The window's keystrokes and the actions they dispatch, bound by `init` in the `MainView`
+/// context so they work whether or not a click has focused the board.
+pub fn main_bindings() -> Vec<(&'static str, Box<dyn Action>)> {
+    vec![
+        (FIT_KEY, Box::new(FitBoard)),
+        (OPEN_KEY, Box::new(OpenBoard)),
         ("secondary-s", Box::new(SaveBoard)),
     ]
 }
 
-/// Binds the viewer's keys: fit and open to the main view, so they work from anywhere inside
-/// it whether or not a click has focused the board, and the edit keys to the board editor. A
-/// key that fails to load is reported and skipped; the rest still bind.
+/// Binds the viewer's keys: fit, open and save to the main view, so they work from anywhere
+/// inside it whether or not a click has focused the board, and the edit keys to the board
+/// editor. A key that fails to load is reported and skipped; the rest still bind.
 pub fn init(cx: &mut App) {
-    let main: Vec<(&str, Box<dyn Action>)> = vec![
-        (FIT_KEY, Box::new(FitBoard)),
-        (OPEN_KEY, Box::new(OpenBoard)),
-    ];
-    bind(KEY_CONTEXT, main, cx);
+    bind(KEY_CONTEXT, main_bindings(), cx);
     bind(EDITOR_CONTEXT, board_bindings(), cx);
 }
 
@@ -96,7 +101,7 @@ fn bind(context: &str, actions: Vec<(&str, Box<dyn Action>)>, cx: &mut App) {
 mod tests {
     use gpui_kit::{KeyBindingContextPredicate, Keystroke, OperatingSystem};
 
-    use super::{EDITOR_CONTEXT, FIT_KEY, KEY_CONTEXT, OPEN_KEY, board_bindings};
+    use super::{EDITOR_CONTEXT, KEY_CONTEXT, board_bindings, main_bindings};
 
     #[test]
     fn key_context_parses() {
@@ -111,8 +116,8 @@ mod tests {
             OperatingSystem::Windows,
             OperatingSystem::Linux,
         ] {
-            let edit = board_bindings().into_iter().map(|(key, _)| key);
-            for key in [FIT_KEY, OPEN_KEY].into_iter().chain(edit) {
+            let keys = main_bindings().into_iter().chain(board_bindings());
+            for key in keys.map(|(key, _)| key) {
                 for stroke in key.split_whitespace() {
                     let parsed = Keystroke::parse_with_os(stroke, os);
                     assert!(parsed.is_ok(), "{key} on {os:?}: {parsed:?}");

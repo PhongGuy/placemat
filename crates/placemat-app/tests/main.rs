@@ -9,6 +9,7 @@
 mod frame;
 mod input;
 mod launch_args;
+mod lifecycle;
 mod notice;
 mod open;
 mod paint;

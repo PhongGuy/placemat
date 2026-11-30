@@ -1,9 +1,11 @@
 //! Drawing a new shape. A press draws the shape's id, seed and paint key at once, a drag
-//! resizes the draft, and the release commits that same draft as one insert.
+//! reshapes the draft, and the release commits that same draft as one insert.
 
 use super::tool::past_threshold;
 use super::{Document, Edit, Effect, ToolKind, snapped};
-use crate::board::{Boxed, Element, Fill, Heads, Kind, Point, Rng, Size, Stroke};
+use crate::board::{
+    Arrow, ArrowEnd, Boxed, Element, Fill, Heads, Kind, Path, Point, Rng, Size, Stroke,
+};
 
 /// What a newly drawn shape looks like.
 #[non_exhaustive]
@@ -17,15 +19,23 @@ pub struct Style {
     pub heads: Heads,
 }
 
-/// Where a drawing stands. Both live states hold the draft the release would commit.
+/// The side of the box a click makes, centred on the press.
+const CLICK_SIDE: i32 = 100;
+
+/// Where a drawing stands. Both live states hold the shape being drawn.
 #[derive(Debug, Default)]
 enum State {
     #[default]
     Idle,
     /// Pressed; the pointer has not yet travelled the drag threshold.
     Pointing { start: (f64, f64), draft: Element },
-    /// Dragging; the draft spans the press and the pointer.
-    Drawing { start: (f64, f64), draft: Element },
+    /// Dragging; the draft spans the press and the pointer, constrained while `shift` was
+    /// held on the last move.
+    Drawing {
+        start: (f64, f64),
+        draft: Element,
+        shift: bool,
+    },
 }
 
 /// The gesture state of the tool that draws shapes.
@@ -63,9 +73,10 @@ impl CreateTool {
         Effect::None
     }
 
-    /// Resizes the draft once the pointer has travelled the drag threshold at `zoom`. A move
-    /// with nothing held means the release was lost, so the drawing is dropped.
-    pub(crate) fn moved(&mut self, at: (f64, f64), held: bool, zoom: f64) -> Effect {
+    /// Reshapes the draft once the pointer has travelled the drag threshold at `zoom`, Shift
+    /// squaring a box or snapping a line's angle. A move with nothing held means the release
+    /// was lost, so the drawing is dropped.
+    pub(crate) fn moved(&mut self, at: (f64, f64), held: bool, shift: bool, zoom: f64) -> Effect {
         if !held {
             return self.cancel();
         }
@@ -75,29 +86,51 @@ impl CreateTool {
                 self.state = State::Pointing { start, draft };
                 Effect::None
             }
-            State::Pointing { start, mut draft } | State::Drawing { start, mut draft } => {
-                resize(&mut draft, start, at);
-                self.state = State::Drawing { start, draft };
+            State::Pointing { start, mut draft }
+            | State::Drawing {
+                start, mut draft, ..
+            } => {
+                reshape(&mut draft, start, at, shift);
+                self.state = State::Drawing {
+                    start,
+                    draft,
+                    shift,
+                };
                 Effect::Redraw
             }
         }
     }
 
-    /// Ends the drawing on the left button's release: a drag commits the draft, while a click
-    /// or a drag that rounds to nothing only drops it.
+    /// Ends the drawing on the left button's release, keeping the last move's Shift. A drag
+    /// commits the draft; a click commits a default box but no line; a drag that rounds to
+    /// nothing only drops the draft.
     pub(crate) fn up(&mut self, at: (f64, f64), left: bool) -> Effect {
         if !left || self.is_idle() {
             return Effect::None;
         }
-        match std::mem::take(&mut self.state) {
-            State::Drawing { start, mut draft } if snapped(start) != snapped(at) => {
-                resize(&mut draft, start, at);
-                Effect::Commit(Edit::Insert {
-                    elements: vec![draft],
-                })
+        let draft = match std::mem::take(&mut self.state) {
+            State::Idle => return Effect::None,
+            State::Pointing { start, mut draft } => {
+                if !click_box(&mut draft, start) {
+                    return Effect::Redraw;
+                }
+                draft
             }
-            State::Idle | State::Pointing { .. } | State::Drawing { .. } => Effect::Redraw,
-        }
+            State::Drawing {
+                start,
+                mut draft,
+                shift,
+            } => {
+                if snapped(start) == snapped(end(&draft, start, at, shift)) {
+                    return Effect::Redraw;
+                }
+                reshape(&mut draft, start, at, shift);
+                draft
+            }
+        };
+        Effect::Commit(Edit::Insert {
+            elements: vec![draft],
+        })
     }
 
     /// Drops the drawing in progress, committing nothing.
@@ -113,7 +146,7 @@ impl CreateTool {
         matches!(self.state, State::Idle)
     }
 
-    /// The shape being drawn, as the release would commit it.
+    /// The shape being drawn.
     pub(crate) fn draft(&self) -> Option<&Element> {
         match &self.state {
             State::Idle => None,
@@ -125,25 +158,84 @@ impl CreateTool {
 /// The body of a `kind` shape pressed at `at`, before any drag; `None` for a kind this tool
 /// does not draw.
 fn shape(kind: ToolKind, at: (f64, f64), style: &Style) -> Option<Kind> {
-    let mut b = Boxed::new(snapped(at), Size::new(1, 1));
+    let p = snapped(at);
+    let mut b = Boxed::new(p, Size::new(1, 1));
     b.fill = style.fill;
     match kind {
         ToolKind::Rect => Some(Kind::Rect(b)),
         ToolKind::Ellipse => Some(Kind::Ellipse(b)),
         ToolKind::Diamond => Some(Kind::Diamond(b)),
-        ToolKind::Select | ToolKind::Arrow | ToolKind::Line => None,
+        ToolKind::Line => Some(Kind::Line(Path::new(p, vec![Point::new(0, 0); 2]))),
+        ToolKind::Arrow => {
+            let mut a = Arrow::new(ArrowEnd::Free(p), ArrowEnd::Free(p));
+            a.heads = style.heads;
+            Some(Kind::Arrow(a))
+        }
+        ToolKind::Select => None,
     }
 }
 
-/// Spans the draft between the press and `at`: a box normalises to its top-left corner and a
-/// positive size, each side at least one unit.
-fn resize(draft: &mut Element, start: (f64, f64), at: (f64, f64)) {
-    let (a, b) = (snapped(start), snapped(at));
+/// Makes a clicked box the default size centred on the press; `false` for a line or arrow,
+/// which a click does not draw.
+fn click_box(draft: &mut Element, start: (f64, f64)) -> bool {
+    let c = snapped(start);
+    match &mut draft.kind {
+        Kind::Rect(body) | Kind::Ellipse(body) | Kind::Diamond(body) => {
+            let half = CLICK_SIDE / 2;
+            body.at = Point::new(c.x - half, c.y - half);
+            body.size = Size::new(CLICK_SIDE, CLICK_SIDE);
+            true
+        }
+        Kind::Line(_) | Kind::Arrow(_) | Kind::Text(_) | Kind::Freedraw(_) => false,
+    }
+}
+
+/// Where the drawing ends for a pointer at `at`: with Shift, a box squares to its larger side
+/// from the press corner, and a line keeps its length at the nearest fifteen degrees.
+fn end(draft: &Element, start: (f64, f64), at: (f64, f64), shift: bool) -> (f64, f64) {
+    let (dx, dy) = (at.0 - start.0, at.1 - start.1);
+    if !shift {
+        return at;
+    }
+    match draft.kind {
+        Kind::Rect(_) | Kind::Ellipse(_) | Kind::Diamond(_) => {
+            let side = dx.abs().max(dy.abs());
+            let sign = |v: f64| if v < 0.0 { -1.0 } else { 1.0 };
+            (start.0 + sign(dx) * side, start.1 + sign(dy) * side)
+        }
+        Kind::Line(_) | Kind::Arrow(_) | Kind::Text(_) | Kind::Freedraw(_) => {
+            let step = std::f64::consts::PI / 12.0;
+            let angle = (dy.atan2(dx) / step).round() * step;
+            let length = dx.hypot(dy);
+            (
+                start.0 + length * angle.cos(),
+                start.1 + length * angle.sin(),
+            )
+        }
+    }
+}
+
+/// Spans the draft between the press and the pointer at `at`, derived afresh from both so
+/// Shift toggles without drift. A box normalises to its top-left corner and a positive size,
+/// each side at least one unit; a line runs from the press in tenths of a unit.
+fn reshape(draft: &mut Element, start: (f64, f64), at: (f64, f64), shift: bool) {
+    let (a, b) = (snapped(start), snapped(end(draft, start, at, shift)));
     match &mut draft.kind {
         Kind::Rect(body) | Kind::Ellipse(body) | Kind::Diamond(body) => {
             body.at = Point::new(a.x.min(b.x), a.y.min(b.y));
             body.size = Size::new((b.x - a.x).abs().max(1), (b.y - a.y).abs().max(1));
         }
-        Kind::Line(_) | Kind::Arrow(_) | Kind::Text(_) | Kind::Freedraw(_) => {}
+        Kind::Line(path) => {
+            path.at = a;
+            path.points = vec![
+                Point::new(0, 0),
+                Point::new((b.x - a.x) * 10, (b.y - a.y) * 10),
+            ];
+        }
+        Kind::Arrow(arrow) => {
+            arrow.from = ArrowEnd::Free(a);
+            arrow.to = ArrowEnd::Free(b);
+        }
+        Kind::Text(_) | Kind::Freedraw(_) => {}
     }
 }

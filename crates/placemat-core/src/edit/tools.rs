@@ -90,7 +90,7 @@ impl Tools {
                 self.create
                     .down(doc, at, self.active, &mut self.rng, &self.style)
             }
-            Pointer::Move { at, held, .. } => self.create.moved(at, held, zoom),
+            Pointer::Move { at, held, shift } => self.create.moved(at, held, shift, zoom),
             Pointer::Up { at, button } => self.create.up(at, button == Button::Left),
         };
         if matches!(effect, Effect::Commit(_)) {
@@ -127,7 +127,7 @@ impl Tools {
         self.select.marquee()
     }
 
-    /// The shape being drawn, exactly as its release would commit it.
+    /// The shape being drawn.
     pub fn draft(&self) -> Option<&Element> {
         self.create.draft()
     }

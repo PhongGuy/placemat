@@ -10,6 +10,7 @@ mod document;
 mod history;
 mod insert;
 mod memory;
+mod shapes;
 mod tool;
 #[allow(dead_code)]
 mod util;

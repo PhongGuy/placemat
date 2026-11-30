@@ -9,6 +9,7 @@ use gpui_kit::{
     Styled as _, TestSupportExt as _, Window, div,
 };
 use placemat_core::board::Board;
+use placemat_core::edit::Document;
 use placemat_core::scene::{Camera, Framing};
 
 use crate::viewer::element::BoardElement;
@@ -29,27 +30,33 @@ pub(crate) struct ViewState {
 
 /// A board opened in the window, viewed through a pan-and-zoom camera.
 pub struct BoardEditor {
-    opened: Rc<OpenedBoard>,
     view: Rc<ViewState>,
     focus: FocusHandle,
     /// The pointer position at the last step of a left-button drag, None when no drag is live.
     drag: Option<Point<Pixels>>,
+    /// The board as edited, its scene and its selection.
+    doc: Document,
 }
 
 impl BoardEditor {
     /// An editor over `opened` with no camera yet: the first frame fits the board.
     pub fn new(opened: OpenedBoard, cx: &mut Context<Self>) -> Self {
         Self {
-            opened: Rc::new(opened),
             view: Rc::new(ViewState::default()),
             focus: cx.focus_handle(),
             drag: None,
+            doc: Document::new(opened.loaded, opened.scene),
         }
     }
 
-    /// The board being viewed.
+    /// The board being viewed, as edited so far.
     pub fn board(&self) -> &Board {
-        &self.opened.loaded.board
+        self.doc.board()
+    }
+
+    /// The edit document: the board, its scene, the selection and the undo history.
+    pub fn document(&self) -> &Document {
+        &self.doc
     }
 
     /// The stored camera, or the default camera before the first frame fits one.
@@ -129,9 +136,6 @@ impl Render for BoardEditor {
                 cx.listener(|this, _, _, _| this.drag = None),
             )
             .on_scroll(cx.listener(|this, e, _, cx| this.scroll(e, cx)))
-            .child(BoardElement::new(
-                Rc::clone(&self.opened),
-                Rc::clone(&self.view),
-            ))
+            .child(BoardElement::new(cx.entity(), Rc::clone(&self.view)))
     }
 }

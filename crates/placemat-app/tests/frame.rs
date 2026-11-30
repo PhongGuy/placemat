@@ -7,6 +7,7 @@ use placemat_app::viewer::frame::{
     canvas_info, cull, leaf_bounds, leaf_id, leaf_name, leaf_role, leaves,
 };
 use placemat_core::board::{Board, ElementId, load, read_file};
+use placemat_core::edit::Selection;
 use placemat_core::scene::{Camera, Detail, FixedAdvance, Rect, Scene};
 
 fn canonical(name: &str) -> Board {
@@ -170,7 +171,7 @@ fn leaves_come_in_paint_order_not_screen_order() {
         .map(|(_, i)| i)
         .collect();
     let canvas = Rect::new(10.0, 20.0, 810.0, 620.0);
-    let found = leaves(&items, &board, canvas, 2.0);
+    let found = leaves(&items, &board, &Selection::default(), canvas, 2.0);
     let authors: Vec<&str> = found.iter().map(|l| l.author.as_str()).collect();
     assert_eq!(
         authors,
@@ -185,6 +186,32 @@ fn leaves_come_in_paint_order_not_screen_order() {
 }
 
 #[test]
+fn a_selected_shape_publishes_selected_and_the_rest_do_not() {
+    let board = load(STACKED.as_bytes()).unwrap().board;
+    let scene = Scene::build(&board, &FixedAdvance::new(0.5, 1.25));
+    let items: Vec<_> = cull(&scene, Camera::new((0.0, 0.0), 1.0), (800.0, 600.0))
+        .map(|(_, i)| i)
+        .collect();
+    let canvas = Rect::new(0.0, 0.0, 800.0, 600.0);
+    let chosen: Selection = [ElementId::new("mid").unwrap()].into_iter().collect();
+    let found = leaves(&items, &board, &chosen, canvas, 1.0);
+    let flags: Vec<(&str, bool)> = found
+        .iter()
+        .map(|l| (l.author.as_str(), l.selected))
+        .collect();
+    assert_eq!(
+        flags,
+        [
+            ("shape-low", false),
+            ("shape-high", false),
+            ("shape-mid", true)
+        ]
+    );
+    let none = leaves(&items, &board, &Selection::default(), canvas, 1.0);
+    assert!(none.iter().all(|l| !l.selected));
+}
+
+#[test]
 fn leaves_skip_items_wholly_off_the_canvas() {
     let board = load(STACKED.as_bytes()).unwrap().board;
     let scene = Scene::build(&board, &FixedAdvance::new(0.5, 1.25));
@@ -192,7 +219,7 @@ fn leaves_skip_items_wholly_off_the_canvas() {
         .map(|(_, i)| i)
         .collect();
     let narrow = Rect::new(0.0, 0.0, 800.0, 40.0);
-    let found = leaves(&items, &board, narrow, 1.0);
+    let found = leaves(&items, &board, &Selection::default(), narrow, 1.0);
     assert_eq!(
         found.iter().map(|l| l.author.as_str()).collect::<Vec<_>>(),
         ["shape-high"]
@@ -283,7 +310,13 @@ fn a_flat_hairline_still_publishes_its_leaf() {
         .map(|(_, i)| i)
         .collect();
     assert_eq!(items.len(), 1);
-    let found = leaves(&items, &board, Rect::new(0.0, 0.0, 800.0, 600.0), 1.0);
+    let found = leaves(
+        &items,
+        &board,
+        &Selection::default(),
+        Rect::new(0.0, 0.0, 800.0, 600.0),
+        1.0,
+    );
     assert_eq!(
         found.iter().map(|l| l.author.as_str()).collect::<Vec<_>>(),
         ["shape-flat"]

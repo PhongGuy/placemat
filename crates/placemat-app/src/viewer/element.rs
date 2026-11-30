@@ -6,10 +6,10 @@ use std::rc::Rc;
 use gpui_kit::accesskit::{self, Role};
 use gpui_kit::component::{ActiveTheme as _, ThemeMode};
 use gpui_kit::{
-    A11ySubtreeBuilder, App, Bounds, ContentMask, Element, ElementId, GlobalElementId, Hsla,
-    InspectorElementId, LayoutId, LineJoin, Path, PathBuilder, PathStyle, Pixels, Point, Rgba,
-    ShapedLine, SharedString, StrokeOptions, Style, TextAlign, TextRun, Window, fill, font, point,
-    px, relative, size,
+    A11ySubtreeBuilder, App, Bounds, ContentMask, Element, ElementId, Entity, GlobalElementId,
+    Hsla, InspectorElementId, LayoutId, LineJoin, Path, PathBuilder, PathStyle, Pixels, Point,
+    Rgba, ShapedLine, SharedString, StrokeOptions, Style, TextAlign, TextRun, Window, fill, font,
+    point, px, relative, size,
 };
 use placemat_core::board::{Align, Appearance, Board, Element as BoardItem, Fill, Kind, Stroke};
 use placemat_core::scene::{
@@ -20,26 +20,25 @@ use placemat_core::scene::{
 use crate::viewer::budget::{
     Cost, Grant, allocate, label_cost, path_cost, stroke_curves, stroke_l1, whole,
 };
-use crate::viewer::editor::ViewState;
-use crate::viewer::frame::{self, Item};
+use crate::viewer::editor::{BoardEditor, ViewState};
+use crate::viewer::frame::{self, Item, Leaf};
 use crate::viewer::measure::LINE_HEIGHT_EM;
-use crate::viewer::open::OpenedBoard;
 use crate::viewer::paint;
 
 /// The side of the square a `Dot`-detail element paints, in logical pixels.
 const DOT_PX: f32 = 2.0;
 
-/// The canvas that paints an opened board through the shared camera.
+/// The canvas that paints an editor's board through the shared camera.
 #[non_exhaustive]
 pub struct BoardElement {
-    opened: Rc<OpenedBoard>,
+    editor: Entity<BoardEditor>,
     view: Rc<ViewState>,
 }
 
 impl BoardElement {
-    /// A canvas over `opened`, reading and fitting the camera in `view`.
-    pub(crate) fn new(opened: Rc<OpenedBoard>, view: Rc<ViewState>) -> Self {
-        Self { opened, view }
+    /// A canvas over `editor`'s document, reading and fitting the camera in `view`.
+    pub(crate) fn new(editor: Entity<BoardEditor>, view: Rc<ViewState>) -> Self {
+        Self { editor, view }
     }
 }
 
@@ -59,12 +58,11 @@ struct TextLine {
     width: Pixels,
 }
 
-/// What one prepaint built: the visible items for the leaves and everything to paint.
+/// What one prepaint built: the accessibility leaves and everything to paint. It holds only
+/// owned data, because the a11y pass that reads the leaves gets no app to read the editor with.
 #[non_exhaustive]
 pub struct Frame {
-    items: Vec<Item>,
-    canvas: Rect,
-    scale: f64,
+    leaves: Vec<Leaf>,
     draws: Vec<Draw>,
 }
 
@@ -111,10 +109,11 @@ impl Element for BoardElement {
             f64::from(f32::from(bounds.size.height)),
         );
         let mut framing = self.view.framing.get();
-        let camera = framing.camera_for(self.opened.scene.bounds(), viewport);
+        let doc = self.editor.read(cx).document();
+        let camera = framing.camera_for(doc.scene().bounds(), viewport);
         self.view.framing.set(framing);
         let corner = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
-        let board = &self.opened.loaded.board;
+        let board = doc.board();
         let scale = f64::from(window.scale_factor());
         let view = View {
             camera,
@@ -126,7 +125,7 @@ impl Element for BoardElement {
             },
             appearance: appearance(cx.theme().mode),
         };
-        let planned = plan(&self.opened.scene, board, view);
+        let planned = plan(doc.scene(), board, view);
         let hit = planned.iter().any(|p| !whole(&p.cost, &p.grant));
         if hit != self.view.budget_hit.replace(hit) && cfg!(debug_assertions) {
             let state = if hit { "cuts" } else { "no longer cuts" };
@@ -141,9 +140,7 @@ impl Element for BoardElement {
             items.push(p.item);
         }
         Frame {
-            items,
-            canvas: rect_of(bounds),
-            scale,
+            leaves: frame::leaves(&items, board, doc.selection(), rect_of(bounds), scale),
             draws,
         }
     }
@@ -193,16 +190,12 @@ impl Element for BoardElement {
     }
 
     fn a11y_synthetic_children(&mut self, frame: &mut Frame, builder: &mut A11ySubtreeBuilder) {
-        for leaf in frame::leaves(
-            &frame.items,
-            &self.opened.loaded.board,
-            frame.canvas,
-            frame.scale,
-        ) {
+        for leaf in &frame.leaves {
             let mut node = accesskit::Node::new(leaf.role);
             node.set_author_id(leaf.author.clone());
-            node.set_label(leaf.name);
+            node.set_label(leaf.name.clone());
             node.set_bounds(leaf.bounds);
+            node.set_selected(leaf.selected);
             let id = builder.synthetic_node_id(&leaf.author);
             builder.push_child(id, node);
         }
@@ -666,6 +659,7 @@ mod tests {
     use gpui_kit::{Background, PaintedPath};
     use placemat_core::board::Colour;
     use placemat_core::board::{FillStyle, read_file};
+    use placemat_core::edit::Selection;
     use placemat_core::scene::FixedAdvance;
     use placemat_core::scene::Framing;
     use placemat_core::scene::LabelLine;
@@ -900,7 +894,7 @@ mod tests {
         assert!(bytes <= PATH_BYTES_MAX, "{bytes} path bytes granted");
         let items: Vec<Item> = planned.iter().map(|p| p.item.clone()).collect();
         let canvas = Rect::new(0.0, 0.0, VIEWPORT.0, VIEWPORT.1);
-        let leaves = frame::leaves(&items, &board, canvas, SCALE);
+        let leaves = frame::leaves(&items, &board, &Selection::default(), canvas, SCALE);
         assert_eq!(
             leaves.len(),
             items.len(),

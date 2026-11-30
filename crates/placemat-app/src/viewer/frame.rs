@@ -3,6 +3,7 @@
 
 use gpui_kit::accesskit::{self, Role};
 use placemat_core::board::{Board, Element, ElementId, Kind};
+use placemat_core::edit::Selection;
 use placemat_core::scene::{Camera, Detail, Rect, Scene, Visible, detail};
 use placemat_core::text;
 
@@ -127,11 +128,19 @@ pub struct Leaf {
     pub name: String,
     /// Window bounds in device pixels.
     pub bounds: accesskit::Rect,
+    /// Whether the element is in the selection.
+    pub selected: bool,
 }
 
-/// One leaf per item, in `items` order (paint order); an item missing from `board` or wholly
-/// off `canvas` (window logical px) is skipped.
-pub fn leaves(items: &[Item], board: &Board, canvas: Rect, scale: f64) -> Vec<Leaf> {
+/// One leaf per item, in `items` order (paint order), marked selected when `selection` holds
+/// it; an item missing from `board` or wholly off `canvas` (window logical px) is skipped.
+pub fn leaves(
+    items: &[Item],
+    board: &Board,
+    selection: &Selection,
+    canvas: Rect,
+    scale: f64,
+) -> Vec<Leaf> {
     items
         .iter()
         .filter_map(|item| {
@@ -141,6 +150,7 @@ pub fn leaves(items: &[Item], board: &Board, canvas: Rect, scale: f64) -> Vec<Le
                 role: leaf_role(&e.kind),
                 name: leaf_name(e),
                 bounds: leaf_bounds(item.screen, canvas, scale)?,
+                selected: selection.contains(&item.id),
             })
         })
         .collect()

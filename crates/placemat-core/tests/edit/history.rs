@@ -1,6 +1,6 @@
 //! The entry cap through the public document, and the size estimate's shape.
 
-use placemat_core::board::{Kind, Path, Point};
+use placemat_core::board::{Element, Kind, Path, Point};
 use placemat_core::edit::{Edit, HISTORY_ENTRIES};
 
 use crate::util::{STUB, arrow, board_of, bound, doc, el, free, id, rect};
@@ -82,4 +82,12 @@ fn history_bytes_counts_what_is_stored() {
     )
     .unwrap();
     assert_eq!(d.history_bytes(), one, "a new edit drops the redo entry");
+}
+
+#[test]
+fn a_delete_pays_for_its_empty_snapshot_slot() {
+    let r = rect("a", "a1", 0, 0);
+    let mut d = doc(&board_of(vec![r.clone()]));
+    d.apply(Edit::Delete { ids: vec![id("a")] }, &STUB).unwrap();
+    assert!(d.history_bytes() >= r.approx_bytes() + size_of::<Element>());
 }

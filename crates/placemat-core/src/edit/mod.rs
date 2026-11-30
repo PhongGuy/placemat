@@ -328,25 +328,36 @@ impl Document {
     }
 }
 
-/// An entry's estimated size: every stored snapshot, plus 64 B and the id's length for each id
-/// in either selection.
+/// An entry's estimated size: once per change, its map slot (key and both snapshot slots, empty
+/// or not) and the key's text, plus the heap of every present snapshot; then 64 B and the id's
+/// length for each id in either selection.
 fn entry_bytes(
     changes: &BTreeMap<ElementId, Change>,
     before: &Selection,
     after: &Selection,
 ) -> usize {
+    // A snapshot's inline size already sits in the map slot, so only its remainder is added.
     let snapshots = changes
-        .values()
-        .flat_map(|c| c.before.iter().chain(&c.after))
-        .map(Element::approx_bytes)
-        .sum::<usize>();
+        .iter()
+        .map(|(id, c)| {
+            let heap = c
+                .before
+                .iter()
+                .chain(&c.after)
+                .map(|e| e.approx_bytes().saturating_sub(size_of::<Element>()))
+                .fold(0usize, usize::saturating_add);
+            size_of::<(ElementId, Change)>()
+                .saturating_add(id.as_str().len())
+                .saturating_add(heap)
+        })
+        .fold(0usize, usize::saturating_add);
     let ids = before
         .0
         .iter()
         .chain(&after.0)
         .map(|id| 64 + id.as_str().len())
         .sum::<usize>();
-    snapshots + ids
+    snapshots.saturating_add(ids)
 }
 
 /// Which snapshot of a change to write.

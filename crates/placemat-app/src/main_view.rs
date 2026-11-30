@@ -86,6 +86,8 @@ pub struct MainView {
     error: Option<SharedString>,
     /// Why the last save failed, until a save succeeds or it is dismissed.
     save_error: Option<SharedString>,
+    /// That the last save wrote a board too large for a team server, until dismissed.
+    save_warning: Option<SharedString>,
     /// That the board's file went away, until a save writes it again or a board replaces it.
     missing: Option<SharedString>,
     /// Whether a look at the file is running on the background executor.
@@ -146,6 +148,7 @@ impl MainView {
             _board_changes: None,
             error: None,
             save_error: None,
+            save_warning: None,
             missing: None,
             checking: false,
             window_title: String::new(),
@@ -242,7 +245,7 @@ impl MainView {
     }
 
     /// Shows `opened` in place of the shown board, with its file and notes; clears the error
-    /// and the last save's failure, which belonged to the board it replaces.
+    /// and the last save's failure and warning, which belonged to the board it replaces.
     fn show(&mut self, opened: OpenedBoard, measure: Arc<dyn TextMeasure>, cx: &mut Context<Self>) {
         self.file = opened
             .path
@@ -250,6 +253,7 @@ impl MainView {
             .zip(opened.stamp.clone())
             .map(|(path, stamp)| FileState::new(path, stamp));
         self.save_error = None;
+        self.save_warning = None;
         self.missing = None;
         self.warnings = warning_list(&opened.loaded.warnings);
         self.readonly = match opened.loaded.access {
@@ -491,13 +495,19 @@ impl MainView {
 
     /// Writes the shown board to `path`, which becomes its file and the written file its chosen
     /// target once the write lands, and says whether it did. A failure keeps the board dirty and
-    /// shows why until a later save succeeds or it is dismissed.
+    /// shows why until a later save succeeds or it is dismissed. A good write warns while the
+    /// board is over the team-server cap and clears that warning otherwise.
     fn write_to(&mut self, path: PathBuf, cx: &mut Context<Self>) -> bool {
         let Some(editor) = &self.board else {
             return false;
         };
         let saved = match editor.update(cx, |editor, cx| editor.save_to(&path, cx)) {
             Ok(saved) => {
+                let name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                self.save_warning = lifecycle::over_cap_text(&name, saved.bytes).map(Into::into);
                 self.file = Some(FileState::new(path, saved.disk));
                 self.save_error = None;
                 self.missing = None;
@@ -820,6 +830,37 @@ impl MainView {
         Some(row.test_support().into_any_element())
     }
 
+    /// That the last save wrote a board over the team-server cap, until dismissed.
+    fn save_warning_banner(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let text = self.save_warning.clone()?;
+        let theme = cx.theme();
+        let row = banner(
+            "board-save-warning",
+            Role::Status,
+            &text,
+            theme.warning,
+            theme.warning_foreground,
+        )
+        .flex()
+        .items_start()
+        .justify_between()
+        .gap_2()
+        .child(
+            div().flex_none().child(
+                named_button("board-save-warning-dismiss")
+                    .ghost()
+                    .small()
+                    .label("Dismiss")
+                    .text_color(theme.warning_foreground)
+                    .on_click(cx.listener(|view, _, _, cx| {
+                        view.save_warning = None;
+                        cx.notify();
+                    })),
+            ),
+        );
+        Some(row.test_support().into_any_element())
+    }
+
     /// What the load repaired in the shown board, one repair per row, until dismissed.
     fn warnings_banner(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let list = self.warnings.as_ref()?;
@@ -948,6 +989,7 @@ impl Render for MainView {
             .children(self.update_banner(cx))
             .children(self.error_banner(cx))
             .children(self.save_error_banner(cx))
+            .children(self.save_warning_banner(cx))
             .children(self.missing_banner(cx))
             .children(self.readonly_banner(cx))
             .children(self.warnings_banner(cx))

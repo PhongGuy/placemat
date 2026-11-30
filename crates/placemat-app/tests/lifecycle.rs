@@ -1,7 +1,8 @@
 //! The pure parts of the file lifecycle: the title, the extension, the decisions and the texts.
 
 use placemat_app::lifecycle::{
-    Landing, Reaction, SaveStep, before_save, decide, reload_landing, title, with_board_extension,
+    Landing, Reaction, SaveStep, before_save, decide, over_cap_text, reload_landing, title,
+    with_board_extension,
 };
 use placemat_core::board::{Board, DiskCheck, DiskStamp, save};
 
@@ -148,5 +149,25 @@ fn a_save_asks_when_the_link_moved_or_the_file_changed() {
     assert_eq!(
         before_save(here, here, &DiskCheck::Missing),
         SaveStep::Write
+    );
+}
+
+#[test]
+fn only_a_board_over_the_team_cap_warns() {
+    assert_eq!(over_cap_text("a.board", 1 << 20), None);
+    let text = over_cap_text("big.board", (1 << 20) + 1).unwrap();
+    assert!(
+        text.starts_with("big.board is 1.0 MiB, over the 1 MiB"),
+        "{text}"
+    );
+    assert!(
+        over_cap_text("big.board", 2_005_856)
+            .unwrap()
+            .contains("1.9 MiB")
+    );
+    assert!(
+        over_cap_text("a\u{202e}.board", 2 << 20)
+            .unwrap()
+            .starts_with("a<U+202E>.board is 2.0 MiB")
     );
 }

@@ -5,7 +5,7 @@ mod common;
 
 use std::path::Path;
 
-use common::{Pilot, find_node, launch_args, launch_with, leaves, rect};
+use common::{Pilot, find_node, fixture, launch_args, launch_with, leaves, node, rect};
 use placemat_core::board::{
     Board, Boxed, Colour, Element, ElementId, Fill, FillStyle, Kind, Point, Seed, Size, ZKey, load,
     write,
@@ -479,4 +479,41 @@ async fn a_link_moved_outside_the_app_is_not_written_through_without_asking() {
         "a confirmed target is not asked again: {after}"
     );
     assert_eq!(std::fs::read_to_string(&one).unwrap(), shapes(&["a"]));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn saving_a_board_over_the_team_cap_writes_it_and_warns() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let big = dir.path().join("big.board");
+    std::fs::copy(fixture("perf/grid-10000.board"), &big).unwrap();
+    let pilot = Pilot::start().await;
+    pilot.ok("launch", launch_with("headless", &[&big])).await;
+    pilot
+        .ok(
+            "tree",
+            json!({"wait_for": {"id": ["board"]}, "timeout_ms": 30000}),
+        )
+        .await;
+    pilot.ok("key", json!({"keys": "ctrl-s"})).await;
+    let tree = pilot
+        .ok("tree", json!({"wait_for": {"id": ["board-save-warning"]}}))
+        .await;
+    let name = node(&tree, "board-save-warning")["name"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    assert!(name.starts_with("big.board is 1.9 MiB"), "{name}");
+    assert!(std::fs::metadata(&big).unwrap().len() > 1 << 20);
+    pilot
+        .ok(
+            "click",
+            json!({"target": {"id": ["board-save-warning-dismiss"]}}),
+        )
+        .await;
+    pilot
+        .ok(
+            "wait",
+            json!({"target": {"id": ["board-save-warning"]}, "gone": true}),
+        )
+        .await;
 }

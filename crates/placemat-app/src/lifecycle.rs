@@ -1,10 +1,10 @@
 //! The UI-free parts of a board's file lifecycle: what the window title says, the name a
-//! board is saved under, how the window answers a change on disk and what a save confirms
-//! first.
+//! board is saved under, how the window answers a change on disk, what a save confirms first
+//! and the warning for a board too large for a team server.
 
 use std::path::{Path, PathBuf};
 
-use placemat_core::board::{DiskCheck, DiskStamp};
+use placemat_core::board::{DiskCheck, DiskStamp, LIMITS};
 
 use crate::viewer::notice;
 
@@ -118,4 +118,24 @@ pub fn before_save(confirmed: &Path, now: &Path, check: &DiskCheck) -> SaveStep 
         DiskCheck::Changed(_) => SaveStep::AskOverwrite,
         DiskCheck::Same | DiskCheck::Touched(_) | DiskCheck::Missing | _ => SaveStep::Write,
     }
+}
+
+/// One mebibyte, the unit the over-cap warning speaks in.
+const MIB: usize = 1 << 20;
+
+/// The warning for a board of `bytes` saved as `name`, or None at or under `LIMITS.team_bytes`.
+pub fn over_cap_text(name: &str, bytes: usize) -> Option<String> {
+    if bytes <= LIMITS.team_bytes {
+        return None;
+    }
+    // Tenths of a MiB rounded to nearest, in integers so no float cast is needed.
+    let tenths = bytes.saturating_mul(10).saturating_add(MIB / 2) / MIB;
+    Some(format!(
+        "{} is {}.{} MiB, over the {} MiB a team server accepts. It is saved here, but a team \
+         server will refuse it.",
+        notice::clean(name),
+        tenths / 10,
+        tenths % 10,
+        LIMITS.team_bytes / MIB
+    ))
 }

@@ -5,7 +5,7 @@ mod common;
 
 use std::path::Path;
 
-use common::{Pilot, find_node, launch_args, launch_with};
+use common::{Pilot, find_node, launch_args, launch_with, leaves, rect};
 use placemat_core::board::{
     Board, Boxed, Colour, Element, ElementId, Fill, FillStyle, Kind, Point, Seed, Size, ZKey, load,
     write,
@@ -187,4 +187,90 @@ async fn an_appended_name_that_exists_asks_before_replacing() {
     pilot.ok("dialog", json!({"button": "Cancel"})).await;
     assert_eq!(std::fs::read_to_string(&existing).unwrap(), shapes(&["k"]));
     title_is(&pilot, "Untitled - Placemat").await;
+}
+
+/// Selects the first shape and deletes it, leaving the board dirty.
+async fn dirty(pilot: &Pilot) {
+    let tree = pilot
+        .ok("tree", json!({"wait_for": {"id": ["board"]}}))
+        .await;
+    let (x, y, w, h) = rect(leaves(&tree)[0]);
+    pilot
+        .ok(
+            "click",
+            json!({"target": {"x": x + w / 2.0, "y": y + h / 2.0}}),
+        )
+        .await;
+    pilot.ok("key", json!({"keys": "delete"})).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_edit_marks_the_title_and_undo_clears_it() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let a = dir.path().join("a.board");
+    std::fs::write(&a, shapes(&["a", "b"])).unwrap();
+    let pilot = launched_on(&a).await;
+    title_is(&pilot, "a.board - Placemat").await;
+    dirty(&pilot).await;
+    title_is(&pilot, "*a.board - Placemat").await;
+    pilot.ok("key", json!({"keys": "ctrl-z"})).await;
+    title_is(&pilot, "a.board - Placemat").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn new_on_a_dirty_board_asks_and_only_dont_save_replaces_it() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let a = dir.path().join("a.board");
+    std::fs::write(&a, shapes(&["a", "b"])).unwrap();
+    let pilot = launched_on(&a).await;
+    dirty(&pilot).await;
+    pilot.ok("key", json!({"keys": "ctrl-n"})).await;
+    let shown = pilot.ok("dialog", json!({})).await;
+    assert_eq!(
+        shown["dialog"]["message"],
+        json!("Save changes to a.board?"),
+        "{shown}"
+    );
+    assert_eq!(
+        shown["dialog"]["buttons"],
+        json!(["Save", "Don't Save", "Cancel"]),
+        "{shown}"
+    );
+    pilot.ok("dialog", json!({"button": "Cancel"})).await;
+    title_is(&pilot, "*a.board - Placemat").await;
+    assert_eq!(leaves(&pilot.ok("tree", json!({})).await).len(), 1);
+    pilot.ok("key", json!({"keys": "ctrl-n"})).await;
+    pilot.ok("dialog", json!({"button": "Don't Save"})).await;
+    title_is(&pilot, "Untitled - Placemat").await;
+    assert_eq!(std::fs::read_to_string(&a).unwrap(), shapes(&["a", "b"]));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn open_over_a_dirty_board_asks_once_it_loads_and_save_writes_first() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let a = dir.path().join("a.board");
+    let b = dir.path().join("b.board");
+    std::fs::write(&a, shapes(&["a", "b"])).unwrap();
+    std::fs::write(&b, shapes(&["c"])).unwrap();
+    let pilot = launched_on(&a).await;
+    dirty(&pilot).await;
+    pilot.ok("key", json!({"keys": "ctrl-o"})).await;
+    let answer = pilot.ok("pick_file", json!({"paths": [&b]})).await;
+    assert_eq!(answer["answered"], json!("open"), "{answer}");
+    pilot.ok("dialog", json!({"button": "Save"})).await;
+    title_is(&pilot, "b.board - Placemat").await;
+    let kept = load(&std::fs::read(&a).unwrap()).unwrap().board;
+    assert_eq!(kept.len(), 1, "the edit was saved before b replaced it");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_clean_board_is_replaced_without_asking() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let a = dir.path().join("a.board");
+    std::fs::write(&a, shapes(&["a"])).unwrap();
+    let pilot = launched_on(&a).await;
+    pilot.ok("key", json!({"keys": "ctrl-n"})).await;
+    title_is(&pilot, "Untitled - Placemat").await;
+    let none = pilot.ok("dialog", json!({})).await;
+    assert!(none.get("dialog").is_none(), "{none}");
 }

@@ -1,5 +1,6 @@
 //! The UI-free parts of a board's file lifecycle: what the window title says, the name a
-//! board is saved under and how the window answers a change on disk.
+//! board is saved under, how the window answers a change on disk and what a save confirms
+//! first.
 
 use std::path::{Path, PathBuf};
 
@@ -91,5 +92,30 @@ pub fn reload_landing(loaded: bool, edited: bool) -> Landing {
         (false, _) => Landing::Keep,
         (true, true) => Landing::Ask,
         (true, false) => Landing::Show,
+    }
+}
+
+/// What a save does before it writes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SaveStep {
+    /// Write at once.
+    Write,
+    /// The path now resolves to another file than the one confirmed; ask before writing there.
+    AskRetarget,
+    /// The file changed since Placemat last saw it; ask before replacing that change.
+    AskOverwrite,
+}
+
+/// The step before saving to `now`, the file the board's path resolves to, when `confirmed` is
+/// the file the user last chose and `check` compares it with the known stamp. A moved link is
+/// asked about first; a missing or merely touched file is written.
+pub fn before_save(confirmed: &Path, now: &Path, check: &DiskCheck) -> SaveStep {
+    if now != confirmed {
+        return SaveStep::AskRetarget;
+    }
+    match check {
+        DiskCheck::Changed(_) => SaveStep::AskOverwrite,
+        DiskCheck::Same | DiskCheck::Touched(_) | DiskCheck::Missing | _ => SaveStep::Write,
     }
 }

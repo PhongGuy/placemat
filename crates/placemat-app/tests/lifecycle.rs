@@ -1,7 +1,7 @@
 //! The pure parts of the file lifecycle: the title, the extension, the decisions and the texts.
 
 use placemat_app::lifecycle::{
-    Landing, Reaction, decide, reload_landing, title, with_board_extension,
+    Landing, Reaction, SaveStep, before_save, decide, reload_landing, title, with_board_extension,
 };
 use placemat_core::board::{Board, DiskCheck, DiskStamp, save};
 
@@ -121,4 +121,32 @@ fn a_reload_lands_only_on_a_board_still_clean_and_keeps_it_when_the_read_fails()
     );
     assert_eq!(reload_landing(false, false), Landing::Keep);
     assert_eq!(reload_landing(false, true), Landing::Keep);
+}
+
+#[test]
+fn a_save_asks_when_the_link_moved_or_the_file_changed() {
+    let (_d, s) = stamp("s.board");
+    let here = std::path::Path::new("/r/a.board");
+    let there = std::path::Path::new("/elsewhere/a.board");
+    assert_eq!(
+        before_save(here, there, &DiskCheck::Same),
+        SaveStep::AskRetarget
+    );
+    assert_eq!(
+        before_save(here, there, &DiskCheck::Changed(s.clone())),
+        SaveStep::AskRetarget
+    );
+    assert_eq!(
+        before_save(here, here, &DiskCheck::Changed(s.clone())),
+        SaveStep::AskOverwrite
+    );
+    assert_eq!(before_save(here, here, &DiskCheck::Same), SaveStep::Write);
+    assert_eq!(
+        before_save(here, here, &DiskCheck::Touched(s)),
+        SaveStep::Write
+    );
+    assert_eq!(
+        before_save(here, here, &DiskCheck::Missing),
+        SaveStep::Write
+    );
 }

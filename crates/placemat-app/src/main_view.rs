@@ -13,11 +13,11 @@ use gpui_kit::{
     Render, Role, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
     Subscription, Task, TestSupportExt as _, Window, div,
 };
-use placemat_core::board::{Access, DiskCheck, DiskStamp, check};
+use placemat_core::board::{Access, DiskCheck, DiskStamp, check, write_target};
 use placemat_core::edit::StateId;
 use placemat_core::scene::TextMeasure;
 
-use crate::lifecycle::{self, Landing, Reaction};
+use crate::lifecycle::{self, Landing, Reaction, SaveStep};
 use crate::theme;
 use crate::updates::{self, Notice, Updater, notice_text};
 use crate::viewer::editor::BoardEditor;
@@ -32,6 +32,20 @@ struct FileState {
     path: PathBuf,
     /// The file as Placemat last read, wrote or accepted it; the poll compares against it.
     stamp: DiskStamp,
+    /// The resolved file the user last chose to write; a save elsewhere asks first.
+    target: PathBuf,
+}
+
+impl FileState {
+    /// The state for `path` as `stamp` found it, with the stamp's file as the chosen target.
+    fn new(path: PathBuf, stamp: DiskStamp) -> Self {
+        let target = stamp.target().to_path_buf();
+        FileState {
+            path,
+            stamp,
+            target,
+        }
+    }
 }
 
 /// How often the window looks at its board's file for outside changes.
@@ -48,6 +62,8 @@ enum Pending {
     /// Reloading the file checked as `checked`, begun with the board at `from`; nothing saves
     /// or reacts meanwhile.
     Reloading { checked: DiskStamp, from: StateId },
+    /// Asking whether to save over an outside change or through a moved link.
+    Confirm,
 }
 
 /// What runs once the guard lets the shown board go, or once a save it asked for lands.
@@ -208,7 +224,12 @@ impl MainView {
                                 view.mark_diverged(cx);
                             }
                             (Landing::Show, Ok(opened)) => {
+                                // Nobody chose the file a reload follows, so the target stays.
+                                let kept = view.file.as_ref().map(|f| f.target.clone());
                                 view.run_then(Then::Land(Box::new(opened)), window, cx);
+                                if let (Some(file), Some(kept)) = (&mut view.file, kept) {
+                                    file.target = kept;
+                                }
                             }
                             (_, Ok(_)) => view.ask_reload(checked, window, cx),
                         }
@@ -227,7 +248,7 @@ impl MainView {
             .path
             .clone()
             .zip(opened.stamp.clone())
-            .map(|(path, stamp)| FileState { path, stamp });
+            .map(|(path, stamp)| FileState::new(path, stamp));
         self.save_error = None;
         self.missing = None;
         self.warnings = warning_list(&opened.loaded.warnings);
@@ -337,17 +358,63 @@ impl MainView {
     }
 
     /// Writes the shown board to its file, or asks for one as `save_as` does while it has none,
-    /// and runs `then` once the write succeeds.
+    /// and runs `then` once the write succeeds. Before writing it asks when the path now
+    /// resolves to another file than the one chosen, or when the file changed since last seen.
+    /// A path or file that cannot be looked at is written anyway, so the save reports the error.
     fn save(&mut self, then: Then, window: &mut Window, cx: &mut Context<Self>) {
-        match &self.file {
-            Some(file) => {
-                let path = file.path.clone();
-                if self.pending.is_none() && self.write_to(path, cx) {
+        let Some(file) = &self.file else {
+            self.save_as(then, window, cx);
+            return;
+        };
+        if self.pending.is_some() {
+            return;
+        }
+        let path = file.path.clone();
+        let now = write_target(&path);
+        let step = match &now {
+            Ok(now) => check(&path, &file.stamp).map_or(SaveStep::Write, |found| {
+                lifecycle::before_save(&file.target, now, &found)
+            }),
+            Err(_) => SaveStep::Write,
+        };
+        let (message, detail, yes) = match (step, now) {
+            (SaveStep::AskRetarget, Ok(now)) => (
+                format!("Save to {}?", notice::clean(&now.display().to_string())),
+                format!("{} now points to a different file.", self.name()),
+                "Save",
+            ),
+            (SaveStep::AskOverwrite, _) => (
+                format!("{} changed on disk since you opened it.", self.name()),
+                "Saving replaces those changes.".to_owned(),
+                "Overwrite",
+            ),
+            _ => {
+                if self.write_to(path, cx) {
                     self.run_then(then, window, cx);
                 }
+                return;
             }
-            None => self.save_as(then, window, cx),
-        }
+        };
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            &message,
+            Some(&detail),
+            &[yes, "Cancel"],
+            cx,
+        );
+        self.pending = Some(Pending::Confirm);
+        cx.spawn_in(window, async move |this, cx| {
+            let answer = answer.await;
+            let _ = this.update_in(cx, |view, window, cx| {
+                view.pending = None;
+                // The written file becomes the chosen target, confirmed by this answer.
+                if matches!(answer, Ok(0)) && view.write_to(path, cx) {
+                    view.run_then(then, window, cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Asks for a new file beside the board's own (or in the working directory for a board
@@ -422,19 +489,16 @@ impl MainView {
         .detach();
     }
 
-    /// Writes the shown board to `path`, which becomes its file once the write lands, and says
-    /// whether it did. A failure keeps the board dirty and shows why until a later save
-    /// succeeds or it is dismissed.
+    /// Writes the shown board to `path`, which becomes its file and the written file its chosen
+    /// target once the write lands, and says whether it did. A failure keeps the board dirty and
+    /// shows why until a later save succeeds or it is dismissed.
     fn write_to(&mut self, path: PathBuf, cx: &mut Context<Self>) -> bool {
         let Some(editor) = &self.board else {
             return false;
         };
         let saved = match editor.update(cx, |editor, cx| editor.save_to(&path, cx)) {
             Ok(saved) => {
-                self.file = Some(FileState {
-                    path,
-                    stamp: saved.disk,
-                });
+                self.file = Some(FileState::new(path, saved.disk));
                 self.save_error = None;
                 self.missing = None;
                 true

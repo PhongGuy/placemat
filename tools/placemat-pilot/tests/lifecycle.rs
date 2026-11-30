@@ -437,3 +437,46 @@ async fn a_reload_that_fails_keeps_the_board_and_says_why() {
     );
     title_is(&pilot, "*a.board - Placemat").await;
 }
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_link_moved_outside_the_app_is_not_written_through_without_asking() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let (one, two, link) = (
+        dir.path().join("one.board"),
+        dir.path().join("two.board"),
+        dir.path().join("link.board"),
+    );
+    std::fs::write(&one, shapes(&["a"])).unwrap();
+    std::fs::write(&two, shapes(&["c"])).unwrap();
+    std::os::unix::fs::symlink(&one, &link).unwrap();
+    let pilot = launched_on(&link).await;
+    std::fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink(&two, &link).unwrap();
+    pilot
+        .ok(
+            "wait",
+            json!({"target": {"id": ["shape-c"]}, "timeout_ms": 8000}),
+        )
+        .await;
+    pilot.ok("key", json!({"keys": "ctrl-s"})).await;
+    let shown = pilot.ok("dialog", json!({})).await;
+    let message = shown["dialog"]["message"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    assert!(
+        message.starts_with("Save to ") && message.contains("two.board"),
+        "{shown}"
+    );
+    pilot.ok("dialog", json!({"button": "Cancel"})).await;
+    pilot.ok("key", json!({"keys": "ctrl-s"})).await;
+    pilot.ok("dialog", json!({"button": "Save"})).await;
+    pilot.ok("key", json!({"keys": "ctrl-s"})).await;
+    let after = pilot.ok("dialog", json!({})).await;
+    assert!(
+        after.get("dialog").is_none(),
+        "a confirmed target is not asked again: {after}"
+    );
+    assert_eq!(std::fs::read_to_string(&one).unwrap(), shapes(&["a"]));
+}

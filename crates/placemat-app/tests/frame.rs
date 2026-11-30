@@ -25,7 +25,9 @@ fn cull_maps_visible_bounds_through_the_camera_in_paint_order() {
     let board = canonical("rect.board");
     let scene = Scene::build(&board, &FixedAdvance::new(0.5, 1.25));
     let camera = Camera::new((50.0, 100.0), 2.0);
-    let items = cull(&scene, camera, (2000.0, 1000.0));
+    let items: Vec<_> = cull(&scene, camera, (2000.0, 1000.0))
+        .map(|(_, i)| i)
+        .collect();
     let ids: Vec<&str> = items.iter().map(|i| i.id.as_str()).collect();
     assert_eq!(ids, ["3kTq8wZp", "7hWc4nRd"]);
     let world = scene
@@ -50,12 +52,16 @@ fn cull_maps_visible_bounds_through_the_camera_in_paint_order() {
 fn cull_drops_what_the_viewport_misses_and_simplifies_small_shapes() {
     let board = canonical("rect.board");
     let scene = Scene::build(&board, &FixedAdvance::new(0.5, 1.25));
-    let left = cull(&scene, Camera::new((0.0, 0.0), 1.0), (400.0, 400.0));
+    let left: Vec<_> = cull(&scene, Camera::new((0.0, 0.0), 1.0), (400.0, 400.0))
+        .map(|(_, i)| i)
+        .collect();
     assert_eq!(
         left.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(),
         ["3kTq8wZp"]
     );
-    let far = cull(&scene, Camera::new((0.0, 0.0), 0.1), (400.0, 400.0));
+    let far: Vec<_> = cull(&scene, Camera::new((0.0, 0.0), 0.1), (400.0, 400.0))
+        .map(|(_, i)| i)
+        .collect();
     assert_eq!(far.len(), 2);
     assert!(
         far.iter().all(|i| i.detail == Detail::Simple),
@@ -160,7 +166,9 @@ rect "mid" {
 fn leaves_come_in_paint_order_not_screen_order() {
     let board = load(STACKED.as_bytes()).unwrap().board;
     let scene = Scene::build(&board, &FixedAdvance::new(0.5, 1.25));
-    let items = cull(&scene, Camera::new((0.0, 0.0), 1.0), (800.0, 600.0));
+    let items: Vec<_> = cull(&scene, Camera::new((0.0, 0.0), 1.0), (800.0, 600.0))
+        .map(|(_, i)| i)
+        .collect();
     let canvas = Rect::new(10.0, 20.0, 810.0, 620.0);
     let found = leaves(&items, &board, canvas, 2.0);
     let authors: Vec<&str> = found.iter().map(|l| l.author.as_str()).collect();
@@ -180,7 +188,9 @@ fn leaves_come_in_paint_order_not_screen_order() {
 fn leaves_skip_items_wholly_off_the_canvas() {
     let board = load(STACKED.as_bytes()).unwrap().board;
     let scene = Scene::build(&board, &FixedAdvance::new(0.5, 1.25));
-    let items = cull(&scene, Camera::new((0.0, 0.0), 1.0), (800.0, 600.0));
+    let items: Vec<_> = cull(&scene, Camera::new((0.0, 0.0), 1.0), (800.0, 600.0))
+        .map(|(_, i)| i)
+        .collect();
     let narrow = Rect::new(0.0, 0.0, 800.0, 40.0);
     let found = leaves(&items, &board, narrow, 1.0);
     assert_eq!(
@@ -211,6 +221,75 @@ fn leaf_bounds_move_onto_the_window_clip_to_the_canvas_and_scale() {
         leaf_bounds(Rect::new(-50.0, 0.0, -10.0, 10.0), canvas, 1.0),
         None
     );
+}
+
+#[test]
+fn a_zero_width_shape_on_the_canvas_gets_a_one_pixel_wide_leaf() {
+    let canvas = Rect::new(100.0, 40.0, 500.0, 340.0);
+    let line = leaf_bounds(Rect::new(10.0, 10.0, 10.0, 50.0), canvas, 2.0).unwrap();
+    assert_eq!(
+        (line.x0, line.y0, line.x1, line.y1),
+        (219.0, 100.0, 221.0, 180.0)
+    );
+}
+
+#[test]
+fn a_zero_width_shape_off_the_canvas_gets_no_leaf() {
+    let canvas = Rect::new(100.0, 40.0, 500.0, 340.0);
+    assert_eq!(
+        leaf_bounds(Rect::new(-50.0, 10.0, -50.0, 50.0), canvas, 1.0),
+        None
+    );
+}
+
+#[test]
+fn a_zero_width_shape_on_the_canvas_edge_gets_a_half_pixel_leaf() {
+    // Only the inside half of its 1 px stroke is on the canvas, so only that half is a leaf.
+    let canvas = Rect::new(100.0, 40.0, 500.0, 340.0);
+    let edge = leaf_bounds(Rect::new(0.0, 10.0, 0.0, 50.0), canvas, 2.0).unwrap();
+    assert_eq!(
+        (edge.x0, edge.y0, edge.x1, edge.y1),
+        (200.0, 100.0, 201.0, 180.0)
+    );
+}
+
+#[test]
+fn a_zero_area_point_on_the_canvas_gets_a_one_pixel_leaf() {
+    let canvas = Rect::new(100.0, 40.0, 500.0, 340.0);
+    let point = leaf_bounds(Rect::new(10.0, 10.0, 10.0, 10.0), canvas, 1.0).unwrap();
+    assert_eq!(
+        (point.x0, point.y0, point.x1, point.y1),
+        (109.5, 49.5, 110.5, 50.5)
+    );
+}
+
+/// A smooth hairline: no stroke width or roughness to give it any height.
+const FLAT: &str = r##"placemat-board version=0
+
+line "flat" {
+    at 100 100
+    seed 1
+    points 0 0 200 0
+    stroke "#1e1e1e" width=0 roughness=0 dash=solid
+    z "a1"
+}
+"##;
+
+#[test]
+fn a_flat_hairline_still_publishes_its_leaf() {
+    let board = load(FLAT.as_bytes()).unwrap().board;
+    let scene = Scene::build(&board, &FixedAdvance::new(0.5, 1.25));
+    let items: Vec<_> = cull(&scene, Camera::new((0.0, 0.0), 1.0), (800.0, 600.0))
+        .map(|(_, i)| i)
+        .collect();
+    assert_eq!(items.len(), 1);
+    let found = leaves(&items, &board, Rect::new(0.0, 0.0, 800.0, 600.0), 1.0);
+    assert_eq!(
+        found.iter().map(|l| l.author.as_str()).collect::<Vec<_>>(),
+        ["shape-flat"]
+    );
+    let b = found[0].bounds;
+    assert_eq!((b.y1 - b.y0), 1.0, "{b:?}");
 }
 
 #[test]

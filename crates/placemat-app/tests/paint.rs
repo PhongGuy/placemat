@@ -4,10 +4,10 @@ use std::path::Path;
 
 use gpui_kit::Rgba;
 use placemat_app::viewer::paint::{
-    cubic_segments, painted, rgba, screen_len, sketch_px, stroke_px, to_px,
+    cubic_segments, painted, rgba, sketch_px, stroke_px, to_px, walk,
 };
 use placemat_core::board::{Colour, read_file};
-use placemat_core::scene::{Camera, Detail, FixedAdvance, Op, Rect, Scene, SetKind};
+use placemat_core::scene::{Camera, Detail, FixedAdvance, Op, OpSet, Rect, Scene, SetKind};
 
 #[test]
 fn colours_scale_each_channel_to_one() {
@@ -48,13 +48,13 @@ fn local_points_land_on_the_canvas_through_the_camera() {
 fn screen_length_sums_the_control_polygon() {
     let camera = Camera::new((0.0, 0.0), 2.0);
     let ops = [Op::Move(0.0, 0.0), Op::Line(3.0, 4.0), Op::Line(3.0, 8.0)];
-    assert_eq!(screen_len(&ops, (0.0, 0.0), camera), 18.0);
+    assert_eq!(walk(&ops, (0.0, 0.0), camera, 1.0).len, 18.0);
     let curve = [
         Op::Move(0.0, 0.0),
         Op::Cubic([0.0, 0.0, 0.0, 0.0, 3.0, 4.0]),
     ];
     assert_eq!(
-        screen_len(&curve, (0.0, 0.0), Camera::new((0.0, 0.0), 1.0)),
+        walk(&curve, (0.0, 0.0), Camera::new((0.0, 0.0), 1.0), 1.0).len,
         5.0
     );
     let two = [
@@ -64,7 +64,7 @@ fn screen_length_sums_the_control_polygon() {
         Op::Line(11.0, 0.0),
     ];
     assert_eq!(
-        screen_len(&two, (0.0, 0.0), Camera::new((0.0, 0.0), 1.0)),
+        walk(&two, (0.0, 0.0), Camera::new((0.0, 0.0), 1.0), 1.0).len,
         2.0,
         "a Move does not count"
     );
@@ -92,6 +92,29 @@ fn each_detail_paints_its_own_sets() {
         "{simple:?}"
     );
     assert_eq!(painted(hachured, Detail::Dot).count(), 0);
+}
+
+#[test]
+fn simple_paints_the_outline_strokes_not_the_rough_ones() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../placemat-core/tests/fixtures/boards/canonical/rect.board");
+    let board = read_file(&path).unwrap().board;
+    let scene = Scene::build(&board, &FixedAdvance::new(0.5, 1.25));
+    // The first rect has roughness 1, so its rough and outline strokes differ.
+    let g = scene
+        .visible(Rect::new(-1e9, -1e9, 1e9, 1e9))
+        .next()
+        .unwrap()
+        .geometry;
+    let strokes = |sets: &[OpSet]| -> Vec<Vec<Op>> {
+        sets.iter()
+            .filter(|s| s.kind == SetKind::Stroke)
+            .map(|s| s.ops.clone())
+            .collect()
+    };
+    let simple: Vec<Vec<Op>> = painted(g, Detail::Simple).map(|s| s.ops.clone()).collect();
+    assert_eq!(simple, strokes(&g.outline));
+    assert_ne!(simple, strokes(&g.rough));
 }
 
 #[test]

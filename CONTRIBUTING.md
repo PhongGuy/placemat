@@ -28,7 +28,7 @@ Some checks need extra tools, named with each target under [Checks and tests](#c
 
 ## Build from source
 
-From a checkout, `make run` builds with 4 jobs (`make JOBS=8 run` for more) and opens the app. `cargo build --release` puts the `placemat` binary in `target/release`.
+From a checkout, plain `make` installs the app (the same as `make install`), and `make run` builds with 4 jobs (`make JOBS=8 run` for more) and opens it without installing. `cargo build --release` puts the `placemat` binary in `target/release`.
 
 ## Layout
 
@@ -54,7 +54,8 @@ From a checkout, `make run` builds with 4 jobs (`make JOBS=8 run` for more) and 
 | `make icons-check` | Renders the PNG, ICO and ICNS icons from the SVG sources and fails on any stale file in `assets/icon/generated`. |
 | `make notices-check` | Renders the third-party notices with `cargo-about` 0.9.2 and fails on a licence `about.toml` does not accept. |
 | `make package` | The Linux `.deb` and AppImage, verified, in `target/dist/linux`. Needs `cargo-packager` 0.11.8. |
-| `make run` | Builds and opens the app. |
+| `make run` | Builds and opens the app without installing it. |
+| `make install` | The default target: installs `placemat` with its desktop entry and icons. `make uninstall` removes them. |
 
 ## CI
 

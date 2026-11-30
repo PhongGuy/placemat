@@ -1,5 +1,5 @@
-# One command surface for contributors and CI: `make run` opens Placemat, and `make check` is the
-# full merge gate.
+# One command surface for contributors and CI: plain `make` installs Placemat, `make run` opens a
+# dev build, and `make check` is the full merge gate.
 CARGO ?= cargo
 # Build jobs for run and package, low enough to leave room for other work on the machine.
 JOBS ?= 4
@@ -7,7 +7,7 @@ JOBS ?= 4
 # Cargo.lock fails the gate, while a local `make check` may still refresh the lock.
 LOCKED :=
 
-.DEFAULT_GOAL := run
+.DEFAULT_GOAL := install
 .PHONY: run install uninstall check advisories fmt fmt-check lint test pilot-check pilot-check-ci pilot-perf core-perf icons-check notices-check script-test package clean workflows-lint windows-check
 
 run:

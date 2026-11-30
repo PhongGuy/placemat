@@ -135,12 +135,28 @@ fn rss_kib(pid: u64) -> Option<u64> {
     line.split_whitespace().nth(1)?.parse().ok()
 }
 
-/// Whole-GPU memory in MiB: this machine's nvidia-smi lists no graphics-only process.
-fn gpu_mib() -> Option<u64> {
-    nvidia_smi(&["--query-gpu=memory.used", "--format=csv,noheader,nounits"])
-        .trim()
-        .parse()
-        .ok()
+/// Framebuffer memory in MiB that `pid` holds, from `nvidia-smi pmon`, which lists graphics
+/// processes too; None without nvidia-smi or a row for the pid.
+fn gpu_mib(pid: u64) -> Option<u64> {
+    pmon_fb_mib(&nvidia_smi(&["pmon", "-c", "1", "-s", "m"]), pid)
+}
+
+/// The `fb` column of `pid`'s row in pmon output, None for a missing row or a `-` value.
+fn pmon_fb_mib(pmon: &str, pid: u64) -> Option<u64> {
+    // Columns move between driver versions, so find them by name in the first '#' line.
+    let header: Vec<&str> = pmon
+        .lines()
+        .find_map(|l| l.strip_prefix('#'))?
+        .split_whitespace()
+        .collect();
+    let col = |name| header.iter().position(|h| *h == name);
+    let (pid_at, fb_at) = (col("pid")?, col("fb")?);
+    let row = pmon
+        .lines()
+        .filter(|l| !l.starts_with('#'))
+        .map(|l| l.split_whitespace().collect::<Vec<_>>())
+        .find(|r| r.get(pid_at).and_then(|p| p.parse().ok()) == Some(pid))?;
+    row.get(fb_at)?.parse().ok()
 }
 
 fn nvidia_smi(args: &[&str]) -> String {
@@ -164,11 +180,22 @@ async fn board_render_perf() {
         nvidia_smi(&["--query-gpu=name,driver_version", "--format=csv,noheader"])
     );
 
-    let idle = gpu_mib();
     let (pid, at) = open(&pilot, "headless", &small, 1.0).await;
+    let after_open = gpu_mib(pid);
     let gate = pan(&pilot, at, None).await;
     println!("PERF pan-1000 {gate}");
-    let steady = gpu_mib();
+    println!(
+        "PERF gpu-mib pid={pid} after-open={after_open:?} after-pan={:?}",
+        gpu_mib(pid)
+    );
+    // Refit so the a11y pan starts from the gate's view; perf runs on Linux only, hence ctrl.
+    pilot.ok("key", json!({"keys": "ctrl-0"})).await;
+    let tree = pilot.ok("tree", json!({})).await;
+    assert_eq!(
+        tree["settled"],
+        json!(true),
+        "no settled tree after the refit"
+    );
     let with_leaves = pan(&pilot, at, Some(true)).await;
     println!("PERF pan-1000-a11y {with_leaves}");
     println!(
@@ -191,9 +218,6 @@ async fn board_render_perf() {
         rss_kib(pid)
     );
     pilot.ok("close", json!({})).await;
-    let closed = gpu_mib();
-    let delta = steady.zip(idle).map(|(s, i)| s as i64 - i as i64);
-    println!("PERF gpu-mib idle={idle:?} steady={steady:?} closed={closed:?} delta={delta:?}");
 
     let (_, at) = open(&pilot, "headless", &small, 2.0).await;
     println!("PERF pan-1000-scale-2 {}", pan(&pilot, at, None).await);
@@ -212,4 +236,28 @@ async fn board_render_perf() {
         "median work {} ms over the {GATE_MS} ms gate: {gate}",
         median(&gate)
     );
+}
+
+/// Captured from `nvidia-smi pmon -c 1 -s m` on driver 620.73.04, plus a row with no value.
+const PMON_SAMPLE: &str = "\
+# gpu         pid   type     fb   ccpm    command
+# Idx           #    C/G     MB     MB    name
+    0        885     G     59      0    Xorg
+    0       1088   C+G     83      0    kwin_wayland
+    0       1218     G      5      0    Xwayland
+    0     142908     G    207      0    plasmashell
+    0     444366     G      -      -    placemat
+";
+
+#[test]
+fn pmon_reads_the_fb_column_of_the_pids_row() {
+    assert_eq!(pmon_fb_mib(PMON_SAMPLE, 142908), Some(207));
+    assert_eq!(pmon_fb_mib(PMON_SAMPLE, 1088), Some(83));
+}
+
+#[test]
+fn pmon_has_no_figure_for_a_missing_row_or_a_dash() {
+    assert_eq!(pmon_fb_mib(PMON_SAMPLE, 4242), None);
+    assert_eq!(pmon_fb_mib(PMON_SAMPLE, 444366), None);
+    assert_eq!(pmon_fb_mib("nvidia-smi failed: not found", 885), None);
 }

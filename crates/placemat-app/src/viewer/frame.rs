@@ -21,7 +21,7 @@ pub struct Item {
 }
 
 /// `v` mapped through `camera`, its detail chosen by its larger side on screen.
-pub fn item(v: &Visible<'_>, camera: Camera) -> Item {
+fn item(v: &Visible<'_>, camera: Camera) -> Item {
     let (x0, y0) = camera.to_screen((v.bounds.x0, v.bounds.y0));
     let (x1, y1) = camera.to_screen((v.bounds.x1, v.bounds.y1));
     let screen = Rect::new(x0, y0, x1, y1);
@@ -33,12 +33,17 @@ pub fn item(v: &Visible<'_>, camera: Camera) -> Item {
     }
 }
 
-/// Every element a `viewport`-sized canvas shows through `camera`, in paint order.
-pub fn cull(scene: &Scene, camera: Camera, viewport: (f64, f64)) -> Vec<Item> {
-    scene
-        .visible(camera.view(viewport))
-        .map(|v| item(&v, camera))
-        .collect()
+/// Every element a `viewport`-sized canvas shows through `camera`, in paint order, each with
+/// its placement on the canvas.
+pub fn cull(
+    scene: &Scene,
+    camera: Camera,
+    viewport: (f64, f64),
+) -> impl Iterator<Item = (Visible<'_>, Item)> {
+    scene.visible(camera.view(viewport)).map(move |v| {
+        let placed = item(&v, camera);
+        (v, placed)
+    })
 }
 
 /// Names the canvas node `board-canvas` (author id) and `Board` (label). Session trees carry
@@ -91,13 +96,17 @@ pub fn leaf_name(e: &Element) -> String {
     }
 }
 
-/// `screen` moved onto the window by the canvas corner, clipped to `canvas`, times `scale`;
-/// None when nothing is left.
+/// `screen` moved onto the window by the canvas corner, a zero-extent axis widened to 1 px
+/// about its centre, clipped to `canvas`, times `scale`; None when nothing is left.
 pub fn leaf_bounds(screen: Rect, canvas: Rect, scale: f64) -> Option<accesskit::Rect> {
-    let x0 = (screen.x0 + canvas.x0).max(canvas.x0);
-    let y0 = (screen.y0 + canvas.y0).max(canvas.y0);
-    let x1 = (screen.x1 + canvas.x0).min(canvas.x1);
-    let y1 = (screen.y1 + canvas.y0).min(canvas.y1);
+    // A stroke never paints under 1 px, so a flat line or a point gets a leaf that wide.
+    let widen = |a: f64, b: f64| if a == b { (a - 0.5, b + 0.5) } else { (a, b) };
+    let (sx0, sx1) = widen(screen.x0, screen.x1);
+    let (sy0, sy1) = widen(screen.y0, screen.y1);
+    let x0 = (sx0 + canvas.x0).max(canvas.x0);
+    let y0 = (sy0 + canvas.y0).max(canvas.y0);
+    let x1 = (sx1 + canvas.x0).min(canvas.x1);
+    let y1 = (sy1 + canvas.y0).min(canvas.y1);
     (x0 < x1 && y0 < y1).then_some(accesskit::Rect {
         x0: x0 * scale,
         y0: y0 * scale,

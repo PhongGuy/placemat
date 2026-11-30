@@ -20,7 +20,7 @@ use crate::viewer::editor::BoardEditor;
 use crate::viewer::measure::GpuiMeasure;
 use crate::viewer::notice::{Tickets, WarningList, error_text, readonly_text, warning_list};
 use crate::viewer::open::open_board;
-use crate::viewer::{FitBoard, OpenBoard};
+use crate::viewer::{FitBoard, KEY_CONTEXT, OpenBoard};
 
 /// The window's only view, which also keeps the theme on the OS appearance.
 pub struct MainView {
@@ -283,7 +283,7 @@ impl Render for MainView {
         let theme = cx.theme();
         div()
             .track_focus(&self.focus)
-            .key_context("MainView")
+            .key_context(KEY_CONTEXT)
             .on_action(cx.listener(|view, _: &OpenBoard, _, cx| view.prompt_open(cx)))
             .on_action(cx.listener(|view, _: &FitBoard, _, cx| view.fit_board(cx)))
             .size_full()

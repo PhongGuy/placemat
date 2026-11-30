@@ -5,9 +5,10 @@ mod common;
 
 use std::path::Path;
 
-use common::{Pilot, find_node, launch_with};
+use common::{Pilot, find_node, launch_args, launch_with};
 use placemat_core::board::{
-    Board, Boxed, Colour, Element, ElementId, Fill, FillStyle, Kind, Point, Seed, Size, ZKey, write,
+    Board, Boxed, Colour, Element, ElementId, Fill, FillStyle, Kind, Point, Seed, Size, ZKey, load,
+    write,
 };
 use serde_json::{Value, json};
 
@@ -85,4 +86,105 @@ async fn an_opened_board_names_the_window_and_ctrl_s_still_writes_it() {
         shapes(&["a", "b"]),
         "Ctrl+S from MainView wrote the canonical board"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn new_board_from_the_start_screen_saves_under_the_name_given() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let pilot = Pilot::start().await;
+    pilot.ok("launch", launch_args("headless")).await;
+    let start = pilot
+        .ok("tree", json!({"wait_for": {"id": ["new-board"]}}))
+        .await;
+    assert_eq!(title(&start), "Placemat");
+    pilot
+        .ok("click", json!({"target": {"id": ["new-board"]}}))
+        .await;
+    pilot
+        .ok("tree", json!({"wait_for": {"id": ["board"]}}))
+        .await;
+    title_is(&pilot, "Untitled - Placemat").await;
+    pilot.ok("key", json!({"keys": "ctrl-s"})).await;
+    let answer = pilot
+        .ok("pick_file", json!({"paths": [dir.path().join("plan")]}))
+        .await;
+    assert_eq!(answer["answered"], json!("save"), "{answer}");
+    assert_eq!(
+        answer["prompt"]["suggested_name"],
+        json!("Untitled.board"),
+        "{answer}"
+    );
+    title_is(&pilot, "plan.board - Placemat").await;
+    let saved = std::fs::read(dir.path().join("plan.board")).unwrap();
+    assert_eq!(load(&saved).unwrap().board.len(), 0);
+    assert!(!dir.path().join("plan").exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ctrl_n_makes_a_new_board_without_opening_anything() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let pilot = Pilot::start().await;
+    pilot.ok("launch", launch_args("headless")).await;
+    pilot
+        .ok("tree", json!({"wait_for": {"id": ["new-board"]}}))
+        .await;
+    pilot.ok("key", json!({"keys": "ctrl-n"})).await;
+    title_is(&pilot, "Untitled - Placemat").await;
+    pilot.ok("key", json!({"keys": "ctrl-shift-s"})).await;
+    let answer = pilot
+        .ok("pick_file", json!({"paths": [dir.path().join("x.board")]}))
+        .await;
+    assert_eq!(answer["answered"], json!("save"), "{answer}");
+    title_is(&pilot, "x.board - Placemat").await;
+    assert!(dir.path().join("x.board").is_file());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn save_as_writes_a_copy_and_the_window_follows_it() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let a = dir.path().join("a.board");
+    std::fs::write(&a, shapes(&["a", "b"])).unwrap();
+    let pilot = launched_on(&a).await;
+    title_is(&pilot, "a.board - Placemat").await;
+    pilot.ok("key", json!({"keys": "ctrl-shift-s"})).await;
+    let answer = pilot
+        .ok("pick_file", json!({"paths": [dir.path().join("b.board")]}))
+        .await;
+    assert_eq!(
+        answer["prompt"]["suggested_name"],
+        json!("a.board"),
+        "{answer}"
+    );
+    title_is(&pilot, "b.board - Placemat").await;
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("b.board")).unwrap(),
+        shapes(&["a", "b"])
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_appended_name_that_exists_asks_before_replacing() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let existing = dir.path().join("plan.board");
+    std::fs::write(&existing, shapes(&["k"])).unwrap();
+    let pilot = Pilot::start().await;
+    pilot.ok("launch", launch_args("headless")).await;
+    pilot
+        .ok("tree", json!({"wait_for": {"id": ["new-board"]}}))
+        .await;
+    pilot.ok("key", json!({"keys": "ctrl-n"})).await;
+    title_is(&pilot, "Untitled - Placemat").await;
+    pilot.ok("key", json!({"keys": "ctrl-s"})).await;
+    pilot
+        .ok("pick_file", json!({"paths": [dir.path().join("plan")]}))
+        .await;
+    let shown = pilot.ok("dialog", json!({})).await;
+    assert_eq!(
+        shown["dialog"]["message"],
+        json!("Replace plan.board?"),
+        "{shown}"
+    );
+    pilot.ok("dialog", json!({"button": "Cancel"})).await;
+    assert_eq!(std::fs::read_to_string(&existing).unwrap(), shapes(&["k"]));
+    title_is(&pilot, "Untitled - Placemat").await;
 }

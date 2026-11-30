@@ -20,6 +20,20 @@ pub struct OpenedBoard {
     pub scene: Scene,
 }
 
+impl OpenedBoard {
+    /// A new, empty board with no file yet, its scene built with `m`.
+    pub fn empty(m: &dyn TextMeasure) -> OpenedBoard {
+        let loaded = Loaded::empty();
+        let scene = Scene::build(&loaded.board, m);
+        OpenedBoard {
+            path: None,
+            stamp: None,
+            loaded,
+            scene,
+        }
+    }
+}
+
 /// Reads, loads and builds the scene; runs on the background executor.
 pub fn open_board(path: PathBuf, m: Arc<dyn TextMeasure>) -> Result<OpenedBoard, OpenError> {
     let (loaded, stamp) = read_file_stamped(&path)?;

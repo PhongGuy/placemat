@@ -1,16 +1,16 @@
 //! The main window's content: the title bar over the board editor, or over a centred empty
-//! state offering to open a board while none is open.
+//! state offering to make or open a board while none is open.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, TitleBar};
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Div, Entity, FocusHandle, Hsla,
-    InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, Render, Role,
-    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Subscription,
-    TestSupportExt as _, Window, div,
+    InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, PromptLevel,
+    Render, Role, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
+    Subscription, TestSupportExt as _, Window, div,
 };
 use placemat_core::board::Access;
 use placemat_core::scene::TextMeasure;
@@ -21,8 +21,8 @@ use crate::updates::{self, Notice, Updater, notice_text};
 use crate::viewer::editor::BoardEditor;
 use crate::viewer::measure::GpuiMeasure;
 use crate::viewer::notice::{self, Tickets, WarningList, error_text, readonly_text, warning_list};
-use crate::viewer::open::open_board;
-use crate::viewer::{FitBoard, KEY_CONTEXT, OpenBoard, SaveBoard};
+use crate::viewer::open::{OpenedBoard, open_board};
+use crate::viewer::{FitBoard, KEY_CONTEXT, NewBoard, OpenBoard, SaveBoard, SaveBoardAs};
 
 /// The file the shown board belongs to.
 struct FileState {
@@ -113,25 +113,40 @@ impl MainView {
                     return;
                 }
                 match opened {
-                    Ok(opened) => {
-                        view.file = opened.path.clone().map(|path| FileState { path });
-                        view.save_error = None;
-                        view.warnings = warning_list(&opened.loaded.warnings);
-                        view.readonly = match opened.loaded.access {
-                            Access::ReadOnly { found } => Some(readonly_text(found).into()),
-                            Access::ReadWrite | _ => None,
-                        };
-                        let editor = cx.new(|cx| BoardEditor::new(opened, measure, cx));
-                        view._board_changes = Some(cx.observe(&editor, |_, _, cx| cx.notify()));
-                        view.board = Some(editor);
-                        view.error = None;
-                    }
+                    Ok(opened) => view.show(opened, measure, cx),
                     Err(e) => view.error = Some(error_text(&path, &e).into()),
                 }
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    /// Shows `opened` in place of the shown board, with its file and notes; clears the error
+    /// and the last save's failure, which belonged to the board it replaces.
+    fn show(&mut self, opened: OpenedBoard, measure: Arc<dyn TextMeasure>, cx: &mut Context<Self>) {
+        self.file = opened.path.clone().map(|path| FileState { path });
+        self.save_error = None;
+        self.warnings = warning_list(&opened.loaded.warnings);
+        self.readonly = match opened.loaded.access {
+            Access::ReadOnly { found } => Some(readonly_text(found).into()),
+            Access::ReadWrite | _ => None,
+        };
+        let editor = cx.new(|cx| BoardEditor::new(opened, measure, cx));
+        self._board_changes = Some(cx.observe(&editor, |_, _, cx| cx.notify()));
+        self.board = Some(editor);
+        self.error = None;
+    }
+
+    /// Replaces the shown board with a new, empty one that has no file yet. It takes an open
+    /// ticket, so an open still in flight from before no longer lands over it.
+    fn new_board(&mut self, cx: &mut Context<Self>) {
+        self.tickets.issue();
+        let measure: Arc<dyn TextMeasure> =
+            Arc::new(GpuiMeasure::new(Arc::clone(cx.text_system())));
+        let opened = OpenedBoard::empty(measure.as_ref());
+        self.show(opened, measure, cx);
+        cx.notify();
     }
 
     /// Asks for one board file through the system dialog and opens it. A cancel or a dropped
@@ -164,15 +179,89 @@ impl MainView {
         .detach();
     }
 
-    /// Writes the shown board to its file; a board without a file does nothing yet. A failure
+    /// Writes the shown board to its file, or asks for one as `save_as` does while it has none.
+    fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match &self.file {
+            Some(file) => {
+                let path = file.path.clone();
+                self.write_to(path, cx);
+            }
+            None => self.save_as(window, cx),
+        }
+    }
+
+    /// Asks for a new file beside the board's own (or in the working directory for a board
+    /// without one), gives the name the board extension, and saves there. A name that only
+    /// exists once the extension is appended is replaced only after asking, since the dialog
+    /// never saw it. A cancel or a dropped reply does nothing.
+    fn save_as(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.board.is_none() {
+            return;
+        }
+        let (dir, name) = match &self.file {
+            Some(file) => (
+                file.path.parent().map(Path::to_path_buf),
+                file.path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned()),
+            ),
+            None => (std::env::current_dir().ok(), None),
+        };
+        let dir = dir.unwrap_or_else(|| PathBuf::from("."));
+        let name = name.unwrap_or_else(|| "Untitled.board".to_owned());
+        let reply = cx.prompt_for_new_path(&dir, Some(&name));
+        cx.spawn_in(window, async move |this, cx| {
+            let picked = match reply.await {
+                Ok(Ok(Some(picked))) => picked,
+                Ok(Err(e)) => {
+                    let text = notice::clean(&format!("Could not show the save dialog: {e}"));
+                    let _ = this.update(cx, |view, cx| {
+                        view.save_error = Some(text.into());
+                        cx.notify();
+                    });
+                    return;
+                }
+                Ok(Ok(None)) | Err(_) => return,
+            };
+            let path = lifecycle::with_board_extension(&picked);
+            if path != picked && path.exists() {
+                let name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                let message = format!("Replace {}?", notice::clean(&name));
+                let answer = this.update_in(cx, |_, window, cx| {
+                    window.prompt(
+                        PromptLevel::Warning,
+                        &message,
+                        Some("A file with that name already exists."),
+                        &["Replace", "Cancel"],
+                        cx,
+                    )
+                });
+                let Ok(answer) = answer else {
+                    return;
+                };
+                if !matches!(answer.await, Ok(0)) {
+                    return;
+                }
+            }
+            let _ = this.update(cx, |view, cx| view.write_to(path, cx));
+        })
+        .detach();
+    }
+
+    /// Writes the shown board to `path`, which becomes its file once the write lands. A failure
     /// keeps the board dirty and shows why until a later save succeeds or it is dismissed.
-    fn save(&mut self, cx: &mut Context<Self>) {
-        let (Some(editor), Some(file)) = (&self.board, &self.file) else {
+    fn write_to(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let Some(editor) = &self.board else {
             return;
         };
-        let path = file.path.clone();
         match editor.update(cx, |editor, cx| editor.save_to(&path, cx)) {
-            Ok(_) => self.save_error = None,
+            Ok(_) => {
+                self.file = Some(FileState { path });
+                self.save_error = None;
+            }
             Err(e) => self.save_error = Some(notice::clean(&e.to_string()).into()),
         }
         cx.notify();
@@ -337,7 +426,8 @@ impl MainView {
         Some(row.test_support().into_any_element())
     }
 
-    /// The open board's editor, or the empty state offering to open one while there is none.
+    /// The open board's editor, or the empty state offering to make or open one while there is
+    /// none.
     fn content(&self, cx: &Context<Self>) -> AnyElement {
         match &self.board {
             Some(editor) => editor.clone().into_any_element(),
@@ -356,10 +446,20 @@ impl MainView {
                         .child("Placemat"),
                 )
                 .child(
-                    named_button("open-board")
-                        .primary()
-                        .label("Open board")
-                        .on_click(cx.listener(|view, _, _, cx| view.prompt_open(cx))),
+                    div()
+                        .flex()
+                        .gap_2()
+                        .child(
+                            named_button("new-board")
+                                .label("New board")
+                                .on_click(cx.listener(|view, _, _, cx| view.new_board(cx))),
+                        )
+                        .child(
+                            named_button("open-board")
+                                .primary()
+                                .label("Open board")
+                                .on_click(cx.listener(|view, _, _, cx| view.prompt_open(cx))),
+                        ),
                 )
                 .into_any_element(),
         }
@@ -381,7 +481,9 @@ impl Render for MainView {
             .key_context(KEY_CONTEXT)
             .on_action(cx.listener(|view, _: &OpenBoard, _, cx| view.prompt_open(cx)))
             .on_action(cx.listener(|view, _: &FitBoard, _, cx| view.fit_board(cx)))
-            .on_action(cx.listener(|view, _: &SaveBoard, _, cx| view.save(cx)))
+            .on_action(cx.listener(|view, _: &SaveBoard, window, cx| view.save(window, cx)))
+            .on_action(cx.listener(|view, _: &SaveBoardAs, window, cx| view.save_as(window, cx)))
+            .on_action(cx.listener(|view, _: &NewBoard, _, cx| view.new_board(cx)))
             .size_full()
             .flex()
             .flex_col()

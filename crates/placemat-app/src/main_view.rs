@@ -13,6 +13,7 @@ use gpui_kit::{
     TestSupportExt as _, Window, div,
 };
 use placemat_core::board::Access;
+use placemat_core::scene::TextMeasure;
 
 use crate::theme;
 use crate::updates::{self, Notice, Updater, notice_text};
@@ -75,12 +76,14 @@ impl MainView {
     /// and says why in the error banner; one that opens clears the error and shows its own notes.
     fn open(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         let ticket = self.tickets.issue();
-        let measure = Arc::new(GpuiMeasure::new(Arc::clone(cx.text_system())));
+        let measure: Arc<dyn TextMeasure> =
+            Arc::new(GpuiMeasure::new(Arc::clone(cx.text_system())));
         cx.spawn(async move |this, cx| {
             let opened = cx
                 .background_executor()
                 .spawn({
                     let path = path.clone();
+                    let measure = Arc::clone(&measure);
                     async move { open_board(path, measure) }
                 })
                 .await;
@@ -97,7 +100,7 @@ impl MainView {
                             Access::ReadOnly { found } => Some(readonly_text(found).into()),
                             Access::ReadWrite | _ => None,
                         };
-                        view.board = Some(cx.new(|cx| BoardEditor::new(opened, cx)));
+                        view.board = Some(cx.new(|cx| BoardEditor::new(opened, measure, cx)));
                         view.error = None;
                     }
                     Err(e) => view.error = Some(error_text(&path, &e).into()),

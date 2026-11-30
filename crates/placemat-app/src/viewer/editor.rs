@@ -65,10 +65,6 @@ impl BoardEditor {
     }
 
     /// The select tool, for painting its drag preview and marquee.
-    #[expect(
-        dead_code,
-        reason = "the canvas element does not paint the preview yet"
-    )]
     pub(crate) fn tool(&self) -> &SelectTool {
         &self.tool
     }

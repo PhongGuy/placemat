@@ -4,7 +4,7 @@ use std::path::Path;
 
 use gpui_kit::accesskit::{self, Role};
 use placemat_app::viewer::frame::{
-    canvas_info, cull, leaf_bounds, leaf_id, leaf_name, leaf_role, leaves,
+    canvas_info, cull, cull_moved, leaf_bounds, leaf_id, leaf_name, leaf_role, leaves,
 };
 use placemat_core::board::{Board, ElementId, load, read_file};
 use placemat_core::edit::Selection;
@@ -47,6 +47,29 @@ fn cull_maps_visible_bounds_through_the_camera_in_paint_order() {
     );
     assert_eq!(items[0].detail, Detail::Full);
     assert!(items[0].rank < items[1].rank);
+}
+
+#[test]
+fn cull_moved_places_a_dragged_item_at_its_shifted_screen_box() {
+    let board = canonical("rect.board");
+    let scene = Scene::build(&board, &FixedAdvance::new(0.5, 1.25));
+    let camera = Camera::new((0.0, 0.0), 2.0);
+    let plain: Vec<_> = cull(&scene, camera, (4000.0, 4000.0))
+        .map(|(_, i)| i)
+        .collect();
+    let first = plain[0].id.clone();
+    let moved: Vec<_> = cull_moved(&scene, camera, (4000.0, 4000.0), (10.0, -5.0), |id| {
+        *id == first
+    })
+    .map(|(_, i)| i)
+    .collect();
+    assert_eq!(moved.len(), plain.len());
+    let (a, b) = (plain[0].screen, moved[0].screen);
+    assert_eq!(
+        (b.x0, b.y0, b.x1, b.y1),
+        (a.x0 + 20.0, a.y0 - 10.0, a.x1 + 20.0, a.y1 - 10.0)
+    );
+    assert_eq!(moved[1].screen, plain[1].screen);
 }
 
 #[test]

@@ -17,5 +17,6 @@ mod hit;
 mod layout;
 mod many;
 mod perf;
+mod preview;
 mod util;
 mod view;

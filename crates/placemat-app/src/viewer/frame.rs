@@ -41,10 +41,24 @@ pub fn cull(
     camera: Camera,
     viewport: (f64, f64),
 ) -> impl Iterator<Item = (Visible<'_>, Item)> {
-    scene.visible(camera.view(viewport)).map(move |v| {
-        let placed = item(&v, camera);
-        (v, placed)
-    })
+    cull_moved(scene, camera, viewport, (0.0, 0.0), |_| false)
+}
+
+/// Like [`cull`], but every element `moved` accepts is shifted by `offset` world units first,
+/// so a dragged selection is culled and placed where its preview draws.
+pub fn cull_moved<'a>(
+    scene: &'a Scene,
+    camera: Camera,
+    viewport: (f64, f64),
+    offset: (f64, f64),
+    moved: impl Fn(&ElementId) -> bool + 'a,
+) -> impl Iterator<Item = (Visible<'a>, Item)> {
+    scene
+        .visible_moved(camera.view(viewport), offset, moved)
+        .map(move |v| {
+            let placed = item(&v, camera);
+            (v, placed)
+        })
 }
 
 /// Names the canvas node `board-canvas` (author id) and `Board` (label). Session trees carry

@@ -364,6 +364,33 @@ impl Scene {
         })
     }
 
+    /// Like [`Scene::visible`], but every element `moved` accepts is shifted by `offset` world
+    /// units before culling and reported at its shifted bounds and origin. Paint order and
+    /// ranks are unchanged.
+    pub fn visible_moved<'a>(
+        &'a self,
+        view: Rect,
+        offset: (f64, f64),
+        moved: impl Fn(&ElementId) -> bool + 'a,
+    ) -> impl Iterator<Item = Visible<'a>> {
+        // Shift before the cull, so a shape dragged in from off screen is drawn where it lands.
+        self.entries.iter().enumerate().filter_map(move |(i, e)| {
+            let (dx, dy) = if moved(&e.id) { offset } else { (0.0, 0.0) };
+            let b = e.built.bounds;
+            let bounds = Rect::new(b.x0 + dx, b.y0 + dy, b.x1 + dx, b.y1 + dy);
+            if !bounds.intersects(&view) {
+                return None;
+            }
+            Some(Visible {
+                id: &e.id,
+                rank: u32::try_from(i).ok()?,
+                bounds,
+                origin: (e.built.origin.0 + dx, e.built.origin.1 + dy),
+                geometry: &e.built.geometry,
+            })
+        })
+    }
+
     /// The topmost element whose outline (or interior, when solid) lies within `margin_world`
     /// plus half its own stroke width of `at`; text hits on its bounds.
     pub fn hit(&self, board: &Board, at: (f64, f64), margin_world: f64) -> Option<&ElementId> {

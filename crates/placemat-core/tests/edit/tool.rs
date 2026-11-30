@@ -397,3 +397,27 @@ fn a_move_with_no_button_cancels_every_gesture_without_committing() {
     assert_eq!(d.selection(), &sel(&["a"]));
     assert_eq!(d.history_len(), 0);
 }
+
+#[test]
+fn a_move_with_no_button_ends_a_middle_pan_and_later_moves_do_not_pan() {
+    let (mut d, mut t) = (two_filled(), SelectTool::default());
+    let press = Pointer::Down {
+        at: (0.0, 0.0),
+        button: Button::Middle,
+        shift: false,
+    };
+    feed(&mut t, &mut d, press, 1.0);
+    assert!(matches!(
+        feed(&mut t, &mut d, mv(5.0, 0.0), 1.0),
+        Effect::Pan { .. }
+    ));
+    // The release happened outside the window: the next move arrives with nothing held.
+    let lost = Pointer::Move {
+        at: (9.0, 0.0),
+        held: false,
+    };
+    assert_eq!(feed(&mut t, &mut d, lost, 1.0), Effect::None);
+    assert!(t.is_idle());
+    assert_eq!(feed(&mut t, &mut d, mv(20.0, 0.0), 1.0), Effect::None);
+    assert!(t.is_idle());
+}

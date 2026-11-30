@@ -21,12 +21,25 @@ actions!(
         /// Fits the whole board to the canvas again.
         FitBoard,
         /// Asks for a board file through the system dialog and opens it.
-        OpenBoard
+        OpenBoard,
+        /// Deletes the selected elements.
+        DeleteSelection,
+        /// Takes back the newest edit.
+        Undo,
+        /// Reapplies the newest undone edit.
+        Redo,
+        /// Cancels the gesture in progress, or clears the selection when idle.
+        Cancel,
+        /// Saves the board over its file.
+        SaveBoard
     ]
 );
 
 /// The key context the main view declares; the viewer's keys are bound inside it.
 pub const KEY_CONTEXT: &str = "MainView";
+
+/// The key context the board editor declares; its edit keys work only while it has focus.
+pub(crate) const EDITOR_CONTEXT: &str = "BoardEditor";
 
 /// The key that fits the board to the canvas.
 const FIT_KEY: &str = "secondary-0";
@@ -34,23 +47,41 @@ const FIT_KEY: &str = "secondary-0";
 /// The key that opens a board file.
 const OPEN_KEY: &str = "secondary-o";
 
-/// Binds the viewer's keys to the main view, so the fit and open keys work from anywhere inside
-/// it, whether or not a click has focused the board. A key that fails to load is reported and
-/// skipped; the rest still bind.
+/// The board editor's keystrokes and the actions they dispatch, bound by `init` in the
+/// `BoardEditor` context.
+pub fn board_bindings() -> Vec<(&'static str, Box<dyn Action>)> {
+    vec![
+        ("delete", Box::new(DeleteSelection)),
+        ("backspace", Box::new(DeleteSelection)),
+        ("secondary-z", Box::new(Undo)),
+        ("secondary-shift-z", Box::new(Redo)),
+        ("ctrl-y", Box::new(Redo)),
+        ("escape", Box::new(Cancel)),
+        ("secondary-s", Box::new(SaveBoard)),
+    ]
+}
+
+/// Binds the viewer's keys: fit and open to the main view, so they work from anywhere inside
+/// it whether or not a click has focused the board, and the edit keys to the board editor. A
+/// key that fails to load is reported and skipped; the rest still bind.
 pub fn init(cx: &mut App) {
-    let context = match KeyBindingContextPredicate::parse(KEY_CONTEXT) {
-        Ok(context) => Some(Rc::new(context)),
-        Err(err) => {
-            eprintln!(
-                "placemat: key binding context {KEY_CONTEXT} skipped, keys bind app-wide: {err}"
-            );
-            None
-        }
-    };
-    let actions: [(&str, Box<dyn Action>); 2] = [
+    let main: Vec<(&str, Box<dyn Action>)> = vec![
         (FIT_KEY, Box::new(FitBoard)),
         (OPEN_KEY, Box::new(OpenBoard)),
     ];
+    bind(KEY_CONTEXT, main, cx);
+    bind(EDITOR_CONTEXT, board_bindings(), cx);
+}
+
+/// Binds each pair inside `context`, or app-wide if the context fails to parse.
+fn bind(context: &str, actions: Vec<(&str, Box<dyn Action>)>, cx: &mut App) {
+    let context = match KeyBindingContextPredicate::parse(context) {
+        Ok(context) => Some(Rc::new(context)),
+        Err(err) => {
+            eprintln!("placemat: key binding context {context} skipped, keys bind app-wide: {err}");
+            None
+        }
+    };
     for (key, action) in actions {
         // `secondary-` means Cmd or Ctrl only once the host OS is known, which `load` reads and
         // `KeyBinding::new` does not.
@@ -65,11 +96,12 @@ pub fn init(cx: &mut App) {
 mod tests {
     use gpui_kit::{KeyBindingContextPredicate, Keystroke, OperatingSystem};
 
-    use super::{FIT_KEY, KEY_CONTEXT, OPEN_KEY};
+    use super::{EDITOR_CONTEXT, FIT_KEY, KEY_CONTEXT, OPEN_KEY, board_bindings};
 
     #[test]
     fn key_context_parses() {
         assert!(KeyBindingContextPredicate::parse(KEY_CONTEXT).is_ok());
+        assert!(KeyBindingContextPredicate::parse(EDITOR_CONTEXT).is_ok());
     }
 
     #[test]
@@ -79,7 +111,8 @@ mod tests {
             OperatingSystem::Windows,
             OperatingSystem::Linux,
         ] {
-            for key in [FIT_KEY, OPEN_KEY] {
+            let edit = board_bindings().into_iter().map(|(key, _)| key);
+            for key in [FIT_KEY, OPEN_KEY].into_iter().chain(edit) {
                 for stroke in key.split_whitespace() {
                     let parsed = Keystroke::parse_with_os(stroke, os);
                     assert!(parsed.is_ok(), "{key} on {os:?}: {parsed:?}");

@@ -61,7 +61,7 @@ async fn session_pan(pilot: &Pilot, board: &Path) -> Result<Value, String> {
     try_ok(
         pilot,
         "drag",
-        json!({"from": from, "to": to, "steps": 100, "settle_ms": 0}),
+        json!({"from": from, "to": to, "button": "middle", "steps": 100, "settle_ms": 0}),
     )
     .await?;
     try_ok(pilot, "wait", json!({"ms": 300})).await?;
@@ -108,7 +108,7 @@ async fn pan(pilot: &Pilot, (cx, cy): (f64, f64), a11y: Option<bool>) -> Value {
     pilot
         .ok(
             "drag",
-            json!({"from": from, "to": to, "steps": 100, "settle_ms": 0}),
+            json!({"from": from, "to": to, "button": "middle", "steps": 100, "settle_ms": 0}),
         )
         .await;
     pilot.ok("wait", json!({"ms": 300})).await;

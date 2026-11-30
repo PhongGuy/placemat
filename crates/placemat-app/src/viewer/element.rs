@@ -6,12 +6,13 @@ use std::rc::Rc;
 use gpui_kit::accesskit::{self, Role};
 use gpui_kit::component::{ActiveTheme as _, ThemeMode};
 use gpui_kit::{
-    A11ySubtreeBuilder, App, Bounds, ContentMask, Element, ElementId, GlobalElementId, Hsla,
-    InspectorElementId, LayoutId, LineJoin, Path, PathBuilder, PathStyle, Pixels, Point, Rgba,
-    ShapedLine, SharedString, StrokeOptions, Style, TextAlign, TextRun, Window, fill, font, point,
-    px, relative, size,
+    A11ySubtreeBuilder, App, BorderStyle, Bounds, ContentMask, Element, ElementId, Entity,
+    GlobalElementId, Hsla, InspectorElementId, LayoutId, LineJoin, Path, PathBuilder, PathStyle,
+    Pixels, Point, Rgba, ShapedLine, SharedString, StrokeOptions, Style, TextAlign, TextRun,
+    Window, fill, font, outline, point, px, relative, size,
 };
 use placemat_core::board::{Align, Appearance, Board, Element as BoardItem, Fill, Kind, Stroke};
+use placemat_core::edit::Selection;
 use placemat_core::scene::{
     Camera, Detail, Label, LabelLine, Op, OpSet, Rect, Scene, SetKind, Visible, dash_array,
     label_px,
@@ -20,26 +21,31 @@ use placemat_core::scene::{
 use crate::viewer::budget::{
     Cost, Grant, allocate, label_cost, path_cost, stroke_curves, stroke_l1, whole,
 };
-use crate::viewer::editor::ViewState;
-use crate::viewer::frame::{self, Item};
+use crate::viewer::editor::{BoardEditor, ViewState};
+use crate::viewer::frame::{self, Item, Leaf};
 use crate::viewer::measure::LINE_HEIGHT_EM;
-use crate::viewer::open::OpenedBoard;
 use crate::viewer::paint;
 
 /// The side of the square a `Dot`-detail element paints, in logical pixels.
 const DOT_PX: f32 = 2.0;
 
-/// The canvas that paints an opened board through the shared camera.
+/// How far a selection outline sits outside its element's screen box, in logical pixels.
+const OUTLINE_GAP_PX: f64 = 4.0;
+
+/// The marquee's fill opacity over the theme's primary colour.
+const MARQUEE_ALPHA: f32 = 0.1;
+
+/// The canvas that paints an editor's board through the shared camera.
 #[non_exhaustive]
 pub struct BoardElement {
-    opened: Rc<OpenedBoard>,
+    editor: Entity<BoardEditor>,
     view: Rc<ViewState>,
 }
 
 impl BoardElement {
-    /// A canvas over `opened`, reading and fitting the camera in `view`.
-    pub(crate) fn new(opened: Rc<OpenedBoard>, view: Rc<ViewState>) -> Self {
-        Self { opened, view }
+    /// A canvas over `editor`'s document, reading and fitting the camera in `view`.
+    pub(crate) fn new(editor: Entity<BoardEditor>, view: Rc<ViewState>) -> Self {
+        Self { editor, view }
     }
 }
 
@@ -59,13 +65,18 @@ struct TextLine {
     width: Pixels,
 }
 
-/// What one prepaint built: the visible items for the leaves and everything to paint.
+/// What one prepaint built: the accessibility leaves and everything to paint. It holds only
+/// owned data, because the a11y pass that reads the leaves gets no app to read the editor with.
 #[non_exhaustive]
 pub struct Frame {
-    items: Vec<Item>,
-    canvas: Rect,
-    scale: f64,
+    leaves: Vec<Leaf>,
     draws: Vec<Draw>,
+    /// Each selected item's outline, in window pixels.
+    outlines: Vec<Bounds<Pixels>>,
+    /// The marquee being dragged, in window pixels.
+    marquee: Option<Bounds<Pixels>>,
+    /// The theme colour outlines and the marquee paint in.
+    accent: Hsla,
 }
 
 impl Element for BoardElement {
@@ -111,10 +122,12 @@ impl Element for BoardElement {
             f64::from(f32::from(bounds.size.height)),
         );
         let mut framing = self.view.framing.get();
-        let camera = framing.camera_for(self.opened.scene.bounds(), viewport);
+        let editor = self.editor.read(cx);
+        let (doc, tool) = (editor.document(), editor.tool());
+        let camera = framing.camera_for(doc.scene().bounds(), viewport);
         self.view.framing.set(framing);
         let corner = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
-        let board = &self.opened.loaded.board;
+        let board = doc.board();
         let scale = f64::from(window.scale_factor());
         let view = View {
             camera,
@@ -126,7 +139,12 @@ impl Element for BoardElement {
             },
             appearance: appearance(cx.theme().mode),
         };
-        let planned = plan(&self.opened.scene, board, view);
+        // The tool never starts a drag on a read-only board; the guard keeps that true here.
+        let drag = tool
+            .preview()
+            .filter(|_| !doc.is_read_only())
+            .map(|(dx, dy)| ((f64::from(dx), f64::from(dy)), doc.selection()));
+        let planned = plan(doc.scene(), board, view, drag);
         let hit = planned.iter().any(|p| !whole(&p.cost, &p.grant));
         if hit != self.view.budget_hit.replace(hit) && cfg!(debug_assertions) {
             let state = if hit { "cuts" } else { "no longer cuts" };
@@ -140,11 +158,13 @@ impl Element for BoardElement {
             }
             items.push(p.item);
         }
+        let (outlines, marquee) = overlay(&items, doc.selection(), tool.marquee(), camera, corner);
         Frame {
-            items,
-            canvas: rect_of(bounds),
-            scale,
+            leaves: frame::leaves(&items, board, doc.selection(), rect_of(bounds), scale),
             draws,
+            outlines,
+            marquee,
+            accent: cx.theme().primary,
         }
     }
 
@@ -181,6 +201,14 @@ impl Element for BoardElement {
                     }
                 }
             }
+            // Outlines and the marquee sit over every element, the marquee topmost.
+            for at in &frame.outlines {
+                window.paint_quad(outline(*at, frame.accent, BorderStyle::Solid));
+            }
+            if let Some(at) = frame.marquee {
+                let wash = frame.accent.opacity(MARQUEE_ALPHA);
+                window.paint_quad(outline(at, frame.accent, BorderStyle::Solid).background(wash));
+            }
         });
     }
 
@@ -193,16 +221,12 @@ impl Element for BoardElement {
     }
 
     fn a11y_synthetic_children(&mut self, frame: &mut Frame, builder: &mut A11ySubtreeBuilder) {
-        for leaf in frame::leaves(
-            &frame.items,
-            &self.opened.loaded.board,
-            frame.canvas,
-            frame.scale,
-        ) {
+        for leaf in &frame.leaves {
             let mut node = accesskit::Node::new(leaf.role);
             node.set_author_id(leaf.author.clone());
-            node.set_label(leaf.name);
+            node.set_label(leaf.name.clone());
             node.set_bounds(leaf.bounds);
+            node.set_selected(leaf.selected);
             let id = builder.synthetic_node_id(&leaf.author);
             builder.push_child(id, node);
         }
@@ -274,9 +298,20 @@ struct TagColours {
 }
 
 /// Culls the scene through the camera, prices each visible element and grants it what the
-/// frame budget allows, in paint order.
-fn plan<'a>(scene: &'a Scene, board: &Board, view: View) -> Vec<Planned<'a>> {
-    let mut seen: Vec<Planned<'a>> = frame::cull(scene, view.camera, view.viewport)
+/// frame budget allows, in paint order. `drag` is a move preview: the offset in world units
+/// and the selection it shifts.
+fn plan<'a>(
+    scene: &'a Scene,
+    board: &Board,
+    view: View,
+    drag: Option<((f64, f64), &'a Selection)>,
+) -> Vec<Planned<'a>> {
+    // One cull for both cases: a zero offset culls exactly as `visible` does.
+    let offset = drag.map_or((0.0, 0.0), |(offset, _)| offset);
+    let moved =
+        move |id: &placemat_core::board::ElementId| drag.is_some_and(|(_, s)| s.contains(id));
+    let culled = frame::cull_moved(scene, view.camera, view.viewport, offset, moved);
+    let mut seen: Vec<Planned<'a>> = culled
         .map(|(v, item)| {
             let natural = item.detail;
             let (rough, outline) = match board.get(v.id) {
@@ -457,6 +492,43 @@ fn dot(p: &Planned<'_>, stroke: &Stroke, view: View, corner: (f32, f32)) -> Draw
         size(px(DOT_PX), px(DOT_PX)),
     );
     Draw::Dot(at, paint::rgba(stroke.colour.shown(view.appearance)))
+}
+
+/// The selection outlines and the marquee in window pixels: each selected item's screen box
+/// grown by `OUTLINE_GAP_PX`, and `marquee` (world units) mapped through `camera`; `corner`
+/// is the canvas origin in the window.
+fn overlay(
+    items: &[Item],
+    selection: &Selection,
+    marquee: Option<Rect>,
+    camera: Camera,
+    corner: (f32, f32),
+) -> (Vec<Bounds<Pixels>>, Option<Bounds<Pixels>>) {
+    let on_canvas = |r: Rect| {
+        Bounds::new(
+            point(px(corner.0 + r.x0 as f32), px(corner.1 + r.y0 as f32)),
+            size(px(r.width() as f32), px(r.height() as f32)),
+        )
+    };
+    let g = OUTLINE_GAP_PX;
+    let outlines = items
+        .iter()
+        .filter(|i| selection.contains(&i.id))
+        .map(|i| {
+            on_canvas(Rect::new(
+                i.screen.x0 - g,
+                i.screen.y0 - g,
+                i.screen.x1 + g,
+                i.screen.y1 + g,
+            ))
+        })
+        .collect();
+    let marquee = marquee.map(|m| {
+        let (x0, y0) = camera.to_screen((m.x0, m.y0));
+        let (x1, y1) = camera.to_screen((m.x1, m.y1));
+        on_canvas(Rect::new(x0, y0, x1, y1))
+    });
+    (outlines, marquee)
 }
 
 /// The colour a set of `kind` paints in on `appearance`'s canvas: outlines and heads in
@@ -666,6 +738,7 @@ mod tests {
     use gpui_kit::{Background, PaintedPath};
     use placemat_core::board::Colour;
     use placemat_core::board::{FillStyle, read_file};
+    use placemat_core::edit::Selection;
     use placemat_core::scene::FixedAdvance;
     use placemat_core::scene::Framing;
     use placemat_core::scene::LabelLine;
@@ -885,7 +958,7 @@ mod tests {
     fn the_limits_board_at_fit_fills_the_glyph_pool_and_keeps_every_leaf() {
         let board = limits_board();
         let scene = Scene::build(&board, &MEASURE);
-        let planned = plan(&scene, &board, fitted(&scene));
+        let planned = plan(&scene, &board, fitted(&scene), None);
         let glyphs: usize = planned
             .iter()
             .filter(|p| p.grant.label)
@@ -900,7 +973,7 @@ mod tests {
         assert!(bytes <= PATH_BYTES_MAX, "{bytes} path bytes granted");
         let items: Vec<Item> = planned.iter().map(|p| p.item.clone()).collect();
         let canvas = Rect::new(0.0, 0.0, VIEWPORT.0, VIEWPORT.1);
-        let leaves = frame::leaves(&items, &board, canvas, SCALE);
+        let leaves = frame::leaves(&items, &board, &Selection::default(), canvas, SCALE);
         assert_eq!(
             leaves.len(),
             items.len(),
@@ -913,7 +986,7 @@ mod tests {
         for name in ["grid-1000.board", "grid-10000.board"] {
             let board = grid(name);
             let scene = Scene::build(&board, &MEASURE);
-            for p in plan(&scene, &board, fitted(&scene)) {
+            for p in plan(&scene, &board, fitted(&scene), None) {
                 assert!(
                     whole(&p.cost, &p.grant),
                     "{name} {}: {:?} for {:?}",
@@ -929,7 +1002,7 @@ mod tests {
     fn a_hachured_box_keeps_its_fill_at_full_zoom() {
         let board = hachured_box(1000);
         let scene = Scene::build(&board, &MEASURE);
-        let planned = plan(&scene, &board, at_max_zoom(&scene));
+        let planned = plan(&scene, &board, at_max_zoom(&scene), None);
         let p = &planned[0];
         assert_eq!(p.grant.detail, Detail::Full, "{:?}", p.cost);
         assert!(
@@ -943,7 +1016,7 @@ mod tests {
     fn the_largest_box_at_fit_drops_to_its_outline_when_full_overflows_the_pool() {
         let board = hachured_box(1 << 24);
         let scene = Scene::build(&board, &MEASURE);
-        let planned = plan(&scene, &board, fitted(&scene));
+        let planned = plan(&scene, &board, fitted(&scene), None);
         let p = &planned[0];
         assert_eq!(p.grant.detail, Detail::Simple, "{:?}", p.cost);
         assert!(
@@ -987,7 +1060,7 @@ mod tests {
     fn the_limits_board_at_full_zoom_degrades_only_what_the_pool_cannot_hold() {
         let board = limits_board();
         let scene = Scene::build(&board, &MEASURE);
-        let planned = plan(&scene, &board, at_max_zoom(&scene));
+        let planned = plan(&scene, &board, at_max_zoom(&scene), None);
         let top = planned.last().unwrap();
         assert_eq!(
             top.grant.detail, top.cost.natural,
@@ -1000,14 +1073,17 @@ mod tests {
     fn the_stacked_boxes_at_fit_follow_the_rule() {
         let board = stacked_hachure_board();
         let scene = Scene::build(&board, &MEASURE);
-        assert_the_rule("stacked at fit", &plan(&scene, &board, fitted(&scene)));
+        assert_the_rule(
+            "stacked at fit",
+            &plan(&scene, &board, fitted(&scene), None),
+        );
     }
 
     #[test]
     fn a_hundred_stacked_small_boxes_at_full_zoom_nearly_fill_the_pool() {
         let board = stacked_hachure_boxes(1000);
         let scene = Scene::build(&board, &MEASURE);
-        let planned = plan(&scene, &board, at_max_zoom(&scene));
+        let planned = plan(&scene, &board, at_max_zoom(&scene), None);
         assert_the_rule("small stacked at zoom 30", &planned);
         let full = planned
             .iter()
@@ -1027,7 +1103,7 @@ mod tests {
     fn curve_counts(name: &str, board: &Board, view: View) -> (Vec<String>, [f64; 2]) {
         let scene = Scene::build(board, &MEASURE);
         let (mut breaches, mut worst) = (Vec::new(), [0.0_f64; 2]);
-        for p in plan(&scene, board, view) {
+        for p in plan(&scene, board, view, None) {
             let Some(e) = board.get(&p.item.id) else {
                 continue;
             };
@@ -1117,7 +1193,7 @@ mod tests {
         view: View,
     ) -> (Vec<String>, f64, usize) {
         let (mut overruns, mut worst, mut binned) = (Vec::new(), 0.0_f64, 0);
-        for p in plan(scene, board, view) {
+        for p in plan(scene, board, view, None) {
             let Some(e) = board.get(&p.item.id) else {
                 continue;
             };
@@ -1298,7 +1374,7 @@ mod tests {
             appearance: Appearance::Dark,
             ..fitted(&scene)
         };
-        let planned = plan(&scene, &board, view);
+        let planned = plan(&scene, &board, view, None);
         let (p, stroke) = planned
             .iter()
             .filter(|p| p.grant.detail == Detail::Dot)
@@ -1326,5 +1402,39 @@ mod tests {
     fn the_kit_theme_mode_picks_the_board_appearance() {
         assert_eq!(appearance(ThemeMode::Light), Appearance::Light);
         assert_eq!(appearance(ThemeMode::Dark), Appearance::Dark);
+    }
+
+    fn placed(id: &str, screen: Rect) -> Item {
+        Item {
+            id: placemat_core::board::ElementId::new(id).unwrap(),
+            rank: 0,
+            screen,
+            detail: Detail::Full,
+        }
+    }
+
+    #[test]
+    fn each_selected_item_is_outlined_four_pixels_out_from_its_screen_box() {
+        let items = [
+            placed("a", Rect::new(10.0, 20.0, 110.0, 70.0)),
+            placed("b", Rect::new(200.0, 20.0, 300.0, 70.0)),
+        ];
+        let selection: Selection = [items[1].id.clone()].into_iter().collect();
+        let camera = Camera::new((0.0, 0.0), 1.0);
+        let (outlines, marquee) = overlay(&items, &selection, None, camera, (5.0, 7.0));
+        let want = Bounds::new(point(px(201.0), px(23.0)), size(px(108.0), px(58.0)));
+        assert_eq!(outlines, [want]);
+        assert_eq!(marquee, None);
+    }
+
+    #[test]
+    fn the_marquee_maps_through_the_camera_onto_the_canvas() {
+        let camera = Camera::new((100.0, 50.0), 2.0);
+        let area = Rect::new(110.0, 60.0, 160.0, 90.0);
+        let (outlines, marquee) =
+            overlay(&[], &Selection::default(), Some(area), camera, (5.0, 7.0));
+        assert!(outlines.is_empty());
+        let want = Bounds::new(point(px(25.0), px(27.0)), size(px(100.0), px(60.0)));
+        assert_eq!(marquee, Some(want));
     }
 }

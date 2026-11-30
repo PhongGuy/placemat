@@ -1,19 +1,24 @@
 //! The board editor: the view that owns an opened board, its camera and the canvas focus.
 
 use std::cell::Cell;
+use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui_kit::{
     Bounds, Context, FocusHandle, InteractiveElement as _, IntoElement, MouseButton,
-    MouseDownEvent, MouseMoveEvent, ParentElement as _, Pixels, Point, Render, ScrollEvent,
-    Styled as _, TestSupportExt as _, Window, div,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Render, ScrollEvent,
+    SharedString, Styled as _, TestSupportExt as _, Window, div,
 };
-use placemat_core::board::Board;
-use placemat_core::scene::{Camera, Framing};
+use placemat_core::board::{Board, save};
+use placemat_core::edit::{Document, Edit, Effect, Pointer, SelectTool};
+use placemat_core::scene::{Camera, Framing, TextMeasure};
 
 use crate::viewer::element::BoardElement;
-use crate::viewer::input::{Wheel, wheel};
+use crate::viewer::input::{Wheel, move_pointer, tool_button, wheel, window_px, world_at};
+use crate::viewer::notice;
 use crate::viewer::open::OpenedBoard;
+use crate::viewer::{Cancel, DeleteSelection, EDITOR_CONTEXT, Redo, SaveBoard, Undo};
 
 /// The view state the editor shares with the canvas element, which fits the camera to the
 /// canvas bounds until the user pans or zooms.
@@ -29,27 +34,59 @@ pub(crate) struct ViewState {
 
 /// A board opened in the window, viewed through a pan-and-zoom camera.
 pub struct BoardEditor {
-    opened: Rc<OpenedBoard>,
     view: Rc<ViewState>,
     focus: FocusHandle,
-    /// The pointer position at the last step of a left-button drag, None when no drag is live.
-    drag: Option<Point<Pixels>>,
+    /// The board as edited, its scene and its selection.
+    doc: Document,
+    /// The gesture in progress: left selects and moves, middle pans.
+    tool: SelectTool,
+    /// Lays out label text when an edit rebuilds part of the scene.
+    measure: Arc<dyn TextMeasure>,
+    /// The file the board was opened from, which a save writes over.
+    path: PathBuf,
+    /// Why the last save failed, until a save succeeds.
+    save_error: Option<SharedString>,
 }
 
 impl BoardEditor {
-    /// An editor over `opened` with no camera yet: the first frame fits the board.
-    pub fn new(opened: OpenedBoard, cx: &mut Context<Self>) -> Self {
+    /// An editor over `opened` with no camera yet: the first frame fits the board. `measure`
+    /// is the one the board was opened with, so edited labels lay out alike.
+    pub fn new(opened: OpenedBoard, measure: Arc<dyn TextMeasure>, cx: &mut Context<Self>) -> Self {
         Self {
-            opened: Rc::new(opened),
             view: Rc::new(ViewState::default()),
             focus: cx.focus_handle(),
-            drag: None,
+            doc: Document::new(opened.loaded, opened.scene),
+            tool: SelectTool::default(),
+            measure,
+            path: opened.path,
+            save_error: None,
         }
     }
 
-    /// The board being viewed.
+    /// The board being viewed, as edited so far.
     pub fn board(&self) -> &Board {
-        &self.opened.loaded.board
+        self.doc.board()
+    }
+
+    /// The edit document: the board, its scene, the selection and the undo history.
+    pub fn document(&self) -> &Document {
+        &self.doc
+    }
+
+    /// The select tool, for painting its drag preview and marquee.
+    pub(crate) fn tool(&self) -> &SelectTool {
+        &self.tool
+    }
+
+    /// Why the last save failed, cleaned for a banner; None once a save succeeds.
+    pub fn save_error(&self) -> Option<&SharedString> {
+        self.save_error.as_ref()
+    }
+
+    /// Hides the save failure until the next save fails again.
+    pub fn dismiss_save_error(&mut self, cx: &mut Context<Self>) {
+        self.save_error = None;
+        cx.notify();
     }
 
     /// The stored camera, or the default camera before the first frame fits one.
@@ -80,24 +117,112 @@ impl BoardEditor {
         }
     }
 
-    /// A left press focuses the board, so its keys reach it, and starts a drag.
-    fn press(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        window.focus(&self.focus, cx);
-        self.drag = Some(event.position);
+    /// The canvas origin in window px and the camera, or None before the first frame fits
+    /// one; until then pointer input does nothing.
+    fn placed(&self) -> Option<((f64, f64), Camera)> {
+        let canvas = self.view.canvas.get()?;
+        Some((window_px(canvas.origin), self.view.framing.get().camera()?))
     }
 
-    /// Pans by the pointer's step while the left button stays down; a move without it ends
-    /// the drag, which covers a release the board never saw.
-    fn drag_to(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
-        let Some(last) = self.drag.filter(|_| event.dragging()) else {
-            self.drag = None;
+    /// A press focuses the board, so its keys reach it, and starts the button's gesture.
+    fn press(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
+        let (Some(button), Some((origin, camera))) = (tool_button(event.button), self.placed())
+        else {
             return;
         };
-        self.drag = Some(event.position);
-        let step = event.position - last;
-        self.change_camera(cx, |c| {
-            c.pan(f64::from(f32::from(step.x)), f64::from(f32::from(step.y)));
-        });
+        let at = world_at(window_px(event.position), origin, camera);
+        let shift = event.modifiers.shift;
+        self.pointer(Pointer::Down { at, button, shift }, cx);
+    }
+
+    /// Every pointer move reaches the tool here, built by `move_pointer`.
+    fn pointer_moved(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+        if let Some((origin, camera)) = self.placed() {
+            self.pointer(move_pointer(event, origin, camera), cx);
+        }
+    }
+
+    /// A release ends the button's gesture: a click, a commit, a marquee pick or a pan.
+    fn release(&mut self, event: &MouseUpEvent, cx: &mut Context<Self>) {
+        let (Some(button), Some((origin, camera))) = (tool_button(event.button), self.placed())
+        else {
+            return;
+        };
+        let at = world_at(window_px(event.position), origin, camera);
+        self.pointer(Pointer::Up { at, button }, cx);
+    }
+
+    /// Feeds one pointer event to the tool at the current zoom and carries out its effect.
+    fn pointer(&mut self, ev: Pointer, cx: &mut Context<Self>) {
+        let effect = self.tool.pointer(&self.doc, ev, self.camera().zoom);
+        self.effect(effect, cx);
+    }
+
+    /// Carries out one effect of the tool. A refused edit is dropped: the read-only banner
+    /// already says why.
+    fn effect(&mut self, effect: Effect, cx: &mut Context<Self>) {
+        match effect {
+            Effect::None => {}
+            Effect::Select(s) => {
+                self.doc.select(s);
+                cx.notify();
+            }
+            Effect::Commit(e) => {
+                let _ = self.doc.apply(e, &*self.measure);
+                cx.notify();
+            }
+            Effect::Pan {
+                screen_dx,
+                screen_dy,
+            } => self.change_camera(cx, |c| c.pan(screen_dx, screen_dy)),
+            Effect::Redraw | _ => cx.notify(),
+        }
+    }
+
+    /// Deletes the selection as one undo step. Like undo and redo, it waits for the gesture in
+    /// progress to end, so a key never edits under a drag.
+    fn delete_selection(&mut self, cx: &mut Context<Self>) {
+        if !self.tool.is_idle() || self.doc.selection().is_empty() {
+            return;
+        }
+        let ids = self.doc.selection().iter().cloned().collect();
+        self.effect(Effect::Commit(Edit::Delete { ids }), cx);
+    }
+
+    /// Takes back the newest edit, or reapplies the newest undone one, while no gesture runs.
+    fn history(&mut self, redo: bool, cx: &mut Context<Self>) {
+        if !self.tool.is_idle() {
+            return;
+        }
+        let m = &*self.measure;
+        let changed = if redo {
+            self.doc.redo(m)
+        } else {
+            self.doc.undo(m)
+        };
+        if changed {
+            cx.notify();
+        }
+    }
+
+    /// Cancels the gesture in progress, or clears the selection when idle.
+    fn cancel(&mut self, cx: &mut Context<Self>) {
+        let effect = self.tool.escape(&self.doc);
+        self.effect(effect, cx);
+    }
+
+    /// Writes the committed board over its file; a drag's preview is never saved. A failure
+    /// keeps the board dirty and shows why until a later save succeeds.
+    fn save(&mut self, cx: &mut Context<Self>) {
+        match save(&self.path, self.doc.board()) {
+            Ok(()) => {
+                self.doc.mark_saved();
+                self.save_error = None;
+            }
+            Err(e) => self.save_error = Some(notice::clean(&e.to_string()).into()),
+        }
+        cx.notify();
     }
 
     /// The wheel zooms about the cursor, or pans with Shift.
@@ -120,18 +245,25 @@ impl Render for BoardEditor {
             .id("board")
             .test_support()
             .track_focus(&self.focus)
-            .key_context("BoardEditor")
+            .key_context(EDITOR_CONTEXT)
+            .on_action(cx.listener(|this, _: &DeleteSelection, _, cx| this.delete_selection(cx)))
+            .on_action(cx.listener(|this, _: &Undo, _, cx| this.history(false, cx)))
+            .on_action(cx.listener(|this, _: &Redo, _, cx| this.history(true, cx)))
+            .on_action(cx.listener(|this, _: &Cancel, _, cx| this.cancel(cx)))
+            .on_action(cx.listener(|this, _: &SaveBoard, _, cx| this.save(cx)))
             .size_full()
             .on_mouse_down(MouseButton::Left, cx.listener(Self::press))
-            .on_mouse_move(cx.listener(|this, e, _, cx| this.drag_to(e, cx)))
+            .on_mouse_down(MouseButton::Middle, cx.listener(Self::press))
+            .on_mouse_move(cx.listener(|this, e, _, cx| this.pointer_moved(e, cx)))
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|this, _, _, _| this.drag = None),
+                cx.listener(|this, e, _, cx| this.release(e, cx)),
+            )
+            .on_mouse_up(
+                MouseButton::Middle,
+                cx.listener(|this, e, _, cx| this.release(e, cx)),
             )
             .on_scroll(cx.listener(|this, e, _, cx| this.scroll(e, cx)))
-            .child(BoardElement::new(
-                Rc::clone(&self.opened),
-                Rc::clone(&self.view),
-            ))
+            .child(BoardElement::new(cx.entity(), Rc::clone(&self.view)))
     }
 }

@@ -244,7 +244,7 @@ async fn a_resize_refits_the_board_until_a_drag_moves_it() {
     pilot
         .ok(
             "drag",
-            json!({"from": {"x": cx, "y": cy}, "to": {"x": cx + 20.0, "y": cy + 20.0}}),
+            json!({"from": {"x": cx, "y": cy}, "to": {"x": cx + 20.0, "y": cy + 20.0}, "button": "middle"}),
         )
         .await;
     let panned = canvas_and_shapes(&settled_tree(&pilot, json!({})).await).1;
@@ -302,7 +302,7 @@ async fn a_drag_pans_the_canvas_and_the_fit_key_brings_it_back() {
     pilot
         .ok(
             "drag",
-            json!({"from": {"x": cx, "y": cy}, "to": {"x": cx, "y": cy + 300.0}}),
+            json!({"from": {"x": cx, "y": cy}, "to": {"x": cx, "y": cy + 300.0}, "button": "middle"}),
         )
         .await;
     let after = boxes(&pilot.ok("tree", json!({})).await);

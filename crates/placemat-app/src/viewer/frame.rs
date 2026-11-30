@@ -3,6 +3,7 @@
 
 use gpui_kit::accesskit::{self, Role};
 use placemat_core::board::{Board, Element, ElementId, Kind};
+use placemat_core::edit::Selection;
 use placemat_core::scene::{Camera, Detail, Rect, Scene, Visible, detail};
 use placemat_core::text;
 
@@ -40,10 +41,24 @@ pub fn cull(
     camera: Camera,
     viewport: (f64, f64),
 ) -> impl Iterator<Item = (Visible<'_>, Item)> {
-    scene.visible(camera.view(viewport)).map(move |v| {
-        let placed = item(&v, camera);
-        (v, placed)
-    })
+    cull_moved(scene, camera, viewport, (0.0, 0.0), |_| false)
+}
+
+/// Like [`cull`], but every element `moved` accepts is shifted by `offset` world units first,
+/// so a dragged selection is culled and placed where its preview draws.
+pub fn cull_moved<'a>(
+    scene: &'a Scene,
+    camera: Camera,
+    viewport: (f64, f64),
+    offset: (f64, f64),
+    moved: impl Fn(&ElementId) -> bool + 'a,
+) -> impl Iterator<Item = (Visible<'a>, Item)> {
+    scene
+        .visible_moved(camera.view(viewport), offset, moved)
+        .map(move |v| {
+            let placed = item(&v, camera);
+            (v, placed)
+        })
 }
 
 /// Names the canvas node `board-canvas` (author id) and `Board` (label). Session trees carry
@@ -127,11 +142,19 @@ pub struct Leaf {
     pub name: String,
     /// Window bounds in device pixels.
     pub bounds: accesskit::Rect,
+    /// Whether the element is in the selection.
+    pub selected: bool,
 }
 
-/// One leaf per item, in `items` order (paint order); an item missing from `board` or wholly
-/// off `canvas` (window logical px) is skipped.
-pub fn leaves(items: &[Item], board: &Board, canvas: Rect, scale: f64) -> Vec<Leaf> {
+/// One leaf per item, in `items` order (paint order), marked selected when `selection` holds
+/// it; an item missing from `board` or wholly off `canvas` (window logical px) is skipped.
+pub fn leaves(
+    items: &[Item],
+    board: &Board,
+    selection: &Selection,
+    canvas: Rect,
+    scale: f64,
+) -> Vec<Leaf> {
     items
         .iter()
         .filter_map(|item| {
@@ -141,6 +164,7 @@ pub fn leaves(items: &[Item], board: &Board, canvas: Rect, scale: f64) -> Vec<Le
                 role: leaf_role(&e.kind),
                 name: leaf_name(e),
                 bounds: leaf_bounds(item.screen, canvas, scale)?,
+                selected: selection.contains(&item.id),
             })
         })
         .collect()

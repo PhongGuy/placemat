@@ -1,6 +1,8 @@
 //! The pure parts of the file lifecycle: the title, the extension, the decisions and the texts.
 
-use placemat_app::lifecycle::{Reaction, decide, title, with_board_extension};
+use placemat_app::lifecycle::{
+    Landing, Reaction, decide, reload_landing, title, with_board_extension,
+};
 use placemat_core::board::{Board, DiskCheck, DiskStamp, save};
 
 #[test]
@@ -107,4 +109,16 @@ fn a_missing_file_is_reported() {
         decide(true, DiskCheck::Missing, false, true),
         Reaction::Missing
     );
+}
+
+#[test]
+fn a_reload_lands_only_on_a_board_still_clean_and_keeps_it_when_the_read_fails() {
+    assert_eq!(reload_landing(true, false), Landing::Show);
+    assert_eq!(
+        reload_landing(true, true),
+        Landing::Ask,
+        "edits made during the load are asked about"
+    );
+    assert_eq!(reload_landing(false, false), Landing::Keep);
+    assert_eq!(reload_landing(false, true), Landing::Keep);
 }

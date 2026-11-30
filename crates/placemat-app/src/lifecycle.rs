@@ -71,3 +71,25 @@ pub fn decide(dirty: bool, check: DiskCheck, pending: bool, idle: bool) -> React
         _ => Reaction::Later,
     }
 }
+
+/// How a finished reload ends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Landing {
+    /// Show the reloaded board in place of the shown one.
+    Show,
+    /// The board was edited while the file loaded; ask again rather than discard the edits.
+    Ask,
+    /// The file could not be read; keep the shown board.
+    Keep,
+}
+
+/// How a reload ends once its read finished, `loaded` or not, on a board that was or was not
+/// `edited` while it loaded.
+pub fn reload_landing(loaded: bool, edited: bool) -> Landing {
+    match (loaded, edited) {
+        (false, _) => Landing::Keep,
+        (true, true) => Landing::Ask,
+        (true, false) => Landing::Show,
+    }
+}

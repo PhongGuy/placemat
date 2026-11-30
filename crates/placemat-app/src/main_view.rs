@@ -13,10 +13,11 @@ use gpui_kit::{
     Render, Role, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
     Subscription, Task, TestSupportExt as _, Window, div,
 };
-use placemat_core::board::{Access, DiskStamp, check};
+use placemat_core::board::{Access, DiskCheck, DiskStamp, check};
+use placemat_core::edit::StateId;
 use placemat_core::scene::TextMeasure;
 
-use crate::lifecycle::{self, Reaction};
+use crate::lifecycle::{self, Landing, Reaction};
 use crate::theme;
 use crate::updates::{self, Notice, Updater, notice_text};
 use crate::viewer::editor::BoardEditor;
@@ -44,6 +45,9 @@ enum Pending {
     Guard,
     /// Asking whether to reload a file that changed under unsaved edits.
     Reload,
+    /// Reloading the file checked as `checked`, begun with the board at `from`; nothing saves
+    /// or reacts meanwhile.
+    Reloading { checked: DiskStamp, from: StateId },
 }
 
 /// What runs once the guard lets the shown board go, or once a save it asked for lands.
@@ -169,7 +173,7 @@ impl MainView {
     /// Opens the board at `path` in the background and lands it through the guard once it
     /// loads, unless a later open has started meanwhile. A board that fails to open keeps the
     /// shown one and its notes and says why in the error banner, without asking anything. A
-    /// `reload` lands without the guard, and its failure marks the kept board as unsaved.
+    /// `reload` ends the `Reloading` hold and lands as `reload_landing` says, without the guard.
     fn open(&mut self, path: PathBuf, reload: bool, window: &mut Window, cx: &mut Context<Self>) {
         let ticket = self.tickets.issue();
         let measure = measure(cx);
@@ -185,16 +189,28 @@ impl MainView {
             // The window may have closed while the board loaded; then there is nothing to
             // show it in.
             let _ = this.update_in(cx, |view, window, cx| {
+                let checked = if reload { view.end_reloading() } else { None };
                 if !view.tickets.is_latest(ticket) {
+                    cx.notify();
                     return;
                 }
-                match opened {
-                    Ok(opened) if reload => view.run_then(Then::Land(Box::new(opened)), window, cx),
-                    Ok(opened) => view.guard(Then::Land(Box::new(opened)), window, cx),
-                    Err(e) => {
-                        view.error = Some(error_text(&path, &e).into());
-                        if reload {
-                            view.mark_diverged(cx);
+                match (opened, checked) {
+                    (Ok(opened), None) => view.guard(Then::Land(Box::new(opened)), window, cx),
+                    (Err(e), None) => view.error = Some(error_text(&path, &e).into()),
+                    (opened, Some((checked, from))) => {
+                        let edited = view.state(cx) != Some(from);
+                        match (lifecycle::reload_landing(opened.is_ok(), edited), opened) {
+                            (_, Err(e)) => {
+                                // Adopting the checked stamp stops the poll retrying until the
+                                // file changes again.
+                                view.error = Some(error_text(&path, &e).into());
+                                view.adopt(checked);
+                                view.mark_diverged(cx);
+                            }
+                            (Landing::Show, Ok(opened)) => {
+                                view.run_then(Then::Land(Box::new(opened)), window, cx);
+                            }
+                            (_, Ok(_)) => view.ask_reload(checked, window, cx),
                         }
                     }
                 }
@@ -459,6 +475,9 @@ impl MainView {
                 }
                 // A file that cannot be read now is looked at again on the next tick.
                 if let Ok(checked) = checked {
+                    if checked != DiskCheck::Missing {
+                        view.missing = None;
+                    }
                     let dirty = view.is_dirty(cx);
                     let idle = view.is_idle(cx);
                     let reaction = lifecycle::decide(dirty, checked, view.pending.is_some(), idle);
@@ -475,6 +494,8 @@ impl MainView {
             Reaction::Adopt(stamp) => self.adopt(stamp),
             Reaction::Reload(stamp) => self.reload(stamp, window, cx),
             Reaction::AskReload(stamp) => self.ask_reload(stamp, window, cx),
+            // A disappearance is reported once, not again on every tick while it lasts.
+            Reaction::Missing if self.missing.is_some() => {}
             Reaction::Missing => {
                 let text = format!(
                     "{} was deleted or moved outside Placemat. Saving writes it again.",
@@ -494,16 +515,33 @@ impl MainView {
         }
     }
 
-    /// Reloads the board from its file without asking. The new stamp is adopted first, so the
-    /// poll does not start the same reload again while this one loads, and a failed reload is
-    /// not retried until the file changes again.
+    /// Reloads the board from its file without asking. The window holds `Reloading` until the
+    /// load ends, so no save writes the old board over the new file and no tick starts the same
+    /// reload again; the stamp comes from what the load read.
     fn reload(&mut self, stamp: DiskStamp, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(file) = &mut self.file else {
+        let Some(file) = &self.file else {
             return;
         };
-        file.stamp = stamp;
         let path = file.path.clone();
+        let Some(from) = self.state(cx) else {
+            return;
+        };
+        self.pending = Some(Pending::Reloading {
+            checked: stamp,
+            from,
+        });
         self.open(path, true, window, cx);
+    }
+
+    /// Ends the `Reloading` hold and returns the stamp and board state it began with.
+    fn end_reloading(&mut self) -> Option<(DiskStamp, StateId)> {
+        match self.pending.take() {
+            Some(Pending::Reloading { checked, from }) => Some((checked, from)),
+            other => {
+                self.pending = other;
+                None
+            }
+        }
     }
 
     /// Asks whether to reload a file that changed under unsaved edits. Keeping them adopts the
@@ -540,6 +578,13 @@ impl MainView {
             editor.update(cx, |editor, cx| editor.mark_diverged(cx));
         }
         cx.notify();
+    }
+
+    /// The shown board's edit state, None while there is no board.
+    fn state(&self, cx: &Context<Self>) -> Option<StateId> {
+        self.board
+            .as_ref()
+            .map(|editor| editor.read(cx).document().state())
     }
 
     /// Whether no gesture is running on the shown board; true while there is none.

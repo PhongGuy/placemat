@@ -342,3 +342,98 @@ async fn quit_on_a_dirty_board_asks_first() {
     pilot.ok("dialog", json!({"button": "Don't Save"})).await;
     assert_eq!(std::fs::read_to_string(&a).unwrap(), shapes(&["a", "b"]));
 }
+
+/// Replaces `path` the way git does: a new file renamed over it.
+fn write_outside(path: &Path, text: &str) {
+    let temp = path.with_extension("outside");
+    std::fs::write(&temp, text).unwrap();
+    std::fs::rename(&temp, path).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_clean_board_reloads_after_an_outside_change() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let a = dir.path().join("a.board");
+    std::fs::write(&a, shapes(&["a", "b"])).unwrap();
+    let pilot = launched_on(&a).await;
+    write_outside(&a, &shapes(&["c"]));
+    pilot
+        .ok(
+            "wait",
+            json!({"target": {"id": ["shape-c"]}, "timeout_ms": 8000}),
+        )
+        .await;
+    title_is(&pilot, "a.board - Placemat").await;
+    assert!(pilot.ok("dialog", json!({})).await.get("dialog").is_none());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dirty_board_asks_before_reloading() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let a = dir.path().join("a.board");
+    std::fs::write(&a, shapes(&["a", "b"])).unwrap();
+    let pilot = launched_on(&a).await;
+    dirty(&pilot).await;
+    write_outside(&a, &shapes(&["c"]));
+    let kept = pilot
+        .ok(
+            "dialog",
+            json!({"button": "Keep my changes", "timeout_ms": 8000}),
+        )
+        .await;
+    assert_eq!(kept["answered"], json!("Keep my changes"), "{kept}");
+    title_is(&pilot, "*a.board - Placemat").await;
+    assert!(find_node(&pilot.ok("tree", json!({})).await, "shape-c").is_none());
+    write_outside(&a, &shapes(&["a", "b", "c"]));
+    pilot
+        .ok("dialog", json!({"button": "Reload", "timeout_ms": 8000}))
+        .await;
+    pilot
+        .ok(
+            "wait",
+            json!({"target": {"id": ["shape-c"]}, "timeout_ms": 8000}),
+        )
+        .await;
+    title_is(&pilot, "a.board - Placemat").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deleted_board_says_so_and_saving_writes_it_again() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let a = dir.path().join("a.board");
+    std::fs::write(&a, shapes(&["a"])).unwrap();
+    let pilot = launched_on(&a).await;
+    std::fs::remove_file(&a).unwrap();
+    pilot
+        .ok(
+            "wait",
+            json!({"target": {"id": ["board-missing"]}, "timeout_ms": 8000}),
+        )
+        .await;
+    title_is(&pilot, "*a.board - Placemat").await;
+    pilot.ok("key", json!({"keys": "ctrl-s"})).await;
+    title_is(&pilot, "a.board - Placemat").await;
+    assert_eq!(std::fs::read_to_string(&a).unwrap(), shapes(&["a"]));
+    assert!(find_node(&pilot.ok("tree", json!({})).await, "board-missing").is_none());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reload_that_fails_keeps_the_board_and_says_why() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let a = dir.path().join("a.board");
+    std::fs::write(&a, shapes(&["a"])).unwrap();
+    let pilot = launched_on(&a).await;
+    write_outside(&a, "<<<<<<< HEAD\nnot a board\n");
+    pilot
+        .ok(
+            "wait",
+            json!({"target": {"id": ["board-error"]}, "timeout_ms": 8000}),
+        )
+        .await;
+    let tree = pilot.ok("tree", json!({})).await;
+    assert!(
+        find_node(&tree, "shape-a").is_some(),
+        "the shown board stays: {tree}"
+    );
+    title_is(&pilot, "*a.board - Placemat").await;
+}

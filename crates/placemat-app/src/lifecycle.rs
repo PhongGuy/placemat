@@ -1,7 +1,9 @@
-//! The UI-free parts of a board's file lifecycle: what the window title says and the name a
-//! board is saved under.
+//! The UI-free parts of a board's file lifecycle: what the window title says, the name a
+//! board is saved under and how the window answers a change on disk.
 
 use std::path::{Path, PathBuf};
+
+use placemat_core::board::{DiskCheck, DiskStamp};
 
 use crate::viewer::notice;
 
@@ -35,4 +37,37 @@ pub fn with_board_extension(path: &Path) -> PathBuf {
     named.push(".");
     named.push(EXTENSION);
     PathBuf::from(named)
+}
+
+/// What the window does about one look at its board's file on disk.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Reaction {
+    /// The file is as last seen.
+    Nothing,
+    /// Only the metadata moved; take the new stamp as the known one.
+    Adopt(DiskStamp),
+    /// The bytes changed under a clean board; load them in its place.
+    Reload(DiskStamp),
+    /// The bytes changed under unsaved edits; ask before loading them.
+    AskReload(DiskStamp),
+    /// The file is gone; say so and keep the board as unsaved.
+    Missing,
+    /// Something changed but a prompt or a gesture is in the way; look again on the next tick.
+    Later,
+}
+
+/// The reaction to `check` for a board that is `dirty` or clean. A change or a missing file
+/// waits while a prompt is `pending` or the editor is not `idle`; a same or touched file never
+/// needs to wait.
+pub fn decide(dirty: bool, check: DiskCheck, pending: bool, idle: bool) -> Reaction {
+    match check {
+        DiskCheck::Same => Reaction::Nothing,
+        DiskCheck::Touched(s) => Reaction::Adopt(s),
+        _ if pending || !idle => Reaction::Later,
+        DiskCheck::Changed(s) if dirty => Reaction::AskReload(s),
+        DiskCheck::Changed(s) => Reaction::Reload(s),
+        DiskCheck::Missing => Reaction::Missing,
+        _ => Reaction::Later,
+    }
 }

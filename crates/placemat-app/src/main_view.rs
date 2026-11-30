@@ -3,6 +3,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, TitleBar};
@@ -10,12 +11,12 @@ use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Div, Entity, FocusHandle, Hsla,
     InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, PromptLevel,
     Render, Role, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
-    Subscription, TestSupportExt as _, Window, div,
+    Subscription, Task, TestSupportExt as _, Window, div,
 };
-use placemat_core::board::Access;
+use placemat_core::board::{Access, DiskStamp, check};
 use placemat_core::scene::TextMeasure;
 
-use crate::lifecycle;
+use crate::lifecycle::{self, Reaction};
 use crate::theme;
 use crate::updates::{self, Notice, Updater, notice_text};
 use crate::viewer::editor::BoardEditor;
@@ -28,7 +29,12 @@ use crate::viewer::{FitBoard, KEY_CONTEXT, NewBoard, OpenBoard, Quit, SaveBoard,
 struct FileState {
     /// The path a save writes to.
     path: PathBuf,
+    /// The file as Placemat last read, wrote or accepted it; the poll compares against it.
+    stamp: DiskStamp,
 }
+
+/// How often the window looks at its board's file for outside changes.
+const POLL_EVERY: Duration = Duration::from_secs(2);
 
 /// The one window-level prompt or dialog that may be up at a time.
 enum Pending {
@@ -36,6 +42,8 @@ enum Pending {
     Dialog,
     /// The guard is asking whether to save unsaved changes.
     Guard,
+    /// Asking whether to reload a file that changed under unsaved edits.
+    Reload,
 }
 
 /// What runs once the guard lets the shown board go, or once a save it asked for lands.
@@ -58,6 +66,10 @@ pub struct MainView {
     error: Option<SharedString>,
     /// Why the last save failed, until a save succeeds or it is dismissed.
     save_error: Option<SharedString>,
+    /// That the board's file went away, until a save writes it again or a board replaces it.
+    missing: Option<SharedString>,
+    /// Whether a look at the file is running on the background executor.
+    checking: bool,
     /// The title last handed to the window, so it is set only when it changes.
     window_title: String,
     /// The prompt or dialog now up; while one is, no other starts and no board lands.
@@ -69,6 +81,8 @@ pub struct MainView {
     _appearance: Subscription,
     _focus_lost: Subscription,
     _updates: Subscription,
+    _activation: Subscription,
+    _poll: Task<()>,
 }
 
 impl MainView {
@@ -89,12 +103,31 @@ impl MainView {
             window.focus(&view.focus, cx);
         });
         let updates = cx.observe_global::<Updater>(|_, cx| cx.notify());
+        // Coming back to the window is when a checkout underneath it is likeliest; look at once.
+        let activation = cx.observe_window_activation(window, |view, window, cx| {
+            if window.is_window_active() {
+                view.tick(window, cx);
+            }
+        });
+        let poll = cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor().timer(POLL_EVERY).await;
+                if this
+                    .update_in(cx, |view, window, cx| view.tick(window, cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
         let mut view = MainView {
             board: None,
             file: None,
             _board_changes: None,
             error: None,
             save_error: None,
+            missing: None,
+            checking: false,
             window_title: String::new(),
             pending: None,
             warnings: None,
@@ -104,6 +137,8 @@ impl MainView {
             _appearance: appearance,
             _focus_lost: focus_lost,
             _updates: updates,
+            _activation: activation,
+            _poll: poll,
         };
         // The OS close request asks the view first; a view already dropped lets the window go.
         let weak = cx.entity().downgrade();
@@ -112,7 +147,7 @@ impl MainView {
                 .unwrap_or(true)
         });
         if let Some(path) = path {
-            view.open(path, window, cx);
+            view.open(path, false, window, cx);
         }
         view
     }
@@ -133,8 +168,9 @@ impl MainView {
 
     /// Opens the board at `path` in the background and lands it through the guard once it
     /// loads, unless a later open has started meanwhile. A board that fails to open keeps the
-    /// shown one and its notes and says why in the error banner, without asking anything.
-    fn open(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+    /// shown one and its notes and says why in the error banner, without asking anything. A
+    /// `reload` lands without the guard, and its failure marks the kept board as unsaved.
+    fn open(&mut self, path: PathBuf, reload: bool, window: &mut Window, cx: &mut Context<Self>) {
         let ticket = self.tickets.issue();
         let measure = measure(cx);
         cx.spawn_in(window, async move |this, cx| {
@@ -153,8 +189,14 @@ impl MainView {
                     return;
                 }
                 match opened {
+                    Ok(opened) if reload => view.run_then(Then::Land(Box::new(opened)), window, cx),
                     Ok(opened) => view.guard(Then::Land(Box::new(opened)), window, cx),
-                    Err(e) => view.error = Some(error_text(&path, &e).into()),
+                    Err(e) => {
+                        view.error = Some(error_text(&path, &e).into());
+                        if reload {
+                            view.mark_diverged(cx);
+                        }
+                    }
                 }
                 cx.notify();
             });
@@ -165,8 +207,13 @@ impl MainView {
     /// Shows `opened` in place of the shown board, with its file and notes; clears the error
     /// and the last save's failure, which belonged to the board it replaces.
     fn show(&mut self, opened: OpenedBoard, measure: Arc<dyn TextMeasure>, cx: &mut Context<Self>) {
-        self.file = opened.path.clone().map(|path| FileState { path });
+        self.file = opened
+            .path
+            .clone()
+            .zip(opened.stamp.clone())
+            .map(|(path, stamp)| FileState { path, stamp });
         self.save_error = None;
+        self.missing = None;
         self.warnings = warning_list(&opened.loaded.warnings);
         self.readonly = match opened.loaded.access {
             Access::ReadOnly { found } => Some(readonly_text(found).into()),
@@ -200,15 +247,7 @@ impl MainView {
             self.run_then(then, window, cx);
             return;
         }
-        let name = self
-            .file
-            .as_ref()
-            .and_then(|f| f.path.file_name())
-            .map_or_else(
-                || "Untitled".to_owned(),
-                |n| n.to_string_lossy().into_owned(),
-            );
-        let message = format!("Save changes to {}?", notice::clean(&name));
+        let message = format!("Save changes to {}?", self.name());
         let answer = window.prompt(
             PromptLevel::Warning,
             &message,
@@ -269,7 +308,7 @@ impl MainView {
                 match reply {
                     Ok(Ok(Some(paths))) => {
                         if let Some(path) = paths.into_iter().next() {
-                            view.open(path, window, cx);
+                            view.open(path, false, window, cx);
                         }
                     }
                     Ok(Err(e)) => view.error = Some(view.tickets.dialog_failed(&e).into()),
@@ -375,9 +414,13 @@ impl MainView {
             return false;
         };
         let saved = match editor.update(cx, |editor, cx| editor.save_to(&path, cx)) {
-            Ok(_) => {
-                self.file = Some(FileState { path });
+            Ok(saved) => {
+                self.file = Some(FileState {
+                    path,
+                    stamp: saved.disk,
+                });
                 self.save_error = None;
+                self.missing = None;
                 true
             }
             Err(e) => {
@@ -387,6 +430,136 @@ impl MainView {
         };
         cx.notify();
         saved
+    }
+
+    /// Looks at the board's file on the background executor and reacts to what it finds,
+    /// unless there is no file or a look is already running. A look made stale by a save or
+    /// reload that landed meanwhile is dropped.
+    fn tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(file) = &self.file else {
+            return;
+        };
+        if self.checking {
+            return;
+        }
+        self.checking = true;
+        let (path, known) = (file.path.clone(), file.stamp.clone());
+        cx.spawn_in(window, async move |this, cx| {
+            let checked = cx
+                .background_executor()
+                .spawn({
+                    let known = known.clone();
+                    async move { check(&path, &known) }
+                })
+                .await;
+            let _ = this.update_in(cx, |view, window, cx| {
+                view.checking = false;
+                if view.file.as_ref().map(|f| &f.stamp) != Some(&known) {
+                    return;
+                }
+                // A file that cannot be read now is looked at again on the next tick.
+                if let Ok(checked) = checked {
+                    let dirty = view.is_dirty(cx);
+                    let idle = view.is_idle(cx);
+                    let reaction = lifecycle::decide(dirty, checked, view.pending.is_some(), idle);
+                    view.react(reaction, window, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Carries out what `decide` made of a look at the file.
+    fn react(&mut self, reaction: Reaction, window: &mut Window, cx: &mut Context<Self>) {
+        match reaction {
+            Reaction::Adopt(stamp) => self.adopt(stamp),
+            Reaction::Reload(stamp) => self.reload(stamp, window, cx),
+            Reaction::AskReload(stamp) => self.ask_reload(stamp, window, cx),
+            Reaction::Missing => {
+                let text = format!(
+                    "{} was deleted or moved outside Placemat. Saving writes it again.",
+                    self.name()
+                );
+                self.missing = Some(text.into());
+                self.mark_diverged(cx);
+            }
+            Reaction::Nothing | Reaction::Later => {}
+        }
+    }
+
+    /// Takes `stamp` as what the board's file now holds.
+    fn adopt(&mut self, stamp: DiskStamp) {
+        if let Some(file) = &mut self.file {
+            file.stamp = stamp;
+        }
+    }
+
+    /// Reloads the board from its file without asking. The new stamp is adopted first, so the
+    /// poll does not start the same reload again while this one loads, and a failed reload is
+    /// not retried until the file changes again.
+    fn reload(&mut self, stamp: DiskStamp, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(file) = &mut self.file else {
+            return;
+        };
+        file.stamp = stamp;
+        let path = file.path.clone();
+        self.open(path, true, window, cx);
+    }
+
+    /// Asks whether to reload a file that changed under unsaved edits. Keeping them adopts the
+    /// new stamp and marks the board unsaved, so it is not asked again for the same change.
+    fn ask_reload(&mut self, stamp: DiskStamp, window: &mut Window, cx: &mut Context<Self>) {
+        let message = format!("{} changed on disk.", self.name());
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            &message,
+            Some("Reloading discards your unsaved changes."),
+            &["Reload", "Keep my changes"],
+            cx,
+        );
+        self.pending = Some(Pending::Reload);
+        cx.spawn_in(window, async move |this, cx| {
+            let answer = answer.await;
+            let _ = this.update_in(cx, |view, window, cx| {
+                view.pending = None;
+                if matches!(answer, Ok(0)) {
+                    view.reload(stamp, window, cx);
+                } else {
+                    view.adopt(stamp);
+                    view.mark_diverged(cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Marks the shown board as differing from its file.
+    fn mark_diverged(&mut self, cx: &mut Context<Self>) {
+        if let Some(editor) = &self.board {
+            editor.update(cx, |editor, cx| editor.mark_diverged(cx));
+        }
+        cx.notify();
+    }
+
+    /// Whether no gesture is running on the shown board; true while there is none.
+    fn is_idle(&self, cx: &Context<Self>) -> bool {
+        self.board
+            .as_ref()
+            .is_none_or(|editor| editor.read(cx).is_idle())
+    }
+
+    /// The board's file name for prompts and banners, cleaned, or `Untitled` without a file.
+    fn name(&self) -> String {
+        let name = self
+            .file
+            .as_ref()
+            .and_then(|f| f.path.file_name())
+            .map_or_else(
+                || "Untitled".to_owned(),
+                |n| n.to_string_lossy().into_owned(),
+            );
+        notice::clean(&name)
     }
 
     /// The window title for the shown board and its unsaved state.
@@ -475,6 +648,20 @@ impl MainView {
             &text,
             theme.danger,
             theme.danger_foreground,
+        );
+        Some(row.test_support().into_any_element())
+    }
+
+    /// That the board's file was deleted or moved, until a save writes it again.
+    fn missing_banner(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let text = self.missing.clone()?;
+        let theme = cx.theme();
+        let row = banner(
+            "board-missing",
+            Role::Status,
+            &text,
+            theme.warning,
+            theme.warning_foreground,
         );
         Some(row.test_support().into_any_element())
     }
@@ -652,6 +839,7 @@ impl Render for MainView {
             .children(self.update_banner(cx))
             .children(self.error_banner(cx))
             .children(self.save_error_banner(cx))
+            .children(self.missing_banner(cx))
             .children(self.readonly_banner(cx))
             .children(self.warnings_banner(cx))
             .child(

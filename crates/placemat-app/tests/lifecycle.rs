@@ -1,6 +1,7 @@
 //! The pure parts of the file lifecycle: the title, the extension, the decisions and the texts.
 
-use placemat_app::lifecycle::{title, with_board_extension};
+use placemat_app::lifecycle::{Reaction, decide, title, with_board_extension};
+use placemat_core::board::{Board, DiskCheck, DiskStamp, save};
 
 #[test]
 fn the_title_names_the_board_and_marks_unsaved_changes() {
@@ -38,5 +39,72 @@ fn a_saved_name_gets_the_board_extension_once() {
     assert_eq!(
         with_board_extension(&d.join("notes.txt")),
         d.join("notes.txt.board")
+    );
+}
+
+fn stamp(name: &str) -> (tempfile::TempDir, DiskStamp) {
+    let dir = tempfile::tempdir().unwrap();
+    let disk = save(&dir.path().join(name), &Board::new()).unwrap().disk;
+    (dir, disk)
+}
+
+#[test]
+fn an_unchanged_file_does_nothing_and_a_touched_one_is_adopted_in_any_state() {
+    let (_d, s) = stamp("t.board");
+    for (dirty, pending, idle) in [
+        (false, false, true),
+        (true, true, false),
+        (true, false, true),
+    ] {
+        assert_eq!(
+            decide(dirty, DiskCheck::Same, pending, idle),
+            Reaction::Nothing
+        );
+        assert_eq!(
+            decide(dirty, DiskCheck::Touched(s.clone()), pending, idle),
+            Reaction::Adopt(s.clone())
+        );
+    }
+}
+
+#[test]
+fn a_change_reloads_a_clean_board_and_asks_for_a_dirty_one() {
+    let (_d, s) = stamp("c.board");
+    assert_eq!(
+        decide(false, DiskCheck::Changed(s.clone()), false, true),
+        Reaction::Reload(s.clone())
+    );
+    assert_eq!(
+        decide(true, DiskCheck::Changed(s.clone()), false, true),
+        Reaction::AskReload(s)
+    );
+}
+
+#[test]
+fn a_change_waits_while_a_prompt_is_open_or_a_drag_is_running() {
+    let (_d, s) = stamp("w.board");
+    assert_eq!(
+        decide(false, DiskCheck::Changed(s.clone()), true, true),
+        Reaction::Later
+    );
+    assert_eq!(
+        decide(true, DiskCheck::Changed(s), false, false),
+        Reaction::Later
+    );
+    assert_eq!(
+        decide(false, DiskCheck::Missing, true, true),
+        Reaction::Later
+    );
+}
+
+#[test]
+fn a_missing_file_is_reported() {
+    assert_eq!(
+        decide(false, DiskCheck::Missing, false, true),
+        Reaction::Missing
+    );
+    assert_eq!(
+        decide(true, DiskCheck::Missing, false, true),
+        Reaction::Missing
     );
 }

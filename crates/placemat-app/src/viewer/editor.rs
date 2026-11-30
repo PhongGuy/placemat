@@ -203,6 +203,17 @@ impl BoardEditor {
         Ok(saved)
     }
 
+    /// Whether no gesture is in progress, so the board may be replaced or reloaded.
+    pub fn is_idle(&self) -> bool {
+        self.tool.is_idle()
+    }
+
+    /// Marks the board as differing from its file, which changed or went away underneath it.
+    pub fn mark_diverged(&mut self, cx: &mut Context<Self>) {
+        self.doc.mark_diverged();
+        cx.notify();
+    }
+
     /// The wheel zooms about the cursor, or pans with Shift.
     fn scroll(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
         let Some(canvas) = self.view.canvas.get() else {

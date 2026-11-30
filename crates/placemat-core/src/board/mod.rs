@@ -204,6 +204,15 @@ impl Board {
         self.elements.values()
     }
 
+    /// The paint key for a new top element: one past the highest valid key, [`ZKey::first`] on a
+    /// board with none, or `LimitReached { limit: "range" }` when no longer key fits.
+    pub fn next_z(&self) -> Result<ZKey, LimitReached> {
+        match self.elements().map(|e| &e.z).filter(|z| z.is_valid()).max() {
+            None => Ok(ZKey::first()),
+            Some(top) => top.after().ok_or(LimitReached::new("range")),
+        }
+    }
+
     /// Whether `id` is taken on this board, by an element or by an unknown node keyed by it.
     pub fn contains_id(&self, id: &str) -> bool {
         self.keyed.contains_key(id)

@@ -1,0 +1,317 @@
+//! The tools dispatcher and drawing boxes: one gesture owner, a draft, one Insert, back to Select.
+
+use placemat_core::board::{Board, Boxed, Fill, Kind, Point, Rng, Size, Stroke, write};
+use placemat_core::edit::{Button, Document, Edit, Effect, Pointer, Selection, ToolKind, Tools};
+
+use crate::util::{STUB, board_of, doc, doc_from_text, filled, sel};
+
+pub fn left(x: f64, y: f64) -> Pointer {
+    Pointer::Down {
+        at: (x, y),
+        button: Button::Left,
+        shift: false,
+    }
+}
+pub fn middle(x: f64, y: f64) -> Pointer {
+    Pointer::Down {
+        at: (x, y),
+        button: Button::Middle,
+        shift: false,
+    }
+}
+pub fn mv(x: f64, y: f64, shift: bool) -> Pointer {
+    Pointer::Move {
+        at: (x, y),
+        held: true,
+        shift,
+    }
+}
+pub fn up(x: f64, y: f64) -> Pointer {
+    Pointer::Up {
+        at: (x, y),
+        button: Button::Left,
+    }
+}
+pub fn tools() -> Tools {
+    Tools::new(Rng::seeded(7))
+}
+pub fn empty() -> Document {
+    doc(&Board::new())
+}
+
+/// Feeds one event at `zoom` and applies Select and Commit effects, as the app does.
+pub fn feed(t: &mut Tools, d: &mut Document, ev: Pointer, zoom: f64) -> Effect {
+    let effect = t.pointer(d, ev, zoom);
+    apply(d, &effect);
+    effect
+}
+
+pub fn apply(d: &mut Document, effect: &Effect) {
+    if let Effect::Select(s) = effect {
+        d.select(s.clone());
+    }
+    if let Effect::Commit(e) = effect {
+        d.apply(e.clone(), &STUB).unwrap();
+    }
+}
+
+/// Picks `kind`, then presses at `from`, moves to `to` (with `shift`) and releases there.
+pub fn draw(
+    t: &mut Tools,
+    d: &mut Document,
+    kind: ToolKind,
+    from: (f64, f64),
+    to: (f64, f64),
+    shift: bool,
+) -> Effect {
+    let picked = t.set(kind, d);
+    apply(d, &picked);
+    feed(t, d, left(from.0, from.1), 1.0);
+    feed(t, d, mv(to.0, to.1, shift), 1.0);
+    feed(t, d, up(to.0, to.1), 1.0)
+}
+
+pub fn only(d: &Document) -> placemat_core::board::Element {
+    let all: Vec<_> = d.board().elements().cloned().collect();
+    assert_eq!(all.len(), 1, "expected exactly one element");
+    all[0].clone()
+}
+
+pub fn boxed(d: &Document) -> Boxed {
+    let kind = only(d).kind;
+    if let Kind::Rect(b) | Kind::Ellipse(b) | Kind::Diamond(b) = &kind {
+        return b.clone();
+    }
+    panic!("not a box: {kind:?}")
+}
+
+#[test]
+fn a_rectangle_drag_commits_one_insert_and_returns_to_select() {
+    let (mut t, mut d) = (tools(), empty());
+    let effect = draw(
+        &mut t,
+        &mut d,
+        ToolKind::Rect,
+        (10.0, 20.0),
+        (110.0, 70.0),
+        false,
+    );
+    assert!(matches!(effect, Effect::Commit(Edit::Insert { ref elements }) if elements.len() == 1));
+    let e = only(&d);
+    assert!(matches!(e.kind, Kind::Rect(_)));
+    let b = boxed(&d);
+    assert_eq!((b.at, b.size), (Point::new(10, 20), Size::new(100, 50)));
+    assert_eq!(b.fill, Fill::None);
+    assert_eq!(e.stroke, Stroke::default());
+    assert_eq!(e.z.as_str(), "a1");
+    assert_eq!(d.selection(), &sel(&[e.id.as_str()]));
+    assert_eq!(t.active(), ToolKind::Select);
+    assert!(t.is_idle());
+    assert!(t.draft().is_none());
+    assert_eq!(d.history_len(), 1);
+}
+
+#[test]
+fn each_box_tool_makes_its_own_kind() {
+    for (kind, check) in [
+        (
+            ToolKind::Rect,
+            (|k: &Kind| matches!(k, Kind::Rect(_))) as fn(&Kind) -> bool,
+        ),
+        (ToolKind::Ellipse, |k: &Kind| matches!(k, Kind::Ellipse(_))),
+        (ToolKind::Diamond, |k: &Kind| matches!(k, Kind::Diamond(_))),
+    ] {
+        let (mut t, mut d) = (tools(), empty());
+        draw(&mut t, &mut d, kind, (0.0, 0.0), (50.0, 40.0), false);
+        assert!(check(&only(&d).kind), "{kind:?}");
+    }
+}
+
+#[test]
+fn a_second_shape_gets_a_new_id_seed_and_the_next_key() {
+    let (mut t, mut d) = (tools(), empty());
+    draw(
+        &mut t,
+        &mut d,
+        ToolKind::Rect,
+        (0.0, 0.0),
+        (50.0, 50.0),
+        false,
+    );
+    let first = only(&d);
+    draw(
+        &mut t,
+        &mut d,
+        ToolKind::Ellipse,
+        (100.0, 0.0),
+        (150.0, 50.0),
+        false,
+    );
+    let second = d
+        .board()
+        .elements()
+        .find(|e| e.id != first.id)
+        .unwrap()
+        .clone();
+    assert_ne!(second.id, first.id);
+    assert_ne!(second.seed, first.seed);
+    assert_eq!(second.z.as_str(), "a2");
+    assert_eq!(d.selection(), &sel(&[second.id.as_str()]));
+}
+
+#[test]
+fn the_draft_carries_the_id_and_seed_that_commit() {
+    let (mut t, mut d) = (tools(), empty());
+    let picked = t.set(ToolKind::Rect, &d);
+    apply(&mut d, &picked);
+    feed(&mut t, &mut d, left(0.0, 0.0), 1.0);
+    assert_eq!(
+        feed(&mut t, &mut d, mv(60.0, 30.0, false), 1.0),
+        Effect::Redraw
+    );
+    let draft = t.draft().unwrap().clone();
+    feed(&mut t, &mut d, up(60.0, 30.0), 1.0);
+    assert_eq!(
+        only(&d),
+        draft,
+        "the committed shape is the draft shown at release"
+    );
+}
+
+#[test]
+fn a_hover_move_with_no_gesture_does_nothing() {
+    let (mut t, mut d) = (tools(), empty());
+    t.set(ToolKind::Rect, &d);
+    let hover = Pointer::Move {
+        at: (5.0, 5.0),
+        held: false,
+        shift: false,
+    };
+    assert_eq!(feed(&mut t, &mut d, hover, 1.0), Effect::None);
+}
+
+#[test]
+fn a_lost_release_drops_the_draft_and_commits_nothing() {
+    let (mut t, mut d) = (tools(), empty());
+    t.set(ToolKind::Rect, &d);
+    feed(&mut t, &mut d, left(0.0, 0.0), 1.0);
+    feed(&mut t, &mut d, mv(80.0, 80.0, false), 1.0);
+    let lost = Pointer::Move {
+        at: (90.0, 90.0),
+        held: false,
+        shift: false,
+    };
+    assert_eq!(feed(&mut t, &mut d, lost, 1.0), Effect::Redraw);
+    assert!(t.draft().is_none());
+    assert!(t.is_idle());
+    assert_eq!(d.board().elements().count(), 0);
+    assert_eq!(t.active(), ToolKind::Rect);
+}
+
+#[test]
+fn escape_drops_a_drawing_then_returns_an_idle_tool_to_select() {
+    let (mut t, mut d) = (tools(), empty());
+    t.set(ToolKind::Ellipse, &d);
+    feed(&mut t, &mut d, left(0.0, 0.0), 1.0);
+    feed(&mut t, &mut d, mv(80.0, 80.0, false), 1.0);
+    assert_eq!(t.escape(&d), Effect::Redraw);
+    assert!(t.draft().is_none());
+    assert_eq!(t.active(), ToolKind::Ellipse);
+    assert_eq!(t.escape(&d), Effect::Redraw);
+    assert_eq!(t.active(), ToolKind::Select);
+    assert_eq!(d.board().elements().count(), 0);
+}
+
+#[test]
+fn escape_under_select_clears_the_selection() {
+    let mut d = doc(&board_of(vec![filled("a", "a1", 0, 0)]));
+    d.select(sel(&["a"]));
+    let mut t = tools();
+    assert_eq!(t.escape(&d), Effect::Select(Selection::default()));
+}
+
+#[test]
+fn a_middle_drag_pans_under_a_creation_tool() {
+    let (mut t, mut d) = (tools(), empty());
+    t.set(ToolKind::Rect, &d);
+    feed(&mut t, &mut d, middle(0.0, 0.0), 1.0);
+    assert!(matches!(
+        feed(&mut t, &mut d, mv(10.0, 0.0, false), 1.0),
+        Effect::Pan { .. }
+    ));
+    feed(
+        &mut t,
+        &mut d,
+        Pointer::Up {
+            at: (10.0, 0.0),
+            button: Button::Middle,
+        },
+        1.0,
+    );
+    assert!(t.is_idle());
+    assert_eq!(t.active(), ToolKind::Rect);
+    assert_eq!(d.board().elements().count(), 0);
+}
+
+#[test]
+fn a_second_press_during_a_drawing_is_ignored() {
+    let (mut t, mut d) = (tools(), empty());
+    t.set(ToolKind::Rect, &d);
+    feed(&mut t, &mut d, left(0.0, 0.0), 1.0);
+    feed(&mut t, &mut d, mv(40.0, 40.0, false), 1.0);
+    assert_eq!(feed(&mut t, &mut d, middle(40.0, 40.0), 1.0), Effect::None);
+    feed(&mut t, &mut d, mv(50.0, 60.0, false), 1.0);
+    feed(&mut t, &mut d, up(50.0, 60.0), 1.0);
+    assert_eq!(boxed(&d).size, Size::new(50, 60));
+}
+
+#[test]
+fn switching_tools_mid_gesture_is_ignored() {
+    let (mut t, mut d) = (tools(), empty());
+    t.set(ToolKind::Rect, &d);
+    feed(&mut t, &mut d, left(0.0, 0.0), 1.0);
+    assert_eq!(t.set(ToolKind::Ellipse, &d), Effect::None);
+    assert_eq!(t.active(), ToolKind::Rect);
+}
+
+#[test]
+fn picking_a_creation_tool_clears_the_selection_and_select_redraws() {
+    let mut d = doc(&board_of(vec![filled("a", "a1", 0, 0)]));
+    d.select(sel(&["a"]));
+    let mut t = tools();
+    assert_eq!(
+        t.set(ToolKind::Diamond, &d),
+        Effect::Select(Selection::default())
+    );
+    assert_eq!(t.active(), ToolKind::Diamond);
+    assert_eq!(t.set(ToolKind::Diamond, &d), Effect::None);
+    assert_eq!(t.set(ToolKind::Select, &d), Effect::Redraw);
+    assert_eq!(t.active(), ToolKind::Select);
+}
+
+fn read_only() -> Document {
+    let text = write(&board_of(vec![filled("a", "a1", 0, 0)]))
+        .unwrap()
+        .replacen("version=0", "version=1", 1);
+    let d = doc_from_text(&text);
+    assert!(d.is_read_only(), "a newer format version loads read-only");
+    d
+}
+
+#[test]
+fn a_read_only_board_refuses_creation_tools() {
+    let d = read_only();
+    let mut t = tools();
+    assert_eq!(t.set(ToolKind::Rect, &d), Effect::None);
+    assert_eq!(t.active(), ToolKind::Select);
+}
+
+#[test]
+fn a_creation_press_on_a_read_only_board_draws_nothing() {
+    let (mut t, writable) = (tools(), empty());
+    t.set(ToolKind::Rect, &writable);
+    let mut d = read_only();
+    assert_eq!(feed(&mut t, &mut d, left(0.0, 0.0), 1.0), Effect::None);
+    assert!(t.is_idle());
+    assert!(t.draft().is_none());
+}

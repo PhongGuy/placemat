@@ -58,6 +58,7 @@ pub fn move_pointer(event: &MouseMoveEvent, canvas_origin: (f64, f64), camera: C
     Pointer::Move {
         at: world_at(window_px(event.position), canvas_origin, camera),
         held: event.pressed_button.is_some(),
+        shift: event.modifiers.shift,
     }
 }
 

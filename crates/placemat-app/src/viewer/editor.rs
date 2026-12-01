@@ -10,14 +10,17 @@ use gpui_kit::{
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Render, ScrollEvent,
     Styled as _, TestSupportExt as _, Window, div,
 };
-use placemat_core::board::{Board, SaveError, Saved, save};
-use placemat_core::edit::{Document, Edit, Effect, Pointer, SelectTool};
+use placemat_core::board::{Board, Rng, SaveError, Saved, save};
+use placemat_core::edit::{Document, Edit, Effect, Pointer, ToolKind, Tools};
 use placemat_core::scene::{Camera, Framing, TextMeasure};
 
 use crate::viewer::element::BoardElement;
 use crate::viewer::input::{Wheel, move_pointer, tool_button, wheel, window_px, world_at};
 use crate::viewer::open::OpenedBoard;
-use crate::viewer::{Cancel, DeleteSelection, EDITOR_CONTEXT, Redo, Undo};
+use crate::viewer::{
+    Cancel, DeleteSelection, EDITOR_CONTEXT, PickArrow, PickDiamond, PickEllipse, PickLine,
+    PickRect, PickSelect, Redo, Undo,
+};
 
 /// The view state the editor shares with the canvas element, which fits the camera to the
 /// canvas bounds until the user pans or zooms.
@@ -37,8 +40,8 @@ pub struct BoardEditor {
     focus: FocusHandle,
     /// The board as edited, its scene and its selection.
     doc: Document,
-    /// The gesture in progress: left selects and moves, middle pans.
-    tool: SelectTool,
+    /// The picked tool and the gesture in progress: left selects, moves or draws, middle pans.
+    tools: Tools,
     /// Lays out label text when an edit rebuilds part of the scene.
     measure: Arc<dyn TextMeasure>,
 }
@@ -51,7 +54,7 @@ impl BoardEditor {
             view: Rc::new(ViewState::default()),
             focus: cx.focus_handle(),
             doc: Document::new(opened.loaded, opened.scene),
-            tool: SelectTool::default(),
+            tools: Tools::new(Rng::from_entropy()),
             measure,
         }
     }
@@ -66,9 +69,17 @@ impl BoardEditor {
         &self.doc
     }
 
-    /// The select tool, for painting its drag preview and marquee.
-    pub(crate) fn tool(&self) -> &SelectTool {
-        &self.tool
+    /// The tools, for painting the drag preview, the marquee and the shape being drawn.
+    pub(crate) fn tools(&self) -> &Tools {
+        &self.tools
+    }
+
+    /// Switches to `kind` when the tools allow it, applies the effect and refocuses the board.
+    pub(crate) fn pick(&mut self, kind: ToolKind, window: &mut Window, cx: &mut Context<Self>) {
+        let effect = self.tools.set(kind, &self.doc);
+        self.effect(effect, cx);
+        window.focus(&self.focus, cx);
+        cx.notify();
     }
 
     /// The stored camera, or the default camera before the first frame fits one.
@@ -137,7 +148,7 @@ impl BoardEditor {
 
     /// Feeds one pointer event to the tool at the current zoom and carries out its effect.
     fn pointer(&mut self, ev: Pointer, cx: &mut Context<Self>) {
-        let effect = self.tool.pointer(&self.doc, ev, self.camera().zoom);
+        let effect = self.tools.pointer(&self.doc, ev, self.camera().zoom);
         self.effect(effect, cx);
     }
 
@@ -165,7 +176,7 @@ impl BoardEditor {
     /// Deletes the selection as one undo step. Like undo and redo, it waits for the gesture in
     /// progress to end, so a key never edits under a drag.
     fn delete_selection(&mut self, cx: &mut Context<Self>) {
-        if !self.tool.is_idle() || self.doc.selection().is_empty() {
+        if !self.tools.is_idle() || self.doc.selection().is_empty() {
             return;
         }
         let ids = self.doc.selection().iter().cloned().collect();
@@ -174,7 +185,7 @@ impl BoardEditor {
 
     /// Takes back the newest edit, or reapplies the newest undone one, while no gesture runs.
     fn history(&mut self, redo: bool, cx: &mut Context<Self>) {
-        if !self.tool.is_idle() {
+        if !self.tools.is_idle() {
             return;
         }
         let m = &*self.measure;
@@ -190,7 +201,7 @@ impl BoardEditor {
 
     /// Cancels the gesture in progress, or clears the selection when idle.
     fn cancel(&mut self, cx: &mut Context<Self>) {
-        let effect = self.tool.escape(&self.doc);
+        let effect = self.tools.escape(&self.doc);
         self.effect(effect, cx);
     }
 
@@ -205,7 +216,7 @@ impl BoardEditor {
 
     /// Whether no gesture is in progress, so the board may be replaced or reloaded.
     pub fn is_idle(&self) -> bool {
-        self.tool.is_idle()
+        self.tools.is_idle()
     }
 
     /// Marks the board as differing from its file, which changed or went away underneath it.
@@ -239,6 +250,18 @@ impl Render for BoardEditor {
             .on_action(cx.listener(|this, _: &Undo, _, cx| this.history(false, cx)))
             .on_action(cx.listener(|this, _: &Redo, _, cx| this.history(true, cx)))
             .on_action(cx.listener(|this, _: &Cancel, _, cx| this.cancel(cx)))
+            .on_action(cx.listener(|this, _: &PickSelect, w, cx| {
+                this.pick(ToolKind::Select, w, cx);
+            }))
+            .on_action(cx.listener(|this, _: &PickRect, w, cx| this.pick(ToolKind::Rect, w, cx)))
+            .on_action(cx.listener(|this, _: &PickDiamond, w, cx| {
+                this.pick(ToolKind::Diamond, w, cx);
+            }))
+            .on_action(cx.listener(|this, _: &PickEllipse, w, cx| {
+                this.pick(ToolKind::Ellipse, w, cx);
+            }))
+            .on_action(cx.listener(|this, _: &PickArrow, w, cx| this.pick(ToolKind::Arrow, w, cx)))
+            .on_action(cx.listener(|this, _: &PickLine, w, cx| this.pick(ToolKind::Line, w, cx)))
             .size_full()
             .on_mouse_down(MouseButton::Left, cx.listener(Self::press))
             .on_mouse_down(MouseButton::Middle, cx.listener(Self::press))

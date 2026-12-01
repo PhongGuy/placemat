@@ -123,7 +123,7 @@ impl Element for BoardElement {
         );
         let mut framing = self.view.framing.get();
         let editor = self.editor.read(cx);
-        let (doc, tool) = (editor.document(), editor.tool());
+        let (doc, tool) = (editor.document(), editor.tools());
         let camera = framing.camera_for(doc.scene().bounds(), viewport);
         self.view.framing.set(framing);
         let corner = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));

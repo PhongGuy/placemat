@@ -2,8 +2,8 @@
 
 use gpui_kit::{MouseButton, MouseMoveEvent, ScrollDelta, point, px};
 use placemat_app::viewer::input::{Wheel, move_pointer, tool_button, wheel, world_at};
-use placemat_app::viewer::{board_bindings, main_bindings};
-use placemat_core::edit::{Button, Pointer};
+use placemat_app::viewer::{board_bindings, main_bindings, tool_bindings, tool_label};
+use placemat_core::edit::{Button, Pointer, ToolKind};
 use placemat_core::scene::Camera;
 
 fn zoom(w: Wheel) -> f64 {
@@ -110,4 +110,51 @@ fn the_window_keys_dispatch_the_file_actions() {
             ("secondary-q", "placemat::Quit"),
         ]
     );
+}
+
+#[test]
+fn each_tool_is_bound_to_its_letter_and_digit() {
+    let got: Vec<(&str, &str)> = tool_bindings()
+        .iter()
+        .map(|(k, a)| (*k, a.name()))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            ("v", "placemat::PickSelect"),
+            ("1", "placemat::PickSelect"),
+            ("r", "placemat::PickRect"),
+            ("2", "placemat::PickRect"),
+            ("d", "placemat::PickDiamond"),
+            ("3", "placemat::PickDiamond"),
+            ("o", "placemat::PickEllipse"),
+            ("4", "placemat::PickEllipse"),
+            ("a", "placemat::PickArrow"),
+            ("5", "placemat::PickArrow"),
+            ("l", "placemat::PickLine"),
+            ("6", "placemat::PickLine"),
+        ]
+    );
+}
+
+#[test]
+fn each_tooltip_names_the_keys_that_are_bound() {
+    assert_eq!(tool_label(ToolKind::Select), "Select (V or 1)");
+    assert_eq!(tool_label(ToolKind::Rect), "Rectangle (R or 2)");
+    assert_eq!(tool_label(ToolKind::Diamond), "Diamond (D or 3)");
+    assert_eq!(tool_label(ToolKind::Ellipse), "Ellipse (O or 4)");
+    assert_eq!(tool_label(ToolKind::Arrow), "Arrow (A or 5)");
+    assert_eq!(tool_label(ToolKind::Line), "Line (L or 6)");
+}
+
+#[test]
+fn tool_keys_never_collide_with_the_board_keys() {
+    let taken: Vec<&str> = main_bindings()
+        .into_iter()
+        .chain(board_bindings())
+        .map(|(k, _)| k)
+        .collect();
+    for (key, _) in tool_bindings() {
+        assert!(!taken.contains(&key), "{key} is bound twice");
+    }
 }

@@ -112,6 +112,16 @@ impl Tools {
         self.select.escape(doc)
     }
 
+    /// Drops a gesture in progress without committing it, as when the window loses focus.
+    /// The active tool and the selection stay; returns `Redraw` when a preview, marquee or
+    /// draft was showing. When idle it changes nothing and returns `Effect::None`.
+    pub fn abandon(&mut self, _doc: &Document) -> Effect {
+        if !self.create.is_idle() {
+            return self.create.cancel();
+        }
+        self.select.escape_gesture()
+    }
+
     /// Whether no gesture is in progress.
     pub fn is_idle(&self) -> bool {
         self.select.is_idle() && self.create.is_idle()

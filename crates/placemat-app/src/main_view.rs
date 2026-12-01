@@ -136,9 +136,12 @@ impl MainView {
         });
         let updates = cx.observe_global::<Updater>(|_, cx| cx.notify());
         // Coming back to the window is when a checkout underneath it is likeliest; look at once.
+        // Leaving it may swallow the release, so a gesture still running is dropped.
         let activation = cx.observe_window_activation(window, |view, window, cx| {
             if window.is_window_active() {
                 view.tick(window, cx);
+            } else if let Some(board) = &view.board {
+                board.update(cx, |editor, cx| editor.abandon_gesture(cx));
             }
         });
         let poll = cx.spawn_in(window, async move |this, cx| {

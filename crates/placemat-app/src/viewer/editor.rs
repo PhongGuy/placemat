@@ -168,15 +168,16 @@ impl BoardEditor {
         self.pointer(Pointer::Down { at, button, shift }, cx);
     }
 
-    /// Every pointer move reaches the tool here, built by `move_pointer`.
-    fn pointer_moved(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+    /// Every pointer move reaches the tool here, built by `move_pointer`, never clamped to
+    /// the canvas.
+    pub(crate) fn pointer_moved(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
         if let Some((origin, camera)) = self.placed() {
             self.pointer(move_pointer(event, origin, camera), cx);
         }
     }
 
     /// A release ends the button's gesture: a click, a commit, a marquee pick or a pan.
-    fn release(&mut self, event: &MouseUpEvent, cx: &mut Context<Self>) {
+    pub(crate) fn release(&mut self, event: &MouseUpEvent, cx: &mut Context<Self>) {
         let (Some(button), Some((origin, camera))) = (tool_button(event.button), self.placed())
         else {
             return;
@@ -253,6 +254,12 @@ impl BoardEditor {
         }
     }
 
+    /// Drops the gesture in progress without touching the selection; idle, it does nothing.
+    pub fn abandon_gesture(&mut self, cx: &mut Context<Self>) {
+        let effect = self.tools.abandon(&self.doc);
+        self.effect(effect, cx);
+    }
+
     /// Cancels the gesture in progress, or clears the selection when idle.
     fn cancel(&mut self, cx: &mut Context<Self>) {
         let effect = self.tools.escape(&self.doc);
@@ -320,15 +327,13 @@ impl Render for BoardEditor {
             .size_full()
             .on_mouse_down(MouseButton::Left, cx.listener(Self::press))
             .on_mouse_down(MouseButton::Middle, cx.listener(Self::press))
-            .on_mouse_move(cx.listener(|this, e, _, cx| this.pointer_moved(e, cx)))
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|this, e, _, cx| this.release(e, cx)),
-            )
-            .on_mouse_up(
-                MouseButton::Middle,
-                cx.listener(|this, e, _, cx| this.release(e, cx)),
-            )
+            // Hover moves only: once a gesture runs, the canvas's window listeners carry its
+            // moves and release wherever the pointer goes.
+            .on_mouse_move(cx.listener(|this, e, _, cx| {
+                if this.tools.is_idle() {
+                    this.pointer_moved(e, cx);
+                }
+            }))
             .on_scroll(cx.listener(|this, e, _, cx| this.scroll(e, cx)))
             .child(
                 BoardElement::new(cx.entity(), Rc::clone(&self.view)).with_draft(

@@ -481,3 +481,170 @@ async fn the_active_tool_is_filled_in_light_and_dark() {
     the_active_tool_is_filled("light", [0x06, 0x6b, 0x4d]).await;
     the_active_tool_is_filled("dark", [0x20, 0xc9, 0x97]).await;
 }
+
+/// The title bar's vertical middle, in window px: a point inside the window but off the canvas.
+async fn title_bar_y(pilot: &Pilot) -> f64 {
+    let t = rect(node(&pilot.ok("tree", json!({})).await, "window-title"));
+    t.1 + t.3 / 2.0
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_drawing_released_over_the_title_bar_is_kept_and_the_tools_still_work() {
+    let (pilot, _dir, path) = open(&Board::new()).await;
+    focus(&pilot).await;
+    let area = canvas(&pilot).await;
+    let title_y = title_bar_y(&pilot).await;
+    assert!(
+        area.1 - title_y >= 15.0,
+        "the title bar is above the canvas: {title_y} {area:?}"
+    );
+
+    // 100 px wide, released over the title bar: the height/width ratio tells the real release
+    // point from one frozen at the canvas edge, whatever the zoom.
+    pilot.ok("key", json!({"keys": "r"})).await;
+    let from = (area.0 + 100.0, area.1 + 200.0);
+    let to = (from.0 + 100.0, title_y);
+    pilot
+        .ok(
+            "drag",
+            json!({"from": {"x": from.0, "y": from.1}, "to": {"x": to.0, "y": to.1}}),
+        )
+        .await;
+    assert_eq!(
+        checked(&pilot).await,
+        "tool-select",
+        "the release committed the drawing"
+    );
+    let after = now(&pilot).await;
+    assert_eq!(after.len(), 1, "the drawing is kept: {after:?}");
+
+    pilot.ok("key", json!({"keys": "ctrl-s"})).await;
+    let saved = read_file(&path).unwrap().board;
+    let id = after[0].0.strip_prefix("shape-").unwrap();
+    let drawn = saved.elements().find(|e| e.id.as_str() == id).unwrap();
+    let Kind::Rect(b) = &drawn.kind else {
+        panic!("not a rectangle: {drawn:?}")
+    };
+    let ratio = f64::from(b.size.h) / f64::from(b.size.w);
+    let want = (from.1 - title_y) / 100.0;
+    assert!(
+        (ratio - want).abs() < 0.05,
+        "h/w {ratio}, want {want}: {:?}",
+        b.size
+    );
+
+    pilot.ok("key", json!({"keys": "o"})).await;
+    assert_eq!(
+        checked(&pilot).await,
+        "tool-ellipse",
+        "a tool key works afterwards"
+    );
+    draw(
+        &pilot,
+        (area.0 + 300.0, area.1 + 250.0),
+        (area.0 + 420.0, area.1 + 330.0),
+        false,
+    )
+    .await;
+}
+
+/// A solid 100x100 box, so a press anywhere on it grabs it.
+fn solid(i: &str, z: &str, x: i32, y: i32) -> Element {
+    let mut b = Boxed::new(Point::new(x, y), Size::new(100, 100));
+    b.fill = Fill::Colour {
+        colour: Colour::rgb(0xa5, 0xd8, 0xff),
+        style: FillStyle::Solid,
+    };
+    Element::new(
+        ElementId::new(i).unwrap(),
+        Seed::new(1).unwrap(),
+        ZKey::new(z).unwrap(),
+        Kind::Rect(b),
+    )
+}
+
+/// Boxes at two far corners keep the fitted zoom low, so `mid` sits small in the middle.
+fn spread_board() -> Board {
+    let mut board = Board::new();
+    board.insert(solid("nw", "a1", -400, -400)).unwrap();
+    board.insert(solid("mid", "a2", 0, 0)).unwrap();
+    board.insert(solid("se", "a3", 400, 400)).unwrap();
+    board
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pan_and_a_move_released_over_the_title_bar_both_end() {
+    let (pilot, _dir, path) = open(&spread_board()).await;
+    focus(&pilot).await;
+    let area = canvas(&pilot).await;
+    let title_y = title_bar_y(&pilot).await;
+    let leaf = |list: &[(String, Bx, bool)], id: &str| -> Bx {
+        let seg = format!("shape-{id}");
+        list.iter()
+            .find(|(i, _, _)| *i == seg)
+            .map(|(_, r, _)| *r)
+            .unwrap()
+    };
+    let before = now(&pilot).await;
+    let (nw, se) = (leaf(&before, "nw"), leaf(&before, "se"));
+    // Screen px per board unit, from the 800-unit gap between the corner boxes' centres.
+    let zoom = ((se.0 + se.2 / 2.0) - (nw.0 + nw.2 / 2.0)) / 800.0;
+
+    // A middle-button pan from the canvas's left edge (clear of the centred toolbar), released
+    // over the title bar, pans the whole way and ends. The low box stays fully in view.
+    let grab = (area.0 + 20.0, area.1 + 60.0);
+    let dy = grab.1 - title_y;
+    pilot
+        .ok(
+            "drag",
+            json!({"from": {"x": grab.0, "y": grab.1}, "to": {"x": grab.0, "y": title_y},
+                   "button": "middle"}),
+        )
+        .await;
+    pilot.ok("key", json!({"keys": "r"})).await;
+    assert_eq!(
+        checked(&pilot).await,
+        "tool-rect",
+        "a tool key works after the pan"
+    );
+    pilot.ok("key", json!({"keys": "escape"})).await;
+    let panned = now(&pilot).await;
+    let se2 = leaf(&panned, "se");
+    assert!(
+        (se2.1 - (se.1 - dy)).abs() < 3.0,
+        "se {se:?} -> {se2:?}, pan {dy}"
+    );
+
+    // Select `mid`, then drag it by its middle up over the title bar: it lands at the release.
+    let m = leaf(&panned, "mid");
+    let grip = (m.0 + m.2 / 2.0, m.1 + m.3 / 2.0);
+    pilot
+        .ok("click", json!({"target": {"x": grip.0, "y": grip.1}}))
+        .await;
+    pilot
+        .ok(
+            "drag",
+            json!({"from": {"x": grip.0, "y": grip.1}, "to": {"x": grip.0, "y": title_y}}),
+        )
+        .await;
+    pilot.ok("key", json!({"keys": "o"})).await;
+    assert_eq!(
+        checked(&pilot).await,
+        "tool-ellipse",
+        "a tool key works after the move"
+    );
+    pilot.ok("key", json!({"keys": "escape"})).await;
+
+    pilot.ok("key", json!({"keys": "ctrl-s"})).await;
+    let saved = read_file(&path).unwrap().board;
+    let moved = saved.elements().find(|e| e.id.as_str() == "mid").unwrap();
+    let Kind::Rect(b) = &moved.kind else {
+        panic!("not a rectangle: {moved:?}")
+    };
+    let want = -(grip.1 - title_y) / zoom;
+    assert!(
+        (f64::from(b.at.y) - want).abs() <= 6.0,
+        "mid saved at y {}, want {want} (zoom {zoom})",
+        b.at.y
+    );
+}

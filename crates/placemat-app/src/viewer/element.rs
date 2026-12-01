@@ -6,10 +6,11 @@ use std::rc::Rc;
 use gpui_kit::accesskit::{self, Role};
 use gpui_kit::component::{ActiveTheme as _, ThemeMode};
 use gpui_kit::{
-    A11ySubtreeBuilder, App, BorderStyle, Bounds, ContentMask, Element, ElementId, Entity,
-    GlobalElementId, Hsla, InspectorElementId, LayoutId, LineJoin, Path, PathBuilder, PathStyle,
-    Pixels, Point, Rgba, ShapedLine, SharedString, StrokeOptions, Style, TextAlign, TextRun,
-    Window, fill, font, outline, point, px, relative, size,
+    A11ySubtreeBuilder, App, BorderStyle, Bounds, ContentMask, DispatchPhase, Element, ElementId,
+    Entity, GlobalElementId, Hsla, InspectorElementId, LayoutId, LineJoin, MouseMoveEvent,
+    MouseUpEvent, Path, PathBuilder, PathStyle, Pixels, Point, Rgba, ShapedLine, SharedString,
+    StrokeOptions, Style, TextAlign, TextRun, Window, fill, font, outline, point, px, relative,
+    size,
 };
 use placemat_core::board::{Align, Appearance, Board, Element as BoardItem, Fill, Kind, Stroke};
 use placemat_core::edit::Selection;
@@ -192,6 +193,21 @@ impl Element for BoardElement {
         window: &mut Window,
         cx: &mut App,
     ) {
+        // A running gesture follows the pointer across the whole window, so a release over
+        // the title bar or past the edge still ends it. Capture runs before any element
+        // under the pointer can stop the event.
+        let editor = self.editor.clone();
+        window.on_mouse_event(move |e: &MouseMoveEvent, phase, _, cx| {
+            if phase == DispatchPhase::Capture && !editor.read(cx).is_idle() {
+                editor.update(cx, |ed, cx| ed.pointer_moved(e, cx));
+            }
+        });
+        let editor = self.editor.clone();
+        window.on_mouse_event(move |e: &MouseUpEvent, phase, _, cx| {
+            if phase == DispatchPhase::Capture && !editor.read(cx).is_idle() {
+                editor.update(cx, |ed, cx| ed.release(e, cx));
+            }
+        });
         let draws = std::mem::take(&mut frame.draws);
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
             for draw in draws {

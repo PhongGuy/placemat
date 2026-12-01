@@ -146,11 +146,11 @@ impl CreateTool {
         matches!(self.state, State::Idle)
     }
 
-    /// The shape being drawn.
+    /// The shape being drawn, once the drag has passed the threshold.
     pub(crate) fn draft(&self) -> Option<&Element> {
         match &self.state {
-            State::Idle => None,
-            State::Pointing { draft, .. } | State::Drawing { draft, .. } => Some(draft),
+            State::Idle | State::Pointing { .. } => None,
+            State::Drawing { draft, .. } => Some(draft),
         }
     }
 }

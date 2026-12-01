@@ -127,7 +127,7 @@ impl Tools {
         self.select.marquee()
     }
 
-    /// The shape being drawn.
+    /// The shape being drawn, once the drag has passed the threshold; `None` otherwise.
     pub fn draft(&self) -> Option<&Element> {
         self.create.draft()
     }

@@ -181,6 +181,45 @@ fn the_draft_carries_the_id_and_seed_that_commit() {
 }
 
 #[test]
+fn a_press_shows_no_draft_until_the_drag_passes_the_threshold() {
+    for zoom in [1.0, 4.0] {
+        let (mut t, mut d) = (tools(), empty());
+        let picked = t.set(ToolKind::Rect, &d);
+        apply(&mut d, &picked);
+        feed(&mut t, &mut d, left(0.0, 0.0), zoom);
+        assert!(
+            t.draft().is_none(),
+            "no draft after the press at zoom {zoom}"
+        );
+        // 3.9 screen pixels: under the 4 px threshold at either zoom.
+        let under = 3.9 / zoom;
+        feed(&mut t, &mut d, mv(under, 0.0, false), zoom);
+        assert!(
+            t.draft().is_none(),
+            "no draft under the threshold at zoom {zoom}"
+        );
+        let past = 4.5 / zoom;
+        feed(&mut t, &mut d, mv(past, 0.0, false), zoom);
+        assert!(
+            t.draft().is_some(),
+            "a draft past the threshold at zoom {zoom}"
+        );
+    }
+}
+
+#[test]
+fn a_click_with_the_rect_tool_still_commits_the_default_box() {
+    let (mut t, mut d) = (tools(), empty());
+    let picked = t.set(ToolKind::Rect, &d);
+    apply(&mut d, &picked);
+    feed(&mut t, &mut d, left(10.0, 10.0), 1.0);
+    let effect = feed(&mut t, &mut d, up(10.0, 10.0), 1.0);
+    // `feed` has applied the commit.
+    assert!(matches!(effect, Effect::Commit(_)), "{effect:?}");
+    assert!(matches!(only(&d).kind, Kind::Rect(_)));
+}
+
+#[test]
 fn a_hover_move_with_no_gesture_does_nothing() {
     let (mut t, mut d) = (tools(), empty());
     t.set(ToolKind::Rect, &d);

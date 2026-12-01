@@ -32,14 +32,6 @@ fn save_writes_the_canonical_text() {
 }
 
 #[test]
-fn a_missing_target_is_not_created() {
-    let dir = tempfile::tempdir().unwrap();
-    let r = save(&dir.path().join("none.board"), &board());
-    assert!(matches!(r, Err(SaveError::Io(ref e)) if e.kind() == std::io::ErrorKind::NotFound));
-    assert!(names(dir.path()).is_empty());
-}
-
-#[test]
 fn a_read_only_board_is_refused_and_the_file_kept() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("x.board");
@@ -112,4 +104,131 @@ fn a_failed_save_leaves_the_original_and_no_temp_file() {
         "placemat-board version=0\n"
     );
     assert_eq!(names(dir.path()), ["x.board"]);
+}
+
+#[test]
+fn save_creates_a_new_file_with_the_canonical_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("new.board");
+    let saved = save(&path, &board()).unwrap();
+    let text = write(&board()).unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), text);
+    assert_eq!(saved.bytes, text.len());
+    assert_eq!(saved.disk.target(), fs::canonicalize(&path).unwrap());
+    assert_eq!(names(dir.path()), ["new.board"]);
+}
+
+#[test]
+fn a_directory_is_not_a_board_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let r = save(dir.path(), &board());
+    assert!(matches!(r, Err(SaveError::NotAFile)), "{r:?}");
+}
+
+#[test]
+fn a_missing_directory_fails_without_creating_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let r = save(&dir.path().join("no/such.board"), &board());
+    assert!(matches!(r, Err(SaveError::Io(_))), "{r:?}");
+    assert!(names(dir.path()).is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_dangling_link_is_refused_and_left_alone() {
+    use placemat_core::board::write_target;
+    let dir = tempfile::tempdir().unwrap();
+    let link = dir.path().join("link.board");
+    std::os::unix::fs::symlink(dir.path().join("gone.board"), &link).unwrap();
+    assert!(matches!(save(&link, &board()), Err(SaveError::NotAFile)));
+    assert!(write_target(&link).is_err());
+    assert_eq!(names(dir.path()), ["link.board"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn the_write_target_follows_a_link_and_moves_with_it() {
+    use placemat_core::board::write_target;
+    let dir = tempfile::tempdir().unwrap();
+    let (one, two, link) = (
+        dir.path().join("one.board"),
+        dir.path().join("two.board"),
+        dir.path().join("link.board"),
+    );
+    fs::write(&one, "placemat-board version=0\n").unwrap();
+    fs::write(&two, "placemat-board version=0\n").unwrap();
+    std::os::unix::fs::symlink(&one, &link).unwrap();
+    assert_eq!(
+        write_target(&link).unwrap(),
+        fs::canonicalize(&one).unwrap()
+    );
+    fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink(&two, &link).unwrap();
+    assert_eq!(
+        write_target(&link).unwrap(),
+        fs::canonicalize(&two).unwrap()
+    );
+    let fresh = dir.path().join("fresh.board");
+    assert_eq!(
+        write_target(&fresh).unwrap(),
+        fs::canonicalize(dir.path()).unwrap().join("fresh.board")
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_stamped_read_matches_the_stamp_of_the_save_that_wrote_it() {
+    use placemat_core::board::read_file_stamped;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("x.board");
+    let saved = save(&path, &board()).unwrap();
+    let (loaded, stamp) = read_file_stamped(&path).unwrap();
+    assert_eq!(loaded.board, board());
+    assert_eq!(stamp, saved.disk);
+}
+
+#[test]
+fn an_empty_loaded_board_writes_and_loads_back() {
+    let empty = placemat_core::board::Loaded::empty();
+    assert!(empty.warnings.is_empty());
+    assert_eq!(empty.access, placemat_core::board::Access::ReadWrite);
+    let back = load(write(&empty.board).unwrap().as_bytes()).unwrap();
+    assert_eq!(back.board.len(), 0);
+}
+
+#[cfg(windows)]
+#[test]
+fn save_refuses_read_only_target() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("x.board");
+    fs::write(&path, "placemat-board version=0\n").unwrap();
+    let mut permissions = fs::metadata(&path).unwrap().permissions();
+    permissions.set_readonly(true);
+    fs::set_permissions(&path, permissions).unwrap();
+    let r = save(&path, &board());
+    assert!(
+        matches!(r, Err(SaveError::Io(ref e)) if e.kind() == std::io::ErrorKind::PermissionDenied),
+        "{r:?}"
+    );
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        "placemat-board version=0\n"
+    );
+    assert_eq!(names(dir.path()), ["x.board"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn save_replaces_read_only_target_and_keeps_mode() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("x.board");
+    fs::write(&path, "placemat-board version=0\n").unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o444)).unwrap();
+    save(&path, &board()).unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), write(&board()).unwrap());
+    assert_eq!(
+        fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+        0o444
+    );
 }

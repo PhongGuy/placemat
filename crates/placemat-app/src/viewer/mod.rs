@@ -30,8 +30,14 @@ actions!(
         Redo,
         /// Cancels the gesture in progress, or clears the selection when idle.
         Cancel,
-        /// Saves the board over its file.
-        SaveBoard
+        /// Saves the board over its file, or asks for one when it has none.
+        SaveBoard,
+        /// Replaces the shown board with a new, empty one that has no file yet.
+        NewBoard,
+        /// Asks for a new file and saves the board there; the window then follows that file.
+        SaveBoardAs,
+        /// Quits the app, once any unsaved changes are saved or let go.
+        Quit
     ]
 );
 
@@ -57,19 +63,27 @@ pub fn board_bindings() -> Vec<(&'static str, Box<dyn Action>)> {
         ("secondary-shift-z", Box::new(Redo)),
         ("ctrl-y", Box::new(Redo)),
         ("escape", Box::new(Cancel)),
-        ("secondary-s", Box::new(SaveBoard)),
     ]
 }
 
-/// Binds the viewer's keys: fit and open to the main view, so they work from anywhere inside
-/// it whether or not a click has focused the board, and the edit keys to the board editor. A
-/// key that fails to load is reported and skipped; the rest still bind.
-pub fn init(cx: &mut App) {
-    let main: Vec<(&str, Box<dyn Action>)> = vec![
+/// The window's keystrokes and the actions they dispatch, bound by `init` in the `MainView`
+/// context so they work whether or not a click has focused the board.
+pub fn main_bindings() -> Vec<(&'static str, Box<dyn Action>)> {
+    vec![
         (FIT_KEY, Box::new(FitBoard)),
         (OPEN_KEY, Box::new(OpenBoard)),
-    ];
-    bind(KEY_CONTEXT, main, cx);
+        ("secondary-s", Box::new(SaveBoard)),
+        ("secondary-n", Box::new(NewBoard)),
+        ("secondary-shift-s", Box::new(SaveBoardAs)),
+        ("secondary-q", Box::new(Quit)),
+    ]
+}
+
+/// Binds the viewer's keys: fit, open, new, the saves and quit to the main view, so they work
+/// from anywhere inside it whether or not a click has focused the board, and the edit keys to
+/// the board editor. A key that fails to load is reported and skipped; the rest still bind.
+pub fn init(cx: &mut App) {
+    bind(KEY_CONTEXT, main_bindings(), cx);
     bind(EDITOR_CONTEXT, board_bindings(), cx);
 }
 
@@ -96,7 +110,7 @@ fn bind(context: &str, actions: Vec<(&str, Box<dyn Action>)>, cx: &mut App) {
 mod tests {
     use gpui_kit::{KeyBindingContextPredicate, Keystroke, OperatingSystem};
 
-    use super::{EDITOR_CONTEXT, FIT_KEY, KEY_CONTEXT, OPEN_KEY, board_bindings};
+    use super::{EDITOR_CONTEXT, KEY_CONTEXT, board_bindings, main_bindings};
 
     #[test]
     fn key_context_parses() {
@@ -111,8 +125,8 @@ mod tests {
             OperatingSystem::Windows,
             OperatingSystem::Linux,
         ] {
-            let edit = board_bindings().into_iter().map(|(key, _)| key);
-            for key in [FIT_KEY, OPEN_KEY].into_iter().chain(edit) {
+            let keys = main_bindings().into_iter().chain(board_bindings());
+            for key in keys.map(|(key, _)| key) {
                 for stroke in key.split_whitespace() {
                     let parsed = Keystroke::parse_with_os(stroke, os);
                     assert!(parsed.is_ok(), "{key} on {os:?}: {parsed:?}");

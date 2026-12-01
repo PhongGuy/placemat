@@ -1,34 +1,101 @@
 //! The main window's content: the title bar over the board editor, or over a centred empty
-//! state offering to open a board while none is open.
+//! state offering to make or open a board while none is open.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, TitleBar};
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Div, Entity, FocusHandle, Hsla,
-    InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, Render, Role,
-    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Subscription,
-    TestSupportExt as _, Window, div,
+    InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, PromptLevel,
+    Render, Role, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
+    Subscription, Task, TestSupportExt as _, Window, div,
 };
-use placemat_core::board::Access;
+use placemat_core::board::{Access, DiskCheck, DiskStamp, check, write_target};
+use placemat_core::edit::StateId;
 use placemat_core::scene::TextMeasure;
 
+use crate::lifecycle::{self, Landing, Reaction, SaveStep};
 use crate::theme;
 use crate::updates::{self, Notice, Updater, notice_text};
 use crate::viewer::editor::BoardEditor;
 use crate::viewer::measure::GpuiMeasure;
-use crate::viewer::notice::{Tickets, WarningList, error_text, readonly_text, warning_list};
-use crate::viewer::open::open_board;
-use crate::viewer::{FitBoard, KEY_CONTEXT, OpenBoard};
+use crate::viewer::notice::{self, Tickets, WarningList, error_text, readonly_text, warning_list};
+use crate::viewer::open::{OpenedBoard, open_board};
+use crate::viewer::{FitBoard, KEY_CONTEXT, NewBoard, OpenBoard, Quit, SaveBoard, SaveBoardAs};
+
+/// The file the shown board belongs to.
+struct FileState {
+    /// The path a save writes to.
+    path: PathBuf,
+    /// The file as Placemat last read, wrote or accepted it; the poll compares against it.
+    stamp: DiskStamp,
+    /// The resolved file the user last chose to write; a save elsewhere asks first.
+    target: PathBuf,
+}
+
+impl FileState {
+    /// The state for `path` as `stamp` found it, with the stamp's file as the chosen target.
+    fn new(path: PathBuf, stamp: DiskStamp) -> Self {
+        let target = stamp.target().to_path_buf();
+        FileState {
+            path,
+            stamp,
+            target,
+        }
+    }
+}
+
+/// How often the window looks at its board's file for outside changes.
+const POLL_EVERY: Duration = Duration::from_secs(2);
+
+/// The one window-level prompt or dialog that may be up at a time.
+enum Pending {
+    /// A system file dialog (Open or Save As) is open.
+    Dialog,
+    /// The guard is asking whether to save unsaved changes.
+    Guard,
+    /// Asking whether to reload a file that changed under unsaved edits.
+    Reload,
+    /// Reloading the file checked as `checked`, begun with the board at `from`; nothing saves
+    /// or reacts meanwhile.
+    Reloading { checked: DiskStamp, from: StateId },
+    /// Asking whether to save over an outside change or through a moved link.
+    Confirm,
+}
+
+/// What runs once the guard lets the shown board go, or once a save it asked for lands.
+enum Then {
+    Nothing,
+    New,
+    Land(Box<OpenedBoard>),
+    Close,
+    Quit,
+    Restart,
+}
 
 /// The window's only view, which also keeps the theme on the OS appearance.
 pub struct MainView {
     board: Option<Entity<BoardEditor>>,
-    /// Re-renders on the board editor's changes, so its save failure shows here.
+    /// The shown board's file; None while no board is shown or the board has no file yet.
+    file: Option<FileState>,
+    /// Re-renders on the board editor's changes, so the title follows its unsaved state.
     _board_changes: Option<Subscription>,
     error: Option<SharedString>,
+    /// Why the last save failed, until a save succeeds or it is dismissed.
+    save_error: Option<SharedString>,
+    /// That the last save wrote a board too large for a team server, until dismissed.
+    save_warning: Option<SharedString>,
+    /// That the board's file went away, until a save writes it again or a board replaces it.
+    missing: Option<SharedString>,
+    /// Whether a look at the file is running on the background executor.
+    checking: bool,
+    /// The title last handed to the window, so it is set only when it changes.
+    window_title: String,
+    /// The prompt or dialog now up; while one is, no other starts and no board lands.
+    pending: Option<Pending>,
     warnings: Option<WarningList>,
     readonly: Option<SharedString>,
     focus: FocusHandle,
@@ -36,6 +103,8 @@ pub struct MainView {
     _appearance: Subscription,
     _focus_lost: Subscription,
     _updates: Subscription,
+    _activation: Subscription,
+    _poll: Task<()>,
 }
 
 impl MainView {
@@ -56,10 +125,34 @@ impl MainView {
             window.focus(&view.focus, cx);
         });
         let updates = cx.observe_global::<Updater>(|_, cx| cx.notify());
+        // Coming back to the window is when a checkout underneath it is likeliest; look at once.
+        let activation = cx.observe_window_activation(window, |view, window, cx| {
+            if window.is_window_active() {
+                view.tick(window, cx);
+            }
+        });
+        let poll = cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor().timer(POLL_EVERY).await;
+                if this
+                    .update_in(cx, |view, window, cx| view.tick(window, cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
         let mut view = MainView {
             board: None,
+            file: None,
             _board_changes: None,
             error: None,
+            save_error: None,
+            save_warning: None,
+            missing: None,
+            checking: false,
+            window_title: String::new(),
+            pending: None,
             warnings: None,
             readonly: None,
             focus,
@@ -67,21 +160,43 @@ impl MainView {
             _appearance: appearance,
             _focus_lost: focus_lost,
             _updates: updates,
+            _activation: activation,
+            _poll: poll,
         };
+        // The OS close request asks the view first; a view already dropped lets the window go.
+        let weak = cx.entity().downgrade();
+        window.on_window_should_close(cx, move |window, cx| {
+            weak.update(cx, |view, cx| view.should_close(window, cx))
+                .unwrap_or(true)
+        });
         if let Some(path) = path {
-            view.open(path, cx);
+            view.open(path, false, window, cx);
         }
         view
     }
 
-    /// Opens the board at `path` in the background and shows it once it loads, unless a later
-    /// open has started meanwhile. A board that fails to open keeps the shown one and its notes
-    /// and says why in the error banner; one that opens clears the error and shows its own notes.
-    fn open(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+    /// Whether the window may close now. A clean or empty window may; a dirty one may not, and
+    /// the guard asks instead, closing it once the answer lets the board go. While another
+    /// prompt or dialog is up the request is refused and nothing new is asked.
+    fn should_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.pending.is_some() {
+            return false;
+        }
+        if !self.is_dirty(cx) {
+            return true;
+        }
+        self.guard(Then::Close, window, cx);
+        false
+    }
+
+    /// Opens the board at `path` in the background and lands it through the guard once it
+    /// loads, unless a later open has started meanwhile. A board that fails to open keeps the
+    /// shown one and its notes and says why in the error banner, without asking anything. A
+    /// `reload` ends the `Reloading` hold and lands as `reload_landing` says, without the guard.
+    fn open(&mut self, path: PathBuf, reload: bool, window: &mut Window, cx: &mut Context<Self>) {
         let ticket = self.tickets.issue();
-        let measure: Arc<dyn TextMeasure> =
-            Arc::new(GpuiMeasure::new(Arc::clone(cx.text_system())));
-        cx.spawn(async move |this, cx| {
+        let measure = measure(cx);
+        cx.spawn_in(window, async move |this, cx| {
             let opened = cx
                 .background_executor()
                 .spawn({
@@ -92,23 +207,36 @@ impl MainView {
                 .await;
             // The window may have closed while the board loaded; then there is nothing to
             // show it in.
-            let _ = this.update(cx, |view, cx| {
+            let _ = this.update_in(cx, |view, window, cx| {
+                let checked = if reload { view.end_reloading() } else { None };
                 if !view.tickets.is_latest(ticket) {
+                    cx.notify();
                     return;
                 }
-                match opened {
-                    Ok(opened) => {
-                        view.warnings = warning_list(&opened.loaded.warnings);
-                        view.readonly = match opened.loaded.access {
-                            Access::ReadOnly { found } => Some(readonly_text(found).into()),
-                            Access::ReadWrite | _ => None,
-                        };
-                        let editor = cx.new(|cx| BoardEditor::new(opened, measure, cx));
-                        view._board_changes = Some(cx.observe(&editor, |_, _, cx| cx.notify()));
-                        view.board = Some(editor);
-                        view.error = None;
+                match (opened, checked) {
+                    (Ok(opened), None) => view.guard(Then::Land(Box::new(opened)), window, cx),
+                    (Err(e), None) => view.error = Some(error_text(&path, &e).into()),
+                    (opened, Some((checked, from))) => {
+                        let edited = view.state(cx) != Some(from);
+                        match (lifecycle::reload_landing(opened.is_ok(), edited), opened) {
+                            (_, Err(e)) => {
+                                // Adopting the checked stamp stops the poll retrying until the
+                                // file changes again.
+                                view.error = Some(error_text(&path, &e).into());
+                                view.adopt(checked);
+                                view.mark_diverged(cx);
+                            }
+                            (Landing::Show, Ok(opened)) => {
+                                // Nobody chose the file a reload follows, so the target stays.
+                                let kept = view.file.as_ref().map(|f| f.target.clone());
+                                view.run_then(Then::Land(Box::new(opened)), window, cx);
+                                if let (Some(file), Some(kept)) = (&mut view.file, kept) {
+                                    file.target = kept;
+                                }
+                            }
+                            (_, Ok(_)) => view.ask_reload(checked, window, cx),
+                        }
                     }
-                    Err(e) => view.error = Some(error_text(&path, &e).into()),
                 }
                 cx.notify();
             });
@@ -116,34 +244,460 @@ impl MainView {
         .detach();
     }
 
+    /// Shows `opened` in place of the shown board, with its file and notes; clears the error
+    /// and the last save's failure and warning, which belonged to the board it replaces.
+    fn show(&mut self, opened: OpenedBoard, measure: Arc<dyn TextMeasure>, cx: &mut Context<Self>) {
+        self.file = opened
+            .path
+            .clone()
+            .zip(opened.stamp.clone())
+            .map(|(path, stamp)| FileState::new(path, stamp));
+        self.save_error = None;
+        self.save_warning = None;
+        self.missing = None;
+        self.warnings = warning_list(&opened.loaded.warnings);
+        self.readonly = match opened.loaded.access {
+            Access::ReadOnly { found } => Some(readonly_text(found).into()),
+            Access::ReadWrite | _ => None,
+        };
+        let editor = cx.new(|cx| BoardEditor::new(opened, measure, cx));
+        self._board_changes = Some(cx.observe(&editor, |_, _, cx| cx.notify()));
+        self.board = Some(editor);
+        self.error = None;
+    }
+
+    /// Replaces the shown board with a new, empty one that has no file yet. It takes an open
+    /// ticket, so an open still in flight from before no longer lands over it.
+    fn new_board(&mut self, cx: &mut Context<Self>) {
+        self.tickets.issue();
+        let measure = measure(cx);
+        let opened = OpenedBoard::empty(measure.as_ref());
+        self.show(opened, measure, cx);
+        cx.notify();
+    }
+
+    /// Runs `then` once the shown board may go: at once when there is none or it is clean,
+    /// otherwise after asking whether to save it. Save runs `then` only after a good save,
+    /// Don't Save runs it, Cancel drops it. While another prompt or dialog is up it is dropped,
+    /// so nothing replaces the board a dialog is about.
+    fn guard(&mut self, then: Then, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pending.is_some() {
+            return;
+        }
+        if !self.is_dirty(cx) {
+            self.run_then(then, window, cx);
+            return;
+        }
+        let message = format!("Save changes to {}?", self.name());
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            &message,
+            Some("Your changes are lost if you don't save them."),
+            &["Save", "Don't Save", "Cancel"],
+            cx,
+        );
+        self.pending = Some(Pending::Guard);
+        cx.spawn_in(window, async move |this, cx| {
+            let answer = answer.await;
+            let _ = this.update_in(cx, |view, window, cx| {
+                view.pending = None;
+                match answer {
+                    Ok(0) => view.save(then, window, cx),
+                    Ok(1) => view.run_then(then, window, cx),
+                    _ => {}
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Carries out a continuation the guard or a save let through.
+    fn run_then(&mut self, then: Then, window: &mut Window, cx: &mut Context<Self>) {
+        match then {
+            Then::Nothing => {}
+            Then::New => self.new_board(cx),
+            Then::Land(opened) => {
+                self.show(*opened, measure(cx), cx);
+                cx.notify();
+            }
+            Then::Close => window.remove_window(),
+            // Quitting skips every window's close check, so it only ever runs past the guard.
+            Then::Quit => cx.quit(),
+            Then::Restart => updates::restart_now(cx),
+        }
+    }
+
     /// Asks for one board file through the system dialog and opens it. A cancel or a dropped
     /// reply does nothing; a dialog the platform cannot show is reported in the error banner,
     /// and an open still in flight from before it no longer lands.
-    fn prompt_open(&mut self, cx: &mut Context<Self>) {
+    fn prompt_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pending.is_some() {
+            return;
+        }
+        self.pending = Some(Pending::Dialog);
         let reply = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
             multiple: false,
             prompt: Some("Open board".into()),
         });
-        cx.spawn(async move |this, cx| {
-            let path = match reply.await {
-                Ok(Ok(Some(paths))) => paths.into_iter().next(),
-                Ok(Err(e)) => {
-                    let _ = this.update(cx, |view, cx| {
-                        view.error = Some(view.tickets.dialog_failed(&e).into());
-                        cx.notify();
-                    });
-                    return;
+        cx.spawn_in(window, async move |this, cx| {
+            let reply = reply.await;
+            let _ = this.update_in(cx, |view, window, cx| {
+                view.pending = None;
+                match reply {
+                    Ok(Ok(Some(paths))) => {
+                        if let Some(path) = paths.into_iter().next() {
+                            view.open(path, false, window, cx);
+                        }
+                    }
+                    Ok(Err(e)) => view.error = Some(view.tickets.dialog_failed(&e).into()),
+                    Ok(Ok(None)) | Err(_) => {}
                 }
-                Ok(Ok(None)) | Err(_) => None,
-            };
-            let Some(path) = path else {
-                return;
-            };
-            let _ = this.update(cx, |view, cx| view.open(path, cx));
+                cx.notify();
+            });
         })
         .detach();
+    }
+
+    /// Writes the shown board to its file, or asks for one as `save_as` does while it has none,
+    /// and runs `then` once the write succeeds. Before writing it asks when the path now
+    /// resolves to another file than the one chosen, or when the file changed since last seen.
+    /// A path that cannot be resolved is written anyway, so the save reports the error; a file
+    /// that cannot be compared is asked about as a changed one.
+    fn save(&mut self, then: Then, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(file) = &self.file else {
+            self.save_as(then, window, cx);
+            return;
+        };
+        if self.pending.is_some() {
+            return;
+        }
+        let path = file.path.clone();
+        let now = write_target(&path);
+        let step = match &now {
+            Ok(now) => match check(&path, &file.stamp) {
+                Ok(found) => lifecycle::before_save(&file.target, now, &found),
+                Err(_) => lifecycle::before_unchecked_save(&file.target, now),
+            },
+            Err(_) => SaveStep::Write,
+        };
+        let (message, detail, yes) = match (step, now) {
+            (SaveStep::AskRetarget, Ok(now)) => (
+                format!("Save to {}?", notice::clean(&now.display().to_string())),
+                format!("{} now points to a different file.", self.name()),
+                "Save",
+            ),
+            (SaveStep::AskOverwrite, _) => (
+                format!("{} changed on disk since you opened it.", self.name()),
+                "Saving replaces those changes.".to_owned(),
+                "Overwrite",
+            ),
+            _ => {
+                if self.write_to(path, cx) {
+                    self.run_then(then, window, cx);
+                }
+                return;
+            }
+        };
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            &message,
+            Some(&detail),
+            &[yes, "Cancel"],
+            cx,
+        );
+        self.pending = Some(Pending::Confirm);
+        cx.spawn_in(window, async move |this, cx| {
+            let answer = answer.await;
+            let _ = this.update_in(cx, |view, window, cx| {
+                view.pending = None;
+                // The written file becomes the chosen target, confirmed by this answer.
+                if matches!(answer, Ok(0)) && view.write_to(path, cx) {
+                    view.run_then(then, window, cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Asks for a new file beside the board's own (or in the working directory for a board
+    /// without one), gives the name the board extension, and saves there. A name that only
+    /// exists once the extension is appended is replaced only after asking, since the dialog
+    /// never saw it. `then` runs once the write succeeds; a cancel or a dropped reply does
+    /// nothing. The dialog holds `pending` until the write, so no other board lands meanwhile.
+    fn save_as(&mut self, then: Then, window: &mut Window, cx: &mut Context<Self>) {
+        if self.board.is_none() || self.pending.is_some() {
+            return;
+        }
+        self.pending = Some(Pending::Dialog);
+        let (dir, name) = match &self.file {
+            Some(file) => (
+                file.path.parent().map(Path::to_path_buf),
+                file.path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned()),
+            ),
+            None => (std::env::current_dir().ok(), None),
+        };
+        let dir = dir.unwrap_or_else(|| PathBuf::from("."));
+        let name = name.unwrap_or_else(|| "Untitled.board".to_owned());
+        let reply = cx.prompt_for_new_path(&dir, Some(&name));
+        cx.spawn_in(window, async move |this, cx| {
+            // The picked path with the board extension, or None once anything declines.
+            let target = async {
+                let picked = match reply.await {
+                    Ok(Ok(Some(picked))) => picked,
+                    Ok(Err(e)) => {
+                        let text = notice::clean(&format!("Could not show the save dialog: {e}"));
+                        let _ = this.update(cx, |view, _| view.save_error = Some(text.into()));
+                        return None;
+                    }
+                    Ok(Ok(None)) | Err(_) => return None,
+                };
+                let path = lifecycle::with_board_extension(&picked);
+                if path != picked && path.exists() {
+                    let name = path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    let message = format!("Replace {}?", notice::clean(&name));
+                    let answer = this
+                        .update_in(cx, |_, window, cx| {
+                            window.prompt(
+                                PromptLevel::Warning,
+                                &message,
+                                Some("A file with that name already exists."),
+                                &["Replace", "Cancel"],
+                                cx,
+                            )
+                        })
+                        .ok()?;
+                    if !matches!(answer.await, Ok(0)) {
+                        return None;
+                    }
+                }
+                Some(path)
+            }
+            .await;
+            let _ = this.update_in(cx, |view, window, cx| {
+                view.pending = None;
+                if let Some(path) = target
+                    && view.write_to(path, cx)
+                {
+                    view.run_then(then, window, cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Writes the shown board to `path`, which becomes its file and the written file its chosen
+    /// target once the write lands, and says whether it did. A failure keeps the board dirty and
+    /// shows why until a later save succeeds or it is dismissed. A good write warns while the
+    /// board is over the team-server cap and clears that warning otherwise.
+    fn write_to(&mut self, path: PathBuf, cx: &mut Context<Self>) -> bool {
+        let Some(editor) = &self.board else {
+            return false;
+        };
+        let saved = match editor.update(cx, |editor, cx| editor.save_to(&path, cx)) {
+            Ok(saved) => {
+                let name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                self.save_warning = lifecycle::over_cap_text(&name, saved.bytes).map(Into::into);
+                self.file = Some(FileState::new(path, saved.disk));
+                self.save_error = None;
+                self.missing = None;
+                true
+            }
+            Err(e) => {
+                self.save_error = Some(notice::clean(&e.to_string()).into());
+                false
+            }
+        };
+        cx.notify();
+        saved
+    }
+
+    /// Looks at the board's file on the background executor and reacts to what it finds,
+    /// unless there is no file or a look is already running. A look made stale by a save or
+    /// reload that landed meanwhile is dropped.
+    fn tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(file) = &self.file else {
+            return;
+        };
+        if self.checking {
+            return;
+        }
+        self.checking = true;
+        let (path, known) = (file.path.clone(), file.stamp.clone());
+        cx.spawn_in(window, async move |this, cx| {
+            let checked = cx
+                .background_executor()
+                .spawn({
+                    let known = known.clone();
+                    async move { check(&path, &known) }
+                })
+                .await;
+            let _ = this.update_in(cx, |view, window, cx| {
+                view.checking = false;
+                if view.file.as_ref().map(|f| &f.stamp) != Some(&known) {
+                    return;
+                }
+                // A file that cannot be read now is looked at again on the next tick.
+                if let Ok(checked) = checked {
+                    if checked != DiskCheck::Missing {
+                        view.missing = None;
+                    }
+                    let dirty = view.is_dirty(cx);
+                    let idle = view.is_idle(cx);
+                    let reaction = lifecycle::decide(dirty, checked, view.pending.is_some(), idle);
+                    view.react(reaction, window, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Carries out what `decide` made of a look at the file.
+    fn react(&mut self, reaction: Reaction, window: &mut Window, cx: &mut Context<Self>) {
+        match reaction {
+            Reaction::Adopt(stamp) => self.adopt(stamp),
+            Reaction::Reload(stamp) => self.reload(stamp, window, cx),
+            Reaction::AskReload(stamp) => self.ask_reload(stamp, window, cx),
+            // A disappearance is reported once, not again on every tick while it lasts.
+            Reaction::Missing if self.missing.is_some() => {}
+            Reaction::Missing => {
+                let text = format!(
+                    "{} was deleted or moved outside Placemat. Saving writes it again.",
+                    self.name()
+                );
+                self.missing = Some(text.into());
+                self.mark_diverged(cx);
+            }
+            Reaction::Nothing | Reaction::Later => {}
+        }
+    }
+
+    /// Takes `stamp` as what the board's file now holds.
+    fn adopt(&mut self, stamp: DiskStamp) {
+        if let Some(file) = &mut self.file {
+            file.stamp = stamp;
+        }
+    }
+
+    /// Reloads the board from its file without asking. The window holds `Reloading` until the
+    /// load ends, so no save writes the old board over the new file and no tick starts the same
+    /// reload again; the stamp comes from what the load read.
+    fn reload(&mut self, stamp: DiskStamp, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(file) = &self.file else {
+            return;
+        };
+        let path = file.path.clone();
+        let Some(from) = self.state(cx) else {
+            return;
+        };
+        self.pending = Some(Pending::Reloading {
+            checked: stamp,
+            from,
+        });
+        self.open(path, true, window, cx);
+    }
+
+    /// Ends the `Reloading` hold and returns the stamp and board state it began with.
+    fn end_reloading(&mut self) -> Option<(DiskStamp, StateId)> {
+        match self.pending.take() {
+            Some(Pending::Reloading { checked, from }) => Some((checked, from)),
+            other => {
+                self.pending = other;
+                None
+            }
+        }
+    }
+
+    /// Asks whether to reload a file that changed under unsaved edits. Keeping them adopts the
+    /// new stamp and marks the board unsaved, so it is not asked again for the same change.
+    fn ask_reload(&mut self, stamp: DiskStamp, window: &mut Window, cx: &mut Context<Self>) {
+        let message = format!("{} changed on disk.", self.name());
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            &message,
+            Some("Reloading discards your unsaved changes."),
+            &["Reload", "Keep my changes"],
+            cx,
+        );
+        self.pending = Some(Pending::Reload);
+        cx.spawn_in(window, async move |this, cx| {
+            let answer = answer.await;
+            let _ = this.update_in(cx, |view, window, cx| {
+                view.pending = None;
+                if matches!(answer, Ok(0)) {
+                    view.reload(stamp, window, cx);
+                } else {
+                    view.adopt(stamp);
+                    view.mark_diverged(cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Marks the shown board as differing from its file.
+    fn mark_diverged(&mut self, cx: &mut Context<Self>) {
+        if let Some(editor) = &self.board {
+            editor.update(cx, |editor, cx| editor.mark_diverged(cx));
+        }
+        cx.notify();
+    }
+
+    /// The shown board's edit state, None while there is no board.
+    fn state(&self, cx: &Context<Self>) -> Option<StateId> {
+        self.board
+            .as_ref()
+            .map(|editor| editor.read(cx).document().state())
+    }
+
+    /// Whether no gesture is running on the shown board; true while there is none.
+    fn is_idle(&self, cx: &Context<Self>) -> bool {
+        self.board
+            .as_ref()
+            .is_none_or(|editor| editor.read(cx).is_idle())
+    }
+
+    /// The board's file name for prompts and banners, cleaned, or `Untitled` without a file.
+    fn name(&self) -> String {
+        let name = self
+            .file
+            .as_ref()
+            .and_then(|f| f.path.file_name())
+            .map_or_else(
+                || "Untitled".to_owned(),
+                |n| n.to_string_lossy().into_owned(),
+            );
+        notice::clean(&name)
+    }
+
+    /// The window title for the shown board and its unsaved state.
+    fn title(&self, cx: &Context<Self>) -> String {
+        let name = self
+            .file
+            .as_ref()
+            .and_then(|f| f.path.file_name())
+            .map(|n| n.to_string_lossy());
+        lifecycle::title(name.as_deref(), self.is_dirty(cx), self.board.is_some())
+    }
+
+    /// Whether the shown board has changes its file does not hold.
+    fn is_dirty(&self, cx: &Context<Self>) -> bool {
+        self.board
+            .as_ref()
+            .is_some_and(|editor| editor.read(cx).document().is_dirty())
     }
 
     /// Fits the open board to its canvas; with no board open the fit key does nothing.
@@ -175,7 +729,15 @@ impl MainView {
             ],
             Notice::Downloading(_) => vec![],
             Notice::Ready(_) => vec![
-                button("update-restart", "Restart now", updates::restart_now),
+                // Restarting quits, so it asks about unsaved changes first.
+                named_button("update-restart")
+                    .ghost()
+                    .small()
+                    .label("Restart now")
+                    .text_color(fg)
+                    .on_click(cx.listener(|view, _, window, cx| {
+                        view.guard(Then::Restart, window, cx);
+                    })),
                 later,
             ],
             Notice::DownloadFailed(_) | Notice::HowTo { .. } => vec![
@@ -211,6 +773,20 @@ impl MainView {
         Some(row.test_support().into_any_element())
     }
 
+    /// That the board's file was deleted or moved, until a save writes it again.
+    fn missing_banner(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let text = self.missing.clone()?;
+        let theme = cx.theme();
+        let row = banner(
+            "board-missing",
+            Role::Status,
+            &text,
+            theme.warning,
+            theme.warning_foreground,
+        );
+        Some(row.test_support().into_any_element())
+    }
+
     /// The note that the shown board is read-only because a newer Placemat made it.
     fn readonly_banner(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let text = self.readonly.clone()?;
@@ -227,8 +803,7 @@ impl MainView {
 
     /// Why the last save of the shown board failed, until a save succeeds or it is dismissed.
     fn save_error_banner(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        let editor = self.board.clone()?;
-        let text = editor.read(cx).save_error()?.clone();
+        let text = self.save_error.clone()?;
         let theme = cx.theme();
         let row = banner(
             "board-save-error",
@@ -248,9 +823,41 @@ impl MainView {
                     .small()
                     .label("Dismiss")
                     .text_color(theme.danger_foreground)
-                    .on_click(move |_, _, cx| {
-                        editor.update(cx, |editor, cx| editor.dismiss_save_error(cx));
-                    }),
+                    .on_click(cx.listener(|view, _, _, cx| {
+                        view.save_error = None;
+                        cx.notify();
+                    })),
+            ),
+        );
+        Some(row.test_support().into_any_element())
+    }
+
+    /// That the last save wrote a board over the team-server cap, until dismissed.
+    fn save_warning_banner(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let text = self.save_warning.clone()?;
+        let theme = cx.theme();
+        let row = banner(
+            "board-save-warning",
+            Role::Status,
+            &text,
+            theme.warning,
+            theme.warning_foreground,
+        )
+        .flex()
+        .items_start()
+        .justify_between()
+        .gap_2()
+        .child(
+            div().flex_none().child(
+                named_button("board-save-warning-dismiss")
+                    .ghost()
+                    .small()
+                    .label("Dismiss")
+                    .text_color(theme.warning_foreground)
+                    .on_click(cx.listener(|view, _, _, cx| {
+                        view.save_warning = None;
+                        cx.notify();
+                    })),
             ),
         );
         Some(row.test_support().into_any_element())
@@ -288,52 +895,104 @@ impl MainView {
         Some(row.test_support().into_any_element())
     }
 
-    /// The open board's editor, or the empty state offering to open one while there is none.
+    /// The open board's editor, or the empty state offering to make or open one while there is
+    /// none.
     fn content(&self, cx: &Context<Self>) -> AnyElement {
         match &self.board {
             Some(editor) => editor.clone().into_any_element(),
-            None => div()
-                .id("placeholder")
-                .aria_label("Placemat")
-                .test_support()
-                .flex()
-                .flex_col()
-                .items_center()
-                .gap_4()
-                .child(
-                    div()
-                        .text_2xl()
-                        .text_color(cx.theme().muted_foreground)
-                        .child("Placemat"),
-                )
-                .child(
-                    named_button("open-board")
-                        .primary()
-                        .label("Open board")
-                        .on_click(cx.listener(|view, _, _, cx| view.prompt_open(cx))),
-                )
-                .into_any_element(),
+            None => {
+                div()
+                    .id("placeholder")
+                    .aria_label("Placemat")
+                    .test_support()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap_4()
+                    .child(
+                        div()
+                            .text_2xl()
+                            .text_color(cx.theme().muted_foreground)
+                            .child("Placemat"),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .child(named_button("new-board").label("New board").on_click(
+                                cx.listener(|view, _, window, cx| {
+                                    view.guard(Then::New, window, cx);
+                                }),
+                            ))
+                            .child(
+                                named_button("open-board")
+                                    .primary()
+                                    .label("Open board")
+                                    .on_click(cx.listener(|view, _, window, cx| {
+                                        view.prompt_open(window, cx);
+                                    })),
+                            ),
+                    )
+                    .into_any_element()
+            }
         }
     }
 }
 
 impl Render for MainView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let title = self.title(cx);
+        if title != self.window_title {
+            window.set_window_title(&title);
+            self.window_title.clone_from(&title);
+        }
+        #[cfg(target_os = "macos")]
+        window.set_window_edited(self.is_dirty(cx));
         let theme = cx.theme();
         div()
             .track_focus(&self.focus)
             .key_context(KEY_CONTEXT)
-            .on_action(cx.listener(|view, _: &OpenBoard, _, cx| view.prompt_open(cx)))
+            .on_action(cx.listener(|view, _: &OpenBoard, window, cx| view.prompt_open(window, cx)))
             .on_action(cx.listener(|view, _: &FitBoard, _, cx| view.fit_board(cx)))
+            .on_action(cx.listener(|view, _: &SaveBoard, window, cx| {
+                view.save(Then::Nothing, window, cx);
+            }))
+            .on_action(cx.listener(|view, _: &SaveBoardAs, window, cx| {
+                view.save_as(Then::Nothing, window, cx);
+            }))
+            .on_action(cx.listener(|view, _: &NewBoard, window, cx| {
+                view.guard(Then::New, window, cx);
+            }))
+            .on_action(cx.listener(|view, _: &Quit, window, cx| {
+                view.guard(Then::Quit, window, cx);
+            }))
             .size_full()
             .flex()
             .flex_col()
             .bg(theme.background)
             .text_color(theme.foreground)
-            .child(TitleBar::new())
+            .child(
+                // Client-side decorations close from this button without asking the OS hook.
+                TitleBar::new()
+                    .on_close_window(cx.listener(|view, _, window, cx| {
+                        if view.should_close(window, cx) {
+                            window.remove_window();
+                        }
+                    }))
+                    .child(
+                        div()
+                            .id("window-title")
+                            .aria_label(title.clone())
+                            .test_support()
+                            .text_sm()
+                            .child(title),
+                    ),
+            )
             .children(self.update_banner(cx))
             .children(self.error_banner(cx))
             .children(self.save_error_banner(cx))
+            .children(self.save_warning_banner(cx))
+            .children(self.missing_banner(cx))
             .children(self.readonly_banner(cx))
             .children(self.warnings_banner(cx))
             .child(
@@ -347,6 +1006,11 @@ impl Render for MainView {
                     .child(self.content(cx)),
             )
     }
+}
+
+/// A text measure on the window's text system, as a board's layout is measured.
+fn measure(cx: &App) -> Arc<dyn TextMeasure> {
+    Arc::new(GpuiMeasure::new(Arc::clone(cx.text_system())))
 }
 
 /// A full-width banner row named `id` whose accessible name is `text`, shown one line per row

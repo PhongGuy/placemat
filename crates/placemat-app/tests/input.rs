@@ -1,8 +1,8 @@
 //! The wheel (zoom by notches, Shift to pan) and the pointer mapping into the select tool.
 
 use gpui_kit::{MouseButton, MouseMoveEvent, ScrollDelta, point, px};
-use placemat_app::viewer::board_bindings;
 use placemat_app::viewer::input::{Wheel, move_pointer, tool_button, wheel, world_at};
+use placemat_app::viewer::{board_bindings, main_bindings};
 use placemat_core::edit::{Button, Pointer};
 use placemat_core::scene::Camera;
 
@@ -89,7 +89,25 @@ fn the_board_keys_dispatch_the_edit_actions() {
             ("secondary-shift-z", "placemat::Redo"),
             ("ctrl-y", "placemat::Redo"),
             ("escape", "placemat::Cancel"),
+        ]
+    );
+}
+
+#[test]
+fn the_window_keys_dispatch_the_file_actions() {
+    let got: Vec<(&str, &str)> = main_bindings()
+        .iter()
+        .map(|(k, a)| (*k, a.name()))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            ("secondary-0", "placemat::FitBoard"),
+            ("secondary-o", "placemat::OpenBoard"),
             ("secondary-s", "placemat::SaveBoard"),
+            ("secondary-n", "placemat::NewBoard"),
+            ("secondary-shift-s", "placemat::SaveBoardAs"),
+            ("secondary-q", "placemat::Quit"),
         ]
     );
 }

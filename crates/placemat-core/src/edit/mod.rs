@@ -264,6 +264,14 @@ impl Document {
         self.saved = self.state;
     }
 
+    /// Records that the file on disk no longer matches any state in the history, so the board
+    /// stays dirty, through undo and redo, until the next [`Self::mark_saved`].
+    pub fn mark_diverged(&mut self) {
+        // A fresh id is never reused, so no state the history can reach equals it.
+        self.saved = StateId(self.next);
+        self.next += 1;
+    }
+
     /// Whether the board differs from the state last marked saved (at first, the loaded one).
     pub fn is_dirty(&self) -> bool {
         self.state != self.saved

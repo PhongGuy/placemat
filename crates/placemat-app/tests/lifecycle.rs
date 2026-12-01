@@ -1,0 +1,181 @@
+//! The pure parts of the file lifecycle: the title, the extension, the decisions and the texts.
+
+use placemat_app::lifecycle::{
+    Landing, Reaction, SaveStep, before_save, before_unchecked_save, decide, over_cap_text,
+    reload_landing, title, with_board_extension,
+};
+use placemat_core::board::{Board, DiskCheck, DiskStamp, save};
+
+#[test]
+fn the_title_names_the_board_and_marks_unsaved_changes() {
+    assert_eq!(title(None, false, false), "Placemat");
+    assert_eq!(title(None, false, true), "Untitled - Placemat");
+    assert_eq!(title(None, true, true), "*Untitled - Placemat");
+    assert_eq!(title(Some("a.board"), false, true), "a.board - Placemat");
+    assert_eq!(title(Some("a.board"), true, true), "*a.board - Placemat");
+}
+
+#[test]
+fn a_hostile_name_is_cleaned_in_the_title() {
+    assert_eq!(
+        title(Some("a\u{202e}b.board"), false, true),
+        "a<U+202E>b.board - Placemat"
+    );
+    assert_eq!(
+        title(Some("a\nb.board"), false, true),
+        "a b.board - Placemat"
+    );
+}
+
+#[test]
+fn a_saved_name_gets_the_board_extension_once() {
+    let d = std::path::Path::new("/r");
+    assert_eq!(with_board_extension(&d.join("plan")), d.join("plan.board"));
+    assert_eq!(
+        with_board_extension(&d.join("plan.board")),
+        d.join("plan.board")
+    );
+    assert_eq!(
+        with_board_extension(&d.join("Plan.BOARD")),
+        d.join("Plan.BOARD")
+    );
+    assert_eq!(
+        with_board_extension(&d.join("notes.txt")),
+        d.join("notes.txt.board")
+    );
+}
+
+fn stamp(name: &str) -> (tempfile::TempDir, DiskStamp) {
+    let dir = tempfile::tempdir().unwrap();
+    let disk = save(&dir.path().join(name), &Board::new()).unwrap().disk;
+    (dir, disk)
+}
+
+#[test]
+fn an_unchanged_file_does_nothing_and_a_touched_one_is_adopted_in_any_state() {
+    let (_d, s) = stamp("t.board");
+    for (dirty, pending, idle) in [
+        (false, false, true),
+        (true, true, false),
+        (true, false, true),
+    ] {
+        assert_eq!(
+            decide(dirty, DiskCheck::Same, pending, idle),
+            Reaction::Nothing
+        );
+        assert_eq!(
+            decide(dirty, DiskCheck::Touched(s.clone()), pending, idle),
+            Reaction::Adopt(s.clone())
+        );
+    }
+}
+
+#[test]
+fn a_change_reloads_a_clean_board_and_asks_for_a_dirty_one() {
+    let (_d, s) = stamp("c.board");
+    assert_eq!(
+        decide(false, DiskCheck::Changed(s.clone()), false, true),
+        Reaction::Reload(s.clone())
+    );
+    assert_eq!(
+        decide(true, DiskCheck::Changed(s.clone()), false, true),
+        Reaction::AskReload(s)
+    );
+}
+
+#[test]
+fn a_change_waits_while_a_prompt_is_open_or_a_drag_is_running() {
+    let (_d, s) = stamp("w.board");
+    assert_eq!(
+        decide(false, DiskCheck::Changed(s.clone()), true, true),
+        Reaction::Later
+    );
+    assert_eq!(
+        decide(true, DiskCheck::Changed(s), false, false),
+        Reaction::Later
+    );
+    assert_eq!(
+        decide(false, DiskCheck::Missing, true, true),
+        Reaction::Later
+    );
+}
+
+#[test]
+fn a_missing_file_is_reported() {
+    assert_eq!(
+        decide(false, DiskCheck::Missing, false, true),
+        Reaction::Missing
+    );
+    assert_eq!(
+        decide(true, DiskCheck::Missing, false, true),
+        Reaction::Missing
+    );
+}
+
+#[test]
+fn a_reload_lands_only_on_a_board_still_clean_and_keeps_it_when_the_read_fails() {
+    assert_eq!(reload_landing(true, false), Landing::Show);
+    assert_eq!(
+        reload_landing(true, true),
+        Landing::Ask,
+        "edits made during the load are asked about"
+    );
+    assert_eq!(reload_landing(false, false), Landing::Keep);
+    assert_eq!(reload_landing(false, true), Landing::Keep);
+}
+
+#[test]
+fn a_save_asks_when_the_link_moved_or_the_file_changed() {
+    let (_d, s) = stamp("s.board");
+    let here = std::path::Path::new("/r/a.board");
+    let there = std::path::Path::new("/elsewhere/a.board");
+    assert_eq!(
+        before_save(here, there, &DiskCheck::Same),
+        SaveStep::AskRetarget
+    );
+    assert_eq!(
+        before_save(here, there, &DiskCheck::Changed(s.clone())),
+        SaveStep::AskRetarget
+    );
+    assert_eq!(
+        before_save(here, here, &DiskCheck::Changed(s.clone())),
+        SaveStep::AskOverwrite
+    );
+    assert_eq!(before_save(here, here, &DiskCheck::Same), SaveStep::Write);
+    assert_eq!(
+        before_save(here, here, &DiskCheck::Touched(s)),
+        SaveStep::Write
+    );
+    assert_eq!(
+        before_save(here, here, &DiskCheck::Missing),
+        SaveStep::Write
+    );
+}
+
+#[test]
+fn a_file_that_could_not_be_compared_is_never_written_without_asking() {
+    let here = std::path::Path::new("/r/a.board");
+    let there = std::path::Path::new("/elsewhere/a.board");
+    assert_eq!(before_unchecked_save(here, here), SaveStep::AskOverwrite);
+    assert_eq!(before_unchecked_save(here, there), SaveStep::AskRetarget);
+}
+
+#[test]
+fn only_a_board_over_the_team_cap_warns() {
+    assert_eq!(over_cap_text("a.board", 1 << 20), None);
+    let text = over_cap_text("big.board", (1 << 20) + 1).unwrap();
+    assert!(
+        text.starts_with("big.board is 1.0 MiB, over the 1 MiB"),
+        "{text}"
+    );
+    assert!(
+        over_cap_text("big.board", 2_005_856)
+            .unwrap()
+            .contains("1.9 MiB")
+    );
+    assert!(
+        over_cap_text("a\u{202e}.board", 2 << 20)
+            .unwrap()
+            .starts_with("a<U+202E>.board is 2.0 MiB")
+    );
+}

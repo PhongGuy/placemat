@@ -22,7 +22,8 @@ fn fixture(rel: &str) -> PathBuf {
 fn a_board_file_opens_with_its_scene_built() {
     let path = fixture("perf/grid-1000.board");
     let opened = open_board(path.clone(), Arc::new(STUB)).unwrap();
-    assert_eq!(opened.path, path);
+    assert_eq!(opened.path.as_deref(), Some(path.as_path()));
+    assert!(opened.stamp.is_some());
     assert_eq!(opened.loaded.board.len(), 1000);
     let everything = Rect::new(-1e12, -1e12, 1e12, 1e12);
     assert_eq!(opened.scene.visible(everything).count(), 1000);

@@ -28,6 +28,17 @@ pub struct Loaded {
     pub access: Access,
 }
 
+impl Loaded {
+    /// A new, empty board with nothing repaired, which this build may save.
+    pub fn empty() -> Self {
+        Self {
+            board: Board::new(),
+            warnings: Vec::new(),
+            access: Access::ReadWrite,
+        }
+    }
+}
+
 /// Whether a loaded board may be saved.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]

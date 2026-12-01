@@ -136,3 +136,19 @@ fn moving_one_shape_changes_exactly_its_at_line() {
     assert_eq!(old.lines().count(), new.lines().count());
     assert_eq!(changed, [("    at 0 0", "    at 15 -3")]);
 }
+
+#[test]
+fn a_diverged_document_stays_dirty_through_undo_until_saved() {
+    let mut d = doc(&board_of(vec![rect("a", "a1", 0, 0)]));
+    assert!(!d.is_dirty());
+    d.mark_diverged();
+    assert!(d.is_dirty());
+    d.apply(delete(&["a"]), &STUB).unwrap();
+    d.undo(&STUB);
+    assert!(
+        d.is_dirty(),
+        "undo back to the loaded state must not read clean"
+    );
+    d.mark_saved();
+    assert!(!d.is_dirty());
+}

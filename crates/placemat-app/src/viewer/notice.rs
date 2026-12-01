@@ -159,6 +159,8 @@ pub struct Ticket(u64);
 #[non_exhaustive]
 pub struct Tickets {
     latest: u64,
+    /// The newest user open still loading; a file poll stands down while it is set.
+    opening: Option<u64>,
 }
 
 impl Tickets {
@@ -171,6 +173,25 @@ impl Tickets {
     /// Whether `t` belongs to the most recently started open.
     pub fn is_latest(&self, t: Ticket) -> bool {
         t.0 == self.latest
+    }
+
+    /// Starts a user open: issues a ticket as `issue` does and records it as the open loading.
+    pub fn issue_open(&mut self) -> Ticket {
+        let t = self.issue();
+        self.opening = Some(t.0);
+        t
+    }
+
+    /// Ends the open `t`, landed, failed or superseded; clears the record only when `t` is it.
+    pub fn settle(&mut self, t: Ticket) {
+        if self.opening == Some(t.0) {
+            self.opening = None;
+        }
+    }
+
+    /// Whether a user open is still loading.
+    pub fn is_opening(&self) -> bool {
+        self.opening.is_some()
     }
 
     /// The error banner text for a file dialog the platform could not show. The failure is

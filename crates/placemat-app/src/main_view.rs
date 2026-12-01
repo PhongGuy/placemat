@@ -194,7 +194,11 @@ impl MainView {
     /// shown one and its notes and says why in the error banner, without asking anything. A
     /// `reload` ends the `Reloading` hold and lands as `reload_landing` says, without the guard.
     fn open(&mut self, path: PathBuf, reload: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let ticket = self.tickets.issue();
+        let ticket = if reload {
+            self.tickets.issue()
+        } else {
+            self.tickets.issue_open()
+        };
         let measure = measure(cx);
         cx.spawn_in(window, async move |this, cx| {
             let opened = cx
@@ -208,6 +212,10 @@ impl MainView {
             // The window may have closed while the board loaded; then there is nothing to
             // show it in.
             let _ = this.update_in(cx, |view, window, cx| {
+                // A user open ends here however it went, superseded included, so the poll resumes.
+                if !reload {
+                    view.tickets.settle(ticket);
+                }
                 let checked = if reload { view.end_reloading() } else { None };
                 if !view.tickets.is_latest(ticket) {
                     cx.notify();
@@ -568,7 +576,9 @@ impl MainView {
                     }
                     let dirty = view.is_dirty(cx);
                     let idle = view.is_idle(cx);
-                    let reaction = lifecycle::decide(dirty, checked, view.pending.is_some(), idle);
+                    // A user open still loading will replace the board, so a change waits for it.
+                    let held = view.pending.is_some() || view.tickets.is_opening();
+                    let reaction = lifecycle::decide(dirty, checked, held, idle);
                     view.react(reaction, window, cx);
                 }
             });

@@ -1,7 +1,9 @@
 //! Resizing through the handles: the gesture, its draft, the one commit, and the cancels.
 
 use placemat_core::board::{Element, Kind, Point, Size};
-use placemat_core::edit::{Document, Edit, Effect, Geometry, Handle, Tools, handles};
+use placemat_core::edit::{
+    Button, Document, Edit, Effect, Geometry, Handle, Pointer, Tools, handles,
+};
 
 use crate::board_util::ALL_KINDS;
 use crate::create::{feed, left, mv, tools, up};
@@ -203,4 +205,102 @@ fn handles_need_exactly_one_selected_element_on_a_writable_board() {
     ro.select(sel(&[RECT]));
     assert!(ro.is_read_only());
     assert!(t.handle_target(&ro).is_none());
+}
+
+#[test]
+fn a_shift_press_on_a_handle_still_resizes() {
+    let (mut t, mut d) = (tools(), selected(&[RECT]));
+    let (x, y) = spot(&d, &t, Handle::Se, 1.0);
+    let press = Pointer::Down {
+        at: (x, y),
+        button: Button::Left,
+        shift: true,
+    };
+    assert_eq!(feed(&mut t, &mut d, press, 1.0), Effect::None);
+    assert_eq!(d.selection(), &sel(&[RECT]));
+    feed(&mut t, &mut d, mv(x + 60.0, y + 40.0, false), 1.0);
+    assert!(t.resizing().is_some());
+}
+
+/// A Se resize of `RECT` with its draft showing, and where the pointer is.
+fn mid_resize() -> (Tools, Document, (f64, f64)) {
+    let (mut t, mut d) = (tools(), selected(&[RECT]));
+    let (x, y) = spot(&d, &t, Handle::Se, 1.0);
+    feed(&mut t, &mut d, left(x, y), 1.0);
+    feed(&mut t, &mut d, mv(x + 60.0, y + 40.0, false), 1.0);
+    assert!(t.resizing().is_some(), "the drag passed the threshold");
+    (t, d, (x + 60.0, y + 40.0))
+}
+
+/// The gesture is gone without a trace, and a late release does nothing.
+fn assert_dropped(t: &mut Tools, d: &mut Document, at: (f64, f64)) {
+    assert!(t.is_idle(), "the gesture ended");
+    assert!(t.resizing().is_none(), "the draft is gone");
+    assert_eq!(text(d), ALL_KINDS, "the board is untouched");
+    assert_eq!(d.history_len(), 0, "no history");
+    assert_eq!(d.selection(), &sel(&[RECT]), "the selection stays");
+    assert_eq!(
+        feed(t, d, up(at.0, at.1), 1.0),
+        Effect::None,
+        "the late release does nothing"
+    );
+}
+
+#[test]
+fn escape_mid_resize_commits_nothing() {
+    let (mut t, mut d, at) = mid_resize();
+    assert_eq!(t.escape(&d), Effect::Redraw);
+    assert_dropped(&mut t, &mut d, at);
+}
+
+#[test]
+fn abandon_mid_resize_commits_nothing() {
+    let (mut t, mut d, at) = mid_resize();
+    assert_eq!(t.abandon(&d), Effect::Redraw);
+    assert_dropped(&mut t, &mut d, at);
+}
+
+#[test]
+fn a_lost_release_mid_resize_commits_nothing() {
+    let (mut t, mut d, at) = mid_resize();
+    let lost = Pointer::Move {
+        at,
+        held: false,
+        shift: false,
+    };
+    assert_eq!(feed(&mut t, &mut d, lost, 1.0), Effect::Redraw);
+    assert_dropped(&mut t, &mut d, at);
+}
+
+#[test]
+fn escape_before_the_threshold_just_ends_the_press() {
+    let (mut t, mut d) = (tools(), selected(&[RECT]));
+    let (x, y) = spot(&d, &t, Handle::Se, 1.0);
+    feed(&mut t, &mut d, left(x, y), 1.0);
+    assert_eq!(t.escape(&d), Effect::None);
+    assert!(t.is_idle());
+    assert_eq!(d.selection(), &sel(&[RECT]));
+}
+
+#[test]
+fn a_press_where_a_handle_would_be_does_not_resize_without_handles() {
+    let mut ro = doc_from_text(&ALL_KINDS.replacen("version=0", "version=1", 1));
+    ro.select(sel(&[RECT]));
+    for mut d in [ro, selected(&[RECT, "3kTq8wZp"])] {
+        let e = d.board().get(&id(RECT)).unwrap();
+        let (x, y) = handles(e, 1.0)
+            .into_iter()
+            .find(|(k, _)| *k == Handle::Se)
+            .unwrap()
+            .1;
+        let mut t = tools();
+        feed(&mut t, &mut d, left(x, y), 1.0);
+        feed(&mut t, &mut d, mv(x + 60.0, y + 40.0, false), 1.0);
+        assert!(t.resizing().is_none());
+        let effect = feed(&mut t, &mut d, up(x + 60.0, y + 40.0), 1.0);
+        assert!(
+            !matches!(effect, Effect::Commit(Edit::Resize { .. })),
+            "{effect:?}"
+        );
+    }
 }

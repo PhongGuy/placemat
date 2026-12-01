@@ -59,6 +59,10 @@ debug = 0
 [profile.test]
 debug = false
 
+# The board model's tests churn thousands of shapes; optimised, they run in seconds.
+[profile.test.package.placemat-core]
+opt-level = 3
+
 [profile.release]
 strip = true
 lto = "thin"

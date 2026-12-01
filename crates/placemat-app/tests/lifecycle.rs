@@ -339,3 +339,41 @@ fn a_hidden_character_in_a_failed_name_is_shown_as_a_tag() {
         "{text}"
     );
 }
+
+#[test]
+fn trailing_dots_are_dropped_before_the_board_extension() {
+    let d = std::path::Path::new("/r");
+    assert_eq!(with_board_extension(&d.join("plan.")), d.join("plan.board"));
+    assert_eq!(
+        with_board_extension(&d.join("plan..")),
+        d.join("plan.board")
+    );
+    assert_eq!(
+        with_board_extension(&d.join("plan.board.")),
+        d.join("plan.board")
+    );
+    assert_eq!(
+        with_board_extension(&d.join("plan.BOARD")),
+        d.join("plan.BOARD")
+    );
+}
+
+#[test]
+fn a_name_of_only_dots_is_left_as_today() {
+    let d = std::path::Path::new("/r");
+    assert_eq!(with_board_extension(&d.join("...")), d.join("....board"));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_non_utf8_name_is_left_as_today() {
+    use std::os::unix::ffi::OsStrExt;
+    let d = std::path::Path::new("/r");
+    let name = std::ffi::OsStr::from_bytes(b"pl\xffan.");
+    let mut want = d.join(name).into_os_string();
+    want.push(".board");
+    assert_eq!(
+        with_board_extension(&d.join(name)),
+        std::path::PathBuf::from(want)
+    );
+}

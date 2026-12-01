@@ -403,7 +403,7 @@ impl MainView {
     /// and runs `then` once the write succeeds. Before writing it asks when the path now
     /// resolves to another file than the one chosen, or when the file changed since last seen.
     /// A path that cannot be resolved is written anyway, so the save reports the error; a file
-    /// that cannot be compared is asked about as a changed one.
+    /// that cannot be compared is asked about as one that could not be checked.
     fn save(&mut self, then: Then, window: &mut Window, cx: &mut Context<Self>) {
         let Some(file) = &self.file else {
             self.save_as(then, window, cx);
@@ -421,29 +421,21 @@ impl MainView {
             },
             Err(_) => SaveStep::Write,
         };
-        let (message, detail, yes) = match (step, now) {
-            (SaveStep::AskRetarget, Ok(now)) => (
-                format!("Save to {}?", notice::clean(&now.display().to_string())),
-                format!("{} now points to a different file.", self.name()),
-                "Save",
-            ),
-            (SaveStep::AskOverwrite, _) => (
-                format!("{} changed on disk since you opened it.", self.name()),
-                "Saving replaces those changes.".to_owned(),
-                "Overwrite",
-            ),
-            _ => {
-                if self.write_to(path, cx) {
-                    self.run_then(then, window, cx);
-                }
-                return;
+        let prompt = now
+            .as_ref()
+            .ok()
+            .and_then(|now| lifecycle::save_prompt(step, &self.name(), now));
+        let Some(prompt) = prompt else {
+            if self.write_to(path, cx) {
+                self.run_then(then, window, cx);
             }
+            return;
         };
         let answer = window.prompt(
             PromptLevel::Warning,
-            &message,
-            Some(&detail),
-            &[yes, "Cancel"],
+            &prompt.message,
+            Some(&prompt.detail),
+            &[prompt.confirm, "Cancel"],
             cx,
         );
         self.pending = Some(Pending::Confirm);
@@ -541,12 +533,12 @@ impl MainView {
         let Some(editor) = &self.board else {
             return false;
         };
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
         let saved = match editor.update(cx, |editor, cx| editor.save_to(&path, cx)) {
             Ok(saved) => {
-                let name = path
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_default();
                 self.save_warning =
                     lifecycle::save_warning_text(&name, saved.bytes, saved.unconfirmed.is_some())
                         .map(Into::into);
@@ -556,7 +548,7 @@ impl MainView {
                 true
             }
             Err(e) => {
-                self.save_error = Some(notice::clean(&e.to_string()).into());
+                self.save_error = Some(lifecycle::save_error_text(&name, &e).into());
                 false
             }
         };

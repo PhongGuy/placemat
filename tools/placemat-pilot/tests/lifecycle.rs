@@ -565,3 +565,77 @@ async fn saving_a_board_over_the_team_cap_writes_it_and_warns() {
         )
         .await;
 }
+
+// Both scenarios rely on chmod binding, which root defeats, as for the save scenarios in edit.rs.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_that_cannot_be_checked_is_asked_about_and_saved_anyway() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::TempDir::new().unwrap();
+    let a = dir.path().join("a.board");
+    std::fs::write(&a, shapes(&["a", "b"])).unwrap();
+    let pilot = launched_on(&a).await;
+    dirty(&pilot).await;
+    title_is(&pilot, "*a.board - Placemat").await;
+
+    /// Gives the file its mode back even when an assertion panics.
+    struct Readable<'a>(&'a Path);
+    impl Drop for Readable<'_> {
+        fn drop(&mut self) {
+            let _ = std::fs::set_permissions(self.0, std::fs::Permissions::from_mode(0o600));
+        }
+    }
+    std::fs::set_permissions(&a, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let restore = Readable(&a);
+    pilot.ok("key", json!({"keys": "ctrl-s"})).await;
+    let shown = pilot.ok("dialog", json!({})).await;
+    assert_eq!(
+        shown["dialog"]["message"],
+        json!("a.board could not be checked for outside changes."),
+        "{shown}"
+    );
+    assert_eq!(
+        shown["dialog"]["buttons"],
+        json!(["Save Anyway", "Cancel"]),
+        "{shown}"
+    );
+    pilot.ok("dialog", json!({"button": "Save Anyway"})).await;
+    title_is(&pilot, "a.board - Placemat").await;
+    drop(restore);
+    let saved = load(&std::fs::read(&a).unwrap()).unwrap().board;
+    assert_eq!(saved.len(), 1, "Save Anyway wrote the edit");
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_save_into_a_read_only_folder_says_so() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::TempDir::new().unwrap();
+    let a = dir.path().join("a.board");
+    std::fs::write(&a, shapes(&["a"])).unwrap();
+    let pilot = launched_on(&a).await;
+
+    /// Restores the directory's mode even when an assertion panics, so the TempDir can be removed.
+    struct Writable<'a>(&'a Path);
+    impl Drop for Writable<'_> {
+        fn drop(&mut self) {
+            let _ = std::fs::set_permissions(self.0, std::fs::Permissions::from_mode(0o700));
+        }
+    }
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o500)).unwrap();
+    let restore = Writable(dir.path());
+    pilot.ok("key", json!({"keys": "ctrl-s"})).await;
+    let tree = pilot
+        .ok("tree", json!({"wait_for": {"id": ["board-save-error"]}}))
+        .await;
+    drop(restore);
+    let said = node(&tree, "board-save-error")["name"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    assert_eq!(
+        said,
+        "Could not save a.board: it or its folder is read-only."
+    );
+    assert_eq!(std::fs::read_to_string(&a).unwrap(), shapes(&["a"]));
+}

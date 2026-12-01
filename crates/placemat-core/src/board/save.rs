@@ -19,9 +19,10 @@ pub enum SaveError {
     /// again is safe.
     #[error("cannot save the board: {0}")]
     Io(#[from] std::io::Error),
-    /// The path names a directory, a dangling symlink or anything else but a regular file or a
-    /// new name; nothing was touched.
-    #[error("not a regular file")]
+    /// The path names a directory or anything else but a regular file or a new name, or a link
+    /// that cannot be followed (dangling, looping, or through a folder that cannot be searched);
+    /// nothing was touched.
+    #[error("not a regular file, or a link that cannot be followed")]
     NotAFile,
 }
 

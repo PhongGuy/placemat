@@ -232,3 +232,23 @@ fn save_replaces_read_only_target_and_keeps_mode() {
         0o444
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn a_link_loop_is_refused_and_left_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let (a, b) = (dir.path().join("a.board"), dir.path().join("b.board"));
+    std::os::unix::fs::symlink(&b, &a).unwrap();
+    std::os::unix::fs::symlink(&a, &b).unwrap();
+    let r = save(&a, &board());
+    assert!(matches!(r, Err(SaveError::NotAFile)), "{r:?}");
+    assert_eq!(names(dir.path()), ["a.board", "b.board"]);
+}
+
+#[test]
+fn not_a_file_says_it_may_be_a_link_that_cannot_be_followed() {
+    assert_eq!(
+        SaveError::NotAFile.to_string(),
+        "not a regular file, or a link that cannot be followed"
+    );
+}

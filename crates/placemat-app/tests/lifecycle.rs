@@ -1,10 +1,12 @@
 //! The pure parts of the file lifecycle: the title, the extension, the decisions and the texts.
 
 use placemat_app::lifecycle::{
-    Landing, Reaction, SaveStep, UNCONFIRMED_TEXT, before_save, before_unchecked_save, decide,
-    over_cap_text, reload_landing, save_warning_text, title, with_board_extension,
+    Landing, Reaction, SavePrompt, SaveStep, UNCONFIRMED_TEXT, before_save, before_unchecked_save,
+    decide, over_cap_text, reload_landing, save_error_text, save_prompt, save_warning_text, title,
+    with_board_extension,
 };
-use placemat_core::board::{Board, DiskCheck, DiskStamp, save};
+use placemat_core::board::{Board, DiskCheck, DiskStamp, SaveError, WriteError, save};
+use std::io::{Error, ErrorKind};
 
 #[test]
 fn the_title_names_the_board_and_marks_unsaved_changes() {
@@ -164,7 +166,7 @@ fn a_save_asks_when_the_link_moved_or_the_file_changed() {
 fn a_file_that_could_not_be_compared_is_never_written_without_asking() {
     let here = std::path::Path::new("/r/a.board");
     let there = std::path::Path::new("/elsewhere/a.board");
-    assert_eq!(before_unchecked_save(here, here), SaveStep::AskOverwrite);
+    assert_eq!(before_unchecked_save(here, here), SaveStep::AskUnchecked);
     assert_eq!(before_unchecked_save(here, there), SaveStep::AskRetarget);
 }
 
@@ -211,4 +213,129 @@ fn an_over_cap_save_warns_alone_or_with_the_unconfirmed_line() {
     let both = save_warning_text("big.board", 2 << 20, true).unwrap();
     let lines: Vec<&str> = both.lines().collect();
     assert_eq!(lines, [over.as_str(), UNCONFIRMED_TEXT], "{both}");
+}
+
+fn parts(p: &SavePrompt) -> (&str, &str, &str) {
+    (p.message.as_str(), p.detail.as_str(), p.confirm)
+}
+
+#[test]
+fn a_write_asks_nothing() {
+    let now = std::path::Path::new("/r/a.board");
+    assert_eq!(save_prompt(SaveStep::Write, "a.board", now), None);
+}
+
+#[test]
+fn the_moved_link_and_changed_file_prompts_keep_their_words() {
+    let now = std::path::Path::new("/elsewhere/a.board");
+    let retarget = save_prompt(SaveStep::AskRetarget, "a.board", now).unwrap();
+    assert_eq!(
+        parts(&retarget),
+        (
+            "Save to /elsewhere/a.board?",
+            "a.board now points to a different file.",
+            "Save"
+        )
+    );
+    let overwrite = save_prompt(SaveStep::AskOverwrite, "a.board", now).unwrap();
+    assert_eq!(
+        parts(&overwrite),
+        (
+            "a.board changed on disk since you opened it.",
+            "Saving replaces those changes.",
+            "Overwrite"
+        )
+    );
+}
+
+#[test]
+fn an_unchecked_file_is_asked_about_in_its_own_words() {
+    let now = std::path::Path::new("/r/a.board");
+    let unchecked = save_prompt(SaveStep::AskUnchecked, "a.board", now).unwrap();
+    assert_eq!(
+        parts(&unchecked),
+        (
+            "a.board could not be checked for outside changes.",
+            "Saving anyway replaces the file with this board.",
+            "Save Anyway"
+        )
+    );
+}
+
+#[test]
+fn a_hidden_character_in_a_prompt_is_shown_as_a_tag() {
+    let now = std::path::Path::new("/r/a\u{202e}.board");
+    let unchecked = save_prompt(SaveStep::AskUnchecked, "a\u{202e}.board", now).unwrap();
+    assert_eq!(
+        unchecked.message,
+        "a<U+202E>.board could not be checked for outside changes."
+    );
+    let retarget = save_prompt(SaveStep::AskRetarget, "a\u{202e}.board", now).unwrap();
+    assert_eq!(retarget.message, "Save to /r/a<U+202E>.board?");
+    assert_eq!(
+        retarget.detail,
+        "a<U+202E>.board now points to a different file."
+    );
+}
+
+fn failed(kind: ErrorKind) -> SaveError {
+    SaveError::Io(Error::from(kind))
+}
+
+#[test]
+fn a_refused_save_says_the_file_or_its_folder_is_read_only() {
+    assert_eq!(
+        save_error_text("a.board", &failed(ErrorKind::PermissionDenied)),
+        "Could not save a.board: it or its folder is read-only."
+    );
+}
+
+#[test]
+fn a_save_to_a_read_only_drive_says_so() {
+    assert_eq!(
+        save_error_text("a.board", &failed(ErrorKind::ReadOnlyFilesystem)),
+        "Could not save a.board: it is on a read-only drive."
+    );
+}
+
+#[test]
+fn a_target_that_is_not_a_file_says_so() {
+    assert_eq!(
+        save_error_text("a.board", &SaveError::NotAFile),
+        "Could not save a.board: it is not a regular file, or it is a link that cannot be followed."
+    );
+}
+
+#[test]
+fn any_other_failure_names_the_file_and_the_error() {
+    let io = Error::from(ErrorKind::NotFound);
+    let text = format!("Could not save a.board: {io}");
+    assert_eq!(save_error_text("a.board", &SaveError::Io(io)), text);
+}
+
+#[test]
+fn a_board_that_could_not_be_written_names_the_file_and_the_reason() {
+    let e = SaveError::Write(WriteError::ReadOnly { found: 99 });
+    let text = format!("Could not save a.board: {e}");
+    assert_eq!(save_error_text("a.board", &e), text);
+}
+
+#[cfg(unix)]
+#[test]
+fn the_unix_codes_for_refused_and_read_only_get_their_words() {
+    let refused = "Could not save a.board: it or its folder is read-only.";
+    let drive = "Could not save a.board: it is on a read-only drive.";
+    for (code, want) in [(13, refused), (1, refused), (30, drive)] {
+        let e = SaveError::Io(Error::from_raw_os_error(code));
+        assert_eq!(save_error_text("a.board", &e), want, "os error {code}");
+    }
+}
+
+#[test]
+fn a_hidden_character_in_a_failed_name_is_shown_as_a_tag() {
+    let text = save_error_text("a\u{202e}.board", &SaveError::NotAFile);
+    assert!(
+        text.starts_with("Could not save a<U+202E>.board: "),
+        "{text}"
+    );
 }

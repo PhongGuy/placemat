@@ -1,10 +1,11 @@
 //! The UI-free parts of a board's file lifecycle: what the window title says, the name a
 //! board is saved under, how the window answers a change on disk, what a save confirms first
-//! and the warning for a board too large for a team server.
+//! and why it failed, and the warning for a board too large for a team server.
 
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-use placemat_core::board::{DiskCheck, DiskStamp, LIMITS};
+use placemat_core::board::{DiskCheck, DiskStamp, LIMITS, SaveError};
 
 use crate::viewer::notice;
 
@@ -110,6 +111,8 @@ pub enum SaveStep {
     AskRetarget,
     /// The file changed since Placemat last saw it; ask before replacing that change.
     AskOverwrite,
+    /// The file could not be compared with what Placemat last saw; ask before replacing it.
+    AskUnchecked,
 }
 
 /// The step before saving to `now`, the file the board's path resolves to, when `confirmed` is
@@ -127,13 +130,76 @@ pub fn before_save(confirmed: &Path, now: &Path, check: &DiskCheck) -> SaveStep 
 }
 
 /// The step before saving to `now` when the file could not be compared with the known stamp.
-/// A save never reads what it replaces, so an unseen file is asked about like a changed one.
+/// A save never reads what it replaces, so an unseen file is asked about as unchecked; a moved
+/// link is still asked about first.
 pub fn before_unchecked_save(confirmed: &Path, now: &Path) -> SaveStep {
     if now == confirmed {
-        SaveStep::AskOverwrite
+        SaveStep::AskUnchecked
     } else {
         SaveStep::AskRetarget
     }
+}
+
+/// The question a save asks before it writes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct SavePrompt {
+    /// The headline.
+    pub message: String,
+    /// The line under it.
+    pub detail: String,
+    /// The label of the button that saves; the other button is Cancel.
+    pub confirm: &'static str,
+}
+
+/// The prompt for `step` on a board named `name` whose path resolves to `now`, or None for a
+/// step that writes at once.
+pub fn save_prompt(step: SaveStep, name: &str, now: &Path) -> Option<SavePrompt> {
+    // Each inserted name is cleaned on its own, so the fixed words stay exactly as written.
+    let name = notice::clean(name);
+    let (message, detail, confirm) = match step {
+        SaveStep::Write => return None,
+        SaveStep::AskRetarget => (
+            format!("Save to {}?", notice::clean(&now.display().to_string())),
+            format!("{name} now points to a different file."),
+            "Save",
+        ),
+        SaveStep::AskOverwrite => (
+            format!("{name} changed on disk since you opened it."),
+            "Saving replaces those changes.".to_owned(),
+            "Overwrite",
+        ),
+        SaveStep::AskUnchecked => (
+            format!("{name} could not be checked for outside changes."),
+            "Saving anyway replaces the file with this board.".to_owned(),
+            "Save Anyway",
+        ),
+    };
+    Some(SavePrompt {
+        message,
+        detail,
+        confirm,
+    })
+}
+
+/// The banner text for a save of the file `name` that failed with `e`, cleaned.
+pub fn save_error_text(name: &str, e: &SaveError) -> String {
+    // A refused save is usually the folder, since a save replaces the file by renaming into it.
+    let why = match e {
+        SaveError::Io(io) if io.kind() == ErrorKind::PermissionDenied => {
+            "it or its folder is read-only.".to_owned()
+        }
+        SaveError::Io(io) if io.kind() == ErrorKind::ReadOnlyFilesystem => {
+            "it is on a read-only drive.".to_owned()
+        }
+        SaveError::NotAFile => {
+            "it is not a regular file, or it is a link that cannot be followed.".to_owned()
+        }
+        // The core's own wording would repeat "save", so the bare I/O error follows the name.
+        SaveError::Io(io) => io.to_string(),
+        SaveError::Write(_) | _ => e.to_string(),
+    };
+    notice::clean(&format!("Could not save {name}: {why}"))
 }
 
 /// One mebibyte, the unit the over-cap warning speaks in.

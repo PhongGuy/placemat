@@ -308,11 +308,9 @@ fn a_target_that_is_not_a_file_says_so() {
 
 #[test]
 fn any_other_failure_names_the_file_and_the_error() {
-    let e = failed(ErrorKind::NotFound);
-    assert_eq!(
-        save_error_text("a.board", &e),
-        format!("Could not save a.board: {e}")
-    );
+    let io = Error::from(ErrorKind::NotFound);
+    let text = format!("Could not save a.board: {io}");
+    assert_eq!(save_error_text("a.board", &SaveError::Io(io)), text);
 }
 
 #[cfg(unix)]

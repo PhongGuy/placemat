@@ -195,7 +195,9 @@ pub fn save_error_text(name: &str, e: &SaveError) -> String {
         SaveError::NotAFile => {
             "it is not a regular file, or it is a link that cannot be followed.".to_owned()
         }
-        SaveError::Write(_) | SaveError::Io(_) | _ => e.to_string(),
+        // The core's own wording would repeat "save", so the bare I/O error follows the name.
+        SaveError::Io(io) => io.to_string(),
+        SaveError::Write(_) | _ => e.to_string(),
     };
     notice::clean(&format!("Could not save {name}: {why}"))
 }

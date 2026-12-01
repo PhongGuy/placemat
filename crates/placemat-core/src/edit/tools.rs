@@ -75,9 +75,10 @@ impl Tools {
         // Moves and releases follow the live gesture; a hover goes to the active tool.
         let to_select = match ev {
             Pointer::Down { .. } if !self.is_idle() => return Effect::None,
-            Pointer::Down { button, .. } => {
-                button == Button::Middle || self.active == ToolKind::Select
-            }
+            Pointer::Down { button, .. } => match button {
+                Button::Left => self.active == ToolKind::Select,
+                Button::Middle => true,
+            },
             Pointer::Move { .. } | Pointer::Up { .. } => {
                 !self.select.is_idle() || (self.create.is_idle() && self.active == ToolKind::Select)
             }
@@ -91,7 +92,13 @@ impl Tools {
                     .down(doc, at, self.active, &mut self.rng, &self.style)
             }
             Pointer::Move { at, held, shift } => self.create.moved(at, held, shift, zoom),
-            Pointer::Up { at, button } => self.create.up(at, button == Button::Left),
+            Pointer::Up { at, button } => {
+                let left = match button {
+                    Button::Left => true,
+                    Button::Middle => false,
+                };
+                self.create.up(at, left)
+            }
         };
         if matches!(effect, Effect::Commit(_)) {
             self.active = ToolKind::Select;

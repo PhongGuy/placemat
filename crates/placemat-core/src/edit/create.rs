@@ -8,9 +8,8 @@ use crate::board::{
 };
 
 /// What a newly drawn shape looks like.
-#[non_exhaustive]
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Style {
+pub(crate) struct Style {
     /// The outline.
     pub stroke: Stroke,
     /// The interior of a box.
@@ -62,11 +61,12 @@ impl CreateTool {
             return Effect::None;
         };
         let board = doc.board();
-        let (id, seed) = (rng.element_id(board), rng.seed());
+        // The key is checked first so a refused press leaves the rng where it was.
         let z = match board.next_z() {
             Ok(z) => z,
             Err(limit) => return Effect::Refused(limit),
         };
+        let (id, seed) = (rng.element_id(board), rng.seed());
         let mut draft = Element::new(id, seed, z, body);
         draft.stroke = style.stroke;
         self.state = State::Pointing { start: at, draft };
@@ -191,7 +191,8 @@ fn click_box(draft: &mut Element, start: (f64, f64)) -> bool {
 }
 
 /// Where the drawing ends for a pointer at `at`: with Shift, a box squares to its larger side
-/// from the press corner, and a line keeps its length at the nearest fifteen degrees.
+/// from the press corner, a line keeps its length at the nearest fifteen degrees, and a text
+/// or freehand end stays at the pointer.
 fn end(draft: &Element, start: (f64, f64), at: (f64, f64), shift: bool) -> (f64, f64) {
     let (dx, dy) = (at.0 - start.0, at.1 - start.1);
     if !shift {
@@ -203,7 +204,8 @@ fn end(draft: &Element, start: (f64, f64), at: (f64, f64), shift: bool) -> (f64,
             let sign = |v: f64| if v < 0.0 { -1.0 } else { 1.0 };
             (start.0 + sign(dx) * side, start.1 + sign(dy) * side)
         }
-        Kind::Line(_) | Kind::Arrow(_) | Kind::Text(_) | Kind::Freedraw(_) => {
+        Kind::Text(_) | Kind::Freedraw(_) => at,
+        Kind::Line(_) | Kind::Arrow(_) => {
             let step = std::f64::consts::PI / 12.0;
             let angle = (dy.atan2(dx) / step).round() * step;
             let length = dx.hypot(dy);
@@ -249,5 +251,32 @@ fn reshape(draft: &mut Element, start: (f64, f64), at: (f64, f64), shift: bool) 
             arrow.to = ArrowEnd::Free(b);
         }
         Kind::Text(_) | Kind::Freedraw(_) => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::end;
+    use crate::board::{Element, ElementId, Kind, Path, Point, Seed, Text, ZKey};
+
+    fn element(kind: Kind) -> Element {
+        Element::new(
+            ElementId::new("t").unwrap(),
+            Seed::new(1).unwrap(),
+            ZKey::new("a1").unwrap(),
+            kind,
+        )
+    }
+
+    #[test]
+    fn shift_leaves_a_text_or_freehand_end_at_the_pointer() {
+        let origin = Point::new(0, 0);
+        for kind in [
+            Kind::Text(Text::new(origin, "note".to_owned())),
+            Kind::Freedraw(Path::new(origin, vec![origin; 2])),
+        ] {
+            let draft = element(kind);
+            assert_eq!(end(&draft, (0.0, 0.0), (100.0, 30.0), true), (100.0, 30.0));
+        }
     }
 }

@@ -110,3 +110,49 @@ fn a_read_only_board_refuses_an_insert() {
         .unwrap_err();
     assert!(matches!(err, EditError::ReadOnly));
 }
+
+#[test]
+fn an_insert_refused_part_way_rolls_back_whole() {
+    let mut d = doc(&board_of(vec![rect("x", "a1", 0, 0)]));
+    d.select(sel(&["x"]));
+    let before = text(&d);
+    // The board takes an insert in id order, so `a` is on it when `b` is refused.
+    let far = el(
+        "b",
+        "a3",
+        Kind::Rect(Boxed::new(Point::new(1 << 25, 0), Size::new(10, 10))),
+    );
+    let err = d
+        .apply(
+            Edit::Insert {
+                elements: vec![far, rect("a", "a2", 500, 0)],
+            },
+            &STUB,
+        )
+        .unwrap_err();
+    assert!(matches!(err, EditError::Limit(_)), "{err:?}");
+    assert!(d.board().get(&id("a")).is_none());
+    assert_eq!(text(&d), before);
+    assert_eq!(d.history_len(), 0);
+    assert_eq!(d.selection(), &sel(&["x"]));
+    assert!(!d.is_dirty());
+}
+
+#[test]
+fn an_existing_id_refusal_keeps_the_selection() {
+    let mut d = doc(&board_of(vec![
+        rect("a", "a1", 0, 0),
+        rect("b", "a2", 400, 0),
+    ]));
+    d.select(sel(&["b"]));
+    let err = d
+        .apply(
+            Edit::Insert {
+                elements: vec![rect("a", "a3", 900, 0)],
+            },
+            &STUB,
+        )
+        .unwrap_err();
+    assert!(matches!(err, EditError::Exists { .. }), "{err:?}");
+    assert_eq!(d.selection(), &sel(&["b"]));
+}

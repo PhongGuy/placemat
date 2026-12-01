@@ -1,13 +1,13 @@
 //! Resizing through the handles: the gesture, its draft, the one commit, and the cancels.
 
-use placemat_core::board::{Element, Kind, Point, Size};
+use placemat_core::board::{Boxed, Element, Kind, Point, Size};
 use placemat_core::edit::{
     Button, Document, Edit, Effect, Geometry, Handle, Pointer, Tools, handles,
 };
 
 use crate::board_util::ALL_KINDS;
 use crate::create::{feed, left, mv, tools, up};
-use crate::util::{STUB, doc_from_text, id, sel, text};
+use crate::util::{STUB, board_of, doc, doc_from_text, el, id, rect, sel, text};
 
 /// The second rect of `ALL_KINDS`: at 480 120, size 200 100.
 pub const RECT: &str = "7hWc4nRd";
@@ -303,4 +303,125 @@ fn a_press_where_a_handle_would_be_does_not_resize_without_handles() {
             "{effect:?}"
         );
     }
+}
+
+#[test]
+fn dragging_past_the_opposite_edge_flips_and_keeps_a_side_of_one() {
+    for (h, by, at, size) in [
+        (Handle::E, (-250.0, 0.0), (430, 120), (50, 100)),
+        (Handle::N, (0.0, 130.0), (480, 220), (200, 30)),
+        (Handle::E, (-200.0, 0.0), (480, 120), (1, 100)),
+    ] {
+        let (mut t, mut d) = (tools(), selected(&[RECT]));
+        assert_eq!(
+            drag(&mut t, &mut d, h, by, false),
+            resize_box(RECT, at, size),
+            "{h:?} {by:?}"
+        );
+    }
+}
+
+#[test]
+fn a_zero_size_box_resizes_from_its_corner() {
+    let (mut t, mut d) = (tools(), selected(&["d1Mn5pQr"]));
+    drag(&mut t, &mut d, Handle::Se, (40.0, 30.0), false);
+    assert_eq!(
+        box_of(&d, "d1Mn5pQr"),
+        (Point::new(-10, 0), Size::new(40, 30))
+    );
+}
+
+/// `COORD_MAX`, the largest coordinate or size in whole units.
+pub const M: i32 = 1 << 24;
+
+#[test]
+fn shift_keeps_the_ratio_and_a_corner_takes_the_larger_scale() {
+    for (h, by, at, size) in [
+        (Handle::Se, (100.0, 10.0), (480, 120), (300, 150)),
+        (Handle::Se, (10.0, 100.0), (480, 120), (400, 200)),
+        (Handle::Nw, (-100.0, 0.0), (380, 70), (300, 150)),
+        // Past the opposite edge the box flips and keeps the ratio.
+        (Handle::Se, (-300.0, 0.0), (280, 120), (200, 100)),
+    ] {
+        let (mut t, mut d) = (tools(), selected(&[RECT]));
+        assert_eq!(
+            drag(&mut t, &mut d, h, by, true),
+            resize_box(RECT, at, size),
+            "{h:?} {by:?}"
+        );
+    }
+}
+
+#[test]
+fn shift_on_an_edge_scales_the_other_side_about_its_centre() {
+    for (h, by, at, size) in [
+        (Handle::E, (100.0, 0.0), (480, 95), (300, 150)),
+        (Handle::S, (0.0, 50.0), (430, 120), (300, 150)),
+        // An odd change rounds the new top down (div_euclid): 52 above the old centre, 51 below.
+        (Handle::E, (6.0, 0.0), (480, 118), (206, 103)),
+    ] {
+        let (mut t, mut d) = (tools(), selected(&[RECT]));
+        assert_eq!(
+            drag(&mut t, &mut d, h, by, true),
+            resize_box(RECT, at, size),
+            "{h:?} {by:?}"
+        );
+    }
+}
+
+#[test]
+fn the_release_keeps_the_last_moves_shift() {
+    let (mut t, mut d) = (tools(), selected(&[RECT]));
+    let (x, y) = spot(&d, &t, Handle::Se, 1.0);
+    feed(&mut t, &mut d, left(x, y), 1.0);
+    feed(&mut t, &mut d, mv(x + 100.0, y + 10.0, true), 1.0);
+    assert_eq!(
+        draft_box(t.resizing().unwrap()),
+        (Point::new(480, 120), Size::new(300, 150))
+    );
+    feed(&mut t, &mut d, mv(x + 100.0, y + 10.0, false), 1.0);
+    assert_eq!(
+        draft_box(t.resizing().unwrap()),
+        (Point::new(480, 120), Size::new(300, 110))
+    );
+    feed(&mut t, &mut d, mv(x + 100.0, y + 10.0, true), 1.0);
+    let effect = feed(&mut t, &mut d, up(x + 100.0, y + 10.0), 1.0);
+    assert_eq!(effect, resize_box(RECT, (480, 120), (300, 150)));
+}
+
+/// A 100 x 100 rect `a` at the origin, selected.
+fn square() -> Document {
+    let body = Boxed::new(Point::new(0, 0), Size::new(100, 100));
+    let mut d = doc(&board_of(vec![el("a", "a1", Kind::Rect(body))]));
+    d.select(sel(&["a"]));
+    d
+}
+
+#[test]
+fn a_box_clamps_to_the_coordinate_range_and_the_commit_lands() {
+    let far = 3.0 * f64::from(M);
+    for (h, by, shift, at, size) in [
+        (Handle::Se, (far, far), false, (0, 0), (M, M)),
+        (Handle::Nw, (-far, -far), false, (100 - M, 100 - M), (M, M)),
+        (Handle::Se, (far, 0.0), true, (0, 0), (M, M)),
+    ] {
+        let (mut t, mut d) = (tools(), square());
+        // `feed` unwraps the apply, so a refused commit fails here.
+        assert_eq!(
+            drag(&mut t, &mut d, h, by, shift),
+            resize_box("a", at, size),
+            "{h:?}"
+        );
+        assert_eq!(d.history_len(), 1);
+    }
+}
+#[test]
+fn shift_keeps_the_ratio_at_the_coordinate_limit() {
+    // A 200 x 100 rect: the width clamps to M and the height follows at half of it.
+    let mut d = doc(&board_of(vec![rect("w", "a1", 0, 0)]));
+    d.select(sel(&["w"]));
+    let mut t = tools();
+    let far = 3.0 * f64::from(M);
+    let effect = drag(&mut t, &mut d, Handle::Se, (far, 0.0), true);
+    assert_eq!(effect, resize_box("w", (0, 0), (M, M / 2)));
 }

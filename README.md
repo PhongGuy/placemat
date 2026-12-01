@@ -8,7 +8,7 @@ Early, with the first piece of boards in place. You can make a new board or open
 
 ## Build and run
 
-You need Rust 1.99 or newer, a C compiler, and on Linux the system libraries listed in [CONTRIBUTING.md](CONTRIBUTING.md#requirements). From a checkout:
+You need Rust 1.100 or newer, a C compiler, and on Linux the system libraries listed in [CONTRIBUTING.md](CONTRIBUTING.md#requirements). From a checkout:
 
     make
 

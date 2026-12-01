@@ -7,7 +7,7 @@ resolver = "3"
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.99"
+rust-version = "1.100"
 license = "MIT OR Apache-2.0"
 publish = false
 
@@ -32,7 +32,7 @@ base64 = "0.23.1"
 clap = { version = "4.6.7", features = ["derive"] }
 fastrand = "=2.5.0"
 flate2 = "1.1.11"
-gpui-kit = { version = "=0.11.0", features = ["tree-sitter", "tree-sitter-bash", "tree-sitter-javascript", "tree-sitter-sql"] }
+gpui-kit = { version = "=0.12.0", features = ["tree-sitter", "tree-sitter-bash", "tree-sitter-javascript", "tree-sitter-sql"] }
 hex = "0.4.3"
 kdl = { version = "=6.7.1", default-features = false }
 libc = "0.2.191"

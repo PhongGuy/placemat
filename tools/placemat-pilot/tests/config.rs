@@ -81,7 +81,7 @@ fn the_pilot_workspace_pins_its_host_tag_and_optimises_its_dependencies() {
     let manifest: toml::Table = toml::from_str(&text).unwrap();
     assert_eq!(
         manifest["dependencies"]["gpui-pilot-host"]["tag"].as_str(),
-        Some("v0.10.0")
+        Some("v0.11.0")
     );
     assert_eq!(
         manifest["profile"]["dev"]["package"]["*"]["opt-level"].as_integer(),
@@ -103,11 +103,11 @@ fn ci_installs_the_server_at_the_commit_the_host_is_locked_to() {
         .trim_end_matches('"')
         .split_once('#')
         .unwrap();
-    assert_eq!(tag, "v0.10.0");
-    assert_eq!(rev, "b2ec1c64ed971d85c490b24daac49c678467dfa1");
+    assert_eq!(tag, "v0.11.0");
+    assert_eq!(rev, "5bddbdbec6c6806d3aaa265c7003f5318af87b42");
     let ci = std::fs::read_to_string(repo_root().join(".github/workflows/ci.yml")).unwrap();
     assert!(
-        ci.contains(&format!("# gpui-pilot {tag} (gpui-kit 0.11.0)")),
+        ci.contains(&format!("# gpui-pilot {tag} (gpui-kit 0.12.0)")),
         "the CI comment names {tag}"
     );
     assert!(ci.contains(&format!("--rev {rev}")), "CI installs {rev}");

@@ -15,7 +15,7 @@ If something is missing, I'll say what and help get the pull request over the li
 
 ## Requirements
 
-- Rust 1.99 or newer (the workspace's `rust-version` in `Cargo.toml`), from [rustup](https://rustup.rs).
+- Rust 1.100 or newer (the workspace's `rust-version` in `Cargo.toml`), from [rustup](https://rustup.rs).
 - A C compiler.
 - On Linux, the system libraries GPUI draws with. On Debian or Ubuntu, the same list CI installs:
 

@@ -2,10 +2,11 @@
 
 use placemat_app::lifecycle::{
     Landing, Reaction, SavePrompt, SaveStep, UNCONFIRMED_TEXT, before_save, before_unchecked_save,
-    decide, over_cap_text, reload_landing, save_prompt, save_warning_text, title,
+    decide, over_cap_text, reload_landing, save_error_text, save_prompt, save_warning_text, title,
     with_board_extension,
 };
-use placemat_core::board::{Board, DiskCheck, DiskStamp, save};
+use placemat_core::board::{Board, DiskCheck, DiskStamp, SaveError, save};
+use std::io::{Error, ErrorKind};
 
 #[test]
 fn the_title_names_the_board_and_marks_unsaved_changes() {
@@ -274,5 +275,62 @@ fn a_hidden_character_in_a_prompt_is_shown_as_a_tag() {
     assert_eq!(
         retarget.detail,
         "a<U+202E>.board now points to a different file."
+    );
+}
+
+fn failed(kind: ErrorKind) -> SaveError {
+    SaveError::Io(Error::from(kind))
+}
+
+#[test]
+fn a_refused_save_says_the_file_or_its_folder_is_read_only() {
+    assert_eq!(
+        save_error_text("a.board", &failed(ErrorKind::PermissionDenied)),
+        "Could not save a.board: it or its folder is read-only."
+    );
+}
+
+#[test]
+fn a_save_to_a_read_only_drive_says_so() {
+    assert_eq!(
+        save_error_text("a.board", &failed(ErrorKind::ReadOnlyFilesystem)),
+        "Could not save a.board: it is on a read-only drive."
+    );
+}
+
+#[test]
+fn a_target_that_is_not_a_file_says_so() {
+    assert_eq!(
+        save_error_text("a.board", &SaveError::NotAFile),
+        "Could not save a.board: it is not a regular file, or it is a link that cannot be followed."
+    );
+}
+
+#[test]
+fn any_other_failure_names_the_file_and_the_error() {
+    let e = failed(ErrorKind::NotFound);
+    assert_eq!(
+        save_error_text("a.board", &e),
+        format!("Could not save a.board: {e}")
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn the_unix_codes_for_refused_and_read_only_get_their_words() {
+    let refused = "Could not save a.board: it or its folder is read-only.";
+    let drive = "Could not save a.board: it is on a read-only drive.";
+    for (code, want) in [(13, refused), (1, refused), (30, drive)] {
+        let e = SaveError::Io(Error::from_raw_os_error(code));
+        assert_eq!(save_error_text("a.board", &e), want, "os error {code}");
+    }
+}
+
+#[test]
+fn a_hidden_character_in_a_failed_name_is_shown_as_a_tag() {
+    let text = save_error_text("a\u{202e}.board", &SaveError::NotAFile);
+    assert!(
+        text.starts_with("Could not save a<U+202E>.board: "),
+        "{text}"
     );
 }

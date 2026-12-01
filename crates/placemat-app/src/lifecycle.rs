@@ -1,10 +1,11 @@
 //! The UI-free parts of a board's file lifecycle: what the window title says, the name a
 //! board is saved under, how the window answers a change on disk, what a save confirms first
-//! and the warning for a board too large for a team server.
+//! and why it failed, and the warning for a board too large for a team server.
 
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-use placemat_core::board::{DiskCheck, DiskStamp, LIMITS};
+use placemat_core::board::{DiskCheck, DiskStamp, LIMITS, SaveError};
 
 use crate::viewer::notice;
 
@@ -179,6 +180,24 @@ pub fn save_prompt(step: SaveStep, name: &str, now: &Path) -> Option<SavePrompt>
         detail,
         confirm,
     })
+}
+
+/// The banner text for a save of the file `name` that failed with `e`, cleaned.
+pub fn save_error_text(name: &str, e: &SaveError) -> String {
+    // A refused save is usually the folder, since a save replaces the file by renaming into it.
+    let why = match e {
+        SaveError::Io(io) if io.kind() == ErrorKind::PermissionDenied => {
+            "it or its folder is read-only.".to_owned()
+        }
+        SaveError::Io(io) if io.kind() == ErrorKind::ReadOnlyFilesystem => {
+            "it is on a read-only drive.".to_owned()
+        }
+        SaveError::NotAFile => {
+            "it is not a regular file, or it is a link that cannot be followed.".to_owned()
+        }
+        SaveError::Write(_) | SaveError::Io(_) | _ => e.to_string(),
+    };
+    notice::clean(&format!("Could not save {name}: {why}"))
 }
 
 /// One mebibyte, the unit the over-cap warning speaks in.

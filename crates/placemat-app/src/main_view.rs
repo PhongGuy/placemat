@@ -533,12 +533,12 @@ impl MainView {
         let Some(editor) = &self.board else {
             return false;
         };
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
         let saved = match editor.update(cx, |editor, cx| editor.save_to(&path, cx)) {
             Ok(saved) => {
-                let name = path
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_default();
                 self.save_warning =
                     lifecycle::save_warning_text(&name, saved.bytes, saved.unconfirmed.is_some())
                         .map(Into::into);
@@ -548,7 +548,7 @@ impl MainView {
                 true
             }
             Err(e) => {
-                self.save_error = Some(notice::clean(&e.to_string()).into());
+                self.save_error = Some(lifecycle::save_error_text(&name, &e).into());
                 false
             }
         };

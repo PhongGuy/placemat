@@ -10,7 +10,7 @@ use gpui_kit::{
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Render, ScrollEvent,
     SharedString, Styled as _, TestSupportExt as _, Window, div,
 };
-use placemat_core::board::{Board, Rng, SaveError, Saved, save};
+use placemat_core::board::{Board, Limit, LimitReached, Rng, SaveError, Saved, save};
 use placemat_core::edit::{Document, Edit, EditError, Effect, Pointer, ToolKind, Tools};
 use placemat_core::scene::{Camera, Framing, Scene, TextMeasure};
 
@@ -23,10 +23,24 @@ use crate::viewer::{
     PickRect, PickSelect, Redo, Undo,
 };
 
-/// The edit error for an insert refused at a board limit.
-const LIMIT: &str = "Board element limit reached";
 /// The edit error for an insert refused for any other reason.
 const NOT_ADDED: &str = "Could not add the shape";
+
+/// The banner text for a refused shape: the limits a drawing can reach get their own words,
+/// and any other falls back to the plain refusal.
+fn refusal(r: &LimitReached) -> &'static str {
+    match r.limit {
+        Limit::Elements => "This board holds as many shapes as it can",
+        Limit::Order => "There is no room to stack another shape on top",
+        Limit::Range => "That shape reaches too far from the middle of the board",
+        Limit::PointsTotal
+        | Limit::PointsPerElement
+        | Limit::StringBytesTotal
+        | Limit::StringBytesEach
+        | Limit::UnknownBytesTotal
+        | _ => NOT_ADDED,
+    }
+}
 
 /// The view state the editor shares with the canvas element, which fits the camera to the
 /// canvas bounds until the user pans or zooms.
@@ -191,14 +205,16 @@ impl BoardEditor {
                 let insert = matches!(e, Edit::Insert { .. });
                 match self.doc.apply(e, &*self.measure) {
                     Ok(_) => self.edit_error = None,
-                    Err(EditError::Limit(_)) if insert => self.edit_error = Some(LIMIT.into()),
+                    Err(EditError::Limit(r)) if insert => {
+                        self.edit_error = Some(refusal(&r).into())
+                    }
                     Err(_) if insert => self.edit_error = Some(NOT_ADDED.into()),
                     Err(_) => {}
                 }
                 cx.notify();
             }
-            Effect::Refused(_) => {
-                self.edit_error = Some(LIMIT.into());
+            Effect::Refused(r) => {
+                self.edit_error = Some(refusal(&r).into());
                 cx.notify();
             }
             Effect::Pan {
@@ -220,6 +236,7 @@ impl BoardEditor {
     }
 
     /// Takes back the newest edit, or reapplies the newest undone one, while no gesture runs.
+    /// A step that changes the board clears the refusal banner, which no longer applies.
     fn history(&mut self, redo: bool, cx: &mut Context<Self>) {
         if !self.tools.is_idle() {
             return;
@@ -231,6 +248,7 @@ impl BoardEditor {
             self.doc.undo(m)
         };
         if changed {
+            self.edit_error = None;
             cx.notify();
         }
     }
@@ -324,5 +342,49 @@ impl Render for BoardEditor {
                 self.doc.is_read_only(),
                 cx.entity().downgrade(),
             ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use placemat_core::board::{
+        Board, Boxed, Element, ElementId, Kind, LIMITS, Point, Seed, Size, ZKey,
+    };
+
+    use super::refusal;
+
+    fn boxed(id: &str, z: &str, w: i32) -> Element {
+        Element::new(
+            ElementId::new(id).unwrap(),
+            Seed::new(1).unwrap(),
+            ZKey::new(z).unwrap(),
+            Kind::Rect(Boxed::new(Point::new(0, 0), Size::new(w, 100))),
+        )
+    }
+
+    #[test]
+    fn each_named_limit_gets_its_own_words() {
+        let mut top = Board::new();
+        top.insert(boxed("top", &"z".repeat(64), 100)).unwrap();
+        let order = top.next_z().unwrap_err();
+        assert_eq!(
+            refusal(&order),
+            "There is no room to stack another shape on top"
+        );
+
+        let range = Board::new()
+            .insert(boxed("wide", "a1", 1 << 25))
+            .unwrap_err();
+        assert_eq!(
+            refusal(&range),
+            "That shape reaches too far from the middle of the board"
+        );
+
+        let mut full = Board::new();
+        for i in 0..LIMITS.elements {
+            full.insert(boxed(&format!("e{i}"), "a1", 100)).unwrap();
+        }
+        let cap = full.insert(boxed("one-more", "a1", 100)).unwrap_err();
+        assert_eq!(refusal(&cap), "This board holds as many shapes as it can");
     }
 }

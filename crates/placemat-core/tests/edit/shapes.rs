@@ -247,3 +247,34 @@ fn a_board_with_no_key_left_refuses_the_press() {
     assert!(t.is_idle());
     assert!(t.draft().is_none());
 }
+
+#[test]
+fn a_refused_press_draws_nothing_from_the_rng() {
+    // The same seeded rng for both: a refused press before the drawing must not shift it.
+    let mut full = doc(&board_of(vec![rect("h", &"z".repeat(64), 0, 0)]));
+    let mut t = tools();
+    t.set(ToolKind::Rect, &full);
+    let refused = feed(&mut t, &mut full, left(0.0, 0.0), 1.0);
+    assert!(matches!(refused, Effect::Refused(_)), "{refused:?}");
+
+    let mut d = empty();
+    draw(
+        &mut t,
+        &mut d,
+        ToolKind::Rect,
+        (0.0, 0.0),
+        (50.0, 50.0),
+        false,
+    );
+    let (mut fresh, mut want) = (tools(), empty());
+    draw(
+        &mut fresh,
+        &mut want,
+        ToolKind::Rect,
+        (0.0, 0.0),
+        (50.0, 50.0),
+        false,
+    );
+    let (got, want) = (only(&d), only(&want));
+    assert_eq!((got.id, got.seed), (want.id, want.seed));
+}

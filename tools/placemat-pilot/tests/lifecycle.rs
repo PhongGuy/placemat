@@ -7,8 +7,8 @@ use std::path::Path;
 
 use common::{Pilot, find_node, fixture, launch_args, launch_with, leaves, node, rect};
 use placemat_core::board::{
-    Board, Boxed, Colour, Element, ElementId, Fill, FillStyle, Kind, Point, Seed, Size, ZKey, load,
-    write,
+    Board, Boxed, Colour, Element, ElementId, Fill, FillStyle, Kind, LIMITS, Path as BoardPath,
+    Point, Seed, Size, ZKey, load, write,
 };
 use serde_json::{Value, json};
 
@@ -591,6 +591,101 @@ async fn saving_a_board_over_the_team_cap_writes_it_and_warns() {
             json!({"target": {"id": ["board-save-warning"]}, "gone": true}),
         )
         .await;
+}
+
+/// A freedraw stroke of `n` points along one diagonal, so its box centre lies on the stroke.
+fn scribble(i: &str, z: &str, x: i32, n: i32) -> Element {
+    let points = (0..n).map(|k| Point::new(k * 2, k)).collect();
+    Element::new(
+        ElementId::new(i).unwrap(),
+        Seed::new(1).unwrap(),
+        ZKey::new(z).unwrap(),
+        Kind::Freedraw(BoardPath::new(Point::new(x, 0), points)),
+    )
+}
+
+/// The bytes one element adds to a board's written text.
+fn write_one_len(e: &Element) -> usize {
+    let mut b = Board::new();
+    b.insert(e.clone()).unwrap();
+    write(&b).unwrap().len() - write(&Board::new()).unwrap().len()
+}
+
+/// Twelve strokes whose text lands just over the team cap and under it less any one stroke.
+fn just_over_cap() -> String {
+    let build = |last: i32| {
+        let mut b = Board::new();
+        // Z keys a1..a9 then aA..aC, since a key may not end in 0.
+        for (k, z) in "123456789ABC".chars().enumerate() {
+            let k = i32::try_from(k).unwrap();
+            let n = if k == 11 { last } else { 8000 };
+            b.insert(scribble(&format!("s{k:02}"), &format!("a{z}"), k * 2000, n))
+                .unwrap();
+        }
+        write(&b).unwrap()
+    };
+    // Grow the last stroke until the text passes the cap.
+    let mut last = 1;
+    let mut text = build(last);
+    while text.len() <= LIMITS.team_bytes {
+        last += 50;
+        text = build(last);
+    }
+    println!("last stroke holds {last} points");
+    text
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_over_cap_warning_clears_when_a_save_lands_under_the_cap() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let big = dir.path().join("big.board");
+    let text = just_over_cap();
+    std::fs::write(&big, &text).unwrap();
+    let size = text.len();
+    assert!(size > LIMITS.team_bytes, "{size}");
+    let smallest = load(text.as_bytes())
+        .unwrap()
+        .board
+        .elements()
+        .map(write_one_len)
+        .min()
+        .unwrap();
+    assert!(size < LIMITS.team_bytes + smallest, "{size} vs {smallest}");
+    let started = std::time::Instant::now();
+    let pilot = Pilot::start().await;
+    pilot.ok("launch", launch_with("headless", &[&big])).await;
+    pilot
+        .ok(
+            "tree",
+            json!({"wait_for": {"id": ["board"]}, "timeout_ms": 30000}),
+        )
+        .await;
+    println!("loaded in {:?}", started.elapsed());
+    pilot.ok("key", json!({"keys": "ctrl-s"})).await;
+    pilot
+        .ok("tree", json!({"wait_for": {"id": ["board-save-warning"]}}))
+        .await;
+    // The first stroke is clipped at the window edge, so its box centre misses the stroke.
+    let tree = pilot.ok("tree", json!({})).await;
+    let strokes = leaves(&tree);
+    let (x, y, w, h) = rect(strokes[1]);
+    assert!(w > 150.0, "second stroke clipped: {w}");
+    pilot
+        .ok(
+            "click",
+            json!({"target": {"x": x + w / 2.0, "y": y + h / 2.0}}),
+        )
+        .await;
+    pilot.ok("key", json!({"keys": "delete"})).await;
+    title_is(&pilot, "*big.board - Placemat").await;
+    pilot.ok("key", json!({"keys": "ctrl-s"})).await;
+    title_is(&pilot, "big.board - Placemat").await;
+    gone(&pilot, "board-save-warning").await;
+    let written = std::fs::metadata(&big).unwrap().len();
+    assert!(
+        usize::try_from(written).unwrap() <= LIMITS.team_bytes,
+        "{written}"
+    );
 }
 
 // Both scenarios rely on chmod binding, which root defeats, as for the save scenarios in edit.rs.

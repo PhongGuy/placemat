@@ -402,6 +402,23 @@ async fn a_dirty_board_asks_before_reloading() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn an_outside_change_waits_while_save_as_is_open() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let a = dir.path().join("a.board");
+    std::fs::write(&a, shapes(&["a", "b"])).unwrap();
+    let pilot = launched_on(&a).await;
+    title_is(&pilot, "a.board - Placemat").await;
+    pilot.ok("key", json!({"keys": "ctrl-shift-s"})).await;
+    write_outside(&a, &shapes(&["c"]));
+    // Two poll ticks: a reload that ignored the open prompt would land here.
+    pilot.ok("wait", json!({"ms": 5000})).await;
+    let c = dir.path().join("c.board");
+    pilot.ok("pick_file", json!({"paths": [&c]})).await;
+    title_is(&pilot, "c.board - Placemat").await;
+    assert_eq!(std::fs::read_to_string(&c).unwrap(), shapes(&["a", "b"]));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_deleted_board_says_so_and_saving_writes_it_again() {
     let dir = tempfile::TempDir::new().unwrap();
     let a = dir.path().join("a.board");

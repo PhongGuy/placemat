@@ -665,7 +665,7 @@ async fn the_over_cap_warning_clears_when_a_save_lands_under_the_cap() {
     pilot
         .ok("tree", json!({"wait_for": {"id": ["board-save-warning"]}}))
         .await;
-    // The first stroke is clipped at the window edge, so its box centre misses the stroke.
+    // The first visible stroke is clipped at the window edge, so its box centre misses it.
     let tree = pilot.ok("tree", json!({})).await;
     let strokes = leaves(&tree);
     let (x, y, w, h) = rect(strokes[1]);

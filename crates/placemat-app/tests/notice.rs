@@ -272,3 +272,38 @@ fn a_clean_line_reads_as_the_display_text() {
     let s = "a\tb\u{202E}\tc";
     assert_eq!(clean(s), placemat_core::text::display(s));
 }
+
+#[test]
+fn an_open_is_loading_until_it_settles() {
+    let mut tickets = Tickets::default();
+    assert!(!tickets.is_opening());
+    let open = tickets.issue_open();
+    assert!(tickets.is_opening());
+    assert!(tickets.is_latest(open));
+    tickets.settle(open);
+    assert!(!tickets.is_opening());
+}
+
+#[test]
+fn a_superseded_open_settles_without_clearing_the_newer_one() {
+    let mut tickets = Tickets::default();
+    let first = tickets.issue_open();
+    let second = tickets.issue_open();
+    tickets.settle(first);
+    assert!(tickets.is_opening(), "the second open is still loading");
+    tickets.settle(second);
+    assert!(!tickets.is_opening());
+}
+
+#[test]
+fn an_open_superseded_by_another_ticket_still_counts_until_it_settles() {
+    let mut tickets = Tickets::default();
+    let open = tickets.issue_open();
+    let reload = tickets.issue();
+    assert!(!tickets.is_latest(open));
+    assert!(tickets.is_opening(), "the open's load has not ended");
+    tickets.settle(reload);
+    assert!(tickets.is_opening(), "a plain ticket settles nothing");
+    tickets.settle(open);
+    assert!(!tickets.is_opening());
+}

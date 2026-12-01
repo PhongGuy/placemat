@@ -427,7 +427,7 @@ async fn a_reload_that_fails_keeps_the_board_and_says_why() {
     pilot
         .ok(
             "wait",
-            json!({"target": {"id": ["board-error"]}, "timeout_ms": 8000}),
+            json!({"target": {"id": ["board-reload-error"]}, "timeout_ms": 8000}),
         )
         .await;
     let tree = pilot.ok("tree", json!({})).await;
@@ -436,6 +436,54 @@ async fn a_reload_that_fails_keeps_the_board_and_says_why() {
         "the shown board stays: {tree}"
     );
     title_is(&pilot, "*a.board - Placemat").await;
+}
+
+/// Waits up to 10 s for element `id` to leave the tree.
+async fn gone(pilot: &Pilot, id: &str) {
+    for _ in 0..40 {
+        if find_node(&pilot.ok("tree", json!({})).await, id).is_none() {
+            return;
+        }
+        pilot.ok("wait", json!({"ms": 250})).await;
+    }
+    panic!("{id} stayed in the tree");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restored_board_drops_the_missing_note_without_input() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let a = dir.path().join("a.board");
+    std::fs::write(&a, shapes(&["a"])).unwrap();
+    let pilot = launched_on(&a).await;
+    std::fs::remove_file(&a).unwrap();
+    pilot
+        .ok(
+            "wait",
+            json!({"target": {"id": ["board-missing"]}, "timeout_ms": 8000}),
+        )
+        .await;
+    std::fs::write(&a, shapes(&["a"])).unwrap();
+    gone(&pilot, "board-missing").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_missing_file_note_replaces_a_failed_reload_note() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let a = dir.path().join("a.board");
+    std::fs::write(&a, shapes(&["a"])).unwrap();
+    let pilot = launched_on(&a).await;
+    write_outside(&a, "<<<<<<< HEAD\nnot a board\n");
+    title_is(&pilot, "*a.board - Placemat").await;
+    std::fs::remove_file(&a).unwrap();
+    pilot
+        .ok(
+            "wait",
+            json!({"target": {"id": ["board-missing"]}, "timeout_ms": 8000}),
+        )
+        .await;
+    let tree = pilot.ok("tree", json!({})).await;
+    assert!(find_node(&tree, "board-reload-error").is_none(), "{tree}");
+    assert!(find_node(&tree, "board-error").is_none(), "{tree}");
 }
 
 #[cfg(unix)]

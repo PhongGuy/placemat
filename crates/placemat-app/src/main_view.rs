@@ -66,6 +66,15 @@ enum Pending {
     Confirm,
 }
 
+/// What happened to the shown board's file outside Placemat; the newest fact replaces the older.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum FileNote {
+    /// The file was deleted or moved outside Placemat.
+    Missing(SharedString),
+    /// A reload of a changed file could not read it.
+    ReloadFailed(SharedString),
+}
+
 /// What runs once the guard lets the shown board go, or once a save it asked for lands.
 enum Then {
     Nothing,
@@ -88,8 +97,9 @@ pub struct MainView {
     save_error: Option<SharedString>,
     /// That the last save wrote a board too large for a team server, until dismissed.
     save_warning: Option<SharedString>,
-    /// That the board's file went away, until a save writes it again or a board replaces it.
-    missing: Option<SharedString>,
+    /// What happened to the board's file outside Placemat, until a newer fact replaces it, a
+    /// save writes the file again or a board replaces it.
+    file_note: Option<FileNote>,
     /// Whether a look at the file is running on the background executor.
     checking: bool,
     /// The title last handed to the window, so it is set only when it changes.
@@ -149,7 +159,7 @@ impl MainView {
             error: None,
             save_error: None,
             save_warning: None,
-            missing: None,
+            file_note: None,
             checking: false,
             window_title: String::new(),
             pending: None,
@@ -194,7 +204,11 @@ impl MainView {
     /// shown one and its notes and says why in the error banner, without asking anything. A
     /// `reload` ends the `Reloading` hold and lands as `reload_landing` says, without the guard.
     fn open(&mut self, path: PathBuf, reload: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let ticket = self.tickets.issue();
+        let ticket = if reload {
+            self.tickets.issue()
+        } else {
+            self.tickets.issue_open()
+        };
         let measure = measure(cx);
         cx.spawn_in(window, async move |this, cx| {
             let opened = cx
@@ -208,6 +222,10 @@ impl MainView {
             // The window may have closed while the board loaded; then there is nothing to
             // show it in.
             let _ = this.update_in(cx, |view, window, cx| {
+                // A user open ends here however it went, superseded included, so the poll resumes.
+                if !reload {
+                    view.tickets.settle(ticket);
+                }
                 let checked = if reload { view.end_reloading() } else { None };
                 if !view.tickets.is_latest(ticket) {
                     cx.notify();
@@ -218,11 +236,16 @@ impl MainView {
                     (Err(e), None) => view.error = Some(error_text(&path, &e).into()),
                     (opened, Some((checked, from))) => {
                         let edited = view.state(cx) != Some(from);
-                        match (lifecycle::reload_landing(opened.is_ok(), edited), opened) {
+                        let idle = view.is_idle(cx);
+                        match (
+                            lifecycle::reload_landing(opened.is_ok(), edited, idle),
+                            opened,
+                        ) {
                             (_, Err(e)) => {
                                 // Adopting the checked stamp stops the poll retrying until the
                                 // file changes again.
-                                view.error = Some(error_text(&path, &e).into());
+                                let text = error_text(&path, &e).into();
+                                view.set_file_note(Some(FileNote::ReloadFailed(text)), cx);
                                 view.adopt(checked);
                                 view.mark_diverged(cx);
                             }
@@ -234,6 +257,8 @@ impl MainView {
                                     file.target = kept;
                                 }
                             }
+                            // The stamp stays unadopted, so the poll reloads again once idle.
+                            (Landing::Retry, Ok(_)) => {}
                             (_, Ok(_)) => view.ask_reload(checked, window, cx),
                         }
                     }
@@ -260,7 +285,7 @@ impl MainView {
             .map(|(path, stamp)| FileState::new(path, stamp));
         self.save_error = None;
         self.save_warning = None;
-        self.missing = None;
+        self.set_file_note(None, cx);
         self.warnings = warning_list(&opened.loaded.warnings);
         self.readonly = match opened.loaded.access {
             Access::ReadOnly { found } => Some(readonly_text(found).into()),
@@ -507,8 +532,8 @@ impl MainView {
 
     /// Writes the shown board to `path`, which becomes its file and the written file its chosen
     /// target once the write lands, and says whether it did. A failure keeps the board dirty and
-    /// shows why until a later save succeeds or it is dismissed. A good write warns while the
-    /// board is over the team-server cap and clears that warning otherwise.
+    /// shows why until a later save succeeds or it is dismissed. A good write clears the file
+    /// note and warns while the board is over the team-server cap or the save went unconfirmed.
     fn write_to(&mut self, path: PathBuf, cx: &mut Context<Self>) -> bool {
         let Some(editor) = &self.board else {
             return false;
@@ -519,10 +544,12 @@ impl MainView {
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_default();
-                self.save_warning = lifecycle::over_cap_text(&name, saved.bytes).map(Into::into);
+                self.save_warning =
+                    lifecycle::save_warning_text(&name, saved.bytes, saved.unconfirmed.is_some())
+                        .map(Into::into);
                 self.file = Some(FileState::new(path, saved.disk));
                 self.save_error = None;
-                self.missing = None;
+                self.set_file_note(None, cx);
                 true
             }
             Err(e) => {
@@ -561,12 +588,17 @@ impl MainView {
                 }
                 // A file that cannot be read now is looked at again on the next tick.
                 if let Ok(checked) = checked {
-                    if checked != DiskCheck::Missing {
-                        view.missing = None;
+                    // A file that is back ends the missing note; a failed reload's note stays.
+                    if checked != DiskCheck::Missing
+                        && matches!(view.file_note, Some(FileNote::Missing(_)))
+                    {
+                        view.set_file_note(None, cx);
                     }
                     let dirty = view.is_dirty(cx);
                     let idle = view.is_idle(cx);
-                    let reaction = lifecycle::decide(dirty, checked, view.pending.is_some(), idle);
+                    // A user open still loading will replace the board, so a change waits for it.
+                    let held = view.pending.is_some() || view.tickets.is_opening();
+                    let reaction = lifecycle::decide(dirty, checked, held, idle);
                     view.react(reaction, window, cx);
                 }
             });
@@ -581,16 +613,24 @@ impl MainView {
             Reaction::Reload(stamp) => self.reload(stamp, window, cx),
             Reaction::AskReload(stamp) => self.ask_reload(stamp, window, cx),
             // A disappearance is reported once, not again on every tick while it lasts.
-            Reaction::Missing if self.missing.is_some() => {}
+            Reaction::Missing if matches!(self.file_note, Some(FileNote::Missing(_))) => {}
             Reaction::Missing => {
                 let text = format!(
                     "{} was deleted or moved outside Placemat. Saving writes it again.",
                     self.name()
                 );
-                self.missing = Some(text.into());
+                self.set_file_note(Some(FileNote::Missing(text.into())), cx);
                 self.mark_diverged(cx);
             }
             Reaction::Nothing | Reaction::Later => {}
+        }
+    }
+
+    /// Sets the note and notifies when it changed.
+    fn set_file_note(&mut self, note: Option<FileNote>, cx: &mut Context<Self>) {
+        if self.file_note != note {
+            self.file_note = note;
+            cx.notify();
         }
     }
 
@@ -783,17 +823,25 @@ impl MainView {
         Some(row.test_support().into_any_element())
     }
 
-    /// That the board's file was deleted or moved, until a save writes it again.
-    fn missing_banner(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        let text = self.missing.clone()?;
+    /// The file note while it stands: a missing file as a warning, a failed reload as an alert.
+    fn file_note_banner(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let theme = cx.theme();
-        let row = banner(
-            "board-missing",
-            Role::Status,
-            &text,
-            theme.warning,
-            theme.warning_foreground,
-        );
+        let row = match self.file_note.as_ref()? {
+            FileNote::Missing(text) => banner(
+                "board-missing",
+                Role::Status,
+                text,
+                theme.warning,
+                theme.warning_foreground,
+            ),
+            FileNote::ReloadFailed(text) => banner(
+                "board-reload-error",
+                Role::Alert,
+                text,
+                theme.danger,
+                theme.danger_foreground,
+            ),
+        };
         Some(row.test_support().into_any_element())
     }
 
@@ -1036,7 +1084,7 @@ impl Render for MainView {
             .children(self.save_error_banner(cx))
             .children(self.edit_error_banner(cx))
             .children(self.save_warning_banner(cx))
-            .children(self.missing_banner(cx))
+            .children(self.file_note_banner(cx))
             .children(self.readonly_banner(cx))
             .children(self.warnings_banner(cx))
             .child(

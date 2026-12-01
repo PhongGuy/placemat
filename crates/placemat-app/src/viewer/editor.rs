@@ -353,7 +353,7 @@ impl Render for BoardEditor {
 #[cfg(test)]
 mod tests {
     use placemat_core::board::{
-        Board, Boxed, Element, ElementId, Kind, LIMITS, Point, Seed, Size, ZKey,
+        Board, Boxed, Element, ElementId, Kind, LIMITS, Limit, Path, Point, Seed, Size, ZKey,
     };
 
     use super::refusal;
@@ -391,5 +391,21 @@ mod tests {
         }
         let cap = full.insert(boxed("one-more", "a1", 100)).unwrap_err();
         assert_eq!(refusal(&cap), "This board holds as many shapes as it can");
+    }
+
+    #[test]
+    fn any_other_limit_falls_back_to_the_plain_refusal() {
+        let long = Element::new(
+            ElementId::new("long").unwrap(),
+            Seed::new(1).unwrap(),
+            ZKey::new("a1").unwrap(),
+            Kind::Line(Path::new(
+                Point::new(0, 0),
+                vec![Point::new(0, 0); LIMITS.points_per_element + 1],
+            )),
+        );
+        let points = Board::new().insert(long).unwrap_err();
+        assert_eq!(points.limit, Limit::PointsPerElement);
+        assert_eq!(refusal(&points), "Could not add the shape");
     }
 }

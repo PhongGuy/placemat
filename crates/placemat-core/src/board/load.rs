@@ -169,7 +169,7 @@ pub fn load(bytes: &[u8]) -> Result<Loaded, LoadError> {
     let (mut mapped, unknown_keys, keyed, unkeyed) = map(text, body)?;
     let board =
         Board::with_unknown(version, header, keyed, unkeyed).ok_or(LoadError::OverLimit {
-            limit: "unknown_bytes_total",
+            limit: Limit::UnknownBytesTotal.as_str(),
             id: None,
         })?;
     let mut warnings = repair(&mut mapped, &unknown_keys);
@@ -228,7 +228,7 @@ fn read_error(text: &str, e: ReadError) -> LoadError {
         }
         ReadErrorKind::TooManyNodes => limit("nodes"),
         ReadErrorKind::TooManyEntries => limit("entries"),
-        ReadErrorKind::StringTooLong => limit("string_bytes_each"),
+        ReadErrorKind::StringTooLong => limit(Limit::StringBytesEach.as_str()),
     }
 }
 
@@ -320,7 +320,7 @@ fn map(text: &str, body: &[Node]) -> Result<Mapping, LoadError> {
         };
         if mapped.len() >= LIMITS.elements {
             return Err(LoadError::OverLimit {
-                limit: "elements",
+                limit: Limit::Elements.as_str(),
                 id: None,
             });
         }

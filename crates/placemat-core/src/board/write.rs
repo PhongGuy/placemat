@@ -5,7 +5,7 @@ use super::escape::quote_into;
 use super::model::Unknown;
 use super::{
     Align, ArrowEnd, Board, Colour, Dash, Element, Fill, FillStyle, FontFamily, Head, Kind, LIMITS,
-    Point, Stroke, VERSION, usage,
+    Limit, Point, Stroke, VERSION, usage,
 };
 use crate::kdl::{Entry, Node, Value};
 
@@ -185,9 +185,13 @@ fn name_into(name: &str, out: &mut String) {
 /// Recounts the board against [`LIMITS`] from its elements rather than trusting the running
 /// totals, so a board assembled past the mutators is still caught before it is printed.
 fn over_limit(board: &Board) -> Result<(), WriteError> {
-    let fail = |limit| Err(WriteError::OverLimit { limit });
+    let fail = |limit: Limit| {
+        Err(WriteError::OverLimit {
+            limit: limit.as_str(),
+        })
+    };
     if board.len() > LIMITS.elements {
-        return fail("elements");
+        return fail(Limit::Elements);
     }
     let (mut points, mut strings) = (0, 0);
     let mut unknown = board_unknown_written(&board.header, &board.keyed, &board.unkeyed);
@@ -195,22 +199,22 @@ fn over_limit(board: &Board) -> Result<(), WriteError> {
         unknown += unknown_written(e);
         let u = usage(e);
         if u.points > LIMITS.points_per_element {
-            return fail("points_per_element");
+            return fail(Limit::PointsPerElement);
         }
         if u.string_bytes > LIMITS.string_bytes_each {
-            return fail("string_bytes_each");
+            return fail(Limit::StringBytesEach);
         }
         points += u.points;
         strings += u.string_bytes;
     }
     if points > LIMITS.points_total {
-        return fail("points_total");
+        return fail(Limit::PointsTotal);
     }
     if strings > LIMITS.string_bytes_total {
-        return fail("string_bytes_total");
+        return fail(Limit::StringBytesTotal);
     }
     if unknown > LIMITS.unknown_bytes_total {
-        return fail("unknown_bytes_total");
+        return fail(Limit::UnknownBytesTotal);
     }
     Ok(())
 }

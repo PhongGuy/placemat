@@ -8,8 +8,8 @@ use super::repair::repair;
 use super::write::{entry_text, node_text};
 use super::{
     ANCHOR_MAX, Align, Anchor, Arrow, ArrowEnd, Board, Boxed, COORD_MAX, Colour, Dash, Element,
-    ElementId, Fill, FillStyle, Font, FontFamily, Head, Heads, Kind, LIMITS, POINT_MAX, Path,
-    Point, ROUGHNESS_MAX, Seed, Size, Stroke, TENTHS_MAX, Text, VERSION, ZKey,
+    ElementId, Fill, FillStyle, Font, FontFamily, Head, Heads, Kind, LIMITS, Limit, POINT_MAX,
+    Path, Point, ROUGHNESS_MAX, Seed, Size, Stroke, TENTHS_MAX, Text, VERSION, ZKey,
 };
 use crate::kdl::{self, Entry, Node, ReadError, ReadErrorKind, ReadLimits, Value};
 
@@ -339,13 +339,18 @@ fn assemble(text: &str, mut board: Board, mapped: Vec<Mapped>) -> Result<Board, 
     for m in mapped {
         let id = m.element.id.clone();
         board.insert(m.element).map_err(|r| match r.limit {
-            "range" => invalid(text, Some(id.clone()), bad(m.start, "value out of range")),
-            "unknown_bytes_total" => LoadError::OverLimit {
-                limit: "unknown_bytes_total",
+            Limit::Range => invalid(text, Some(id.clone()), bad(m.start, "value out of range")),
+            Limit::UnknownBytesTotal => LoadError::OverLimit {
+                limit: Limit::UnknownBytesTotal.as_str(),
                 id: None,
             },
-            limit => LoadError::OverLimit {
-                limit,
+            limit @ (Limit::Elements
+            | Limit::PointsTotal
+            | Limit::PointsPerElement
+            | Limit::StringBytesTotal
+            | Limit::StringBytesEach
+            | Limit::Order) => LoadError::OverLimit {
+                limit: limit.as_str(),
                 id: Some(id.clone()),
             },
         })?;

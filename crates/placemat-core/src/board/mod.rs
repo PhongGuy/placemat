@@ -65,18 +65,56 @@ pub const LIMITS: Limits = Limits {
     unknown_bytes_total: 1 << 20,
 };
 
-/// An edit refused because it would break the board's limits. `limit` names the [`Limits`] field it
-/// would exceed, or is `"range"` when a value lies outside its format (coordinates, tenths, anchors).
+/// Which board limit an edit or load ran into.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Limit {
+    /// [`Limits::elements`].
+    Elements,
+    /// [`Limits::points_total`].
+    PointsTotal,
+    /// [`Limits::points_per_element`].
+    PointsPerElement,
+    /// [`Limits::string_bytes_total`].
+    StringBytesTotal,
+    /// [`Limits::string_bytes_each`].
+    StringBytesEach,
+    /// [`Limits::unknown_bytes_total`].
+    UnknownBytesTotal,
+    /// A value outside its format: coordinates, tenths, anchors.
+    Range,
+    /// No paint key fits above the board's top element.
+    Order,
+}
+
+impl Limit {
+    /// The limit's name in error text: "elements", "points_total", "points_per_element",
+    /// "string_bytes_total", "string_bytes_each", "unknown_bytes_total", "range", "order".
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Elements => "elements",
+            Self::PointsTotal => "points_total",
+            Self::PointsPerElement => "points_per_element",
+            Self::StringBytesTotal => "string_bytes_total",
+            Self::StringBytesEach => "string_bytes_each",
+            Self::UnknownBytesTotal => "unknown_bytes_total",
+            Self::Range => "range",
+            Self::Order => "order",
+        }
+    }
+}
+
+/// An edit refused because it would break the board's limits; `limit` names which one.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("board {limit} limit reached")]
+#[error("board {} limit reached", .limit.as_str())]
 #[non_exhaustive]
 pub struct LimitReached {
-    /// The exceeded [`Limits`] field, or `"range"`.
-    pub limit: &'static str,
+    /// The limit the edit ran into.
+    pub limit: Limit,
 }
 
 impl LimitReached {
-    const fn new(limit: &'static str) -> Self {
+    const fn new(limit: Limit) -> Self {
         Self { limit }
     }
 }
@@ -125,14 +163,14 @@ pub(crate) fn check_element(e: &Element) -> Result<Usage, LimitReached> {
             Kind::Text(t) => point_ok(&t.at, COORD_MAX) && t.font.size <= TENTHS_MAX,
         };
     if !in_range {
-        return Err(LimitReached::new("range"));
+        return Err(LimitReached::new(Limit::Range));
     }
     let usage = usage(e);
     if usage.points > LIMITS.points_per_element {
-        return Err(LimitReached::new("points_per_element"));
+        return Err(LimitReached::new(Limit::PointsPerElement));
     }
     if usage.string_bytes > LIMITS.string_bytes_each {
-        return Err(LimitReached::new("string_bytes_each"));
+        return Err(LimitReached::new(Limit::StringBytesEach));
     }
     Ok(usage)
 }
@@ -207,11 +245,11 @@ impl Board {
     }
 
     /// The paint key for a new top element: one past the highest valid key, [`ZKey::first`] on a
-    /// board with none, or `LimitReached { limit: "range" }` when no longer key fits.
+    /// board with none, or a [`Limit::Order`] refusal when no longer key fits.
     pub fn next_z(&self) -> Result<ZKey, LimitReached> {
         match self.elements().map(|e| &e.z).filter(|z| z.is_valid()).max() {
             None => Ok(ZKey::first()),
-            Some(top) => top.after().ok_or(LimitReached::new("range")),
+            Some(top) => top.after().ok_or(LimitReached::new(Limit::Order)),
         }
     }
 
@@ -249,21 +287,21 @@ impl Board {
         let old = match self.elements.get(&e.id) {
             Some(old) => usage(old),
             None if self.elements.len() >= LIMITS.elements => {
-                return Err(LimitReached::new("elements"));
+                return Err(LimitReached::new(Limit::Elements));
             }
             None => Usage::default(),
         };
         let points_total = self.points_total - old.points + new.points;
         if points_total > LIMITS.points_total {
-            return Err(LimitReached::new("points_total"));
+            return Err(LimitReached::new(Limit::PointsTotal));
         }
         let string_bytes_total = self.string_bytes_total - old.string_bytes + new.string_bytes;
         if string_bytes_total > LIMITS.string_bytes_total {
-            return Err(LimitReached::new("string_bytes_total"));
+            return Err(LimitReached::new(Limit::StringBytesTotal));
         }
         let unknown_bytes_total = self.unknown_bytes_total - old.unknown_bytes + new.unknown_bytes;
         if unknown_bytes_total > LIMITS.unknown_bytes_total {
-            return Err(LimitReached::new("unknown_bytes_total"));
+            return Err(LimitReached::new(Limit::UnknownBytesTotal));
         }
         self.points_total = points_total;
         self.string_bytes_total = string_bytes_total;

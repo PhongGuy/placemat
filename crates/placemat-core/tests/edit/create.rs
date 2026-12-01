@@ -1,9 +1,11 @@
 //! The tools dispatcher and drawing boxes: one gesture owner, a draft, one Insert, back to Select.
 
-use placemat_core::board::{Board, Boxed, Fill, Kind, Point, Rng, Size, Stroke, write};
-use placemat_core::edit::{Button, Document, Edit, Effect, Pointer, Selection, ToolKind, Tools};
+use placemat_core::board::{Board, Boxed, Fill, Kind, Limit, Point, Rng, Size, Stroke, write};
+use placemat_core::edit::{
+    Button, Document, Edit, EditError, Effect, Pointer, Selection, ToolKind, Tools,
+};
 
-use crate::util::{STUB, board_of, doc, doc_from_text, filled, sel};
+use crate::util::{STUB, board_of, doc, doc_from_text, filled, rect, sel};
 
 pub fn left(x: f64, y: f64) -> Pointer {
     Pointer::Down {
@@ -314,4 +316,41 @@ fn a_creation_press_on_a_read_only_board_draws_nothing() {
     assert_eq!(feed(&mut t, &mut d, left(0.0, 0.0), 1.0), Effect::None);
     assert!(t.is_idle());
     assert!(t.draft().is_none());
+}
+
+#[test]
+fn a_shape_wider_than_the_board_is_refused_as_out_of_range() {
+    let (mut t, mut d) = (tools(), empty());
+    let picked = t.set(ToolKind::Rect, &d);
+    apply(&mut d, &picked);
+    feed(&mut t, &mut d, left(-1.6e7, 0.0), 1.0);
+    feed(&mut t, &mut d, mv(1.6e7, 0.0, false), 1.0);
+    // `feed` unwraps a commit, so the release goes straight to the tools.
+    let Effect::Commit(edit) = t.pointer(&d, up(1.6e7, 0.0), 1.0) else {
+        panic!("a drag commits an insert");
+    };
+    match d.apply(edit, &STUB) {
+        Err(EditError::Limit(l)) => assert_eq!(l.limit, Limit::Range),
+        other => panic!("expected a range refusal, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_board_at_the_element_cap_refuses_the_new_shape() {
+    let full: Vec<_> = (0..placemat_core::board::LIMITS.elements)
+        .map(|i| rect(&format!("e{i}"), "a1", 0, 0))
+        .collect();
+    let mut d = doc(&board_of(full));
+    let mut t = tools();
+    let picked = t.set(ToolKind::Rect, &d);
+    apply(&mut d, &picked);
+    feed(&mut t, &mut d, left(0.0, 0.0), 1.0);
+    feed(&mut t, &mut d, mv(60.0, 30.0, false), 1.0);
+    let Effect::Commit(edit) = t.pointer(&d, up(60.0, 30.0), 1.0) else {
+        panic!("a drag commits an insert");
+    };
+    match d.apply(edit, &STUB) {
+        Err(EditError::Limit(l)) => assert_eq!(l.limit, Limit::Elements),
+        other => panic!("expected an element-cap refusal, got {other:?}"),
+    }
 }

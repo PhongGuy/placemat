@@ -165,9 +165,12 @@ impl SelectTool {
         if !self.is_idle() {
             return Effect::None;
         }
-        if button == Button::Middle {
-            self.state = State::Panning { grabbed: at };
-            return Effect::None;
+        match button {
+            Button::Left => {}
+            Button::Middle => {
+                self.state = State::Panning { grabbed: at };
+                return Effect::None;
+            }
         }
         // A shape under the pointer decides first; otherwise a press inside any selected
         // element's bounds grabs the selection, and anything else is canvas.

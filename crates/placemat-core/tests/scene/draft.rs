@@ -45,11 +45,14 @@ fn a_draft_box_matches_its_committed_geometry() {
 #[test]
 fn a_draft_arrow_matches_its_committed_geometry() {
     let e = element(Kind::Arrow(Arrow::new(
-        ArrowEnd::Free(Point::new(0, 0)),
-        ArrowEnd::Free(Point::new(120, 40)),
+        ArrowEnd::Free(Point::new(15, 25)),
+        ArrowEnd::Free(Point::new(135, 65)),
     )));
     let draft = Scene::draft(&e, &Board::new(), &STUB);
-    assert_eq!(draft.geometry, committed(&e).2);
+    let (bounds, origin, geometry) = committed(&e);
+    assert_eq!(draft.bounds, bounds);
+    assert_eq!(draft.origin, origin);
+    assert_eq!(draft.geometry, geometry);
 }
 
 // A line or arrow pressed but not yet dragged is a zero-length path; it must still yield

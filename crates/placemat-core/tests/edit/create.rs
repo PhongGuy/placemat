@@ -393,3 +393,25 @@ fn a_board_at_the_element_cap_refuses_the_new_shape() {
         other => panic!("expected an element-cap refusal, got {other:?}"),
     }
 }
+
+#[test]
+fn a_middle_release_does_not_end_a_drawing() {
+    let (mut t, mut d) = (tools(), empty());
+    let picked = t.set(ToolKind::Rect, &d);
+    apply(&mut d, &picked);
+    feed(&mut t, &mut d, left(0.0, 0.0), 1.0);
+    feed(&mut t, &mut d, mv(60.0, 30.0, false), 1.0);
+    let other = Pointer::Up {
+        at: (60.0, 30.0),
+        button: Button::Middle,
+    };
+    assert_eq!(feed(&mut t, &mut d, other, 1.0), Effect::None);
+    assert!(t.draft().is_some(), "the drawing goes on");
+    assert_eq!(d.board().elements().count(), 0);
+    let done = feed(&mut t, &mut d, up(60.0, 30.0), 1.0);
+    assert!(
+        matches!(done, Effect::Commit(Edit::Insert { .. })),
+        "{done:?}"
+    );
+    assert_eq!(boxed(&d).size, Size::new(60, 30));
+}

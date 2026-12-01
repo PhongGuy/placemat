@@ -44,9 +44,9 @@ impl ZKey {
         Self("a1".to_owned())
     }
 
-    /// The smallest head-encoded key strictly greater than `self`, or `None` when it would be
-    /// longer than 64 characters. A head `a`..`z` is followed by 1..26 digits; a key below the
-    /// heads (or the malformed key) is followed by [`ZKey::first`].
+    /// The next whole key after `self`: counts up its head and digits, dropping anything after
+    /// them; past the last `z` key it appends `1` to the whole key, `None` when that is over 64
+    /// characters. A key below the heads (or the malformed key) is followed by [`ZKey::first`].
     pub fn after(&self) -> Option<ZKey> {
         let bytes = self.0.as_bytes();
         let Some(&head) = bytes.first().filter(|h| h.is_ascii_lowercase()) else {

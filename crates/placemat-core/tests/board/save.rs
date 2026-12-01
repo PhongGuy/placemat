@@ -2,7 +2,7 @@
 
 use std::fs;
 
-use placemat_core::board::{SaveError, load, read_file_stamped, save, write, write_target};
+use placemat_core::board::{SaveError, load, save, write};
 
 use crate::util::rect;
 
@@ -136,6 +136,7 @@ fn a_missing_directory_fails_without_creating_it() {
 #[cfg(unix)]
 #[test]
 fn a_dangling_link_is_refused_and_left_alone() {
+    use placemat_core::board::write_target;
     let dir = tempfile::tempdir().unwrap();
     let link = dir.path().join("link.board");
     std::os::unix::fs::symlink(dir.path().join("gone.board"), &link).unwrap();
@@ -147,6 +148,7 @@ fn a_dangling_link_is_refused_and_left_alone() {
 #[cfg(unix)]
 #[test]
 fn the_write_target_follows_a_link_and_moves_with_it() {
+    use placemat_core::board::write_target;
     let dir = tempfile::tempdir().unwrap();
     let (one, two, link) = (
         dir.path().join("one.board"),
@@ -176,6 +178,7 @@ fn the_write_target_follows_a_link_and_moves_with_it() {
 #[cfg(unix)]
 #[test]
 fn a_stamped_read_matches_the_stamp_of_the_save_that_wrote_it() {
+    use placemat_core::board::read_file_stamped;
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("x.board");
     let saved = save(&path, &board()).unwrap();

@@ -85,3 +85,16 @@ fn a_killed_save_leaves_the_old_or_the_new_board() {
         );
     }
 }
+
+// The test profile optimises placemat-core; these fail if that ever drops its runtime checks.
+#[test]
+fn test_builds_keep_debug_assertions() {
+    const { assert!(cfg!(debug_assertions)) };
+}
+
+#[test]
+#[should_panic(expected = "overflow")]
+fn test_builds_keep_overflow_checks() {
+    let x = std::hint::black_box(u8::MAX);
+    let _ = x + 1;
+}

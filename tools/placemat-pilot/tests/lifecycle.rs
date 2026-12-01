@@ -660,3 +660,49 @@ async fn a_save_into_a_read_only_folder_says_so() {
     );
     assert_eq!(std::fs::read_to_string(&a).unwrap(), shapes(&["a"]));
 }
+
+const NEWER_REASON: &str = "board version 1 is newer than this Placemat, so it is read-only";
+const NEWER_REFUSED: &str =
+    "Could not save newer.board: board version 1 is newer than this Placemat, so it is read-only";
+
+/// Copies the newer-version fixture into `dir` and opens it.
+async fn launched_on_newer(dir: &Path) -> (Pilot, std::path::PathBuf, Vec<u8>) {
+    let path = dir.join("newer.board");
+    std::fs::copy(fixture("readonly/newer.board"), &path).unwrap();
+    let before = std::fs::read(&path).unwrap();
+    let pilot = launched_on(&path).await;
+    (pilot, path, before)
+}
+
+async fn save_error(pilot: &Pilot) -> String {
+    let tree = pilot
+        .ok("tree", json!({"wait_for": {"id": ["board-save-error"]}}))
+        .await;
+    node(&tree, "board-save-error")["name"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ctrl_s_on_a_newer_board_says_why_and_leaves_the_file() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let (pilot, path, before) = launched_on_newer(dir.path()).await;
+    pilot.ok("key", json!({"keys": "ctrl-s"})).await;
+    assert_eq!(save_error(&pilot).await, NEWER_REFUSED);
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn save_as_on_a_newer_board_says_why_and_writes_nothing() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let (pilot, path, before) = launched_on_newer(dir.path()).await;
+    let x = dir.path().join("x.board");
+    pilot.ok("key", json!({"keys": "ctrl-shift-s"})).await;
+    pilot.ok("pick_file", json!({"paths": [&x]})).await;
+    // Only the reason is pinned; which file name the banner gives is left open on purpose.
+    let said = save_error(&pilot).await;
+    assert!(said.contains(NEWER_REASON), "banner gave {said:?}");
+    assert!(!x.exists(), "a refused Save As leaves no file");
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+}

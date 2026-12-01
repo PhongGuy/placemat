@@ -83,15 +83,20 @@ pub enum Landing {
     Ask,
     /// The file could not be read; keep the shown board.
     Keep,
+    /// A gesture is running; drop the loaded board and keep the old stamp, so the poll sees
+    /// the change again and reloads once the editor is idle.
+    Retry,
 }
 
 /// How a reload ends once its read finished, `loaded` or not, on a board that was or was not
-/// `edited` while it loaded.
-pub fn reload_landing(loaded: bool, edited: bool) -> Landing {
-    match (loaded, edited) {
-        (false, _) => Landing::Keep,
-        (true, true) => Landing::Ask,
-        (true, false) => Landing::Show,
+/// `edited` while it loaded and is or is not `idle` now. A failed read keeps the board; a
+/// gesture in progress outranks edits, since asking mid-drag would cut the gesture off.
+pub fn reload_landing(loaded: bool, edited: bool, idle: bool) -> Landing {
+    match (loaded, idle, edited) {
+        (false, _, _) => Landing::Keep,
+        (true, false, _) => Landing::Retry,
+        (true, true, true) => Landing::Ask,
+        (true, true, false) => Landing::Show,
     }
 }
 

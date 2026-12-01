@@ -226,7 +226,11 @@ impl MainView {
                     (Err(e), None) => view.error = Some(error_text(&path, &e).into()),
                     (opened, Some((checked, from))) => {
                         let edited = view.state(cx) != Some(from);
-                        match (lifecycle::reload_landing(opened.is_ok(), edited), opened) {
+                        let idle = view.is_idle(cx);
+                        match (
+                            lifecycle::reload_landing(opened.is_ok(), edited, idle),
+                            opened,
+                        ) {
                             (_, Err(e)) => {
                                 // Adopting the checked stamp stops the poll retrying until the
                                 // file changes again.
@@ -242,6 +246,8 @@ impl MainView {
                                     file.target = kept;
                                 }
                             }
+                            // The stamp stays unadopted, so the poll reloads again once idle.
+                            (Landing::Retry, Ok(_)) => {}
                             (_, Ok(_)) => view.ask_reload(checked, window, cx),
                         }
                     }

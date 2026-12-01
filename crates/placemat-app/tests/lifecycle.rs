@@ -113,15 +113,23 @@ fn a_missing_file_is_reported() {
 }
 
 #[test]
-fn a_reload_lands_only_on_a_board_still_clean_and_keeps_it_when_the_read_fails() {
-    assert_eq!(reload_landing(true, false), Landing::Show);
-    assert_eq!(
-        reload_landing(true, true),
-        Landing::Ask,
-        "edits made during the load are asked about"
-    );
-    assert_eq!(reload_landing(false, false), Landing::Keep);
-    assert_eq!(reload_landing(false, true), Landing::Keep);
+fn a_reload_lands_only_on_an_idle_clean_board_and_keeps_it_when_the_read_fails() {
+    for (loaded, edited, idle, want) in [
+        (false, false, true, Landing::Keep),
+        (false, true, true, Landing::Keep),
+        (false, false, false, Landing::Keep),
+        (false, true, false, Landing::Keep),
+        (true, false, false, Landing::Retry),
+        (true, true, false, Landing::Retry),
+        (true, true, true, Landing::Ask),
+        (true, false, true, Landing::Show),
+    ] {
+        assert_eq!(
+            reload_landing(loaded, edited, idle),
+            want,
+            "loaded {loaded}, edited {edited}, idle {idle}"
+        );
+    }
 }
 
 #[test]

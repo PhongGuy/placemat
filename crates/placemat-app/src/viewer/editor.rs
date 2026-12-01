@@ -254,6 +254,12 @@ impl BoardEditor {
         }
     }
 
+    /// Drops the gesture in progress without touching the selection; idle, it does nothing.
+    pub fn abandon_gesture(&mut self, cx: &mut Context<Self>) {
+        let effect = self.tools.abandon(&self.doc);
+        self.effect(effect, cx);
+    }
+
     /// Cancels the gesture in progress, or clears the selection when idle.
     fn cancel(&mut self, cx: &mut Context<Self>) {
         let effect = self.tools.escape(&self.doc);

@@ -4,7 +4,7 @@ mod common;
 
 use std::path::PathBuf;
 
-use common::{Pilot, launch_with, leaves, node, rect, segment};
+use common::{Pilot, launch_args, launch_with, leaves, node, rect, segment};
 use placemat_core::board::{
     Board, Boxed, Element, ElementId, Kind, Point, Seed, Size, ZKey, write,
 };
@@ -257,4 +257,61 @@ async fn a_board_with_no_room_says_why_and_the_banner_dismisses() {
         .await;
     let after = pilot.ok("tree", json!({})).await;
     assert!(common::find_node(&after, "board-edit-error").is_none());
+}
+
+/// With no click on the canvas first, `r` picks the rectangle and a drag draws one.
+async fn keys_reach_the_board(pilot: &Pilot) {
+    assert_eq!(checked(pilot).await, "tool-select");
+    pilot.ok("key", json!({"keys": "r"})).await;
+    assert_eq!(
+        checked(pilot).await,
+        "tool-rect",
+        "the shown board has focus"
+    );
+    draw(pilot, (150.0, 200.0), (350.0, 320.0), false).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn keys_reach_a_new_board_before_any_click() {
+    let pilot = Pilot::start().await;
+    pilot.ok("launch", launch_args("headless")).await;
+    pilot
+        .ok("tree", json!({"wait_for": {"id": ["new-board"]}}))
+        .await;
+    pilot
+        .ok("click", json!({"target": {"id": ["new-board"]}}))
+        .await;
+    pilot
+        .ok("tree", json!({"wait_for": {"id": ["toolbar"]}}))
+        .await;
+    keys_reach_the_board(&pilot).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn keys_reach_a_board_opened_from_the_command_line() {
+    let (pilot, _dir, _path) = open(&Board::new()).await;
+    keys_reach_the_board(&pilot).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn keys_reach_the_new_board_that_replaced_a_dirty_one() {
+    let (pilot, _dir, _path) = open(&Board::new()).await;
+    focus(&pilot).await;
+    pilot.ok("key", json!({"keys": "r"})).await;
+    draw(&pilot, (150.0, 200.0), (350.0, 320.0), false).await;
+    pilot.ok("key", json!({"keys": "ctrl-n"})).await;
+    pilot.ok("dialog", json!({"button": "Don't Save"})).await;
+    let mut left = now(&pilot).await;
+    for _ in 0..40 {
+        if left.is_empty() {
+            break;
+        }
+        pilot.ok("wait", json!({"ms": 250})).await;
+        left = now(&pilot).await;
+    }
+    assert!(
+        left.is_empty(),
+        "the new board replaced the drawn one: {left:?}"
+    );
+    keys_reach_the_board(&pilot).await;
 }

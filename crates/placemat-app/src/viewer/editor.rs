@@ -6,7 +6,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui_kit::{
-    Bounds, Context, FocusHandle, InteractiveElement as _, IntoElement, MouseButton,
+    App, Bounds, Context, FocusHandle, InteractiveElement as _, IntoElement, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Render, ScrollEvent,
     SharedString, Styled as _, TestSupportExt as _, Window, div,
 };
@@ -92,6 +92,11 @@ impl BoardEditor {
     /// The tools, for painting the drag preview, the marquee and the shape being drawn.
     pub(crate) fn tools(&self) -> &Tools {
         &self.tools
+    }
+
+    /// Gives the board the window's focus, so its tool keys work before any click.
+    pub fn focus(&self, window: &mut Window, cx: &mut App) {
+        window.focus(&self.focus, cx);
     }
 
     /// Switches to `kind` when the tools allow it, applies the effect and refocuses the board.

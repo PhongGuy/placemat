@@ -2,11 +2,12 @@
 
 mod common;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use common::{Pilot, area, decode, launch_args, launch_with, leaves, near, node, rect, segment};
 use placemat_core::board::{
-    Board, Boxed, Element, ElementId, Kind, Point, Seed, Size, ZKey, read_file, write,
+    Board, Boxed, Colour, Element, ElementId, Fill, FillStyle, Kind, LIMITS, Point, Seed, Size,
+    ZKey, read_file, write,
 };
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -228,16 +229,39 @@ async fn a_drawn_shape_is_saved_to_the_file() {
 }
 
 /// One small box holding the highest paint key there is, so no new key fits after it.
+/// It is solid so a press on its middle grabs it.
 fn full_board() -> Board {
     let mut board = Board::new();
+    let mut b = Boxed::new(Point::new(0, 0), Size::new(100, 100));
+    b.fill = Fill::Colour {
+        colour: Colour::rgb(0xa5, 0xd8, 0xff),
+        style: FillStyle::Solid,
+    };
     let e = Element::new(
         ElementId::new("top").unwrap(),
         Seed::new(1).unwrap(),
         ZKey::new(&"z".repeat(64)).unwrap(),
-        Kind::Rect(Boxed::new(Point::new(0, 0), Size::new(100, 100))),
+        Kind::Rect(b),
     );
     board.insert(e).unwrap();
     board
+}
+
+const ORDER: &str = "There is no room to stack another shape on top";
+
+/// Picks the rect tool and drags on the canvas; on a full board this raises the banner.
+async fn refuse(pilot: &Pilot, area: Bx) -> Value {
+    pilot.ok("key", json!({"keys": "r"})).await;
+    let from = (area.0 + area.2 * 0.2, area.1 + area.3 * 0.8);
+    pilot
+        .ok(
+            "drag",
+            json!({"from": {"x": from.0, "y": from.1}, "to": {"x": from.0 + 60.0, "y": from.1 - 40.0}}),
+        )
+        .await;
+    pilot
+        .ok("tree", json!({"wait_for": {"id": ["board-edit-error"]}}))
+        .await
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -256,6 +280,7 @@ async fn a_board_with_no_room_says_why_and_the_banner_dismisses() {
     let tree = pilot
         .ok("tree", json!({"wait_for": {"id": ["board-edit-error"]}}))
         .await;
+    assert_eq!(node(&tree, "board-edit-error")["name"], ORDER);
     assert_eq!(shapes(&tree).len(), 1, "nothing was added");
     pilot
         .ok(
@@ -265,6 +290,102 @@ async fn a_board_with_no_room_says_why_and_the_banner_dismisses() {
         .await;
     let after = pilot.ok("tree", json!({})).await;
     assert!(common::find_node(&after, "board-edit-error").is_none());
+}
+
+fn shape_top(list: Vec<(String, Bx, bool)>) -> Bx {
+    list.into_iter().find(|s| s.0 == "shape-top").unwrap().1
+}
+
+/// Saves with Ctrl+S, waits for the file to differ from `before`, and returns the new text
+/// with the left edge of the box `top` in board units.
+async fn save_top_x(pilot: &Pilot, path: &Path, before: &str) -> (String, i32) {
+    pilot.ok("key", json!({"keys": "ctrl-s"})).await;
+    for _ in 0..40 {
+        let text = std::fs::read_to_string(path).unwrap();
+        if text != before {
+            let board = read_file(path).unwrap().board;
+            let top = board.elements().find(|e| e.id.as_str() == "top").unwrap();
+            let Kind::Rect(b) = &top.kind else {
+                panic!("not a rectangle: {top:?}")
+            };
+            return (text, b.at.x);
+        }
+        pilot.ok("wait", json!({"ms": 250})).await;
+    }
+    panic!("the save never changed the file");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn undo_and_redo_clear_the_refusal_banner() {
+    let (pilot, _dir, path) = open(&full_board()).await;
+    focus(&pilot).await;
+    let area = canvas(&pilot).await;
+    let top = shape_top(now(&pilot).await);
+    let c = (top.0 + top.2 / 2.0, top.1 + top.3 / 2.0);
+    pilot
+        .ok("click", json!({"target": {"x": c.0, "y": c.1}}))
+        .await;
+    pilot
+        .ok(
+            "drag",
+            json!({"from": {"x": c.0, "y": c.1}, "to": {"x": c.0 + 60.0, "y": c.1}}),
+        )
+        .await;
+    let moved = shape_top(now(&pilot).await);
+    assert!((moved.0 - top.0 - 60.0).abs() < 2.0, "{top:?} -> {moved:?}");
+    // The banner resizes the canvas and the fit follows it, so later positions come from
+    // the saved model rather than the screen.
+    let opened = std::fs::read_to_string(&path).unwrap();
+    let (after_move, moved_x) = save_top_x(&pilot, &path, &opened).await;
+    assert!(moved_x > 0, "the move reached the model: {moved_x}");
+
+    let tree = refuse(&pilot, area).await;
+    assert_eq!(node(&tree, "board-edit-error")["name"], ORDER);
+    pilot.ok("key", json!({"keys": "ctrl-z"})).await;
+    let undone = pilot.ok("tree", json!({})).await;
+    assert!(
+        common::find_node(&undone, "board-edit-error").is_none(),
+        "undo clears the banner"
+    );
+    let (after_undo, undone_x) = save_top_x(&pilot, &path, &after_move).await;
+    assert_eq!(undone_x, 0, "undo took the move back");
+
+    refuse(&pilot, area).await;
+    pilot.ok("key", json!({"keys": "ctrl-shift-z"})).await;
+    let redone = pilot.ok("tree", json!({})).await;
+    assert!(
+        common::find_node(&redone, "board-edit-error").is_none(),
+        "redo clears the banner"
+    );
+    let (_, redone_x) = save_top_x(&pilot, &path, &after_undo).await;
+    assert_eq!(redone_x, moved_x, "redo moved the box again");
+}
+
+/// A board at the element cap: 10 000 small boxes, all on one paint key.
+fn crowded_board() -> Board {
+    let mut board = Board::new();
+    for i in 0..LIMITS.elements {
+        let e = Element::new(
+            ElementId::new(&format!("e{i}")).unwrap(),
+            Seed::new(1).unwrap(),
+            ZKey::new("a1").unwrap(),
+            Kind::Rect(Boxed::new(Point::new(0, 0), Size::new(100, 100))),
+        );
+        board.insert(e).unwrap();
+    }
+    board
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_full_board_says_it_holds_as_many_shapes_as_it_can() {
+    let (pilot, _dir, _path) = open(&crowded_board()).await;
+    focus(&pilot).await;
+    let area = canvas(&pilot).await;
+    let tree = refuse(&pilot, area).await;
+    assert_eq!(
+        node(&tree, "board-edit-error")["name"],
+        "This board holds as many shapes as it can"
+    );
 }
 
 /// With no click on the canvas first, `r` picks the rectangle and a drag draws one.

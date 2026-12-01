@@ -1,6 +1,6 @@
 //! Drawing geometry: normalised boxes, Shift, clicks, the threshold, lines and arrows.
 
-use placemat_core::board::{ArrowEnd, Heads, Kind, Point, Size};
+use placemat_core::board::{ArrowEnd, Heads, Kind, Limit, Point, Size};
 use placemat_core::edit::{Effect, ToolKind};
 
 use crate::create::{boxed, draw, empty, feed, left, mv, only, tools, up};
@@ -243,7 +243,7 @@ fn a_board_with_no_key_left_refuses_the_press() {
     let mut t = tools();
     t.set(ToolKind::Rect, &d);
     let effect = feed(&mut t, &mut d, left(0.0, 0.0), 1.0);
-    assert!(matches!(effect, Effect::Refused(ref l) if l.limit == "range"));
+    assert!(matches!(effect, Effect::Refused(ref l) if l.limit == Limit::Order));
     assert!(t.is_idle());
     assert!(t.draft().is_none());
 }

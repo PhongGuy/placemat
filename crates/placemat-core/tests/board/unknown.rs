@@ -131,7 +131,7 @@ fn unknown_bytes_count_as_written() {
     let mut other = one.clone();
     other.id = id("b");
     assert_eq!(
-        b.insert(other).map_err(|e| e.limit),
+        b.insert(other).map_err(|e| e.limit.as_str()),
         Err("unknown_bytes_total")
     );
     b.insert(one).unwrap();

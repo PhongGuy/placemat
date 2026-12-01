@@ -1,6 +1,6 @@
 //! Paint keys for new elements: the head-encoded successor and the board's next key.
 
-use placemat_core::board::{Board, Boxed, Element, Kind, Point, Size, ZKey, load, write};
+use placemat_core::board::{Board, Boxed, Element, Kind, Limit, Point, Size, ZKey, load, write};
 
 use crate::util::el;
 
@@ -111,5 +111,15 @@ fn next_z_ignores_a_malformed_key() {
 fn next_z_refuses_when_no_key_fits() {
     let b = board_of(vec![rect("h", &"z".repeat(64))]);
     let err = b.next_z().unwrap_err();
-    assert_eq!(err.limit, "range");
+    assert_eq!(err.limit, Limit::Order);
+}
+
+#[test]
+fn the_order_limit_names_itself_in_text() {
+    let b = board_of(vec![rect("h", &"z".repeat(64))]);
+    let err = b.next_z().unwrap_err();
+    assert_eq!(err.to_string(), "board order limit reached");
+    assert_eq!(Limit::Range.as_str(), "range");
+    assert_eq!(Limit::Elements.as_str(), "elements");
+    assert_eq!(Limit::UnknownBytesTotal.as_str(), "unknown_bytes_total");
 }

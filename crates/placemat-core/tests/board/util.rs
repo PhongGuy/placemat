@@ -39,7 +39,7 @@ pub fn labelled(i: &str, label: String) -> Element {
 
 /// `LimitReached` is non-exhaustive, so tests compare the limit's name.
 pub fn limit(r: Result<(), LimitReached>) -> Result<(), &'static str> {
-    r.map_err(|e| e.limit)
+    r.map_err(|e| e.limit.as_str())
 }
 
 /// Every kind in canonical form; `all_kinds_board` is its model.

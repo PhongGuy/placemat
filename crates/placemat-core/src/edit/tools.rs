@@ -1,7 +1,7 @@
 //! The tools dispatcher: the active tool, and which tool owns the gesture in progress.
 
 use super::create::{CreateTool, Style};
-use super::{Button, Document, Effect, Pointer, SelectTool, Selection};
+use super::{Button, Document, Effect, Pointer, SelectTool, Selection, resize};
 use crate::board::{Element, Rng};
 use crate::scene::Rect;
 
@@ -142,6 +142,17 @@ impl Tools {
     /// The marquee in world units, while one is drawn.
     pub fn marquee(&self) -> Option<Rect> {
         self.select.marquee()
+    }
+
+    /// The draft while resizing, else the single selected element on a writable board, else
+    /// None: the element whose handles show.
+    pub fn handle_target<'a>(&'a self, doc: &'a Document) -> Option<&'a Element> {
+        self.resizing().or_else(|| resize::target(doc))
+    }
+
+    /// The draft being resized, once the drag has passed the threshold.
+    pub fn resizing(&self) -> Option<&Element> {
+        self.select.resizing()
     }
 
     /// The shape being drawn, once the drag has passed the threshold; `None` otherwise.

@@ -4,6 +4,7 @@
 mod create;
 mod handle;
 mod history;
+mod resize;
 mod tool;
 mod tools;
 

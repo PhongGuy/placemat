@@ -13,6 +13,7 @@ mod history;
 mod insert;
 mod memory;
 mod resize;
+mod resizing;
 mod shapes;
 mod tool;
 #[allow(dead_code)]

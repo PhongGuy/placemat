@@ -1,0 +1,218 @@
+//! Drawing through the window: the toolbar, tool keys, one shape of each kind, Shift, undo.
+
+mod common;
+
+use std::path::PathBuf;
+
+use common::{Pilot, launch_with, leaves, node, rect, segment};
+use placemat_core::board::{Board, write};
+use serde_json::{Value, json};
+use tempfile::TempDir;
+
+type Bx = (f64, f64, f64, f64);
+
+const TOOL_IDS: [&str; 6] = [
+    "tool-select",
+    "tool-rect",
+    "tool-diamond",
+    "tool-ellipse",
+    "tool-arrow",
+    "tool-line",
+];
+
+/// Writes `text` as a board file, launches headless on it and waits for the toolbar.
+async fn open_text(text: &str) -> (Pilot, TempDir, PathBuf) {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("create.board");
+    std::fs::write(&path, text).unwrap();
+    let pilot = Pilot::start().await;
+    pilot.ok("launch", launch_with("headless", &[&path])).await;
+    pilot
+        .ok("tree", json!({"wait_for": {"id": ["toolbar"]}}))
+        .await;
+    (pilot, dir, path)
+}
+
+async fn open(board: &Board) -> (Pilot, TempDir, PathBuf) {
+    open_text(&write(board).unwrap()).await
+}
+
+/// Clicks empty canvas well below the toolbar so the board has focus for keys.
+async fn focus(pilot: &Pilot) {
+    let b = canvas(pilot).await;
+    pilot
+        .ok(
+            "click",
+            json!({"target": {"x": b.0 + 10.0, "y": b.1 + b.3 - 10.0}}),
+        )
+        .await;
+}
+
+async fn canvas(pilot: &Pilot) -> Bx {
+    rect(node(&pilot.ok("tree", json!({})).await, "board"))
+}
+
+/// The one checked tool toggle.
+async fn checked(pilot: &Pilot) -> String {
+    let tree = pilot.ok("tree", json!({})).await;
+    let on: Vec<&str> = TOOL_IDS
+        .into_iter()
+        .filter(|id| node(&tree, id)["checked"].as_bool() == Some(true))
+        .collect();
+    assert_eq!(on.len(), 1, "exactly one tool is active: {on:?}");
+    on[0].to_owned()
+}
+
+/// Every shape leaf: its segment, bounds and whether it is selected.
+fn shapes(tree: &Value) -> Vec<(String, Bx, bool)> {
+    leaves(tree)
+        .into_iter()
+        .map(|n| {
+            (
+                segment(n).to_owned(),
+                rect(n),
+                n["selected"].as_bool().unwrap_or(false),
+            )
+        })
+        .collect()
+}
+
+async fn now(pilot: &Pilot) -> Vec<(String, Bx, bool)> {
+    shapes(&pilot.ok("tree", json!({})).await)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_toolbar_shows_the_active_tool_and_names_its_keys() {
+    let (pilot, _dir, _path) = open(&Board::new()).await;
+    let tree = pilot.ok("tree", json!({})).await;
+    for (id, keys) in TOOL_IDS.into_iter().zip([
+        "(V or 1)", "(R or 2)", "(D or 3)", "(O or 4)", "(A or 5)", "(L or 6)",
+    ]) {
+        let n = node(&tree, id);
+        assert!(
+            n["name"].as_str().unwrap_or("").ends_with(keys),
+            "{id}: {n}"
+        );
+    }
+    assert_eq!(checked(&pilot).await, "tool-select");
+
+    focus(&pilot).await;
+    pilot.ok("key", json!({"keys": "r"})).await;
+    assert_eq!(checked(&pilot).await, "tool-rect");
+    pilot
+        .ok("click", json!({"target": {"id": ["tool-ellipse"]}}))
+        .await;
+    assert_eq!(checked(&pilot).await, "tool-ellipse");
+    assert!(
+        now(&pilot).await.is_empty(),
+        "a toolbar click draws nothing"
+    );
+    pilot.ok("key", json!({"keys": "6"})).await;
+    assert_eq!(
+        checked(&pilot).await,
+        "tool-line",
+        "keys still work after a toolbar click"
+    );
+    pilot.ok("key", json!({"keys": "escape"})).await;
+    assert_eq!(checked(&pilot).await, "tool-select");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_read_only_board_disables_the_creation_tools() {
+    let text = write(&Board::new())
+        .unwrap()
+        .replacen("version=0", "version=1", 1);
+    let (pilot, _dir, _path) = open_text(&text).await;
+    let tree = pilot.ok("tree", json!({})).await;
+    assert_ne!(node(&tree, "tool-select")["disabled"].as_bool(), Some(true));
+    for id in &TOOL_IDS[1..] {
+        assert_eq!(node(&tree, id)["disabled"].as_bool(), Some(true), "{id}");
+    }
+}
+
+fn selected(list: &[(String, Bx, bool)]) -> Vec<&str> {
+    list.iter()
+        .filter(|(_, _, s)| *s)
+        .map(|(i, _, _)| i.as_str())
+        .collect()
+}
+
+/// Drags from `from` to `to` (Shift held when asked) and returns the one new leaf, after
+/// checking it alone is selected and the select tool is active again.
+async fn draw(pilot: &Pilot, from: (f64, f64), to: (f64, f64), shift: bool) -> (String, Bx) {
+    let before = now(pilot).await;
+    let mut args = json!({"from": {"x": from.0, "y": from.1}, "to": {"x": to.0, "y": to.1}});
+    if shift {
+        args["modifiers"] = json!(["shift"]);
+    }
+    pilot.ok("drag", args).await;
+    let after = now(pilot).await;
+    let fresh: Vec<&(String, Bx, bool)> = after
+        .iter()
+        .filter(|(i, _, _)| !before.iter().any(|(j, _, _)| j == i))
+        .collect();
+    assert_eq!(fresh.len(), 1, "one new shape: {after:?}");
+    assert_eq!(
+        selected(&after),
+        [fresh[0].0.as_str()],
+        "only the new shape is selected"
+    );
+    assert_eq!(
+        checked(pilot).await,
+        "tool-select",
+        "the tool returns to select"
+    );
+    (fresh[0].0.clone(), fresh[0].1)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn one_shape_of_each_kind_by_letter_digit_and_toolbar() {
+    let (pilot, _dir, _path) = open(&Board::new()).await;
+    focus(&pilot).await;
+    let area = canvas(&pilot).await;
+    let picks: [(&str, Value); 5] = [
+        ("key", json!({"keys": "r"})),
+        ("key", json!({"keys": "3"})),
+        ("click", json!({"target": {"id": ["tool-ellipse"]}})),
+        ("key", json!({"keys": "a"})),
+        ("key", json!({"keys": "6"})),
+    ];
+    let mut made = Vec::new();
+    for (i, (tool, args)) in picks.into_iter().enumerate() {
+        pilot.ok(tool, args).await;
+        let x = area.0 + area.2 * (0.1 + 0.16 * i as f64);
+        let y = area.1 + area.3 * 0.6;
+        let (leaf, _) = draw(&pilot, (x, y), (x + 60.0, y + 50.0), false).await;
+        assert!(!made.contains(&leaf), "{leaf} drawn twice");
+        made.push(leaf);
+    }
+    assert_eq!(now(&pilot).await.len(), 5);
+
+    pilot.ok("key", json!({"keys": "ctrl-z"})).await;
+    assert_eq!(now(&pilot).await.len(), 4, "undo takes back the last shape");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn shift_draws_a_square() {
+    let (pilot, _dir, _path) = open(&Board::new()).await;
+    focus(&pilot).await;
+    let area = canvas(&pilot).await;
+    pilot.ok("key", json!({"keys": "r"})).await;
+    let from = (area.0 + area.2 * 0.3, area.1 + area.3 * 0.5);
+    let (_, b) = draw(&pilot, from, (from.0 + 120.0, from.1 + 40.0), true).await;
+    assert!((b.2 - b.3).abs() <= 3.0, "square leaf, got {b:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_drawn_shape_is_saved_to_the_file() {
+    let (pilot, _dir, path) = open(&Board::new()).await;
+    focus(&pilot).await;
+    let area = canvas(&pilot).await;
+    pilot.ok("key", json!({"keys": "o"})).await;
+    let from = (area.0 + area.2 * 0.3, area.1 + area.3 * 0.5);
+    draw(&pilot, from, (from.0 + 80.0, from.1 + 60.0), false).await;
+    pilot.ok("key", json!({"keys": "ctrl-s"})).await;
+    let saved = std::fs::read_to_string(&path).unwrap();
+    assert!(saved.contains("ellipse \""), "{saved}");
+    assert!(saved.contains("z \"a1\""), "{saved}");
+}

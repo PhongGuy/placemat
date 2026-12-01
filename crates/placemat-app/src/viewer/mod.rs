@@ -16,6 +16,7 @@ pub mod measure;
 pub mod notice;
 pub mod open;
 pub mod paint;
+mod toolbar;
 
 actions!(
     placemat,

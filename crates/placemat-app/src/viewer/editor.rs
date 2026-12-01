@@ -17,6 +17,7 @@ use placemat_core::scene::{Camera, Framing, TextMeasure};
 use crate::viewer::element::BoardElement;
 use crate::viewer::input::{Wheel, move_pointer, tool_button, wheel, window_px, world_at};
 use crate::viewer::open::OpenedBoard;
+use crate::viewer::toolbar::toolbar;
 use crate::viewer::{
     Cancel, DeleteSelection, EDITOR_CONTEXT, PickArrow, PickDiamond, PickEllipse, PickLine,
     PickRect, PickSelect, Redo, Undo,
@@ -262,6 +263,7 @@ impl Render for BoardEditor {
             }))
             .on_action(cx.listener(|this, _: &PickArrow, w, cx| this.pick(ToolKind::Arrow, w, cx)))
             .on_action(cx.listener(|this, _: &PickLine, w, cx| this.pick(ToolKind::Line, w, cx)))
+            .relative()
             .size_full()
             .on_mouse_down(MouseButton::Left, cx.listener(Self::press))
             .on_mouse_down(MouseButton::Middle, cx.listener(Self::press))
@@ -276,5 +278,10 @@ impl Render for BoardEditor {
             )
             .on_scroll(cx.listener(|this, e, _, cx| this.scroll(e, cx)))
             .child(BoardElement::new(cx.entity(), Rc::clone(&self.view)))
+            .child(toolbar(
+                self.tools.active(),
+                self.doc.is_read_only(),
+                cx.entity().downgrade(),
+            ))
     }
 }

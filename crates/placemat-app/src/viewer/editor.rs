@@ -12,7 +12,7 @@ use gpui_kit::{
 };
 use placemat_core::board::{Board, Rng, SaveError, Saved, save};
 use placemat_core::edit::{Document, Edit, Effect, Pointer, ToolKind, Tools};
-use placemat_core::scene::{Camera, Framing, TextMeasure};
+use placemat_core::scene::{Camera, Framing, Scene, TextMeasure};
 
 use crate::viewer::element::BoardElement;
 use crate::viewer::input::{Wheel, move_pointer, tool_button, wheel, window_px, world_at};
@@ -277,7 +277,13 @@ impl Render for BoardEditor {
                 cx.listener(|this, e, _, cx| this.release(e, cx)),
             )
             .on_scroll(cx.listener(|this, e, _, cx| this.scroll(e, cx)))
-            .child(BoardElement::new(cx.entity(), Rc::clone(&self.view)))
+            .child(
+                BoardElement::new(cx.entity(), Rc::clone(&self.view)).with_draft(
+                    self.tools
+                        .draft()
+                        .map(|e| (e.clone(), Scene::draft(e, self.doc.board(), &*self.measure))),
+                ),
+            )
             .child(toolbar(
                 self.tools.active(),
                 self.doc.is_read_only(),

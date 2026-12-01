@@ -278,3 +278,54 @@ fn a_refused_press_draws_nothing_from_the_rng() {
     let (got, want) = (only(&d), only(&want));
     assert_eq!((got.id, got.seed), (want.id, want.seed));
 }
+
+#[test]
+fn shift_snaps_an_arrow_to_fifteen_degrees() {
+    let (mut t, mut d) = (tools(), empty());
+    draw(
+        &mut t,
+        &mut d,
+        ToolKind::Arrow,
+        (0.0, 0.0),
+        (100.0, 30.0),
+        true,
+    );
+    let Kind::Arrow(a) = only(&d).kind else {
+        panic!("not an arrow")
+    };
+    // 16.7 degrees snaps to 15 and keeps the length, 104.4.
+    assert_eq!(a.from, ArrowEnd::Free(Point::new(0, 0)));
+    assert_eq!(a.to, ArrowEnd::Free(Point::new(101, 27)));
+}
+
+#[test]
+fn shift_let_go_on_a_later_move_unconstrains_the_box() {
+    let (mut t, mut d) = (tools(), empty());
+    t.set(ToolKind::Rect, &d);
+    feed(&mut t, &mut d, left(0.0, 0.0), 1.0);
+    feed(&mut t, &mut d, mv(30.0, 90.0, true), 1.0);
+    let Kind::Rect(square) = &t.draft().unwrap().kind else {
+        panic!("not a rectangle")
+    };
+    assert_eq!(
+        square.size,
+        Size::new(90, 90),
+        "squared while Shift is held"
+    );
+    feed(&mut t, &mut d, mv(30.0, 90.0, false), 1.0);
+    feed(&mut t, &mut d, up(30.0, 90.0), 1.0);
+    let b = boxed(&d);
+    assert_eq!((b.at, b.size), (Point::new(0, 0), Size::new(30, 90)));
+}
+
+#[test]
+fn a_line_dragged_back_to_the_start_makes_nothing_and_keeps_the_tool() {
+    let (mut t, mut d) = (tools(), empty());
+    t.set(ToolKind::Line, &d);
+    feed(&mut t, &mut d, left(0.0, 0.0), 1.0);
+    feed(&mut t, &mut d, mv(50.0, 0.0, false), 1.0);
+    feed(&mut t, &mut d, mv(0.2, 0.3, false), 1.0);
+    assert_eq!(feed(&mut t, &mut d, up(0.2, 0.3), 1.0), Effect::Redraw);
+    assert_eq!(d.board().elements().count(), 0);
+    assert_eq!(t.active(), ToolKind::Line);
+}

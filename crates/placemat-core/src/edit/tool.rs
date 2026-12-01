@@ -312,7 +312,7 @@ impl SelectTool {
     }
 
     /// Drops the gesture in progress; a visible preview or marquee needs a repaint.
-    fn escape_gesture(&mut self) -> Effect {
+    pub(crate) fn escape_gesture(&mut self) -> Effect {
         let was = std::mem::take(&mut self.state);
         if matches!(was, State::Translating { .. } | State::Brushing { .. }) {
             Effect::Redraw

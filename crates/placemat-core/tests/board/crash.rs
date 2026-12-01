@@ -11,7 +11,7 @@ use crate::util::labelled;
 
 const TARGET_VAR: &str = "PLACEMAT_CRASH_TARGET";
 
-/// About 1.7 MB: 5,000 labelled shapes whose 150-byte labels differ by `fill`.
+/// About 1.5 MB when written: 5,000 labelled shapes whose 150-byte labels differ by `fill`.
 fn big(fill: char) -> Board {
     let mut b = Board::new();
     for k in 0..5_000 {

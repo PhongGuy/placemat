@@ -4,6 +4,7 @@
 use std::fs::{self, File, Metadata, OpenOptions};
 use std::io::{ErrorKind, Write as _};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use super::{Board, DiskStamp, WriteError, write};
 
@@ -14,8 +15,8 @@ pub enum SaveError {
     /// The board cannot be written at all; no file was touched.
     #[error(transparent)]
     Write(#[from] WriteError),
-    /// The file system refused a step. No temp file remains, and the original is untouched unless
-    /// only the final directory sync failed. Saving again is safe.
+    /// The file system refused a step. No temp file remains and the original is untouched. Saving
+    /// again is safe.
     #[error("cannot save the board: {0}")]
     Io(#[from] std::io::Error),
     /// The path names a directory, a dangling symlink or anything else but a regular file or a
@@ -32,6 +33,9 @@ pub struct Saved {
     pub disk: DiskStamp,
     /// How many bytes were written.
     pub bytes: usize,
+    /// The directory sync after the rename failed: the new text is in place but not confirmed
+    /// durable. Saving again retries.
+    pub unconfirmed: Option<Arc<std::io::Error>>,
 }
 
 /// The file a save to `path` writes: an existing path with its symlinks resolved, or a new name
@@ -54,12 +58,21 @@ pub fn write_target(path: &Path) -> std::io::Result<PathBuf> {
 
 /// Writes `board`'s canonical text to `path`, creating the file if it is new and following
 /// symlinks, through a temp file in the same directory that is synced and renamed into place. The
-/// original is never truncated. On failure the temp file is removed and the original is untouched,
-/// except when only the final directory sync fails: the new text is then already in place but not
-/// confirmed durable. On Windows a target with the read-only attribute is refused
-/// (`SaveError::Io`, kind `PermissionDenied`) and left untouched; on Unix a read-only file in a
-/// writable directory is replaced and keeps its mode.
+/// original is never truncated. On failure the temp file is removed and the original is untouched.
+/// A failed final directory sync is still a save, reported in [`Saved::unconfirmed`]. On Windows
+/// a target with the read-only attribute is refused (`SaveError::Io`, kind `PermissionDenied`)
+/// and left untouched; on Unix a read-only file in a writable directory is replaced and keeps its
+/// mode.
 pub fn save(path: &Path, board: &Board) -> Result<Saved, SaveError> {
+    save_with(path, board, sync_dir)
+}
+
+/// [`save`] with the directory sync passed in, so a test can make it fail.
+fn save_with(
+    path: &Path,
+    board: &Board,
+    sync: fn(&Path) -> std::io::Result<()>,
+) -> Result<Saved, SaveError> {
     // Refuse a read-only or oversized board before any file work, and resolve links so the
     // rename replaces the real file rather than the link.
     let text = write(board)?;
@@ -93,10 +106,13 @@ pub fn save(path: &Path, board: &Board) -> Result<Saved, SaveError> {
             return Err(e.into());
         }
     };
-    sync_dir(&dir)?;
+    // The rename has landed, so a failed sync cannot take the save back; it only leaves it
+    // unconfirmed.
+    let unconfirmed = sync(&dir).err().map(Arc::new);
     Ok(Saved {
         disk: DiskStamp::new(target, &meta, text.as_bytes()),
         bytes: text.len(),
+        unconfirmed,
     })
 }
 
@@ -137,4 +153,73 @@ fn sync_dir(dir: &Path) -> std::io::Result<()> {
 #[cfg(not(unix))]
 fn sync_dir(_dir: &Path) -> std::io::Result<()> {
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::path::Path;
+
+    use super::save_with;
+    use crate::board::{
+        Board, Boxed, DiskCheck, Element, ElementId, Kind, Point, Seed, Size, ZKey, check, write,
+    };
+
+    fn one_box() -> Board {
+        let mut b = Board::new();
+        b.insert(Element::new(
+            ElementId::new("a").unwrap(),
+            Seed::new(1).unwrap(),
+            ZKey::new("a1").unwrap(),
+            Kind::Rect(Boxed::new(Point::new(0, 0), Size::new(200, 100))),
+        ))
+        .unwrap();
+        b
+    }
+
+    fn names(dir: &Path) -> Vec<String> {
+        let mut v: Vec<String> = fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        v.sort();
+        v
+    }
+
+    fn eio(_dir: &Path) -> std::io::Result<()> {
+        Err(std::io::Error::other("injected EIO"))
+    }
+
+    #[test]
+    fn a_failed_directory_sync_still_saves_and_says_it_is_unconfirmed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("x.board");
+        fs::write(&path, "placemat-board version=0\n").unwrap();
+        let saved = save_with(&path, &one_box(), eio).unwrap();
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            write(&one_box()).unwrap(),
+            "the new text is in place"
+        );
+        assert!(saved.unconfirmed.is_some(), "the sync failure is carried");
+        let got = check(&path, &saved.disk).unwrap();
+        if cfg!(unix) {
+            assert_eq!(got, DiskCheck::Same);
+        } else {
+            assert!(
+                matches!(got, DiskCheck::Same | DiskCheck::Touched(_)),
+                "{got:?}"
+            );
+        }
+        assert_eq!(names(dir.path()), ["x.board"], "no temp file is left");
+    }
+
+    #[test]
+    fn a_confirmed_save_has_nothing_unconfirmed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("x.board");
+        let saved = save_with(&path, &one_box(), |_| Ok(())).unwrap();
+        assert!(saved.unconfirmed.is_none());
+        assert_eq!(names(dir.path()), ["x.board"]);
+    }
 }

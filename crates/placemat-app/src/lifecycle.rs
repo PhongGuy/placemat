@@ -116,7 +116,18 @@ pub fn before_save(confirmed: &Path, now: &Path, check: &DiskCheck) -> SaveStep 
     }
     match check {
         DiskCheck::Changed(_) => SaveStep::AskOverwrite,
+        // The workspace lint wants the known variants named beside the non-exhaustive wildcard.
         DiskCheck::Same | DiskCheck::Touched(_) | DiskCheck::Missing | _ => SaveStep::Write,
+    }
+}
+
+/// The step before saving to `now` when the file could not be compared with the known stamp.
+/// A save never reads what it replaces, so an unseen file is asked about like a changed one.
+pub fn before_unchecked_save(confirmed: &Path, now: &Path) -> SaveStep {
+    if now == confirmed {
+        SaveStep::AskOverwrite
+    } else {
+        SaveStep::AskRetarget
     }
 }
 

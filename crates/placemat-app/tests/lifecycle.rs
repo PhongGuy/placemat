@@ -1,8 +1,8 @@
 //! The pure parts of the file lifecycle: the title, the extension, the decisions and the texts.
 
 use placemat_app::lifecycle::{
-    Landing, Reaction, SaveStep, before_save, decide, over_cap_text, reload_landing, title,
-    with_board_extension,
+    Landing, Reaction, SaveStep, before_save, before_unchecked_save, decide, over_cap_text,
+    reload_landing, title, with_board_extension,
 };
 use placemat_core::board::{Board, DiskCheck, DiskStamp, save};
 
@@ -150,6 +150,14 @@ fn a_save_asks_when_the_link_moved_or_the_file_changed() {
         before_save(here, here, &DiskCheck::Missing),
         SaveStep::Write
     );
+}
+
+#[test]
+fn a_file_that_could_not_be_compared_is_never_written_without_asking() {
+    let here = std::path::Path::new("/r/a.board");
+    let there = std::path::Path::new("/elsewhere/a.board");
+    assert_eq!(before_unchecked_save(here, here), SaveStep::AskOverwrite);
+    assert_eq!(before_unchecked_save(here, there), SaveStep::AskRetarget);
 }
 
 #[test]

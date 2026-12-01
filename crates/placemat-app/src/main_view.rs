@@ -364,7 +364,8 @@ impl MainView {
     /// Writes the shown board to its file, or asks for one as `save_as` does while it has none,
     /// and runs `then` once the write succeeds. Before writing it asks when the path now
     /// resolves to another file than the one chosen, or when the file changed since last seen.
-    /// A path or file that cannot be looked at is written anyway, so the save reports the error.
+    /// A path that cannot be resolved is written anyway, so the save reports the error; a file
+    /// that cannot be compared is asked about as a changed one.
     fn save(&mut self, then: Then, window: &mut Window, cx: &mut Context<Self>) {
         let Some(file) = &self.file else {
             self.save_as(then, window, cx);
@@ -376,9 +377,10 @@ impl MainView {
         let path = file.path.clone();
         let now = write_target(&path);
         let step = match &now {
-            Ok(now) => check(&path, &file.stamp).map_or(SaveStep::Write, |found| {
-                lifecycle::before_save(&file.target, now, &found)
-            }),
+            Ok(now) => match check(&path, &file.stamp) {
+                Ok(found) => lifecycle::before_save(&file.target, now, &found),
+                Err(_) => lifecycle::before_unchecked_save(&file.target, now),
+            },
             Err(_) => SaveStep::Write,
         };
         let (message, detail, yes) = match (step, now) {

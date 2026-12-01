@@ -104,6 +104,8 @@ pub struct MainView {
     checking: bool,
     /// The title last handed to the window, so it is set only when it changes.
     window_title: String,
+    /// The edited flag last handed to the window, so it is set only when it changes.
+    window_edited: Option<bool>,
     /// The prompt or dialog now up; while one is, no other starts and no board lands.
     pending: Option<Pending>,
     warnings: Option<WarningList>,
@@ -165,6 +167,7 @@ impl MainView {
             file_note: None,
             checking: false,
             window_title: String::new(),
+            window_edited: None,
             pending: None,
             warnings: None,
             readonly: None,
@@ -1025,6 +1028,16 @@ impl MainView {
     }
 }
 
+/// Marks the window as holding unsaved changes; only macOS shows such a mark.
+#[cfg(target_os = "macos")]
+fn set_edited(window: &mut Window, edited: bool) {
+    window.set_window_edited(edited);
+}
+
+/// Other platforms have no edited mark, so there is nothing to set.
+#[cfg(not(target_os = "macos"))]
+fn set_edited(_window: &mut Window, _edited: bool) {}
+
 impl Render for MainView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let title = self.title(cx);
@@ -1032,8 +1045,11 @@ impl Render for MainView {
             window.set_window_title(&title);
             self.window_title.clone_from(&title);
         }
-        #[cfg(target_os = "macos")]
-        window.set_window_edited(self.is_dirty(cx));
+        let edited = self.is_dirty(cx);
+        if self.window_edited != Some(edited) {
+            set_edited(window, edited);
+            self.window_edited = Some(edited);
+        }
         let theme = cx.theme();
         div()
             .track_focus(&self.focus)

@@ -11,7 +11,7 @@ use crate::util::labelled;
 
 const TARGET_VAR: &str = "PLACEMAT_CRASH_TARGET";
 
-/// About 1.7 MB: 5,000 labelled shapes whose 150-byte labels differ by `fill`.
+/// About 1.5 MB when written: 5,000 labelled shapes whose 150-byte labels differ by `fill`.
 fn big(fill: char) -> Board {
     let mut b = Board::new();
     for k in 0..5_000 {
@@ -84,4 +84,17 @@ fn a_killed_save_leaves_the_old_or_the_new_board() {
             "unexpected leftover {name}"
         );
     }
+}
+
+// The test profile optimises placemat-core; these fail if that ever drops its runtime checks.
+#[test]
+fn test_builds_keep_debug_assertions() {
+    const { assert!(cfg!(debug_assertions)) };
+}
+
+#[test]
+#[should_panic(expected = "overflow")]
+fn test_builds_keep_overflow_checks() {
+    let x = std::hint::black_box(u8::MAX);
+    let _ = x + 1;
 }

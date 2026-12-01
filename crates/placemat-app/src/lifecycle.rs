@@ -28,7 +28,16 @@ pub fn title(name: Option<&str>, dirty: bool, has_board: bool) -> String {
 }
 
 /// `path` with `.board` appended, unless its extension already reads `board` in any ASCII case.
+/// Trailing dots on a UTF-8 name are dropped first, unless the name is only dots.
 pub fn with_board_extension(path: &Path) -> PathBuf {
+    // Trim all trailing dots in one step; looping `with_extension` would walk `...` to `..`.
+    let trimmed = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(|n| n.trim_end_matches('.'))
+        .filter(|n| !n.is_empty())
+        .map(|n| path.with_file_name(n));
+    let path = trimmed.as_deref().unwrap_or(path);
     if path
         .extension()
         .is_some_and(|e| e.eq_ignore_ascii_case(EXTENSION))

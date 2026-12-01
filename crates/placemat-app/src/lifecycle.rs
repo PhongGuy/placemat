@@ -110,6 +110,8 @@ pub enum SaveStep {
     AskRetarget,
     /// The file changed since Placemat last saw it; ask before replacing that change.
     AskOverwrite,
+    /// The file could not be compared with what Placemat last saw; ask before replacing it.
+    AskUnchecked,
 }
 
 /// The step before saving to `now`, the file the board's path resolves to, when `confirmed` is
@@ -127,13 +129,56 @@ pub fn before_save(confirmed: &Path, now: &Path, check: &DiskCheck) -> SaveStep 
 }
 
 /// The step before saving to `now` when the file could not be compared with the known stamp.
-/// A save never reads what it replaces, so an unseen file is asked about like a changed one.
+/// A save never reads what it replaces, so an unseen file is asked about as unchecked; a moved
+/// link is still asked about first.
 pub fn before_unchecked_save(confirmed: &Path, now: &Path) -> SaveStep {
     if now == confirmed {
-        SaveStep::AskOverwrite
+        SaveStep::AskUnchecked
     } else {
         SaveStep::AskRetarget
     }
+}
+
+/// The question a save asks before it writes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct SavePrompt {
+    /// The headline.
+    pub message: String,
+    /// The line under it.
+    pub detail: String,
+    /// The label of the button that saves; the other button is Cancel.
+    pub confirm: &'static str,
+}
+
+/// The prompt for `step` on a board named `name` whose path resolves to `now`, or None for a
+/// step that writes at once.
+pub fn save_prompt(step: SaveStep, name: &str, now: &Path) -> Option<SavePrompt> {
+    // Each inserted name is cleaned on its own, so the fixed words stay exactly as written.
+    let name = notice::clean(name);
+    let (message, detail, confirm) = match step {
+        SaveStep::Write => return None,
+        SaveStep::AskRetarget => (
+            format!("Save to {}?", notice::clean(&now.display().to_string())),
+            format!("{name} now points to a different file."),
+            "Save",
+        ),
+        SaveStep::AskOverwrite => (
+            format!("{name} changed on disk since you opened it."),
+            "Saving replaces those changes.".to_owned(),
+            "Overwrite",
+        ),
+        SaveStep::AskUnchecked => (
+            format!("{name} could not be checked for outside changes."),
+            "Saving anyway replaces the file with this board.".to_owned(),
+            "Save Anyway",
+        ),
+    };
+    Some(SavePrompt {
+        message,
+        detail,
+        confirm,
+    })
 }
 
 /// One mebibyte, the unit the over-cap warning speaks in.

@@ -1,8 +1,9 @@
 //! The pure parts of the file lifecycle: the title, the extension, the decisions and the texts.
 
 use placemat_app::lifecycle::{
-    Landing, Reaction, SaveStep, UNCONFIRMED_TEXT, before_save, before_unchecked_save, decide,
-    over_cap_text, reload_landing, save_warning_text, title, with_board_extension,
+    Landing, Reaction, SavePrompt, SaveStep, UNCONFIRMED_TEXT, before_save, before_unchecked_save,
+    decide, over_cap_text, reload_landing, save_prompt, save_warning_text, title,
+    with_board_extension,
 };
 use placemat_core::board::{Board, DiskCheck, DiskStamp, save};
 
@@ -164,7 +165,7 @@ fn a_save_asks_when_the_link_moved_or_the_file_changed() {
 fn a_file_that_could_not_be_compared_is_never_written_without_asking() {
     let here = std::path::Path::new("/r/a.board");
     let there = std::path::Path::new("/elsewhere/a.board");
-    assert_eq!(before_unchecked_save(here, here), SaveStep::AskOverwrite);
+    assert_eq!(before_unchecked_save(here, here), SaveStep::AskUnchecked);
     assert_eq!(before_unchecked_save(here, there), SaveStep::AskRetarget);
 }
 
@@ -211,4 +212,67 @@ fn an_over_cap_save_warns_alone_or_with_the_unconfirmed_line() {
     let both = save_warning_text("big.board", 2 << 20, true).unwrap();
     let lines: Vec<&str> = both.lines().collect();
     assert_eq!(lines, [over.as_str(), UNCONFIRMED_TEXT], "{both}");
+}
+
+fn parts(p: &SavePrompt) -> (&str, &str, &str) {
+    (p.message.as_str(), p.detail.as_str(), p.confirm)
+}
+
+#[test]
+fn a_write_asks_nothing() {
+    let now = std::path::Path::new("/r/a.board");
+    assert_eq!(save_prompt(SaveStep::Write, "a.board", now), None);
+}
+
+#[test]
+fn the_moved_link_and_changed_file_prompts_keep_their_words() {
+    let now = std::path::Path::new("/elsewhere/a.board");
+    let retarget = save_prompt(SaveStep::AskRetarget, "a.board", now).unwrap();
+    assert_eq!(
+        parts(&retarget),
+        (
+            "Save to /elsewhere/a.board?",
+            "a.board now points to a different file.",
+            "Save"
+        )
+    );
+    let overwrite = save_prompt(SaveStep::AskOverwrite, "a.board", now).unwrap();
+    assert_eq!(
+        parts(&overwrite),
+        (
+            "a.board changed on disk since you opened it.",
+            "Saving replaces those changes.",
+            "Overwrite"
+        )
+    );
+}
+
+#[test]
+fn an_unchecked_file_is_asked_about_in_its_own_words() {
+    let now = std::path::Path::new("/r/a.board");
+    let unchecked = save_prompt(SaveStep::AskUnchecked, "a.board", now).unwrap();
+    assert_eq!(
+        parts(&unchecked),
+        (
+            "a.board could not be checked for outside changes.",
+            "Saving anyway replaces the file with this board.",
+            "Save Anyway"
+        )
+    );
+}
+
+#[test]
+fn a_hidden_character_in_a_prompt_is_shown_as_a_tag() {
+    let now = std::path::Path::new("/r/a\u{202e}.board");
+    let unchecked = save_prompt(SaveStep::AskUnchecked, "a\u{202e}.board", now).unwrap();
+    assert_eq!(
+        unchecked.message,
+        "a<U+202E>.board could not be checked for outside changes."
+    );
+    let retarget = save_prompt(SaveStep::AskRetarget, "a\u{202e}.board", now).unwrap();
+    assert_eq!(retarget.message, "Save to /r/a<U+202E>.board?");
+    assert_eq!(
+        retarget.detail,
+        "a<U+202E>.board now points to a different file."
+    );
 }

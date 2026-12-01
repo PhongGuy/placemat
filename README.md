@@ -4,7 +4,7 @@
 
 ## Status
 
-Early, not usable yet. The app opens one empty window; none of the features above exist so far. The plan lives in the [issue tracker](https://github.com/PhongGuy/placemat/issues).
+Early, with the first piece of boards in place. You can make a new board or open a `.board` file, draw rectangles, ellipses, diamonds, lines and arrows from the toolbar or by key (V, R, D, O, A, L or 1 to 6, with Shift for squares and 15 degree angles), select, move and delete shapes, undo and redo, and save. The window asks before discarding unsaved changes and reloads a board that git or another program changed on disk. Text, freehand drawing, styling, connectors, ERDs and pages are not built yet. The plan lives in the [issue tracker](https://github.com/PhongGuy/placemat/issues).
 
 ## Build and run
 

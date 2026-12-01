@@ -383,9 +383,15 @@ async fn a_dirty_board_asks_before_reloading() {
         .await;
     assert_eq!(kept["answered"], json!("Keep my changes"), "{kept}");
     title_is(&pilot, "*a.board - Placemat").await;
-    // Undo returns to the loaded state, which the outside change made stale.
+    // Undo returns to the loaded state, which the outside change made stale; the deleted
+    // shape coming back shows the undo landed before the title is read.
     pilot.ok("key", json!({"keys": "ctrl-z"})).await;
-    pilot.ok("wait", json!({"ms": 500})).await;
+    pilot
+        .ok(
+            "wait",
+            json!({"target": {"id": ["shape-a"]}, "timeout_ms": 8000}),
+        )
+        .await;
     title_is(&pilot, "*a.board - Placemat").await;
     assert!(find_node(&pilot.ok("tree", json!({})).await, "shape-c").is_none());
     write_outside(&a, &shapes(&["a", "b", "c"]));

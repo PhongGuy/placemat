@@ -8,10 +8,10 @@ use std::sync::Arc;
 use gpui_kit::{
     Bounds, Context, FocusHandle, InteractiveElement as _, IntoElement, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Render, ScrollEvent,
-    Styled as _, TestSupportExt as _, Window, div,
+    SharedString, Styled as _, TestSupportExt as _, Window, div,
 };
 use placemat_core::board::{Board, Rng, SaveError, Saved, save};
-use placemat_core::edit::{Document, Edit, Effect, Pointer, ToolKind, Tools};
+use placemat_core::edit::{Document, Edit, EditError, Effect, Pointer, ToolKind, Tools};
 use placemat_core::scene::{Camera, Framing, Scene, TextMeasure};
 
 use crate::viewer::element::BoardElement;
@@ -22,6 +22,11 @@ use crate::viewer::{
     Cancel, DeleteSelection, EDITOR_CONTEXT, PickArrow, PickDiamond, PickEllipse, PickLine,
     PickRect, PickSelect, Redo, Undo,
 };
+
+/// The edit error for an insert refused at a board limit.
+const LIMIT: &str = "Board element limit reached";
+/// The edit error for an insert refused for any other reason.
+const NOT_ADDED: &str = "Could not add the shape";
 
 /// The view state the editor shares with the canvas element, which fits the camera to the
 /// canvas bounds until the user pans or zooms.
@@ -45,6 +50,8 @@ pub struct BoardEditor {
     tools: Tools,
     /// Lays out label text when an edit rebuilds part of the scene.
     measure: Arc<dyn TextMeasure>,
+    /// Why the last shape could not be added, until a later edit lands or it is dismissed.
+    edit_error: Option<SharedString>,
 }
 
 impl BoardEditor {
@@ -57,6 +64,7 @@ impl BoardEditor {
             doc: Document::new(opened.loaded, opened.scene),
             tools: Tools::new(Rng::from_entropy()),
             measure,
+            edit_error: None,
         }
     }
 
@@ -68,6 +76,17 @@ impl BoardEditor {
     /// The edit document: the board, its scene, the selection and the undo history.
     pub fn document(&self) -> &Document {
         &self.doc
+    }
+
+    /// Why the last shape could not be added, while the window should say so.
+    pub fn edit_error(&self) -> Option<&SharedString> {
+        self.edit_error.as_ref()
+    }
+
+    /// Hides the edit error until another shape is refused.
+    pub fn dismiss_edit_error(&mut self, cx: &mut Context<Self>) {
+        self.edit_error = None;
+        cx.notify();
     }
 
     /// The tools, for painting the drag preview, the marquee and the shape being drawn.
@@ -153,8 +172,9 @@ impl BoardEditor {
         self.effect(effect, cx);
     }
 
-    /// Carries out one effect of the tool. A refused edit is dropped: the read-only banner
-    /// already says why.
+    /// Carries out one effect of the tool. A refused shape sets the edit error the window
+    /// shows, and a landed edit clears it; a refused move or delete stays silent, since the
+    /// read-only banner or the unmoved shape already says why.
     fn effect(&mut self, effect: Effect, cx: &mut Context<Self>) {
         match effect {
             Effect::None => {}
@@ -163,7 +183,17 @@ impl BoardEditor {
                 cx.notify();
             }
             Effect::Commit(e) => {
-                let _ = self.doc.apply(e, &*self.measure);
+                let insert = matches!(e, Edit::Insert { .. });
+                match self.doc.apply(e, &*self.measure) {
+                    Ok(_) => self.edit_error = None,
+                    Err(EditError::Limit(_)) if insert => self.edit_error = Some(LIMIT.into()),
+                    Err(_) if insert => self.edit_error = Some(NOT_ADDED.into()),
+                    Err(_) => {}
+                }
+                cx.notify();
+            }
+            Effect::Refused(_) => {
+                self.edit_error = Some(LIMIT.into());
                 cx.notify();
             }
             Effect::Pan {

@@ -5,7 +5,9 @@ mod common;
 use std::path::PathBuf;
 
 use common::{Pilot, launch_with, leaves, node, rect, segment};
-use placemat_core::board::{Board, write};
+use placemat_core::board::{
+    Board, Boxed, Element, ElementId, Kind, Point, Seed, Size, ZKey, write,
+};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -215,4 +217,44 @@ async fn a_drawn_shape_is_saved_to_the_file() {
     let saved = std::fs::read_to_string(&path).unwrap();
     assert!(saved.contains("ellipse \""), "{saved}");
     assert!(saved.contains("z \"a1\""), "{saved}");
+}
+
+/// One small box holding the highest paint key there is, so no new key fits after it.
+fn full_board() -> Board {
+    let mut board = Board::new();
+    let e = Element::new(
+        ElementId::new("top").unwrap(),
+        Seed::new(1).unwrap(),
+        ZKey::new(&"z".repeat(64)).unwrap(),
+        Kind::Rect(Boxed::new(Point::new(0, 0), Size::new(100, 100))),
+    );
+    board.insert(e).unwrap();
+    board
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_board_with_no_room_says_why_and_the_banner_dismisses() {
+    let (pilot, _dir, _path) = open(&full_board()).await;
+    focus(&pilot).await;
+    let area = canvas(&pilot).await;
+    pilot.ok("key", json!({"keys": "r"})).await;
+    let from = (area.0 + area.2 * 0.2, area.1 + area.3 * 0.8);
+    pilot
+        .ok(
+            "drag",
+            json!({"from": {"x": from.0, "y": from.1}, "to": {"x": from.0 + 60.0, "y": from.1 - 40.0}}),
+        )
+        .await;
+    let tree = pilot
+        .ok("tree", json!({"wait_for": {"id": ["board-edit-error"]}}))
+        .await;
+    assert_eq!(shapes(&tree).len(), 1, "nothing was added");
+    pilot
+        .ok(
+            "click",
+            json!({"target": {"id": ["board-edit-error-dismiss"]}}),
+        )
+        .await;
+    let after = pilot.ok("tree", json!({})).await;
+    assert!(common::find_node(&after, "board-edit-error").is_none());
 }

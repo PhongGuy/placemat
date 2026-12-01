@@ -219,7 +219,19 @@ fn end(draft: &Element, start: (f64, f64), at: (f64, f64), shift: bool) -> (f64,
 /// Shift toggles without drift. A box normalises to its top-left corner and a positive size,
 /// each side at least one unit; a line runs from the press in tenths of a unit.
 fn reshape(draft: &mut Element, start: (f64, f64), at: (f64, f64), shift: bool) {
-    let (a, b) = (snapped(start), snapped(end(draft, start, at, shift)));
+    let a = snapped(start);
+    let b = if shift {
+        // Rounding the constrained offset rather than the end keeps a box square and a line on
+        // its angle whatever fraction the press has.
+        let e = end(draft, start, at, true);
+        let offset = snapped((e.0 - start.0, e.1 - start.1));
+        snapped((
+            f64::from(a.x) + f64::from(offset.x),
+            f64::from(a.y) + f64::from(offset.y),
+        ))
+    } else {
+        snapped(at)
+    };
     match &mut draft.kind {
         Kind::Rect(body) | Kind::Ellipse(body) | Kind::Diamond(body) => {
             body.at = Point::new(a.x.min(b.x), a.y.min(b.y));

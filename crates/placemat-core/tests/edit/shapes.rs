@@ -42,6 +42,44 @@ fn shift_squares_a_box_from_the_press_corner() {
     );
 }
 
+/// Press points with a fraction, as the camera gives for a real drag, and where each rounds.
+const FRACTIONAL: [((f64, f64), Point); 3] = [
+    ((0.4, 0.6), Point::new(0, 1)),
+    ((10.2, 20.7), Point::new(10, 21)),
+    ((3.49, 3.51), Point::new(3, 4)),
+];
+
+#[test]
+fn shift_keeps_a_box_square_from_a_fractional_press() {
+    for (press, corner) in FRACTIONAL {
+        let to = (press.0 + 120.3, press.1 + 40.0);
+        assert_eq!(
+            box_of(press, to, true),
+            (corner, Size::new(120, 120)),
+            "{press:?}"
+        );
+        assert_eq!(
+            box_of(press, to, false).0,
+            corner,
+            "{press:?}: the press corner is where a drag without Shift puts it"
+        );
+        let back = (press.0 - 120.3, press.1 - 40.0);
+        assert_eq!(
+            box_of(press, back, true).1,
+            Size::new(120, 120),
+            "{press:?} up and left"
+        );
+    }
+}
+
+#[test]
+fn a_box_without_shift_rounds_each_corner_from_a_fractional_press() {
+    assert_eq!(
+        box_of((0.4, 0.6), (120.7, 40.6), false),
+        (Point::new(0, 1), Size::new(121, 40))
+    );
+}
+
 #[test]
 fn a_click_makes_a_default_box_centred_on_it() {
     let (mut t, mut d) = (tools(), empty());
@@ -126,6 +164,45 @@ fn shift_snaps_a_line_to_fifteen_degrees() {
     assert_eq!(
         line_points((0.0, 0.0), (100.0, 90.0), true).1,
         vec![Point::new(0, 0), Point::new(950, 950)]
+    );
+}
+
+#[test]
+fn shift_keeps_a_line_on_its_angle_from_a_fractional_press() {
+    for (press, corner) in FRACTIONAL {
+        let (at, level) = line_points(press, (press.0 + 100.0, press.1 + 10.0), true);
+        assert_eq!(at, corner, "{press:?}");
+        assert_eq!(level[1], Point::new(1000, 0), "{press:?} level");
+        let (_, diagonal) = line_points(press, (press.0 + 100.0, press.1 + 90.0), true);
+        assert_eq!(diagonal[1].x, diagonal[1].y, "{press:?} at 45 degrees");
+    }
+}
+
+#[test]
+fn shift_keeps_an_arrow_on_its_angle_from_a_fractional_press() {
+    for (press, corner) in FRACTIONAL {
+        let (mut t, mut d) = (tools(), empty());
+        let to = (press.0 + 100.0, press.1 + 90.0);
+        draw(&mut t, &mut d, ToolKind::Arrow, press, to, true);
+        let Kind::Arrow(a) = only(&d).kind else {
+            panic!("not an arrow")
+        };
+        let (ArrowEnd::Free(from), ArrowEnd::Free(end)) = (a.from.clone(), a.to.clone()) else {
+            panic!("bound ends: {a:?}")
+        };
+        assert_eq!(from, corner, "{press:?}");
+        assert_eq!(end.x - from.x, end.y - from.y, "{press:?} at 45 degrees");
+    }
+}
+
+#[test]
+fn a_line_without_shift_rounds_each_end_from_a_fractional_press() {
+    assert_eq!(
+        line_points((0.4, 0.6), (100.7, 90.2), false),
+        (
+            Point::new(0, 1),
+            vec![Point::new(0, 0), Point::new(1010, 890)]
+        )
     );
 }
 

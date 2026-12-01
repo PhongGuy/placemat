@@ -38,6 +38,58 @@ impl ZKey {
     pub fn is_valid(&self) -> bool {
         !self.0.is_empty()
     }
+
+    /// `a1`, the key of the first element on an empty board.
+    pub fn first() -> ZKey {
+        Self("a1".to_owned())
+    }
+
+    /// The smallest head-encoded key strictly greater than `self`, or `None` when it would be
+    /// longer than 64 characters. A head `a`..`z` is followed by 1..26 digits; a key below the
+    /// heads (or the malformed key) is followed by [`ZKey::first`].
+    pub fn after(&self) -> Option<ZKey> {
+        let bytes = self.0.as_bytes();
+        let Some(&head) = bytes.first().filter(|h| h.is_ascii_lowercase()) else {
+            return Some(Self::first());
+        };
+        // Read the head's digit count, padding a short key with zeros, then count up and skip
+        // any value ending in 0, which would be an invalid key.
+        let n = usize::from(head - b'a') + 1;
+        let mut digits: Vec<u8> = bytes[1..].iter().take(n).copied().collect();
+        digits.resize(n, b'0');
+        loop {
+            if !increment(&mut digits) {
+                // The head's digits are exhausted: `z` has no next head, so it grows by
+                // appending; any other head moves to the next with its smallest valid digits.
+                if head == b'z' {
+                    return Self::new(&format!("{}1", self.0));
+                }
+                let mut next = vec![head + 1];
+                next.extend(std::iter::repeat_n(b'0', n));
+                next.push(b'1');
+                return Self::new(std::str::from_utf8(&next).ok()?);
+            }
+            if digits.last() != Some(&b'0') {
+                break;
+            }
+        }
+        let mut out = vec![head];
+        out.extend(digits);
+        Self::new(std::str::from_utf8(&out).ok()?)
+    }
+}
+
+/// Adds one to base62 `digits` in place; false when it overflows.
+fn increment(digits: &mut [u8]) -> bool {
+    for d in digits.iter_mut().rev() {
+        let i = BASE62.iter().position(|b| b == d).unwrap_or(0);
+        if i + 1 < BASE62.len() {
+            *d = BASE62[i + 1];
+            return true;
+        }
+        *d = BASE62[0];
+    }
+    false
 }
 
 // Valid keys order by their bytes; the malformed key goes last so it never paints under a

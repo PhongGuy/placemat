@@ -2,7 +2,7 @@
 //! board while it runs; it holds a preview offset and commits one translate on release.
 
 use super::{Document, Edit, Selection};
-use crate::board::ElementId;
+use crate::board::{ElementId, LimitReached};
 use crate::scene::Rect;
 
 /// How far, in screen pixels, the pointer must travel from the press before a drag starts.
@@ -40,6 +40,8 @@ pub enum Pointer {
         at: (f64, f64),
         /// Whether the gesture's button is still held; false means its release was lost.
         held: bool,
+        /// Whether Shift is held.
+        shift: bool,
     },
     /// A button came up.
     Up {
@@ -69,6 +71,8 @@ pub enum Effect {
     Select(Selection),
     /// Apply this edit through [`Document::apply`].
     Commit(Edit),
+    /// The gesture could not start because the board is at a limit; tell the user.
+    Refused(LimitReached),
 }
 
 /// Where a gesture stands. Every non-idle state ends on its button's release.
@@ -114,7 +118,7 @@ impl SelectTool {
     pub fn pointer(&mut self, doc: &Document, ev: Pointer, zoom: f64) -> Effect {
         match ev {
             Pointer::Down { at, button, shift } => self.down(doc, at, button, shift, zoom),
-            Pointer::Move { at, held } => self.moved(doc, at, held, zoom),
+            Pointer::Move { at, held, .. } => self.moved(doc, at, held, zoom),
             Pointer::Up { at, button } => self.up(doc, at, button),
         }
     }
@@ -328,7 +332,7 @@ fn inside_selection(doc: &Document, (x, y): (f64, f64)) -> bool {
 }
 
 /// Whether the pointer has travelled the drag threshold in screen pixels.
-fn past_threshold(start: (f64, f64), at: (f64, f64), zoom: f64) -> bool {
+pub(crate) fn past_threshold(start: (f64, f64), at: (f64, f64), zoom: f64) -> bool {
     (at.0 - start.0).hypot(at.1 - start.1) * zoom >= DRAG_THRESHOLD_PX
 }
 

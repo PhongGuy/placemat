@@ -18,6 +18,7 @@ fn mv(x: f64, y: f64) -> Pointer {
     Pointer::Move {
         at: (x, y),
         held: true,
+        shift: false,
     }
 }
 fn up(x: f64, y: f64) -> Pointer {
@@ -126,6 +127,7 @@ fn a_move_with_no_button_cancels_the_drag() {
     let lost = Pointer::Move {
         at: (150.0, 50.0),
         held: false,
+        shift: false,
     };
     assert_eq!(feed(&mut t, &mut d, lost, 1.0), Effect::Redraw);
     assert!(t.is_idle());
@@ -378,6 +380,7 @@ fn a_move_with_no_button_cancels_every_gesture_without_committing() {
     let lost = |x: f64, y: f64| Pointer::Move {
         at: (x, y),
         held: false,
+        shift: false,
     };
     let (mut d, mut t) = (two_filled(), SelectTool::default());
     // Pressed on a shape, before any drag: no click-narrow, nothing to redraw.
@@ -415,6 +418,7 @@ fn a_move_with_no_button_ends_a_middle_pan_and_later_moves_do_not_pan() {
     let lost = Pointer::Move {
         at: (9.0, 0.0),
         held: false,
+        shift: false,
     };
     assert_eq!(feed(&mut t, &mut d, lost, 1.0), Effect::None);
     assert!(t.is_idle());

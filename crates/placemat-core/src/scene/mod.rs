@@ -234,7 +234,34 @@ pub struct Visible<'a> {
     pub geometry: &'a Geometry,
 }
 
+/// A shape not yet on the board, built the way the scene builds a committed one.
+#[non_exhaustive]
+#[derive(Clone, Debug, PartialEq)]
+pub struct Draft {
+    /// World bounds of everything the draft paints.
+    pub bounds: Rect,
+    /// The world point the geometry's ops are local to.
+    pub origin: (f64, f64),
+    /// The draft's geometry, identical to what the element gets once committed.
+    pub geometry: Geometry,
+}
+
 impl Scene {
+    /// Builds `e`'s geometry without adding it to any scene, resolving bound arrow ends against
+    /// `board` and laying out text with `m`.
+    pub fn draft(e: &Element, board: &Board, m: &dyn TextMeasure) -> Draft {
+        let rough::Built {
+            origin,
+            bounds,
+            geometry,
+        } = rough::build(e, board, m);
+        Draft {
+            bounds,
+            origin,
+            geometry,
+        }
+    }
+
     /// Generates every element of `board` in paint order, laying out text with `m`.
     pub fn build(board: &Board, m: &dyn TextMeasure) -> Scene {
         let mut scene = Scene {

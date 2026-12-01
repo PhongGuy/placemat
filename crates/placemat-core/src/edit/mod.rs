@@ -1,13 +1,17 @@
 //! Editing a loaded board: [`Document`] owns the board, its scene and the selection, applies
 //! [`Edit`]s as single undo steps, and tracks whether the board differs from its saved state.
 
+mod create;
 mod history;
 mod tool;
+mod tools;
 
 use std::collections::{BTreeMap, BTreeSet};
 
+pub use create::Style;
 use history::{Change, Entry, History};
 pub use tool::*;
+pub use tools::{ToolKind, Tools};
 
 use crate::board::{
     Access, ArrowEnd, Board, COORD_MAX, Element, ElementId, Kind, LimitReached, Loaded, Point,
@@ -49,6 +53,11 @@ pub enum Edit {
         /// The elements to remove.
         ids: Vec<ElementId>,
     },
+    /// Adds each element; the selection becomes exactly the inserted ids.
+    Insert {
+        /// The new elements, each with an id not yet on the board.
+        elements: Vec<Element>,
+    },
 }
 
 /// Why an edit was refused. A refused edit leaves the document unchanged.
@@ -67,6 +76,12 @@ pub enum EditError {
     /// The edit would break a board limit.
     #[error(transparent)]
     Limit(#[from] LimitReached),
+    /// An inserted id is already on the board, or repeats within the insert.
+    #[error("an element with id {id} already exists")]
+    Exists {
+        /// The first id found taken.
+        id: ElementId,
+    },
 }
 
 /// The selected elements, in id order.
@@ -168,9 +183,16 @@ impl Document {
         if self.is_read_only() {
             return Err(EditError::ReadOnly);
         }
+        // An insert selects what it added; other edits keep whatever of the selection survives.
+        let mut selected = None;
         let changes = match e {
             Edit::Translate { ids, dx, dy } => self.translated(&ids, dx, dy)?,
             Edit::Delete { ids } => self.deleted(&ids, m),
+            Edit::Insert { elements } => {
+                let changes = self.inserted(elements)?;
+                selected = Some(Selection(changes.keys().cloned().collect()));
+                changes
+            }
         };
         if changes.is_empty() {
             return Ok(false);
@@ -180,7 +202,10 @@ impl Document {
             .invalidate_many(&self.board, m, &changes.keys().cloned().collect());
         // Whatever the edit removed leaves the selection; undo brings the old selection back.
         let before = self.selection.clone();
-        self.selection.0.retain(|id| self.board.get(id).is_some());
+        match selected {
+            Some(s) => self.selection = s,
+            None => self.selection.0.retain(|id| self.board.get(id).is_some()),
+        }
         let state = StateId(self.next);
         self.next += 1;
         let after = self.selection.clone();
@@ -284,6 +309,24 @@ impl Document {
                 };
                 changes.insert(id.clone(), change);
             }
+        }
+        Ok(changes)
+    }
+
+    /// Each new element as a change from nothing. Ids are checked here because the board's own
+    /// insert silently replaces an element with the same id.
+    fn inserted(&self, elements: Vec<Element>) -> Result<BTreeMap<ElementId, Change>, EditError> {
+        let mut changes = BTreeMap::new();
+        for e in elements {
+            if self.board.contains_id(e.id.as_str()) || changes.contains_key(&e.id) {
+                return Err(EditError::Exists { id: e.id });
+            }
+            let id = e.id.clone();
+            let change = Change {
+                before: None,
+                after: Some(e),
+            };
+            changes.insert(id, change);
         }
         Ok(changes)
     }

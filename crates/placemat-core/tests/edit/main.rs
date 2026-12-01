@@ -4,10 +4,13 @@
 #[allow(dead_code)]
 #[path = "../board/util.rs"]
 mod board_util;
+mod create;
 mod delete;
 mod document;
 mod history;
+mod insert;
 mod memory;
+mod shapes;
 mod tool;
 #[allow(dead_code)]
 mod util;

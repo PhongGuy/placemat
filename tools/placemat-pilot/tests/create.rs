@@ -4,7 +4,7 @@ mod common;
 
 use std::path::PathBuf;
 
-use common::{Pilot, launch_args, launch_with, leaves, node, rect, segment};
+use common::{Pilot, area, decode, launch_args, launch_with, leaves, near, node, rect, segment};
 use placemat_core::board::{
     Board, Boxed, Element, ElementId, Kind, Point, Seed, Size, ZKey, write,
 };
@@ -314,4 +314,41 @@ async fn keys_reach_the_new_board_that_replaced_a_dirty_one() {
         "the new board replaced the drawn one: {left:?}"
     );
     keys_reach_the_board(&pilot).await;
+}
+
+/// Opens an empty board headless in `appearance` and checks the checked toggle is filled
+/// with `fill`, the theme's primary background, and an unchecked one is not.
+async fn the_active_tool_is_filled(appearance: &str, fill: [u8; 3]) {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("fill.board");
+    std::fs::write(&path, write(&Board::new()).unwrap()).unwrap();
+    let pilot = Pilot::start().await;
+    let mut launch = launch_with("headless", &[&path]);
+    launch["appearance"] = json!(appearance);
+    pilot.ok("launch", launch).await;
+    let tree = pilot
+        .ok("tree", json!({"wait_for": {"id": ["toolbar"]}}))
+        .await;
+    let shot_path = dir.path().join(format!("toolbar-{appearance}.png"));
+    pilot.ok("screenshot", json!({"save_to": shot_path})).await;
+    let shot = decode(&shot_path);
+    let on = rect(node(&tree, "tool-select"));
+    let off = rect(node(&tree, "tool-rect"));
+    let filled = near(&shot, on, fill, 4);
+    assert!(
+        filled * 2 > area(&shot, on),
+        "{appearance}: the checked toggle is mostly {fill:?}: {filled} of {}",
+        area(&shot, on)
+    );
+    assert_eq!(
+        near(&shot, off, fill, 4),
+        0,
+        "{appearance}: an unchecked toggle is not filled"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_active_tool_is_filled_in_light_and_dark() {
+    the_active_tool_is_filled("light", [0x06, 0x6b, 0x4d]).await;
+    the_active_tool_is_filled("dark", [0x20, 0xc9, 0x97]).await;
 }

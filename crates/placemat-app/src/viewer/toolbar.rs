@@ -2,6 +2,7 @@
 
 use gpui_kit::component::button::Toggle;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce,
     StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, WeakEntity, Window, div,
@@ -42,6 +43,12 @@ impl RenderOnce for Toolbar {
                 .icon(tool.icon)
                 .tooltip(tool_label(kind))
                 .checked(kind == self.active)
+                // The kit's checked fill is nearly the strip's own colour; primary stands out.
+                .when(kind == self.active, |toggle| {
+                    toggle
+                        .bg(theme.primary)
+                        .text_color(theme.primary_foreground)
+                })
                 .disabled(self.read_only && kind != ToolKind::Select)
                 .on_click(move |_, window, cx| {
                     // A board closed under the click has nothing left to pick a tool on.

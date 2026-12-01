@@ -7,8 +7,8 @@ use std::path::Path;
 
 use common::{Pilot, find_node, fixture, launch_args, launch_with, leaves, node, rect};
 use placemat_core::board::{
-    Board, Boxed, Colour, Element, ElementId, Fill, FillStyle, Kind, Point, Seed, Size, ZKey, load,
-    write,
+    Board, Boxed, Colour, Element, ElementId, Fill, FillStyle, Kind, LIMITS, Path as BoardPath,
+    Point, Seed, Size, ZKey, load, write,
 };
 use serde_json::{Value, json};
 
@@ -383,6 +383,16 @@ async fn a_dirty_board_asks_before_reloading() {
         .await;
     assert_eq!(kept["answered"], json!("Keep my changes"), "{kept}");
     title_is(&pilot, "*a.board - Placemat").await;
+    // Undo returns to the loaded state, which the outside change made stale; the deleted
+    // shape coming back shows the undo landed before the title is read.
+    pilot.ok("key", json!({"keys": "ctrl-z"})).await;
+    pilot
+        .ok(
+            "wait",
+            json!({"target": {"id": ["shape-a"]}, "timeout_ms": 8000}),
+        )
+        .await;
+    title_is(&pilot, "*a.board - Placemat").await;
     assert!(find_node(&pilot.ok("tree", json!({})).await, "shape-c").is_none());
     write_outside(&a, &shapes(&["a", "b", "c"]));
     pilot
@@ -395,6 +405,23 @@ async fn a_dirty_board_asks_before_reloading() {
         )
         .await;
     title_is(&pilot, "a.board - Placemat").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_outside_change_waits_while_save_as_is_open() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let a = dir.path().join("a.board");
+    std::fs::write(&a, shapes(&["a", "b"])).unwrap();
+    let pilot = launched_on(&a).await;
+    title_is(&pilot, "a.board - Placemat").await;
+    pilot.ok("key", json!({"keys": "ctrl-shift-s"})).await;
+    write_outside(&a, &shapes(&["c"]));
+    // Two poll ticks: a reload that ignored the open prompt would land here.
+    pilot.ok("wait", json!({"ms": 5000})).await;
+    let c = dir.path().join("c.board");
+    pilot.ok("pick_file", json!({"paths": [&c]})).await;
+    title_is(&pilot, "c.board - Placemat").await;
+    assert_eq!(std::fs::read_to_string(&c).unwrap(), shapes(&["a", "b"]));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -566,6 +593,101 @@ async fn saving_a_board_over_the_team_cap_writes_it_and_warns() {
         .await;
 }
 
+/// A freedraw stroke of `n` points along one diagonal, so its box centre lies on the stroke.
+fn scribble(i: &str, z: &str, x: i32, n: i32) -> Element {
+    let points = (0..n).map(|k| Point::new(k * 2, k)).collect();
+    Element::new(
+        ElementId::new(i).unwrap(),
+        Seed::new(1).unwrap(),
+        ZKey::new(z).unwrap(),
+        Kind::Freedraw(BoardPath::new(Point::new(x, 0), points)),
+    )
+}
+
+/// The bytes one element adds to a board's written text.
+fn write_one_len(e: &Element) -> usize {
+    let mut b = Board::new();
+    b.insert(e.clone()).unwrap();
+    write(&b).unwrap().len() - write(&Board::new()).unwrap().len()
+}
+
+/// Twelve strokes whose text lands just over the team cap and under it less any one stroke.
+fn just_over_cap() -> String {
+    let build = |last: i32| {
+        let mut b = Board::new();
+        // Z keys a1..a9 then aA..aC, since a key may not end in 0.
+        for (k, z) in "123456789ABC".chars().enumerate() {
+            let k = i32::try_from(k).unwrap();
+            let n = if k == 11 { last } else { 8000 };
+            b.insert(scribble(&format!("s{k:02}"), &format!("a{z}"), k * 2000, n))
+                .unwrap();
+        }
+        write(&b).unwrap()
+    };
+    // Grow the last stroke until the text passes the cap.
+    let mut last = 1;
+    let mut text = build(last);
+    while text.len() <= LIMITS.team_bytes {
+        last += 50;
+        text = build(last);
+    }
+    println!("last stroke holds {last} points");
+    text
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_over_cap_warning_clears_when_a_save_lands_under_the_cap() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let big = dir.path().join("big.board");
+    let text = just_over_cap();
+    std::fs::write(&big, &text).unwrap();
+    let size = text.len();
+    assert!(size > LIMITS.team_bytes, "{size}");
+    let smallest = load(text.as_bytes())
+        .unwrap()
+        .board
+        .elements()
+        .map(write_one_len)
+        .min()
+        .unwrap();
+    assert!(size < LIMITS.team_bytes + smallest, "{size} vs {smallest}");
+    let started = std::time::Instant::now();
+    let pilot = Pilot::start().await;
+    pilot.ok("launch", launch_with("headless", &[&big])).await;
+    pilot
+        .ok(
+            "tree",
+            json!({"wait_for": {"id": ["board"]}, "timeout_ms": 30000}),
+        )
+        .await;
+    println!("loaded in {:?}", started.elapsed());
+    pilot.ok("key", json!({"keys": "ctrl-s"})).await;
+    pilot
+        .ok("tree", json!({"wait_for": {"id": ["board-save-warning"]}}))
+        .await;
+    // The first visible stroke is clipped at the window edge, so its box centre misses it.
+    let tree = pilot.ok("tree", json!({})).await;
+    let strokes = leaves(&tree);
+    let (x, y, w, h) = rect(strokes[1]);
+    assert!(w > 150.0, "second stroke clipped: {w}");
+    pilot
+        .ok(
+            "click",
+            json!({"target": {"x": x + w / 2.0, "y": y + h / 2.0}}),
+        )
+        .await;
+    pilot.ok("key", json!({"keys": "delete"})).await;
+    title_is(&pilot, "*big.board - Placemat").await;
+    pilot.ok("key", json!({"keys": "ctrl-s"})).await;
+    title_is(&pilot, "big.board - Placemat").await;
+    gone(&pilot, "board-save-warning").await;
+    let written = std::fs::metadata(&big).unwrap().len();
+    assert!(
+        usize::try_from(written).unwrap() <= LIMITS.team_bytes,
+        "{written}"
+    );
+}
+
 // Both scenarios rely on chmod binding, which root defeats, as for the save scenarios in edit.rs.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
@@ -638,4 +760,50 @@ async fn a_save_into_a_read_only_folder_says_so() {
         "Could not save a.board: it or its folder is read-only."
     );
     assert_eq!(std::fs::read_to_string(&a).unwrap(), shapes(&["a"]));
+}
+
+const NEWER_REASON: &str = "board version 1 is newer than this Placemat, so it is read-only";
+const NEWER_REFUSED: &str =
+    "Could not save newer.board: board version 1 is newer than this Placemat, so it is read-only";
+
+/// Copies the newer-version fixture into `dir` and opens it.
+async fn launched_on_newer(dir: &Path) -> (Pilot, std::path::PathBuf, Vec<u8>) {
+    let path = dir.join("newer.board");
+    std::fs::copy(fixture("readonly/newer.board"), &path).unwrap();
+    let before = std::fs::read(&path).unwrap();
+    let pilot = launched_on(&path).await;
+    (pilot, path, before)
+}
+
+async fn save_error(pilot: &Pilot) -> String {
+    let tree = pilot
+        .ok("tree", json!({"wait_for": {"id": ["board-save-error"]}}))
+        .await;
+    node(&tree, "board-save-error")["name"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ctrl_s_on_a_newer_board_says_why_and_leaves_the_file() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let (pilot, path, before) = launched_on_newer(dir.path()).await;
+    pilot.ok("key", json!({"keys": "ctrl-s"})).await;
+    assert_eq!(save_error(&pilot).await, NEWER_REFUSED);
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn save_as_on_a_newer_board_says_why_and_writes_nothing() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let (pilot, path, before) = launched_on_newer(dir.path()).await;
+    let x = dir.path().join("x.board");
+    pilot.ok("key", json!({"keys": "ctrl-shift-s"})).await;
+    pilot.ok("pick_file", json!({"paths": [&x]})).await;
+    // Only the reason is pinned; which file name the banner gives is left open on purpose.
+    let said = save_error(&pilot).await;
+    assert!(said.contains(NEWER_REASON), "banner gave {said:?}");
+    assert!(!x.exists(), "a refused Save As leaves no file");
+    assert_eq!(std::fs::read(&path).unwrap(), before);
 }

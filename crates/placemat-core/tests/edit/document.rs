@@ -144,6 +144,10 @@ fn a_diverged_document_stays_dirty_through_undo_until_saved() {
     d.mark_diverged();
     assert!(d.is_dirty());
     d.apply(delete(&["a"]), &STUB).unwrap();
+    assert!(
+        d.is_dirty(),
+        "an edit after a divergence must not land on the diverged id"
+    );
     d.undo(&STUB);
     assert!(
         d.is_dirty(),

@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use common::{Pilot, area, decode, launch_args, launch_with, leaves, near, node, rect, segment};
 use placemat_core::board::{
-    Board, Boxed, Element, ElementId, Kind, Point, Seed, Size, ZKey, write,
+    Board, Boxed, Element, ElementId, Kind, Point, Seed, Size, ZKey, read_file, write,
 };
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -196,13 +196,21 @@ async fn one_shape_of_each_kind_by_letter_digit_and_toolbar() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn shift_draws_a_square() {
-    let (pilot, _dir, _path) = open(&Board::new()).await;
+    let (pilot, _dir, path) = open(&Board::new()).await;
     focus(&pilot).await;
     let area = canvas(&pilot).await;
     pilot.ok("key", json!({"keys": "r"})).await;
     let from = (area.0 + area.2 * 0.3, area.1 + area.3 * 0.5);
-    let (_, b) = draw(&pilot, from, (from.0 + 120.0, from.1 + 40.0), true).await;
-    assert!((b.2 - b.3).abs() <= 3.0, "square leaf, got {b:?}");
+    let (leaf, _) = draw(&pilot, from, (from.0 + 120.0, from.1 + 40.0), true).await;
+    // The leaf's bounds include the rough stroke's seeded wobble; the model holds the size.
+    pilot.ok("key", json!({"keys": "ctrl-s"})).await;
+    let saved = read_file(&path).unwrap().board;
+    let id = leaf.strip_prefix("shape-").unwrap();
+    let drawn = saved.elements().find(|e| e.id.as_str() == id).unwrap();
+    let Kind::Rect(b) = &drawn.kind else {
+        panic!("not a rectangle: {drawn:?}")
+    };
+    assert_eq!(b.size.w, b.size.h, "square model, got {:?}", b.size);
 }
 
 #[tokio::test(flavor = "multi_thread")]

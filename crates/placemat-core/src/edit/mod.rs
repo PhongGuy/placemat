@@ -8,7 +8,6 @@ mod tools;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-pub use create::Style;
 use history::{Change, Entry, History};
 pub use tool::*;
 pub use tools::{ToolKind, Tools};

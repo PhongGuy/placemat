@@ -8,9 +8,8 @@ use crate::board::{
 };
 
 /// What a newly drawn shape looks like.
-#[non_exhaustive]
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Style {
+pub(crate) struct Style {
     /// The outline.
     pub stroke: Stroke,
     /// The interior of a box.

@@ -519,7 +519,9 @@ impl MainView {
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_default();
-                self.save_warning = lifecycle::over_cap_text(&name, saved.bytes).map(Into::into);
+                self.save_warning =
+                    lifecycle::save_warning_text(&name, saved.bytes, saved.unconfirmed.is_some())
+                        .map(Into::into);
                 self.file = Some(FileState::new(path, saved.disk));
                 self.save_error = None;
                 self.missing = None;

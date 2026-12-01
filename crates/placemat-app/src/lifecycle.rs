@@ -150,3 +150,17 @@ pub fn over_cap_text(name: &str, bytes: usize) -> Option<String> {
         LIMITS.team_bytes / MIB
     ))
 }
+
+/// The line a save adds when its directory sync failed.
+pub const UNCONFIRMED_TEXT: &str =
+    "Saved, but the system could not confirm it reached the disk. Saving again retries.";
+
+/// The save warning for a board of `bytes` saved as `name`: the over-cap line, then the
+/// unconfirmed line when `unconfirmed`, joined by a newline; None when neither applies.
+pub fn save_warning_text(name: &str, bytes: usize, unconfirmed: bool) -> Option<String> {
+    let lines: Vec<String> = over_cap_text(name, bytes)
+        .into_iter()
+        .chain(unconfirmed.then(|| UNCONFIRMED_TEXT.to_owned()))
+        .collect();
+    (!lines.is_empty()).then(|| lines.join("\n"))
+}

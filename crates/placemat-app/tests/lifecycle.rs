@@ -1,8 +1,8 @@
 //! The pure parts of the file lifecycle: the title, the extension, the decisions and the texts.
 
 use placemat_app::lifecycle::{
-    Landing, Reaction, SaveStep, before_save, before_unchecked_save, decide, over_cap_text,
-    reload_landing, title, with_board_extension,
+    Landing, Reaction, SaveStep, UNCONFIRMED_TEXT, before_save, before_unchecked_save, decide,
+    over_cap_text, reload_landing, save_warning_text, title, with_board_extension,
 };
 use placemat_core::board::{Board, DiskCheck, DiskStamp, save};
 
@@ -178,4 +178,29 @@ fn only_a_board_over_the_team_cap_warns() {
             .unwrap()
             .starts_with("a<U+202E>.board is 2.0 MiB")
     );
+}
+
+#[test]
+fn an_unconfirmed_save_says_saving_again_retries() {
+    assert_eq!(
+        save_warning_text("a.board", 10, true).as_deref(),
+        Some(UNCONFIRMED_TEXT)
+    );
+    assert_eq!(
+        UNCONFIRMED_TEXT,
+        "Saved, but the system could not confirm it reached the disk. Saving again retries."
+    );
+    assert_eq!(save_warning_text("a.board", 10, false), None);
+}
+
+#[test]
+fn an_over_cap_save_warns_alone_or_with_the_unconfirmed_line() {
+    let over = over_cap_text("big.board", 2 << 20).unwrap();
+    assert_eq!(
+        save_warning_text("big.board", 2 << 20, false),
+        Some(over.clone())
+    );
+    let both = save_warning_text("big.board", 2 << 20, true).unwrap();
+    let lines: Vec<&str> = both.lines().collect();
+    assert_eq!(lines, [over.as_str(), UNCONFIRMED_TEXT], "{both}");
 }

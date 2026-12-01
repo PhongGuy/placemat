@@ -11,6 +11,7 @@ mod document;
 mod history;
 mod insert;
 mod memory;
+mod resize;
 mod shapes;
 mod tool;
 #[allow(dead_code)]

@@ -5,7 +5,7 @@ use placemat_app::lifecycle::{
     decide, over_cap_text, reload_landing, save_error_text, save_prompt, save_warning_text, title,
     with_board_extension,
 };
-use placemat_core::board::{Board, DiskCheck, DiskStamp, SaveError, save};
+use placemat_core::board::{Board, DiskCheck, DiskStamp, SaveError, WriteError, save};
 use std::io::{Error, ErrorKind};
 
 #[test]
@@ -311,6 +311,13 @@ fn any_other_failure_names_the_file_and_the_error() {
     let io = Error::from(ErrorKind::NotFound);
     let text = format!("Could not save a.board: {io}");
     assert_eq!(save_error_text("a.board", &SaveError::Io(io)), text);
+}
+
+#[test]
+fn a_board_that_could_not_be_written_names_the_file_and_the_reason() {
+    let e = SaveError::Write(WriteError::ReadOnly { found: 99 });
+    let text = format!("Could not save a.board: {e}");
+    assert_eq!(save_error_text("a.board", &e), text);
 }
 
 #[cfg(unix)]

@@ -14,7 +14,7 @@ use gpui_kit::{
 use placemat_core::board::{Align, Appearance, Board, Element as BoardItem, Fill, Kind, Stroke};
 use placemat_core::edit::Selection;
 use placemat_core::scene::{
-    Camera, Detail, Label, LabelLine, Op, OpSet, Rect, Scene, SetKind, Visible, dash_array,
+    Camera, Detail, Draft, Label, LabelLine, Op, OpSet, Rect, Scene, SetKind, Visible, dash_array,
     label_px,
 };
 
@@ -40,12 +40,22 @@ const MARQUEE_ALPHA: f32 = 0.1;
 pub struct BoardElement {
     editor: Entity<BoardEditor>,
     view: Rc<ViewState>,
+    draft: Option<(BoardItem, Draft)>,
 }
 
 impl BoardElement {
     /// A canvas over `editor`'s document, reading and fitting the camera in `view`.
     pub(crate) fn new(editor: Entity<BoardEditor>, view: Rc<ViewState>) -> Self {
-        Self { editor, view }
+        Self {
+            editor,
+            view,
+            draft: None,
+        }
+    }
+
+    /// Paints `draft` (the element and its geometry) above every board element.
+    pub(crate) fn with_draft(self, draft: Option<(BoardItem, Draft)>) -> Self {
+        Self { draft, ..self }
     }
 }
 
@@ -123,7 +133,7 @@ impl Element for BoardElement {
         );
         let mut framing = self.view.framing.get();
         let editor = self.editor.read(cx);
-        let (doc, tool) = (editor.document(), editor.tool());
+        let (doc, tool) = (editor.document(), editor.tools());
         let camera = framing.camera_for(doc.scene().bounds(), viewport);
         self.view.framing.set(framing);
         let corner = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
@@ -157,6 +167,10 @@ impl Element for BoardElement {
                 build(&mut draws, &p, e, view, corner, window);
             }
             items.push(p.item);
+        }
+        // The shape being drawn goes over the board and under the selection overlay, never culled.
+        if let Some((e, d)) = &self.draft {
+            draws.extend(draft_draws(e, d, view, corner));
         }
         let (outlines, marquee) = overlay(&items, doc.selection(), tool.marquee(), camera, corner);
         Frame {
@@ -477,6 +491,20 @@ fn build(
         };
         label_lines(draws, label, align, &stroke, v.origin, view, corner, window);
     }
+}
+
+/// The paths a shape being drawn paints: every `rough` set at Full detail, inked as a
+/// committed element of the same stroke and fill would be.
+fn draft_draws(e: &BoardItem, d: &Draft, view: View, corner: (f32, f32)) -> Vec<Draw> {
+    let (stroke, fill, origin) = (e.stroke, fill_of(e), d.origin);
+    paint::painted(&d.geometry, Detail::Full)
+        .filter_map(|set| {
+            let colour = ink(set.kind, &stroke, fill, view.appearance)?;
+            let dash = shape(set, &stroke, origin, view).dash;
+            let path = path_of(set, &stroke, dash, origin, view.camera, corner, view.scale)?;
+            Some(Draw::Path(path, colour))
+        })
+        .collect()
 }
 
 /// The dot `p` shrinks to: a `DOT_PX` square centred on its screen box, offset by `corner`,
@@ -1436,5 +1464,26 @@ mod tests {
         assert!(outlines.is_empty());
         let want = Bounds::new(point(px(25.0), px(27.0)), size(px(100.0), px(60.0)));
         assert_eq!(marquee, Some(want));
+    }
+
+    #[test]
+    fn a_draft_rectangle_paints_its_rough_strokes() {
+        use placemat_core::board::{
+            Board, Boxed, Element, ElementId, Kind, Point, Seed, Size, ZKey,
+        };
+        let e = Element::new(
+            ElementId::new("d").unwrap(),
+            Seed::new(3).unwrap(),
+            ZKey::new("a1").unwrap(),
+            Kind::Rect(Boxed::new(Point::new(0, 0), Size::new(100, 50))),
+        );
+        let mut board = Board::new();
+        board.insert(e.clone()).unwrap();
+        let view = fitted(&Scene::build(&board, &MEASURE));
+        let draft = Scene::draft(&e, &Board::new(), &MEASURE);
+        let draws = draft_draws(&e, &draft, view, (0.0, 0.0));
+        assert!(!draws.is_empty());
+        assert!(draws.len() <= draft.geometry.rough.len());
+        assert!(draws.iter().all(|d| matches!(d, Draw::Path(..))));
     }
 }

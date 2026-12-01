@@ -6,18 +6,27 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui_kit::{
-    Bounds, Context, FocusHandle, InteractiveElement as _, IntoElement, MouseButton,
+    App, Bounds, Context, FocusHandle, InteractiveElement as _, IntoElement, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Render, ScrollEvent,
-    Styled as _, TestSupportExt as _, Window, div,
+    SharedString, Styled as _, TestSupportExt as _, Window, div,
 };
-use placemat_core::board::{Board, SaveError, Saved, save};
-use placemat_core::edit::{Document, Edit, Effect, Pointer, SelectTool};
-use placemat_core::scene::{Camera, Framing, TextMeasure};
+use placemat_core::board::{Board, Rng, SaveError, Saved, save};
+use placemat_core::edit::{Document, Edit, EditError, Effect, Pointer, ToolKind, Tools};
+use placemat_core::scene::{Camera, Framing, Scene, TextMeasure};
 
 use crate::viewer::element::BoardElement;
 use crate::viewer::input::{Wheel, move_pointer, tool_button, wheel, window_px, world_at};
 use crate::viewer::open::OpenedBoard;
-use crate::viewer::{Cancel, DeleteSelection, EDITOR_CONTEXT, Redo, Undo};
+use crate::viewer::toolbar::toolbar;
+use crate::viewer::{
+    Cancel, DeleteSelection, EDITOR_CONTEXT, PickArrow, PickDiamond, PickEllipse, PickLine,
+    PickRect, PickSelect, Redo, Undo,
+};
+
+/// The edit error for an insert refused at a board limit.
+const LIMIT: &str = "Board element limit reached";
+/// The edit error for an insert refused for any other reason.
+const NOT_ADDED: &str = "Could not add the shape";
 
 /// The view state the editor shares with the canvas element, which fits the camera to the
 /// canvas bounds until the user pans or zooms.
@@ -37,10 +46,12 @@ pub struct BoardEditor {
     focus: FocusHandle,
     /// The board as edited, its scene and its selection.
     doc: Document,
-    /// The gesture in progress: left selects and moves, middle pans.
-    tool: SelectTool,
+    /// The picked tool and the gesture in progress: left selects, moves or draws, middle pans.
+    tools: Tools,
     /// Lays out label text when an edit rebuilds part of the scene.
     measure: Arc<dyn TextMeasure>,
+    /// Why the last shape could not be added, until a later edit lands or it is dismissed.
+    edit_error: Option<SharedString>,
 }
 
 impl BoardEditor {
@@ -51,8 +62,9 @@ impl BoardEditor {
             view: Rc::new(ViewState::default()),
             focus: cx.focus_handle(),
             doc: Document::new(opened.loaded, opened.scene),
-            tool: SelectTool::default(),
+            tools: Tools::new(Rng::from_entropy()),
             measure,
+            edit_error: None,
         }
     }
 
@@ -66,9 +78,33 @@ impl BoardEditor {
         &self.doc
     }
 
-    /// The select tool, for painting its drag preview and marquee.
-    pub(crate) fn tool(&self) -> &SelectTool {
-        &self.tool
+    /// Why the last shape could not be added, while the window should say so.
+    pub fn edit_error(&self) -> Option<&SharedString> {
+        self.edit_error.as_ref()
+    }
+
+    /// Hides the edit error until another shape is refused.
+    pub fn dismiss_edit_error(&mut self, cx: &mut Context<Self>) {
+        self.edit_error = None;
+        cx.notify();
+    }
+
+    /// The tools, for painting the drag preview, the marquee and the shape being drawn.
+    pub(crate) fn tools(&self) -> &Tools {
+        &self.tools
+    }
+
+    /// Gives the board the window's focus, so its tool keys work before any click.
+    pub fn focus(&self, window: &mut Window, cx: &mut App) {
+        window.focus(&self.focus, cx);
+    }
+
+    /// Switches to `kind` when the tools allow it, applies the effect and refocuses the board.
+    pub(crate) fn pick(&mut self, kind: ToolKind, window: &mut Window, cx: &mut Context<Self>) {
+        let effect = self.tools.set(kind, &self.doc);
+        self.effect(effect, cx);
+        window.focus(&self.focus, cx);
+        cx.notify();
     }
 
     /// The stored camera, or the default camera before the first frame fits one.
@@ -137,12 +173,13 @@ impl BoardEditor {
 
     /// Feeds one pointer event to the tool at the current zoom and carries out its effect.
     fn pointer(&mut self, ev: Pointer, cx: &mut Context<Self>) {
-        let effect = self.tool.pointer(&self.doc, ev, self.camera().zoom);
+        let effect = self.tools.pointer(&self.doc, ev, self.camera().zoom);
         self.effect(effect, cx);
     }
 
-    /// Carries out one effect of the tool. A refused edit is dropped: the read-only banner
-    /// already says why.
+    /// Carries out one effect of the tool. A refused shape sets the edit error the window
+    /// shows, and a landed edit clears it; a refused move or delete stays silent, since the
+    /// read-only banner or the unmoved shape already says why.
     fn effect(&mut self, effect: Effect, cx: &mut Context<Self>) {
         match effect {
             Effect::None => {}
@@ -151,7 +188,17 @@ impl BoardEditor {
                 cx.notify();
             }
             Effect::Commit(e) => {
-                let _ = self.doc.apply(e, &*self.measure);
+                let insert = matches!(e, Edit::Insert { .. });
+                match self.doc.apply(e, &*self.measure) {
+                    Ok(_) => self.edit_error = None,
+                    Err(EditError::Limit(_)) if insert => self.edit_error = Some(LIMIT.into()),
+                    Err(_) if insert => self.edit_error = Some(NOT_ADDED.into()),
+                    Err(_) => {}
+                }
+                cx.notify();
+            }
+            Effect::Refused(_) => {
+                self.edit_error = Some(LIMIT.into());
                 cx.notify();
             }
             Effect::Pan {
@@ -165,7 +212,7 @@ impl BoardEditor {
     /// Deletes the selection as one undo step. Like undo and redo, it waits for the gesture in
     /// progress to end, so a key never edits under a drag.
     fn delete_selection(&mut self, cx: &mut Context<Self>) {
-        if !self.tool.is_idle() || self.doc.selection().is_empty() {
+        if !self.tools.is_idle() || self.doc.selection().is_empty() {
             return;
         }
         let ids = self.doc.selection().iter().cloned().collect();
@@ -174,7 +221,7 @@ impl BoardEditor {
 
     /// Takes back the newest edit, or reapplies the newest undone one, while no gesture runs.
     fn history(&mut self, redo: bool, cx: &mut Context<Self>) {
-        if !self.tool.is_idle() {
+        if !self.tools.is_idle() {
             return;
         }
         let m = &*self.measure;
@@ -190,7 +237,7 @@ impl BoardEditor {
 
     /// Cancels the gesture in progress, or clears the selection when idle.
     fn cancel(&mut self, cx: &mut Context<Self>) {
-        let effect = self.tool.escape(&self.doc);
+        let effect = self.tools.escape(&self.doc);
         self.effect(effect, cx);
     }
 
@@ -205,7 +252,7 @@ impl BoardEditor {
 
     /// Whether no gesture is in progress, so the board may be replaced or reloaded.
     pub fn is_idle(&self) -> bool {
-        self.tool.is_idle()
+        self.tools.is_idle()
     }
 
     /// Marks the board as differing from its file, which changed or went away underneath it.
@@ -239,6 +286,19 @@ impl Render for BoardEditor {
             .on_action(cx.listener(|this, _: &Undo, _, cx| this.history(false, cx)))
             .on_action(cx.listener(|this, _: &Redo, _, cx| this.history(true, cx)))
             .on_action(cx.listener(|this, _: &Cancel, _, cx| this.cancel(cx)))
+            .on_action(cx.listener(|this, _: &PickSelect, w, cx| {
+                this.pick(ToolKind::Select, w, cx);
+            }))
+            .on_action(cx.listener(|this, _: &PickRect, w, cx| this.pick(ToolKind::Rect, w, cx)))
+            .on_action(cx.listener(|this, _: &PickDiamond, w, cx| {
+                this.pick(ToolKind::Diamond, w, cx);
+            }))
+            .on_action(cx.listener(|this, _: &PickEllipse, w, cx| {
+                this.pick(ToolKind::Ellipse, w, cx);
+            }))
+            .on_action(cx.listener(|this, _: &PickArrow, w, cx| this.pick(ToolKind::Arrow, w, cx)))
+            .on_action(cx.listener(|this, _: &PickLine, w, cx| this.pick(ToolKind::Line, w, cx)))
+            .relative()
             .size_full()
             .on_mouse_down(MouseButton::Left, cx.listener(Self::press))
             .on_mouse_down(MouseButton::Middle, cx.listener(Self::press))
@@ -252,6 +312,17 @@ impl Render for BoardEditor {
                 cx.listener(|this, e, _, cx| this.release(e, cx)),
             )
             .on_scroll(cx.listener(|this, e, _, cx| this.scroll(e, cx)))
-            .child(BoardElement::new(cx.entity(), Rc::clone(&self.view)))
+            .child(
+                BoardElement::new(cx.entity(), Rc::clone(&self.view)).with_draft(
+                    self.tools
+                        .draft()
+                        .map(|e| (e.clone(), Scene::draft(e, self.doc.board(), &*self.measure))),
+                ),
+            )
+            .child(toolbar(
+                self.tools.active(),
+                self.doc.is_read_only(),
+                cx.entity().downgrade(),
+            ))
     }
 }

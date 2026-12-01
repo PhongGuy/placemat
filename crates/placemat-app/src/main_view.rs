@@ -246,7 +246,13 @@ impl MainView {
 
     /// Shows `opened` in place of the shown board, with its file and notes; clears the error
     /// and the last save's failure and warning, which belonged to the board it replaces.
-    fn show(&mut self, opened: OpenedBoard, measure: Arc<dyn TextMeasure>, cx: &mut Context<Self>) {
+    fn show(
+        &mut self,
+        opened: OpenedBoard,
+        measure: Arc<dyn TextMeasure>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.file = opened
             .path
             .clone()
@@ -261,6 +267,10 @@ impl MainView {
             Access::ReadWrite | _ => None,
         };
         let editor = cx.new(|cx| BoardEditor::new(opened, measure, cx));
+        // The shown board takes the keys at once, unless a prompt that is up holds them.
+        if self.pending.is_none() {
+            editor.update(cx, |editor, cx| editor.focus(window, cx));
+        }
         self._board_changes = Some(cx.observe(&editor, |_, _, cx| cx.notify()));
         self.board = Some(editor);
         self.error = None;
@@ -268,11 +278,11 @@ impl MainView {
 
     /// Replaces the shown board with a new, empty one that has no file yet. It takes an open
     /// ticket, so an open still in flight from before no longer lands over it.
-    fn new_board(&mut self, cx: &mut Context<Self>) {
+    fn new_board(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.tickets.issue();
         let measure = measure(cx);
         let opened = OpenedBoard::empty(measure.as_ref());
-        self.show(opened, measure, cx);
+        self.show(opened, measure, window, cx);
         cx.notify();
     }
 
@@ -316,9 +326,9 @@ impl MainView {
     fn run_then(&mut self, then: Then, window: &mut Window, cx: &mut Context<Self>) {
         match then {
             Then::Nothing => {}
-            Then::New => self.new_board(cx),
+            Then::New => self.new_board(window, cx),
             Then::Land(opened) => {
-                self.show(*opened, measure(cx), cx);
+                self.show(*opened, measure(cx), window, cx);
                 cx.notify();
             }
             Then::Close => window.remove_window(),
@@ -832,6 +842,39 @@ impl MainView {
         Some(row.test_support().into_any_element())
     }
 
+    /// Why the shown board's last shape could not be added, until an edit lands or it is
+    /// dismissed.
+    fn edit_error_banner(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let text = self.board.as_ref()?.read(cx).edit_error()?.clone();
+        let theme = cx.theme();
+        let row = banner(
+            "board-edit-error",
+            Role::Alert,
+            &text,
+            theme.danger,
+            theme.danger_foreground,
+        )
+        .flex()
+        .items_start()
+        .justify_between()
+        .gap_2()
+        .child(
+            div().flex_none().child(
+                named_button("board-edit-error-dismiss")
+                    .ghost()
+                    .small()
+                    .label("Dismiss")
+                    .text_color(theme.danger_foreground)
+                    .on_click(cx.listener(|view, _, _, cx| {
+                        if let Some(editor) = view.board.clone() {
+                            editor.update(cx, |e, cx| e.dismiss_edit_error(cx));
+                        }
+                    })),
+            ),
+        );
+        Some(row.test_support().into_any_element())
+    }
+
     /// That the last save wrote a board over the team-server cap, until dismissed.
     fn save_warning_banner(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let text = self.save_warning.clone()?;
@@ -991,6 +1034,7 @@ impl Render for MainView {
             .children(self.update_banner(cx))
             .children(self.error_banner(cx))
             .children(self.save_error_banner(cx))
+            .children(self.edit_error_banner(cx))
             .children(self.save_warning_banner(cx))
             .children(self.missing_banner(cx))
             .children(self.readonly_banner(cx))

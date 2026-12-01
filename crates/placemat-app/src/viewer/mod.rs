@@ -3,7 +3,9 @@
 
 use std::rc::Rc;
 
+use gpui_kit::assets::IconName;
 use gpui_kit::{Action, App, KeyBinding, KeyBindingContextPredicate, actions};
+use placemat_core::edit::ToolKind;
 
 pub mod budget;
 pub mod editor;
@@ -14,6 +16,7 @@ pub mod measure;
 pub mod notice;
 pub mod open;
 pub mod paint;
+mod toolbar;
 
 actions!(
     placemat,
@@ -37,9 +40,96 @@ actions!(
         /// Asks for a new file and saves the board there; the window then follows that file.
         SaveBoardAs,
         /// Quits the app, once any unsaved changes are saved or let go.
-        Quit
+        Quit,
+        /// Picks the select tool.
+        PickSelect,
+        /// Picks the rectangle tool.
+        PickRect,
+        /// Picks the diamond tool.
+        PickDiamond,
+        /// Picks the ellipse tool.
+        PickEllipse,
+        /// Picks the arrow tool.
+        PickArrow,
+        /// Picks the line tool.
+        PickLine
     ]
 );
+
+/// One drawing tool as the window offers it: its toolbar id, name, keys and icon.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug)]
+pub struct ToolEntry {
+    /// The tool this entry picks.
+    pub kind: ToolKind,
+    /// The toolbar button's element id.
+    pub id: &'static str,
+    /// The tool's name, as its tooltip shows it.
+    pub name: &'static str,
+    /// Its letter key, then its digit key.
+    pub keys: [&'static str; 2],
+    /// The toolbar button's icon.
+    pub icon: IconName,
+}
+
+/// Every tool in toolbar order; the key bindings and the tooltips are both built from it.
+pub const TOOLS: [ToolEntry; 6] = [
+    ToolEntry {
+        kind: ToolKind::Select,
+        id: "tool-select",
+        name: "Select",
+        keys: ["v", "1"],
+        icon: IconName::MousePointer2,
+    },
+    ToolEntry {
+        kind: ToolKind::Rect,
+        id: "tool-rect",
+        name: "Rectangle",
+        keys: ["r", "2"],
+        icon: IconName::Square,
+    },
+    ToolEntry {
+        kind: ToolKind::Diamond,
+        id: "tool-diamond",
+        name: "Diamond",
+        keys: ["d", "3"],
+        icon: IconName::Diamond,
+    },
+    ToolEntry {
+        kind: ToolKind::Ellipse,
+        id: "tool-ellipse",
+        name: "Ellipse",
+        keys: ["o", "4"],
+        icon: IconName::Circle,
+    },
+    ToolEntry {
+        kind: ToolKind::Arrow,
+        id: "tool-arrow",
+        name: "Arrow",
+        keys: ["a", "5"],
+        icon: IconName::MoveUpRight,
+    },
+    ToolEntry {
+        kind: ToolKind::Line,
+        id: "tool-line",
+        name: "Line",
+        keys: ["l", "6"],
+        icon: IconName::Minus,
+    },
+];
+
+/// The action that picks `kind`.
+fn pick_action(kind: ToolKind) -> Box<dyn Action> {
+    match kind {
+        ToolKind::Rect => Box::new(PickRect),
+        ToolKind::Diamond => Box::new(PickDiamond),
+        ToolKind::Ellipse => Box::new(PickEllipse),
+        ToolKind::Arrow => Box::new(PickArrow),
+        ToolKind::Line => Box::new(PickLine),
+        // Select, and any tool the core adds before the window offers it.
+        ToolKind::Select | _ => Box::new(PickSelect),
+    }
+}
 
 /// The key context the main view declares; the viewer's keys are bound inside it.
 pub const KEY_CONTEXT: &str = "MainView";
@@ -66,6 +156,25 @@ pub fn board_bindings() -> Vec<(&'static str, Box<dyn Action>)> {
     ]
 }
 
+/// Each tool's keys and the action they dispatch, bound by `init` in the `BoardEditor` context.
+pub fn tool_bindings() -> Vec<(&'static str, Box<dyn Action>)> {
+    TOOLS
+        .iter()
+        .flat_map(|t| t.keys.map(|key| (key, pick_action(t.kind))))
+        .collect()
+}
+
+/// "Rectangle (R or 2)": the tool's name and its keys, as the tooltip shows them.
+pub fn tool_label(kind: ToolKind) -> String {
+    TOOLS
+        .iter()
+        .find(|t| t.kind == kind)
+        .map_or_else(String::new, |t| {
+            let [letter, digit] = t.keys;
+            format!("{} ({} or {digit})", t.name, letter.to_uppercase())
+        })
+}
+
 /// The window's keystrokes and the actions they dispatch, bound by `init` in the `MainView`
 /// context so they work whether or not a click has focused the board.
 pub fn main_bindings() -> Vec<(&'static str, Box<dyn Action>)> {
@@ -80,11 +189,13 @@ pub fn main_bindings() -> Vec<(&'static str, Box<dyn Action>)> {
 }
 
 /// Binds the viewer's keys: fit, open, new, the saves and quit to the main view, so they work
-/// from anywhere inside it whether or not a click has focused the board, and the edit keys to
-/// the board editor. A key that fails to load is reported and skipped; the rest still bind.
+/// from anywhere inside it whether or not a click has focused the board, and the edit and tool
+/// keys to the board editor. A key that fails to load is reported and skipped; the rest still
+/// bind.
 pub fn init(cx: &mut App) {
     bind(KEY_CONTEXT, main_bindings(), cx);
     bind(EDITOR_CONTEXT, board_bindings(), cx);
+    bind(EDITOR_CONTEXT, tool_bindings(), cx);
 }
 
 /// Binds each pair inside `context`, or app-wide if the context fails to parse.
@@ -110,7 +221,7 @@ fn bind(context: &str, actions: Vec<(&str, Box<dyn Action>)>, cx: &mut App) {
 mod tests {
     use gpui_kit::{KeyBindingContextPredicate, Keystroke, OperatingSystem};
 
-    use super::{EDITOR_CONTEXT, KEY_CONTEXT, board_bindings, main_bindings};
+    use super::{EDITOR_CONTEXT, KEY_CONTEXT, board_bindings, main_bindings, tool_bindings};
 
     #[test]
     fn key_context_parses() {
@@ -125,7 +236,10 @@ mod tests {
             OperatingSystem::Windows,
             OperatingSystem::Linux,
         ] {
-            let keys = main_bindings().into_iter().chain(board_bindings());
+            let keys = main_bindings()
+                .into_iter()
+                .chain(board_bindings())
+                .chain(tool_bindings());
             for key in keys.map(|(key, _)| key) {
                 for stroke in key.split_whitespace() {
                     let parsed = Keystroke::parse_with_os(stroke, os);

@@ -8,6 +8,7 @@ mod board_util;
 mod create;
 mod delete;
 mod document;
+mod handles;
 mod history;
 mod insert;
 mod memory;

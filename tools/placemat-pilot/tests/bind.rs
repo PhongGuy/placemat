@@ -6,7 +6,7 @@ mod common;
 
 use std::path::{Path, PathBuf};
 
-use common::{Pilot, decode, launch_with, near, node, rect};
+use common::{Pilot, decode, find_node, launch_with, near, node, rect};
 use placemat_core::board::{
     Anchor, Arrow, ArrowEnd, Board, Boxed, Colour, Element, ElementId, Fill, FillStyle, Kind,
     Point, Seed, Size, ZKey, write,
@@ -16,6 +16,13 @@ use tempfile::TempDir;
 
 /// The default stroke's ink, #1e1e1e.
 const INK: [u8; 3] = [0x1e, 0x1e, 0x1e];
+
+/// The no-bind key as the pilot names it: Cmd on macOS, Ctrl elsewhere.
+const NO_BIND: &str = if cfg!(target_os = "macos") {
+    "cmd"
+} else {
+    "ctrl"
+};
 
 fn id(s: &str) -> ElementId {
     ElementId::new(s).unwrap()
@@ -163,6 +170,13 @@ fn end_of(text: &str, key: &str) -> Option<(String, f64, f64)> {
     Some((target, x, y))
 }
 
+/// Replaces `path` the way git does: a new file renamed over it.
+fn write_outside(path: &Path, text: &str) {
+    let temp = path.with_extension("outside");
+    std::fs::write(&temp, text).unwrap();
+    std::fs::rename(&temp, path).unwrap();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn an_arrow_drawn_from_a_to_b_saves_both_bindings() {
     let (pilot, _dir, path) = open(&write(&shapes()).unwrap()).await;
@@ -211,4 +225,87 @@ async fn moving_a_changes_only_its_at_line_and_the_arrow_follows_while_dragging(
     assert_eq!(diff.len(), 1, "{diff:?}");
     assert_eq!(diff[0].0, "    at 0 0");
     assert!(diff[0].1.starts_with("    at 0 "), "{diff:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_no_bind_drag_draws_a_free_arrow() {
+    let (pilot, _dir, path) = open(&write(&shapes()).unwrap()).await;
+    let cam = camera(&pilot).await;
+    arrow(
+        &pilot,
+        cam.at((190.0, 50.0)),
+        cam.at((610.0, 50.0)),
+        &[NO_BIND],
+    )
+    .await;
+    let saved = save(&pilot, &path).await;
+    assert!(
+        saved.contains("\n    from ") && saved.contains("\n    to "),
+        "an arrow: {saved}"
+    );
+    assert_eq!(end_of(&saved, "from"), None, "{saved}");
+    assert_eq!(end_of(&saved, "to"), None, "{saved}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn dragging_the_end_handle_off_b_frees_only_that_end() {
+    let original = write(&linked()).unwrap();
+    let (pilot, _dir, path) = open(&original).await;
+    let cam = camera(&pilot).await;
+    pilot
+        .ok("click", json!({"target": point(cam.at((400.0, 50.0)))}))
+        .await;
+    let t = tree(&pilot).await;
+    let handle = rect(
+        find_node(&t, "handle-x-end").unwrap_or_else(|| panic!("a bound end has a handle: {t}")),
+    );
+    let from = (handle.0 + handle.2 / 2.0, handle.1 + handle.3 / 2.0);
+    pilot
+        .ok(
+            "drag",
+            json!({"from": point(from), "to": point(cam.at((400.0, 180.0)))}),
+        )
+        .await;
+    let diff = changed(&original, &save(&pilot, &path).await);
+    assert_eq!(diff.len(), 1, "{diff:?}");
+    assert_eq!(diff[0].0, "    to \"b\" x=0 y=0.5");
+    let free: Vec<f64> = diff[0]
+        .1
+        .trim()
+        .strip_prefix("to ")
+        .unwrap_or_else(|| panic!("not a to line: {diff:?}"))
+        .split_whitespace()
+        .map(|v| v.parse().unwrap_or_else(|_| panic!("not free: {diff:?}")))
+        .collect();
+    assert!(
+        free.len() == 2 && (free[0] - 400.0).abs() <= 2.0 && (free[1] - 180.0).abs() <= 2.0,
+        "freed where it was dropped: {diff:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_target_removed_outside_the_app_frees_the_end_with_a_warning() {
+    let text = write(&linked()).unwrap();
+    let (pilot, _dir, path) = open(&text).await;
+    let without_b = text
+        .split("\n\n")
+        .filter(|block| !block.starts_with("rect \"b\""))
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    assert!(!without_b.contains("rect \"b\"") && without_b.contains("arrow \"x\""));
+    write_outside(&path, &without_b);
+    pilot
+        .ok(
+            "wait",
+            json!({"target": {"id": ["board-warnings"]}, "timeout_ms": 8000}),
+        )
+        .await;
+    let t = tree(&pilot).await;
+    let listed = node(&t, "board-warnings")["name"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    assert!(listed.contains("bound to missing b"), "{listed}");
+    assert!(find_node(&t, "shape-b").is_none(), "{t}");
+    assert!(find_node(&t, "shape-x").is_some(), "{t}");
 }

@@ -11,12 +11,25 @@ fail() { echo "FAIL: $*" >&2; FAILS=$((FAILS + 1)); }
 test_deb_layout_names_each_missing_file() {
   local data=$WORK/data f
   for f in usr/bin/placemat usr/share/applications/placemat.desktop usr/lib/placemat/Inter-OFL.txt \
-    usr/lib/placemat/Lucide-ISC.txt usr/lib/placemat/THIRD-PARTY-NOTICES.html; do
+    usr/lib/placemat/Lucide-ISC.txt usr/lib/placemat/PlacematHand-OFL.txt \
+    usr/lib/placemat/THIRD-PARTY-NOTICES.html; do
     mkdir -p "$data/$(dirname "$f")" && : >"$data/$f"
   done
   [[ -z $(deb_layout_missing "$data") ]] || fail "complete layout reported: $(deb_layout_missing "$data")"
   rm "$data/usr/lib/placemat/THIRD-PARTY-NOTICES.html"
   [[ $(deb_layout_missing "$data") == usr/lib/placemat/THIRD-PARTY-NOTICES.html ]] || fail "missing notices not named"
+}
+
+test_deb_layout_needs_the_hand_font_licence() {
+  local data=$WORK/data-hand f
+  for f in usr/bin/placemat usr/share/applications/placemat.desktop usr/lib/placemat/Inter-OFL.txt \
+    usr/lib/placemat/Lucide-ISC.txt usr/lib/placemat/PlacematHand-OFL.txt \
+    usr/lib/placemat/THIRD-PARTY-NOTICES.html; do
+    mkdir -p "$data/$(dirname "$f")" && : >"$data/$f"
+  done
+  [[ -z $(deb_layout_missing "$data") ]] || fail "complete layout reported: $(deb_layout_missing "$data")"
+  rm "$data/usr/lib/placemat/PlacematHand-OFL.txt"
+  [[ $(deb_layout_missing "$data") == usr/lib/placemat/PlacematHand-OFL.txt ]] || fail "missing hand font licence not named"
 }
 
 test_desktop_entry_needs_the_window_class_and_icon() {

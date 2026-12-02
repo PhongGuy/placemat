@@ -6,7 +6,7 @@ mod common;
 
 use std::path::{Path, PathBuf};
 
-use common::{Pilot, decode, find_node, launch_with, near, node, rect};
+use common::{Pilot, Shot, WINDOW_W, area, decode, find_node, launch_with, near, node, rect};
 use placemat_core::board::{
     Anchor, Arrow, ArrowEnd, Board, Boxed, Colour, Element, ElementId, Fill, FillStyle, Kind,
     Point, Seed, Size, ZKey, write,
@@ -308,4 +308,133 @@ async fn a_target_removed_outside_the_app_frees_the_end_with_a_warning() {
     assert!(listed.contains("bound to missing b"), "{listed}");
     assert!(find_node(&t, "shape-b").is_none(), "{t}");
     assert!(find_node(&t, "shape-x").is_some(), "{t}");
+}
+
+/// Device pixels inside the logical box `b` whose colour differs between two shots of one
+/// window by more than `tol` on any channel.
+fn differing(one: &Shot, two: &Shot, b: (f64, f64, f64, f64), tol: u8) -> usize {
+    let s = f64::from(one.width) / WINDOW_W;
+    let (x0, y0) = ((b.0 * s).max(0.0) as usize, (b.1 * s).max(0.0) as usize);
+    let x1 = (((b.0 + b.2) * s) as usize).min(one.width as usize);
+    let y1 = (((b.1 + b.3) * s) as usize).min(one.height as usize);
+    let mut n = 0;
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let i = y * one.line + x * one.samples;
+            let (p, q) = (&one.data[i..i + 3], &two.data[i..i + 3]);
+            if p.iter().zip(q).any(|(a, b)| a.abs_diff(*b) > tol) {
+                n += 1;
+            }
+        }
+    }
+    n
+}
+
+/// The clear pixels on the row through window point `from` (which must be on ink), between
+/// the end of that ink run and the next ink to the right. Ink is darker than 128 on every
+/// channel.
+fn clear_run(shot: &Shot, from: (f64, f64)) -> usize {
+    let s = f64::from(shot.width) / WINDOW_W;
+    let (row, mut col) = ((from.1 * s) as usize, (from.0 * s) as usize);
+    let width = shot.width as usize;
+    let ink = |c: usize| {
+        let i = row * shot.line + c * shot.samples;
+        shot.data[i..i + 3].iter().all(|&v| v < 128)
+    };
+    assert!(ink(col), "the scan starts on the shaft");
+    while col < width && ink(col) {
+        col += 1;
+    }
+    let start = col;
+    while col < width && !ink(col) {
+        col += 1;
+    }
+    assert!(col < width, "ink ends the run");
+    col - start
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_end_binds_and_hints_within_fifteen_pixels_and_not_beyond() {
+    let (pilot, dir, path) = open(&write(&shapes()).unwrap()).await;
+    let cam = camera(&pilot).await;
+    pilot.ok("key", json!({"keys": "escape"})).await;
+    let b = rect(node(&tree(&pilot).await, "shape-b"));
+    // A strip just right of b's box: inside the hint, clear of the arrow drawn from the left.
+    let band = (b.0 + b.2 + 1.0, b.1 + b.3 / 4.0, 2.0, b.3 / 2.0);
+    let edge = cam.at((600.0, 50.0));
+    let (within, beyond) = ((edge.0 - 10.0, edge.1), (edge.0 - 25.0, edge.1));
+    let shot = |name: &str| dir.path().join(name);
+    pilot
+        .ok("screenshot", json!({"save_to": shot("idle.png")}))
+        .await;
+    pilot
+        .ok("click", json!({"target": {"id": ["tool-arrow"]}}))
+        .await;
+    let args = json!({"from": point(cam.at((190.0, 50.0))), "to": point(within), "hold": true});
+    let held = pilot.ok("drag", args).await;
+    assert_eq!(held["held"], json!(true), "{held}");
+    pilot
+        .ok("screenshot", json!({"save_to": shot("within.png")}))
+        .await;
+    pilot
+        .ok("drag", json!({"to": point(beyond), "hold": true}))
+        .await;
+    pilot
+        .ok("screenshot", json!({"save_to": shot("beyond.png")}))
+        .await;
+    pilot.ok("drag", json!({})).await;
+    let idle = decode(&shot("idle.png"));
+    let hinted = differing(&idle, &decode(&shot("within.png")), band, 8);
+    let n = area(&idle, band);
+    assert!(hinted * 2 > n, "10 px from b hints b: {hinted} of {n}");
+    assert_eq!(
+        differing(&idle, &decode(&shot("beyond.png")), band, 8),
+        0,
+        "25 px from b hints nothing"
+    );
+    let saved = save(&pilot, &path).await;
+    assert_eq!(
+        end_of(&saved, "to"),
+        None,
+        "released 25 px away, the end is free: {saved}"
+    );
+    pilot.ok("key", json!({"keys": "ctrl-z"})).await;
+    arrow(&pilot, cam.at((190.0, 50.0)), within, &[]).await;
+    let saved = save(&pilot, &path).await;
+    let (to, tx, _) = end_of(&saved, "to")
+        .unwrap_or_else(|| panic!("released 10 px away, the end binds: {saved}"));
+    assert_eq!((to.as_str(), tx), ("b", 0.0), "{saved}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bound_end_stops_a_gap_short_of_the_outline() {
+    let (pilot, dir, path) = open(&write(&shapes()).unwrap()).await;
+    let cam = camera(&pilot).await;
+    pilot
+        .ok("click", json!({"target": {"id": ["tool-arrow"]}}))
+        .await;
+    // A straight shaft, so the row through its middle meets the tip.
+    pilot
+        .ok("click", json!({"target": {"id": ["style-roughness-0"]}}))
+        .await;
+    let args = json!({"from": point(cam.at((190.0, 50.0))), "to": point(cam.at((610.0, 50.0)))});
+    pilot.ok("drag", args).await;
+    // Deselect, so the end handle square does not cover the gap.
+    pilot.ok("key", json!({"keys": "escape"})).await;
+    let shot_path = dir.path().join("gap.png");
+    pilot.ok("screenshot", json!({"save_to": shot_path})).await;
+    let saved = save(&pilot, &path).await;
+    assert!(
+        end_of(&saved, "to").is_some(),
+        "the end bound to b: {saved}"
+    );
+    let run = clear_run(&decode(&shot_path), cam.at((400.0, 50.0)));
+    // 4 + width / 20 world units at the default width of 20 tenths.
+    let gap = 5.0 * cam.zoom;
+    eprintln!(
+        "gap at zoom {:.3}: {run} px clear between the tip and b's outline, gap {gap:.1} px",
+        cam.zoom
+    );
+    assert!(run as f64 >= cam.zoom, "a visible gap: {run} px");
+    assert!(run as f64 <= gap + 3.0, "no wider than the gap: {run} px");
 }

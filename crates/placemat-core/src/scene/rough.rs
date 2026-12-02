@@ -4,6 +4,7 @@
 
 mod hachure;
 
+use std::collections::BTreeMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use roughr::core::{
@@ -17,8 +18,49 @@ use roughr::{Point2D, Srgba};
 use super::label::{BOX_LABEL_SIZE, layout};
 use super::{Geometry, Label, Op, OpSet, Rect, SetKind, TextMeasure};
 use crate::board::{
-    Arrow, ArrowEnd, Board, Boxed, Element, Fill, FillStyle, Head, Kind, Path, Text,
+    Arrow, ArrowEnd, Board, Boxed, Element, ElementId, Fill, FillStyle, Head, Kind, Path, Text,
 };
+
+/// Where arrow ends find their targets: the board itself, or edits not yet committed to it.
+pub(crate) trait Lookup {
+    /// The element `id` names, if any.
+    fn element(&self, id: &ElementId) -> Option<&Element>;
+}
+
+impl Lookup for Board {
+    fn element(&self, id: &ElementId) -> Option<&Element> {
+        self.get(id)
+    }
+}
+
+/// A board seen through overrides: an overridden id answers with its override, any other with
+/// the board's element. Borrows both, so a live drag never copies the board.
+pub(crate) struct Overlay<'a> {
+    overrides: BTreeMap<&'a ElementId, &'a Element>,
+    board: &'a Board,
+}
+
+impl<'a> Overlay<'a> {
+    /// `board` with each of `overrides` standing in for its namesake.
+    pub(crate) fn new(board: &'a Board, overrides: &'a [Element]) -> Self {
+        let overrides = overrides.iter().map(|e| (&e.id, e)).collect();
+        Self { overrides, board }
+    }
+
+    /// Whether `id` is one of the overrides.
+    pub(crate) fn overrides(&self, id: &ElementId) -> bool {
+        self.overrides.contains_key(id)
+    }
+}
+
+impl Lookup for Overlay<'_> {
+    fn element(&self, id: &ElementId) -> Option<&Element> {
+        match self.overrides.get(id) {
+            Some(e) => Some(*e),
+            None => self.board.get(id),
+        }
+    }
+}
 
 /// An element's geometry with the world origin its ops are local to and its world bounds.
 #[derive(Debug, Clone)]
@@ -48,7 +90,7 @@ struct Style {
 
 /// Builds the element's geometry; `board` resolves an arrow's bound ends and `measure` lays
 /// out text and labels.
-pub(crate) fn build(e: &Element, board: &Board, measure: &dyn TextMeasure) -> Built {
+pub(crate) fn build(e: &Element, board: &dyn Lookup, measure: &dyn TextMeasure) -> Built {
     let style = Style {
         seed: u64::from(e.seed.get()),
         width: f32::from(e.stroke.width) / 10.0,
@@ -199,7 +241,7 @@ fn boxed(b: &Boxed, shape: Shape, style: &Style, measure: &dyn TextMeasure) -> S
 /// [`shaft`]), a dot when both ends meet, and a label centred on the shaft's midpoint.
 fn arrow(
     a: &Arrow,
-    board: &Board,
+    board: &dyn Lookup,
     style: &Style,
     measure: &dyn TextMeasure,
     generate: impl FnOnce(f32, f32) -> Geometry,
@@ -310,11 +352,13 @@ fn solid_then_outline(d: Drawable<f32>) -> Vec<OpSet> {
 
 /// Where an arrow end sits in the world: a free end's point, or the anchor fraction of the
 /// target's nominal box; an arrow or missing target gives the board origin, as repair does.
-pub(crate) fn resolve(end: &ArrowEnd, board: &Board, measure: &dyn TextMeasure) -> (f64, f64) {
+pub(crate) fn resolve(end: &ArrowEnd, board: &dyn Lookup, measure: &dyn TextMeasure) -> (f64, f64) {
     match end {
         ArrowEnd::Free(p) => (f64::from(p.x), f64::from(p.y)),
         ArrowEnd::Bound { target, anchor } => {
-            let Some((x, y, w, h)) = board.get(target).and_then(|t| nominal(&t.kind, measure))
+            let Some((x, y, w, h)) = board
+                .element(target)
+                .and_then(|t| nominal(&t.kind, measure))
             else {
                 return (0.0, 0.0);
             };

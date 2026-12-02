@@ -27,6 +27,9 @@ pub use view::{
     dash_array, detail, label_px,
 };
 
+/// The most arrows [`Scene::dependents`] drafts; past it, none follow until release.
+pub const FOLLOW_MAX: usize = 1000;
+
 /// Measures text for layout, so the core stays free of any font engine.
 ///
 /// Implementations may return any `f32`; callers sanitise non-finite or negative results.
@@ -246,20 +249,54 @@ pub struct Draft {
     pub geometry: Geometry,
 }
 
+impl From<rough::Built> for Draft {
+    fn from(b: rough::Built) -> Self {
+        Draft {
+            bounds: b.bounds,
+            origin: b.origin,
+            geometry: b.geometry,
+        }
+    }
+}
+
 impl Scene {
     /// Builds `e`'s geometry without adding it to any scene, resolving bound arrow ends against
     /// `board` and laying out text with `m`.
     pub fn draft(e: &Element, board: &Board, m: &dyn TextMeasure) -> Draft {
-        let rough::Built {
-            origin,
-            bounds,
-            geometry,
-        } = rough::build(e, board, m);
-        Draft {
-            bounds,
-            origin,
-            geometry,
+        Draft::from(rough::build(e, board, m))
+    }
+
+    /// Drafts, in paint order, of each arrow not among `overrides` that is bound to one of
+    /// them, with ends resolved against `overrides` before `board`. Empty past [`FOLLOW_MAX`].
+    pub fn dependents(
+        &self,
+        board: &Board,
+        overrides: &[Element],
+        measure: &dyn TextMeasure,
+    ) -> Vec<(ElementId, Draft)> {
+        // Gather followers keyed by paint position, which dedups and orders them, and give up
+        // as soon as the count passes the cap so a capped call costs only this scan.
+        let overlay = rough::Overlay::new(board, overrides);
+        let mut followers = BTreeMap::new();
+        let linked = overrides
+            .iter()
+            .filter_map(|o| self.arrows.get(&o.id))
+            .flatten();
+        for arrow in linked.filter(|a| !overlay.overrides(a)) {
+            if let Some(&at) = self.index.get(arrow) {
+                followers.insert(at, arrow);
+            }
+            if followers.len() > FOLLOW_MAX {
+                return Vec::new();
+            }
         }
+        followers
+            .into_values()
+            .filter_map(|id| {
+                let built = rough::build(board.get(id)?, &overlay, measure);
+                Some((id.clone(), Draft::from(built)))
+            })
+            .collect()
     }
 
     /// Generates every element of `board` in paint order, laying out text with `m`.

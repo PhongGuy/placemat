@@ -17,6 +17,7 @@ pub mod measure;
 pub mod notice;
 pub mod open;
 pub mod paint;
+pub mod palette;
 mod toolbar;
 
 actions!(

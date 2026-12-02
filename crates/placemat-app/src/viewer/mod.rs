@@ -18,6 +18,7 @@ pub mod notice;
 pub mod open;
 pub mod paint;
 pub mod palette;
+mod style_card;
 mod toolbar;
 
 actions!(

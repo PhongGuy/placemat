@@ -365,7 +365,7 @@ struct View {
 }
 
 /// The board appearance for the kit's theme mode.
-fn appearance(mode: ThemeMode) -> Appearance {
+pub(crate) fn appearance(mode: ThemeMode) -> Appearance {
     match mode {
         ThemeMode::Light => Appearance::Light,
         ThemeMode::Dark => Appearance::Dark,

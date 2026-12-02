@@ -19,6 +19,8 @@ use placemat_core::scene::{Camera, Framing, Scene, TextMeasure};
 use crate::viewer::element::BoardElement;
 use crate::viewer::input::{Wheel, move_pointer, tool_button, wheel, window_px, world_at};
 use crate::viewer::open::OpenedBoard;
+use crate::viewer::palette::card_rows;
+use crate::viewer::style_card::style_card;
 use crate::viewer::toolbar::toolbar;
 use crate::viewer::{
     Cancel, DeleteSelection, EDITOR_CONTEXT, PickArrow, PickDiamond, PickEllipse, PickLine,
@@ -450,6 +452,14 @@ impl Render for BoardEditor {
                 self.doc.is_read_only(),
                 cx.entity().downgrade(),
             ))
+            .children(card_rows(&self.doc, &self.tools).map(|rows| {
+                style_card(
+                    rows,
+                    self.doc.is_read_only(),
+                    self.tools.fill_style(),
+                    cx.entity().downgrade(),
+                )
+            }))
     }
 }
 

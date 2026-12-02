@@ -248,6 +248,7 @@ impl BoardEditor {
     /// edit error the window shows, and a landed edit clears it; a refused move or delete stays
     /// silent, since the read-only banner or the unmoved shape already says why.
     fn effect(&mut self, effect: Effect, cx: &mut Context<Self>) {
+        self.hover = hover_after(&self.tools, &effect, self.hover);
         match effect {
             Effect::None => {}
             Effect::Select(s) => {
@@ -302,6 +303,7 @@ impl BoardEditor {
         };
         if changed {
             self.edit_error = None;
+            self.hover = None;
             cx.notify();
         }
     }
@@ -357,6 +359,13 @@ pub(crate) fn hovered(tools: &Tools, doc: &Document, at: (f64, f64), zoom: f64) 
     handle_at(tools.handle_target(doc)?, at, zoom)
 }
 
+/// The hovered handle once `effect` has run: a gesture keeps it latched, and any effect that
+/// leaves the tool idle drops it, since the handle target may have moved or gone.
+pub(crate) fn hover_after(tools: &Tools, effect: &Effect, hover: Option<Handle>) -> Option<Handle> {
+    let settled = tools.is_idle() && !matches!(effect, Effect::None);
+    if settled { None } else { hover }
+}
+
 /// The element painted as a draft over the board: the shape being drawn, else the element
 /// being resized, whose original the canvas leaves out.
 pub(crate) fn painted_draft(tools: &Tools) -> Option<&Element> {
@@ -394,8 +403,8 @@ impl Render for BoardEditor {
             // moves and release wherever the pointer goes.
             .on_mouse_move(cx.listener(|this, e, _, cx| {
                 if this.tools.is_idle() {
-                    this.track_hover(e, cx);
                     this.pointer_moved(e, cx);
+                    this.track_hover(e, cx);
                 }
             }))
             .on_scroll(cx.listener(|this, e, _, cx| this.scroll(e, cx)))
@@ -424,7 +433,7 @@ mod tests {
     };
     use placemat_core::scene::{FixedAdvance, Scene};
 
-    use super::{banner, hovered, painted_draft, refusal, says};
+    use super::{banner, hover_after, hovered, painted_draft, refusal, says};
 
     const MEASURE: FixedAdvance = FixedAdvance::new(0.6, 1.25);
 
@@ -581,5 +590,42 @@ mod tests {
         );
         let read_only = doc_with_a(1);
         assert_eq!(hovered(&tools, &read_only, (204.0, 104.0), 1.0), None);
+    }
+
+    #[test]
+    fn the_hovered_handle_latches_through_a_gesture_and_drops_when_it_ends() {
+        let doc = doc_with_a(0);
+        let mut tools = Tools::new(Rng::seeded(7));
+        let se = (204.0, 104.0);
+        let mut hover = hovered(&tools, &doc, se, 1.0);
+        assert_eq!(hover, Some(Handle::Se));
+        let feed = |tools: &mut Tools, ev, hover: Option<Handle>| {
+            let effect = tools.pointer(&doc, ev, 1.0);
+            hover_after(tools, &effect, hover)
+        };
+        let down = Pointer::Down {
+            at: se,
+            button: Button::Left,
+            shift: false,
+        };
+        hover = feed(&mut tools, down, hover);
+        let drag = Pointer::Move {
+            at: (234.0, 124.0),
+            held: true,
+            shift: false,
+        };
+        hover = feed(&mut tools, drag, hover);
+        assert_eq!(hover, Some(Handle::Se), "latched while dragging");
+        let up = Pointer::Up {
+            at: (234.0, 124.0),
+            button: Button::Left,
+        };
+        hover = feed(&mut tools, up, hover);
+        assert_eq!(hover, None, "the commit drops it");
+
+        hover = feed(&mut tools, down, Some(Handle::Se));
+        hover = feed(&mut tools, drag, hover);
+        let effect = tools.escape(&doc);
+        assert_eq!(hover_after(&tools, &effect, hover), None, "Escape drops it");
     }
 }

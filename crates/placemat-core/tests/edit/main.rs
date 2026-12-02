@@ -26,5 +26,6 @@ mod shapes;
 mod style;
 mod summary;
 mod tool;
+mod translate_free;
 #[allow(dead_code)]
 mod util;

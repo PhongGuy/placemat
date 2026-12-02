@@ -47,7 +47,8 @@ impl StateId {
 #[non_exhaustive]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Edit {
-    /// Moves each listed element by `(dx, dy)` board units; bound arrow ends stay bound.
+    /// Moves each listed element by `(dx, dy)` board units. An arrow end bound to a listed
+    /// element stays bound; one bound to an element left behind is freed where it was painted.
     Translate {
         /// The elements to move; ids not on the board are skipped.
         ids: Vec<ElementId>,
@@ -214,7 +215,7 @@ impl Document {
         // An insert selects what it added; other edits keep whatever of the selection survives.
         let mut selected = None;
         let changes = match e {
-            Edit::Translate { ids, dx, dy } => self.translated(&ids, dx, dy)?,
+            Edit::Translate { ids, dx, dy } => self.translated(&ids, dx, dy, m)?,
             Edit::Delete { ids } => self.deleted(&ids, m),
             Edit::Insert { elements } => {
                 let changes = self.inserted(elements)?;
@@ -318,20 +319,39 @@ impl Document {
     }
 
     /// Every element `ids` would move, before and after, range-checked before anything is
-    /// written. Elements the move leaves equal, such as fully bound arrows, are left out.
+    /// written. Elements the move leaves equal, such as arrows bound at both ends to moved
+    /// targets, are left out.
     fn translated(
         &self,
         ids: &[ElementId],
         dx: i32,
         dy: i32,
+        m: &dyn TextMeasure,
     ) -> Result<BTreeMap<ElementId, Change>, EditError> {
+        let listed: BTreeSet<&ElementId> = ids.iter().collect();
         let mut changes = BTreeMap::new();
         for id in ids {
             let Some(e) = self.board.get(id) else {
                 continue;
             };
-            let moved = shifted(e, i64::from(dx), i64::from(dy))
+            let mut moved = shifted(e, i64::from(dx), i64::from(dy))
                 .ok_or_else(|| EditError::OutOfRange { id: id.clone() })?;
+            // An end whose target stays behind is freed at its painted tip plus the offset,
+            // resolved on the board before the move, so the arrow keeps its look.
+            if let (Kind::Arrow(a), Kind::Arrow(f)) = (&e.kind, &mut moved.kind) {
+                let behind = |end: &ArrowEnd| match end {
+                    ArrowEnd::Bound { target, .. } => !listed.contains(target),
+                    ArrowEnd::Free(_) => false,
+                };
+                if behind(&a.from) || behind(&a.to) {
+                    let (from, to) = tips(a, e.stroke.width, &self.board, m);
+                    for (end, (x, y)) in [(&mut f.from, from), (&mut f.to, to)] {
+                        if behind(end) {
+                            *end = ArrowEnd::Free(snapped((x + f64::from(dx), y + f64::from(dy))));
+                        }
+                    }
+                }
+            }
             if moved != *e {
                 let change = Change {
                     before: Some(e.clone()),
@@ -590,7 +610,7 @@ fn snapped((x, y): (f64, f64)) -> Point {
 }
 
 /// A copy of `e` moved by `(dx, dy)`, or `None` when a moved position leaves the coordinate
-/// range. Bound arrow ends follow their targets, so they stay as they are.
+/// range. Bound arrow ends stay as they are; the caller frees those left behind.
 fn shifted(e: &Element, dx: i64, dy: i64) -> Option<Element> {
     let shift = |p: &mut Point| -> Option<()> {
         let max = i64::from(COORD_MAX);

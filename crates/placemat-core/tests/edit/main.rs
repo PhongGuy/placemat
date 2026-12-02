@@ -6,6 +6,7 @@ mod abandon;
 #[path = "../board/util.rs"]
 mod board_util;
 mod create;
+mod defaults;
 mod delete;
 mod document;
 mod fill;

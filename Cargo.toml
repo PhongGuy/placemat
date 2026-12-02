@@ -46,7 +46,7 @@ sha2 = "0.11.0"
 tar = { version = "=0.4.46", default-features = false }
 tempfile = "3.27.0"
 thiserror = "2.0.21"
-ureq = { version = "=3.5.0", default-features = false, features = ["rustls", "platform-verifier"] }
+ureq = { version = "=3.5.2", default-features = false, features = ["rustls", "platform-verifier"] }
 url = "2.5.8"
 
 # The session app under gpui-pilot: dev, but optimised so frame timings mean something.

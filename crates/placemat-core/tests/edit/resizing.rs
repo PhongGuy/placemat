@@ -217,6 +217,7 @@ fn a_shift_press_on_a_handle_still_resizes() {
         at: (x, y),
         button: Button::Left,
         shift: true,
+        no_bind: false,
     };
     assert_eq!(feed(&mut t, &mut d, press, 1.0), Effect::None);
     assert_eq!(d.selection(), &sel(&[RECT]));
@@ -269,6 +270,7 @@ fn a_lost_release_mid_resize_commits_nothing() {
         at,
         held: false,
         shift: false,
+        no_bind: false,
     };
     assert_eq!(feed(&mut t, &mut d, lost, 1.0), Effect::Redraw);
     assert_dropped(&mut t, &mut d, at);

@@ -255,7 +255,13 @@ impl BoardEditor {
         };
         let at = world_at(window_px(event.position), origin, camera);
         let shift = event.modifiers.shift;
-        self.pointer(Pointer::Down { at, button, shift }, cx);
+        let down = Pointer::Down {
+            at,
+            button,
+            shift,
+            no_bind: false,
+        };
+        self.pointer(down, cx);
     }
 
     /// Every pointer move reaches the tool here, built by `move_pointer`, never clamped to
@@ -278,7 +284,8 @@ impl BoardEditor {
 
     /// Feeds one pointer event to the tool at the current zoom and carries out its effect.
     fn pointer(&mut self, ev: Pointer, cx: &mut Context<Self>) {
-        let effect = self.tools.pointer(&self.doc, ev, self.camera().zoom);
+        let zoom = self.camera().zoom;
+        let effect = self.tools.pointer(&self.doc, ev, zoom, &*self.measure);
         self.effect(effect, cx);
     }
 
@@ -609,14 +616,16 @@ mod tests {
             at: (204.0, 104.0),
             button: Button::Left,
             shift: false,
+            no_bind: false,
         };
-        tools.pointer(&doc, down, 1.0);
+        tools.pointer(&doc, down, 1.0, &MEASURE);
         let drag = Pointer::Move {
             at: (234.0, 124.0),
             held: true,
             shift: false,
+            no_bind: false,
         };
-        tools.pointer(&doc, drag, 1.0);
+        tools.pointer(&doc, drag, 1.0, &MEASURE);
         let draft = painted_draft(&tools).expect("the resize draft");
         assert_eq!(draft.id.as_str(), "a");
         let Kind::Rect(b) = &draft.kind else {
@@ -649,19 +658,21 @@ mod tests {
         let mut hover = hovered(&tools, &doc, se, 1.0);
         assert_eq!(hover, Some(Handle::Se));
         let feed = |tools: &mut Tools, ev, hover: Option<Handle>| {
-            let effect = tools.pointer(&doc, ev, 1.0);
+            let effect = tools.pointer(&doc, ev, 1.0, &MEASURE);
             hover_after(tools, &effect, hover)
         };
         let down = Pointer::Down {
             at: se,
             button: Button::Left,
             shift: false,
+            no_bind: false,
         };
         hover = feed(&mut tools, down, hover);
         let drag = Pointer::Move {
             at: (234.0, 124.0),
             held: true,
             shift: false,
+            no_bind: false,
         };
         hover = feed(&mut tools, drag, hover);
         assert_eq!(hover, Some(Handle::Se), "latched while dragging");
@@ -729,14 +740,16 @@ mod tests {
             at: (204.0, 104.0),
             button: Button::Left,
             shift: false,
+            no_bind: false,
         };
-        tools.pointer(&doc, down, 1.0);
+        tools.pointer(&doc, down, 1.0, &MEASURE);
         let drag = Pointer::Move {
             at: (234.0, 124.0),
             held: true,
             shift: false,
+            no_bind: false,
         };
-        tools.pointer(&doc, drag, 1.0);
+        tools.pointer(&doc, drag, 1.0, &MEASURE);
         assert!(!may_restyle(&tools, &doc), "a resize is running");
         assert!(
             !may_restyle(&Tools::new(Rng::seeded(7)), &doc_with_a(1)),

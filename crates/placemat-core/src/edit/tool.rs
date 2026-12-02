@@ -34,6 +34,8 @@ pub enum Pointer {
         button: Button,
         /// Whether Shift was held.
         shift: bool,
+        /// The platform no-bind key is held.
+        no_bind: bool,
     },
     /// The pointer moved.
     Move {
@@ -43,6 +45,8 @@ pub enum Pointer {
         held: bool,
         /// Whether Shift is held.
         shift: bool,
+        /// The platform no-bind key is held.
+        no_bind: bool,
     },
     /// A button came up.
     Up {
@@ -134,8 +138,12 @@ impl SelectTool {
     /// Advances the gesture by one event at the given zoom (screen pixels per world unit).
     pub fn pointer(&mut self, doc: &Document, ev: Pointer, zoom: f64) -> Effect {
         match ev {
-            Pointer::Down { at, button, shift } => self.down(doc, at, button, shift, zoom),
-            Pointer::Move { at, held, shift } => self.moved(doc, at, held, shift, zoom),
+            Pointer::Down {
+                at, button, shift, ..
+            } => self.down(doc, at, button, shift, zoom),
+            Pointer::Move {
+                at, held, shift, ..
+            } => self.moved(doc, at, held, shift, zoom),
             Pointer::Up { at, button } => self.up(doc, at, button),
         }
     }

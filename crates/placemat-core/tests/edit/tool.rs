@@ -12,6 +12,7 @@ fn down(x: f64, y: f64, shift: bool) -> Pointer {
         at: (x, y),
         button: Button::Left,
         shift,
+        no_bind: false,
     }
 }
 fn mv(x: f64, y: f64) -> Pointer {
@@ -19,6 +20,7 @@ fn mv(x: f64, y: f64) -> Pointer {
         at: (x, y),
         held: true,
         shift: false,
+        no_bind: false,
     }
 }
 fn up(x: f64, y: f64) -> Pointer {
@@ -128,6 +130,7 @@ fn a_move_with_no_button_cancels_the_drag() {
         at: (150.0, 50.0),
         held: false,
         shift: false,
+        no_bind: false,
     };
     assert_eq!(feed(&mut t, &mut d, lost, 1.0), Effect::Redraw);
     assert!(t.is_idle());
@@ -176,6 +179,7 @@ fn a_middle_drag_pans_in_screen_pixels() {
         at: (0.0, 0.0),
         button: Button::Middle,
         shift: false,
+        no_bind: false,
     };
     assert_eq!(feed(&mut t, &mut d, press, 2.0), Effect::None);
     assert_eq!(
@@ -367,6 +371,7 @@ fn a_release_of_the_other_button_is_ignored() {
         at: (0.0, 0.0),
         button: Button::Middle,
         shift: false,
+        no_bind: false,
     };
     feed(&mut t, &mut d, press, 1.0);
     assert_eq!(feed(&mut t, &mut d, up(0.0, 0.0), 1.0), Effect::None);
@@ -381,6 +386,7 @@ fn a_move_with_no_button_cancels_every_gesture_without_committing() {
         at: (x, y),
         held: false,
         shift: false,
+        no_bind: false,
     };
     let (mut d, mut t) = (two_filled(), SelectTool::default());
     // Pressed on a shape, before any drag: no click-narrow, nothing to redraw.
@@ -408,6 +414,7 @@ fn a_move_with_no_button_ends_a_middle_pan_and_later_moves_do_not_pan() {
         at: (0.0, 0.0),
         button: Button::Middle,
         shift: false,
+        no_bind: false,
     };
     feed(&mut t, &mut d, press, 1.0);
     assert!(matches!(
@@ -419,6 +426,7 @@ fn a_move_with_no_button_ends_a_middle_pan_and_later_moves_do_not_pan() {
         at: (9.0, 0.0),
         held: false,
         shift: false,
+        no_bind: false,
     };
     assert_eq!(feed(&mut t, &mut d, lost, 1.0), Effect::None);
     assert!(t.is_idle());

@@ -1,10 +1,10 @@
 //! The tools dispatcher: the active tool, and which tool owns the gesture in progress.
 
-use super::create::{self, CreateTool, Style};
+use super::create::{self, CreateTool, Reach, Style};
 use super::style::{self, FillSet, Mixed, StylePatch, StyleSummary};
 use super::{Button, Document, Effect, Handle, Pointer, SelectTool, Selection, handle_at, resize};
-use crate::board::{Element, Fill, FillStyle, Rng};
-use crate::scene::Rect;
+use crate::board::{Element, ElementId, Fill, FillStyle, Rng};
+use crate::scene::{Rect, TextMeasure};
 
 /// A tool the user can pick.
 #[non_exhaustive]
@@ -62,6 +62,7 @@ impl Tools {
         if !self.is_idle() || k == self.active {
             return Effect::None;
         }
+        self.create.clear_hint();
         if k == ToolKind::Select {
             self.active = k;
             return Effect::Redraw;
@@ -73,9 +74,16 @@ impl Tools {
         Effect::Select(Selection::default())
     }
 
-    /// Advances the gesture by one event at `zoom` (screen pixels per world unit). A middle
-    /// press always pans through the select tool; a committed shape returns to Select.
-    pub fn pointer(&mut self, doc: &Document, ev: Pointer, zoom: f64) -> Effect {
+    /// Advances the gesture by one event at `zoom` (screen pixels per world unit), measuring
+    /// text targets with `m`. A middle press always pans through the select tool; a committed
+    /// shape returns to Select.
+    pub fn pointer(
+        &mut self,
+        doc: &Document,
+        ev: Pointer,
+        zoom: f64,
+        m: &dyn TextMeasure,
+    ) -> Effect {
         // Moves and releases follow the live gesture; a hover goes to the active tool.
         let to_select = match ev {
             Pointer::Down { .. } if !self.is_idle() => return Effect::None,
@@ -90,18 +98,35 @@ impl Tools {
         if to_select {
             return self.select.pointer(doc, ev, zoom);
         }
+        let r = Reach {
+            doc,
+            zoom,
+            measure: m,
+        };
         let effect = match ev {
-            Pointer::Down { at, .. } => {
+            Pointer::Down { at, no_bind, .. } => {
                 self.create
-                    .down(doc, at, self.active, &mut self.rng, &self.style)
+                    .down(r, at, no_bind, self.active, &mut self.rng, &self.style)
             }
-            Pointer::Move { at, held, shift } => self.create.moved(at, held, shift, zoom),
+            // A move with nothing held and no drawing is a hover, which only hints.
+            Pointer::Move {
+                at,
+                held: false,
+                no_bind,
+                ..
+            } if self.create.is_idle() => self.create.hover(r, at, no_bind, self.active),
+            Pointer::Move {
+                at,
+                held,
+                shift,
+                no_bind,
+            } => self.create.moved(r, at, held, shift, no_bind),
             Pointer::Up { at, button } => {
                 let left = match button {
                     Button::Left => true,
                     Button::Middle => false,
                 };
-                self.create.up(at, left)
+                self.create.up(r, at, left)
             }
         };
         if matches!(effect, Effect::Commit(_)) {
@@ -118,19 +143,25 @@ impl Tools {
         }
         if self.active != ToolKind::Select && self.select.is_idle() {
             self.active = ToolKind::Select;
+            self.create.clear_hint();
             return Effect::Redraw;
         }
         self.select.escape(doc)
     }
 
     /// Drops a gesture in progress without committing it, as when the window loses focus.
-    /// The active tool and the selection stay; returns `Redraw` when a preview, marquee or
-    /// draft was showing. When idle it changes nothing and returns `Effect::None`.
+    /// The active tool and the selection stay; returns `Redraw` when a preview, marquee, draft
+    /// or bind hint was showing. Otherwise it changes nothing and returns `Effect::None`.
     pub fn abandon(&mut self, _doc: &Document) -> Effect {
         if !self.create.is_idle() {
             return self.create.cancel();
         }
-        self.select.escape_gesture()
+        let hinted = self.create.clear_hint();
+        let effect = self.select.escape_gesture();
+        if hinted && effect == Effect::None {
+            return Effect::Redraw;
+        }
+        effect
     }
 
     /// Makes `patch` the style of the next shape drawn. A fill style is remembered for the next
@@ -192,6 +223,12 @@ impl Tools {
             start_head: row(t.heads, heads.start),
             end_head: row(t.heads, heads.end),
         }
+    }
+
+    /// The shape an arrow end would bind to now, while the Arrow tool hovers or draws;
+    /// None otherwise.
+    pub fn bind_hint(&self) -> Option<ElementId> {
+        self.create.hint().cloned()
     }
 
     /// Whether no gesture is in progress.

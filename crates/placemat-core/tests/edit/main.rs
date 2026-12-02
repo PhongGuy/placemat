@@ -2,6 +2,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 mod abandon;
+mod arrow_tool;
 mod bind;
 mod binding;
 #[allow(dead_code)]

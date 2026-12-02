@@ -2,10 +2,12 @@
 //! reshapes the draft, and the release commits that same draft as one insert.
 
 use super::tool::past_threshold;
-use super::{Document, Edit, Effect, ToolKind, snapped};
+use super::{Document, Edit, Effect, ToolKind, bind_target, snapped};
 use crate::board::{
-    Arrow, ArrowEnd, Boxed, Element, Fill, Heads, Kind, Path, Point, Rng, Size, Stroke,
+    Anchor, Arrow, ArrowEnd, Boxed, Element, ElementId, Fill, Heads, Kind, Path, Point, Rng, Size,
+    Stroke,
 };
+use crate::scene::TextMeasure;
 
 /// What a newly drawn shape looks like.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -21,39 +23,72 @@ pub(crate) struct Style {
 /// The side of the box a click makes, centred on the press.
 const CLICK_SIDE: i32 = 100;
 
-/// Where a drawing stands. Both live states hold the shape being drawn.
+/// The shape an arrow end binds to, and where on its outline.
+type Binding = (ElementId, Anchor);
+
+/// What finding a bind target needs: the board, the zoom and the text measure.
+#[derive(Clone, Copy)]
+pub(crate) struct Reach<'a> {
+    pub doc: &'a Document,
+    pub zoom: f64,
+    pub measure: &'a dyn TextMeasure,
+}
+
+impl Reach<'_> {
+    /// The binding for an end at `at`, skipping `from`'s target; none while `no_bind` is held.
+    fn target(&self, at: (f64, f64), no_bind: bool, from: Option<&Binding>) -> Option<Binding> {
+        if no_bind {
+            return None;
+        }
+        let skip: Vec<ElementId> = from.map(|(id, _)| id.clone()).into_iter().collect();
+        bind_target(self.doc, at, self.zoom, &skip, self.measure)
+    }
+}
+
+/// Where a drawing stands. Both live states hold the shape being drawn and the binding the
+/// press gave an arrow's start.
 #[derive(Debug, Default)]
 enum State {
     #[default]
     Idle,
     /// Pressed; the pointer has not yet travelled the drag threshold.
-    Pointing { start: (f64, f64), draft: Element },
+    Pointing {
+        start: (f64, f64),
+        draft: Element,
+        from: Option<Binding>,
+    },
     /// Dragging; the draft spans the press and the pointer, constrained while `shift` was
-    /// held on the last move.
+    /// held on the last move, and its end left free while that move's `no_bind` was held.
     Drawing {
         start: (f64, f64),
         draft: Element,
         shift: bool,
+        from: Option<Binding>,
+        no_bind: bool,
     },
 }
 
-/// The gesture state of the tool that draws shapes.
+/// The gesture state of the tool that draws shapes, and the shape an arrow end would bind to.
 #[derive(Debug, Default)]
 pub(crate) struct CreateTool {
     state: State,
+    hint: Option<ElementId>,
 }
 
 impl CreateTool {
-    /// Starts a `kind` shape at `at`. A read-only board, a kind this tool cannot draw, or a
-    /// gesture already live starts nothing; a board with no paint key left is refused.
+    /// Starts a `kind` shape at `at`, an arrow binding its start unless `no_bind`. A read-only
+    /// board, a kind this tool cannot draw, or a gesture already live starts nothing; a board
+    /// with no paint key left is refused.
     pub(crate) fn down(
         &mut self,
-        doc: &Document,
+        r: Reach<'_>,
         at: (f64, f64),
+        no_bind: bool,
         kind: ToolKind,
         rng: &mut Rng,
         style: &Style,
     ) -> Effect {
+        let doc = r.doc;
         if !self.is_idle() || doc.is_read_only() {
             return Effect::None;
         }
@@ -69,48 +104,110 @@ impl CreateTool {
         let (id, seed) = (rng.element_id(board), rng.seed());
         let mut draft = Element::new(id, seed, z, body);
         draft.stroke = style.stroke;
-        self.state = State::Pointing { start: at, draft };
+        let from = if kind == ToolKind::Arrow {
+            r.target(at, no_bind, None)
+        } else {
+            None
+        };
+        self.hint = from.as_ref().map(|(id, _)| id.clone());
+        self.state = State::Pointing {
+            start: at,
+            draft,
+            from,
+        };
         Effect::None
     }
 
-    /// Reshapes the draft once the pointer has travelled the drag threshold at `zoom`, Shift
-    /// squaring a box or snapping a line's angle. A move with nothing held means the release
-    /// was lost, so the drawing is dropped.
-    pub(crate) fn moved(&mut self, at: (f64, f64), held: bool, shift: bool, zoom: f64) -> Effect {
+    /// Reshapes the draft once the pointer has travelled the drag threshold, Shift squaring a
+    /// box or snapping a line's angle, and rebinds an arrow's end unless `no_bind`. A move with
+    /// nothing held means the release was lost, so the drawing is dropped.
+    pub(crate) fn moved(
+        &mut self,
+        r: Reach<'_>,
+        at: (f64, f64),
+        held: bool,
+        shift: bool,
+        no_bind: bool,
+    ) -> Effect {
         if !held {
             return self.cancel();
         }
         match std::mem::take(&mut self.state) {
             State::Idle => Effect::None,
-            State::Pointing { start, draft } if !past_threshold(start, at, zoom) => {
-                self.state = State::Pointing { start, draft };
+            State::Pointing { start, draft, from } if !past_threshold(start, at, r.zoom) => {
+                self.state = State::Pointing { start, draft, from };
                 Effect::None
             }
-            State::Pointing { start, mut draft }
+            State::Pointing {
+                start,
+                mut draft,
+                from,
+            }
             | State::Drawing {
-                start, mut draft, ..
+                start,
+                mut draft,
+                from,
+                ..
             } => {
-                reshape(&mut draft, start, at, shift);
+                let to = end_binding(r, &draft, start, at, shift, no_bind, from.as_ref());
+                self.hint = to.as_ref().map(|(id, _)| id.clone());
+                reshape(&mut draft, start, at, shift, from.as_ref(), to.as_ref());
                 self.state = State::Drawing {
                     start,
                     draft,
                     shift,
+                    from,
+                    no_bind,
                 };
                 Effect::Redraw
             }
         }
     }
 
+    /// Points the hint at the shape an idle `kind` tool's end would bind to at `at`; only the
+    /// Arrow tool on a writable board hints. `Redraw` when the hint changed.
+    pub(crate) fn hover(
+        &mut self,
+        r: Reach<'_>,
+        at: (f64, f64),
+        no_bind: bool,
+        kind: ToolKind,
+    ) -> Effect {
+        let hint = if kind == ToolKind::Arrow && !r.doc.is_read_only() {
+            r.target(at, no_bind, None).map(|(id, _)| id)
+        } else {
+            None
+        };
+        if hint == self.hint {
+            return Effect::None;
+        }
+        self.hint = hint;
+        Effect::Redraw
+    }
+
+    /// The shape an arrow end would bind to now; `None` otherwise.
+    pub(crate) fn hint(&self) -> Option<&ElementId> {
+        self.hint.as_ref()
+    }
+
+    /// Forgets the hint; whether there was one to repaint away.
+    pub(crate) fn clear_hint(&mut self) -> bool {
+        self.hint.take().is_some()
+    }
+
     /// Ends the drawing on the left button's release, keeping the last move's Shift. A drag
     /// commits the draft; a click commits a default box but no line; a drag that rounds to
     /// nothing only drops the draft.
-    pub(crate) fn up(&mut self, at: (f64, f64), left: bool) -> Effect {
+    pub(crate) fn up(&mut self, r: Reach<'_>, at: (f64, f64), left: bool) -> Effect {
         if !left || self.is_idle() {
             return Effect::None;
         }
+        self.hint = None;
         let draft = match std::mem::take(&mut self.state) {
             State::Idle => return Effect::None,
-            State::Pointing { start, mut draft } => {
+            State::Pointing {
+                start, mut draft, ..
+            } => {
                 if !click_box(&mut draft, start) {
                     return Effect::Redraw;
                 }
@@ -120,11 +217,14 @@ impl CreateTool {
                 start,
                 mut draft,
                 shift,
+                from,
+                no_bind,
             } => {
                 if snapped(start) == snapped(end(&draft, start, at, shift)) {
                     return Effect::Redraw;
                 }
-                reshape(&mut draft, start, at, shift);
+                let to = end_binding(r, &draft, start, at, shift, no_bind, from.as_ref());
+                reshape(&mut draft, start, at, shift, from.as_ref(), to.as_ref());
                 draft
             }
         };
@@ -135,6 +235,7 @@ impl CreateTool {
 
     /// Drops the drawing in progress, committing nothing.
     pub(crate) fn cancel(&mut self) -> Effect {
+        self.hint = None;
         match std::mem::take(&mut self.state) {
             State::Idle => Effect::None,
             State::Pointing { .. } | State::Drawing { .. } => Effect::Redraw,
@@ -217,10 +318,35 @@ pub(crate) fn end(draft: &Element, start: (f64, f64), at: (f64, f64), shift: boo
     }
 }
 
+/// The binding of an arrow draft's end for a pointer at `at`, found at the end Shift
+/// constrains it to; `None` for any other shape.
+fn end_binding(
+    r: Reach<'_>,
+    draft: &Element,
+    start: (f64, f64),
+    at: (f64, f64),
+    shift: bool,
+    no_bind: bool,
+    from: Option<&Binding>,
+) -> Option<Binding> {
+    let Kind::Arrow(_) = draft.kind else {
+        return None;
+    };
+    r.target(end(draft, start, at, shift), no_bind, from)
+}
+
 /// Spans the draft between the press and the pointer at `at`, derived afresh from both so
 /// Shift toggles without drift. A box normalises to its top-left corner and a positive size,
-/// each side at least one unit; a line runs from the press in tenths of a unit.
-fn reshape(draft: &mut Element, start: (f64, f64), at: (f64, f64), shift: bool) {
+/// each side at least one unit; a line runs from the press in tenths of a unit; an arrow end
+/// with a binding is bound rather than free.
+fn reshape(
+    draft: &mut Element,
+    start: (f64, f64),
+    at: (f64, f64),
+    shift: bool,
+    from: Option<&Binding>,
+    to: Option<&Binding>,
+) {
     let a = snapped(start);
     let b = if shift {
         // Rounding the constrained offset rather than the end keeps a box square and a line on
@@ -247,8 +373,15 @@ fn reshape(draft: &mut Element, start: (f64, f64), at: (f64, f64), shift: bool) 
             ];
         }
         Kind::Arrow(arrow) => {
-            arrow.from = ArrowEnd::Free(a);
-            arrow.to = ArrowEnd::Free(b);
+            let bound = |b: Option<&Binding>, p: Point| match b {
+                Some((target, anchor)) => ArrowEnd::Bound {
+                    target: target.clone(),
+                    anchor: *anchor,
+                },
+                None => ArrowEnd::Free(p),
+            };
+            arrow.from = bound(from, a);
+            arrow.to = bound(to, b);
         }
         Kind::Text(_) | Kind::Freedraw(_) => {}
     }

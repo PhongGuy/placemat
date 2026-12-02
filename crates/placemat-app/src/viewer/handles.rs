@@ -1,5 +1,6 @@
 //! The handle target as the canvas paints it: its outline and its resize handle squares.
 
+use gpui_kit::CursorStyle;
 use placemat_core::board::{Element, ElementId, Kind};
 use placemat_core::edit::{Handle, OUTLINE_GAP_PX, handles};
 use placemat_core::scene::{Camera, Rect};
@@ -57,13 +58,27 @@ pub fn focus(e: &Element, draft: Option<Rect>, camera: Camera) -> Focus {
     }
 }
 
+/// The pointer shape over handle `h`: a box handle points along its drag axis, and a line
+/// or arrow end, which moves freely, shows a crosshair.
+pub fn cursor(h: Handle) -> CursorStyle {
+    match h {
+        Handle::Nw | Handle::Se => CursorStyle::ResizeUpLeftDownRight,
+        Handle::Ne | Handle::Sw => CursorStyle::ResizeUpRightDownLeft,
+        Handle::N | Handle::S => CursorStyle::ResizeUpDown,
+        Handle::E | Handle::W => CursorStyle::ResizeLeftRight,
+        Handle::Start | Handle::End => CursorStyle::Crosshair,
+        _ => CursorStyle::Arrow,
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use gpui_kit::CursorStyle;
     use placemat_core::board::{Boxed, Element, ElementId, Kind, Path, Point, Seed, Size, ZKey};
     use placemat_core::edit::{Handle, handles};
     use placemat_core::scene::{Camera, Rect};
 
-    use super::focus;
+    use super::{cursor, focus};
 
     fn el(kind: Kind) -> Element {
         Element::new(
@@ -127,5 +142,35 @@ mod tests {
         assert_eq!(ends, [Handle::Start, Handle::End]);
         let dragged = focus(&line, Some(Rect::new(10.0, 18.0, 110.0, 22.0)), cam);
         assert_eq!(dragged.outline, Some(Rect::new(6.0, 14.0, 114.0, 26.0)));
+    }
+
+    #[test]
+    fn each_handle_points_the_cursor_along_its_drag() {
+        let all = [
+            Handle::Nw,
+            Handle::N,
+            Handle::Ne,
+            Handle::E,
+            Handle::Se,
+            Handle::S,
+            Handle::Sw,
+            Handle::W,
+            Handle::Start,
+            Handle::End,
+        ];
+        let got: Vec<CursorStyle> = all.into_iter().map(cursor).collect();
+        let want = [
+            CursorStyle::ResizeUpLeftDownRight,
+            CursorStyle::ResizeUpDown,
+            CursorStyle::ResizeUpRightDownLeft,
+            CursorStyle::ResizeLeftRight,
+            CursorStyle::ResizeUpLeftDownRight,
+            CursorStyle::ResizeUpDown,
+            CursorStyle::ResizeUpRightDownLeft,
+            CursorStyle::ResizeLeftRight,
+            CursorStyle::Crosshair,
+            CursorStyle::Crosshair,
+        ];
+        assert_eq!(got, want);
     }
 }

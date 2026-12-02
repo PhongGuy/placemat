@@ -6,11 +6,11 @@ use std::rc::Rc;
 use gpui_kit::accesskit::{self, Role};
 use gpui_kit::component::{ActiveTheme as _, ThemeMode};
 use gpui_kit::{
-    A11ySubtreeBuilder, App, BorderStyle, Bounds, ContentMask, DispatchPhase, Element, ElementId,
-    Entity, GlobalElementId, Hsla, InspectorElementId, LayoutId, LineJoin, MouseMoveEvent,
-    MouseUpEvent, Path, PathBuilder, PathStyle, Pixels, Point, Rgba, ShapedLine, SharedString,
-    StrokeOptions, Style, TextAlign, TextRun, Window, fill, font, outline, point, px, relative,
-    size,
+    A11ySubtreeBuilder, App, BorderStyle, Bounds, ContentMask, CursorStyle, DispatchPhase, Element,
+    ElementId, Entity, GlobalElementId, Hitbox, HitboxBehavior, Hsla, InspectorElementId, LayoutId,
+    LineJoin, MouseMoveEvent, MouseUpEvent, Path, PathBuilder, PathStyle, Pixels, Point, Rgba,
+    ShapedLine, SharedString, StrokeOptions, Style, TextAlign, TextRun, Window, fill, font,
+    outline, point, px, relative, size,
 };
 use placemat_core::board::{Align, Appearance, Board, Element as BoardItem, Fill, Kind, Stroke};
 use placemat_core::edit::{OUTLINE_GAP_PX, Selection};
@@ -90,6 +90,12 @@ pub struct Frame {
     accent: Hsla,
     /// The theme colour handle squares fill with.
     handle_fill: Hsla,
+    /// The canvas hitbox the hovered handle's cursor is set on.
+    hitbox: Hitbox,
+    /// The cursor for the hovered handle, if any.
+    cursor: Option<CursorStyle>,
+    /// Whether a resize runs, so its cursor holds past the canvas edge.
+    resizing: bool,
 }
 
 impl Element for BoardElement {
@@ -202,6 +208,8 @@ impl Element for BoardElement {
         if let Some(f) = &focus {
             leaves.extend(frame::handle_leaves(f, rect_of(bounds), scale));
         }
+        let cursor = editor.hover().map(handles::cursor);
+        let resizing = tool.resizing().is_some();
         Frame {
             leaves,
             draws,
@@ -210,6 +218,9 @@ impl Element for BoardElement {
             squares,
             accent: cx.theme().primary,
             handle_fill: cx.theme().background,
+            hitbox: window.insert_hitbox(bounds, HitboxBehavior::Normal),
+            cursor,
+            resizing,
         }
     }
 
@@ -238,6 +249,13 @@ impl Element for BoardElement {
                 editor.update(cx, |ed, cx| ed.release(e, cx));
             }
         });
+        // The hovered handle's cursor shows over the canvas; a running resize keeps it
+        // window-wide, latched to the pressed handle.
+        match frame.cursor {
+            Some(style) if frame.resizing => window.set_window_cursor_style(style),
+            Some(style) => window.set_cursor_style(style, &frame.hitbox),
+            None => {}
+        }
         let draws = std::mem::take(&mut frame.draws);
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
             for draw in draws {

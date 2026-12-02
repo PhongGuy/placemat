@@ -239,4 +239,14 @@ async fn a_read_only_board_shows_no_handles() {
     let (pilot, _dir, _path) = open(&text.replacen("version=0", "version=1", 1)).await;
     let read_only = select(&pilot, "a").await;
     assert_eq!(handle_ids(&read_only), Vec::<String>::new());
+    // A drag from where the SE handle would sit, the outline gap past the shape's corner,
+    // leaves the shape as it was.
+    let before = rect(node(&read_only, "shape-a"));
+    let from = (before.0 + before.2 + 4.0, before.1 + before.3 + 4.0);
+    let to = (from.0 + 60.0, from.1 + 40.0);
+    pilot
+        .ok("drag", json!({"from": at(from), "to": at(to)}))
+        .await;
+    let after = rect(node(&pilot.ok("tree", json!({})).await, "shape-a"));
+    assert_eq!(after, before, "a read-only board does not resize");
 }

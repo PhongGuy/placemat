@@ -11,7 +11,9 @@ use gpui_kit::{
     SharedString, Styled as _, TestSupportExt as _, Window, div,
 };
 use placemat_core::board::{Board, Element, Limit, LimitReached, Rng, SaveError, Saved, save};
-use placemat_core::edit::{Document, Edit, EditError, Effect, Pointer, ToolKind, Tools};
+use placemat_core::edit::{
+    Document, Edit, EditError, Effect, Handle, Pointer, ToolKind, Tools, handle_at,
+};
 use placemat_core::scene::{Camera, Framing, Scene, TextMeasure};
 
 use crate::viewer::element::BoardElement;
@@ -66,6 +68,8 @@ pub struct BoardEditor {
     measure: Arc<dyn TextMeasure>,
     /// Why the last shape could not be added, until a later edit lands or it is dismissed.
     edit_error: Option<SharedString>,
+    /// The handle under the pointer as of its last idle move; a gesture leaves it latched.
+    hover: Option<Handle>,
 }
 
 impl BoardEditor {
@@ -79,6 +83,7 @@ impl BoardEditor {
             tools: Tools::new(Rng::from_entropy()),
             measure,
             edit_error: None,
+            hover: None,
         }
     }
 
@@ -146,6 +151,25 @@ impl BoardEditor {
         if let Some(mut camera) = self.view.framing.get().camera() {
             change(&mut camera);
             self.set_camera(camera, cx);
+        }
+    }
+
+    /// The handle the pointer was last over while idle, which picks the canvas cursor.
+    pub(crate) fn hover(&self) -> Option<Handle> {
+        self.hover
+    }
+
+    /// Recomputes the hovered handle at an idle pointer move. The cursor comes from the last
+    /// painted frame, so only a change asks for a repaint.
+    fn track_hover(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+        let Some((origin, camera)) = self.placed() else {
+            return;
+        };
+        let at = world_at(window_px(event.position), origin, camera);
+        let now = hovered(&self.tools, &self.doc, at, camera.zoom);
+        if now != self.hover {
+            self.hover = now;
+            cx.notify();
         }
     }
 
@@ -300,6 +324,11 @@ impl BoardEditor {
     }
 }
 
+/// The handle of the handle target under world point `at`, by the same rule a press uses.
+pub(crate) fn hovered(tools: &Tools, doc: &Document, at: (f64, f64), zoom: f64) -> Option<Handle> {
+    handle_at(tools.handle_target(doc)?, at, zoom)
+}
+
 /// The element painted as a draft over the board: the shape being drawn, else the element
 /// being resized, whose original the canvas leaves out.
 pub(crate) fn painted_draft(tools: &Tools) -> Option<&Element> {
@@ -337,6 +366,7 @@ impl Render for BoardEditor {
             // moves and release wherever the pointer goes.
             .on_mouse_move(cx.listener(|this, e, _, cx| {
                 if this.tools.is_idle() {
+                    this.track_hover(e, cx);
                     this.pointer_moved(e, cx);
                 }
             }))
@@ -361,10 +391,10 @@ mod tests {
         Board, Boxed, Element, ElementId, Kind, LIMITS, Limit, Path, Point, Rng, Seed, Size, ZKey,
         load, write,
     };
-    use placemat_core::edit::{Button, Document, Pointer, Tools};
+    use placemat_core::edit::{Button, Document, Handle, Pointer, Tools};
     use placemat_core::scene::{FixedAdvance, Scene};
 
-    use super::{painted_draft, refusal};
+    use super::{hovered, painted_draft, refusal};
 
     const MEASURE: FixedAdvance = FixedAdvance::new(0.6, 1.25);
 
@@ -458,5 +488,21 @@ mod tests {
             panic!("not a box: {draft:?}")
         };
         assert_eq!((b.size.w, b.size.h), (230, 120));
+    }
+
+    #[test]
+    fn the_hovered_handle_follows_the_press_hit_rule() {
+        let doc = doc_with_a(0);
+        let tools = Tools::new(Rng::seeded(7));
+        assert_eq!(hovered(&tools, &doc, (204.0, 104.0), 1.0), Some(Handle::Se));
+        assert_eq!(hovered(&tools, &doc, (208.5, 104.0), 1.0), Some(Handle::Se));
+        assert_eq!(hovered(&tools, &doc, (208.6, 104.0), 1.0), None);
+        assert_eq!(
+            hovered(&tools, &doc, (100.0, 50.0), 1.0),
+            None,
+            "the body is not a handle"
+        );
+        let read_only = doc_with_a(1);
+        assert_eq!(hovered(&tools, &read_only, (204.0, 104.0), 1.0), None);
     }
 }

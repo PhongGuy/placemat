@@ -1,5 +1,6 @@
 //! Restyling: which style rows each kind takes, and the copy of an element a style pick makes.
 
+use super::Document;
 use crate::board::{Colour, Dash, Element, Fill, FillStyle, Head, Kind};
 
 /// A restyle: each set field is written into every element whose kind takes it.
@@ -38,6 +39,92 @@ pub enum FillSet {
     },
     /// Restyle a filled shape's fill; an unfilled shape stays unfilled.
     Style(FillStyle),
+}
+
+/// One row of the style card over several elements.
+// The app's contract names the variant `Mixed::Mixed`, which clippy would otherwise refuse.
+#[allow(clippy::enum_variant_names)]
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Mixed<T> {
+    /// Every element that takes the row holds this value.
+    Uniform(T),
+    /// The elements that take the row differ.
+    Mixed,
+    /// No element takes the row.
+    #[default]
+    Absent,
+}
+
+impl<T: PartialEq> Mixed<T> {
+    /// The row after one more element holding `v`.
+    fn and(self, v: T) -> Self {
+        match self {
+            Mixed::Absent => Mixed::Uniform(v),
+            Mixed::Uniform(u) if u == v => Mixed::Uniform(u),
+            Mixed::Uniform(_) | Mixed::Mixed => Mixed::Mixed,
+        }
+    }
+}
+
+/// Each row of the style card for a set of elements.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StyleSummary {
+    /// Outline colour.
+    pub stroke_colour: Mixed<Colour>,
+    /// Outline width in tenths.
+    pub width: Mixed<u16>,
+    /// Hand-drawn wobble in tenths.
+    pub roughness: Mixed<u16>,
+    /// Dash pattern.
+    pub dash: Mixed<Dash>,
+    /// A box's fill colour, `None` for an unfilled box.
+    pub fill_colour: Mixed<Option<Colour>>,
+    /// A filled box's pattern.
+    pub fill_style: Mixed<FillStyle>,
+    /// Mark at an arrow's `from` end.
+    pub start_head: Mixed<Head>,
+    /// Mark at an arrow's `to` end.
+    pub end_head: Mixed<Head>,
+}
+
+/// The style of the selected elements: `Absent` for a row none of them takes, `Mixed` where they
+/// differ, `Uniform` otherwise. Selected ids no longer on the board are skipped.
+pub fn style_summary(doc: &Document) -> StyleSummary {
+    // Fold each element into the rows `takes` gives its kind, so the card and a restyle agree on
+    // which rows apply. Values are reported as stored, not snapped to the card's choices.
+    let board = doc.board();
+    let mut s = StyleSummary::default();
+    for e in doc.selection().iter().filter_map(|id| board.get(id)) {
+        let t = takes(&e.kind);
+        if t.stroke_colour {
+            s.stroke_colour = s.stroke_colour.and(e.stroke.colour);
+        }
+        if t.stroke {
+            s.width = s.width.and(e.stroke.width);
+            s.roughness = s.roughness.and(e.stroke.roughness);
+            s.dash = s.dash.and(e.stroke.dash);
+        }
+        if t.heads
+            && let Kind::Arrow(a) = &e.kind
+        {
+            s.start_head = s.start_head.and(a.heads.start);
+            s.end_head = s.end_head.and(a.heads.end);
+        }
+        if t.fill
+            && let Kind::Rect(b) | Kind::Ellipse(b) | Kind::Diamond(b) = &e.kind
+        {
+            match b.fill {
+                Fill::Colour { colour, style } => {
+                    s.fill_colour = s.fill_colour.and(Some(colour));
+                    s.fill_style = s.fill_style.and(style);
+                }
+                Fill::None => s.fill_colour = s.fill_colour.and(None),
+            }
+        }
+    }
+    s
 }
 
 /// Which style rows a kind takes: the one applicability table.

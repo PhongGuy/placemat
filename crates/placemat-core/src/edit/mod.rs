@@ -15,7 +15,7 @@ pub use handle::{
     EDGE_HANDLE_MIN_PX, Geometry, Handle, LineEnd, OUTLINE_GAP_PX, handle_at, handles,
 };
 use history::{Change, Entry, History};
-pub use style::{FillSet, StylePatch};
+pub use style::{FillSet, Mixed, StylePatch, StyleSummary, style_summary};
 pub use tool::*;
 pub use tools::{ToolKind, Tools};
 

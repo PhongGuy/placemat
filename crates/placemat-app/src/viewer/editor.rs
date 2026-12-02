@@ -10,11 +10,14 @@ use gpui_kit::{
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Render, ScrollEvent,
     SharedString, Styled as _, TestSupportExt as _, Window, div,
 };
-use placemat_core::board::{Board, Element, Limit, LimitReached, Rng, SaveError, Saved, save};
+use placemat_core::board::{
+    ArrowEnd, Board, Element, ElementId, Kind, Limit, LimitReached, Point, Rng, SaveError, Saved,
+    save,
+};
 use placemat_core::edit::{
     Document, Edit, EditError, Effect, Handle, Pointer, StylePatch, ToolKind, Tools,
 };
-use placemat_core::scene::{Camera, Framing, Scene, TextMeasure};
+use placemat_core::scene::{Camera, Draft, Framing, Scene, TextMeasure};
 
 use crate::viewer::element::BoardElement;
 use crate::viewer::input::{Wheel, move_pointer, tool_button, wheel, window_px, world_at};
@@ -429,6 +432,63 @@ pub(crate) fn painted_draft(tools: &Tools) -> Option<&Element> {
     tools.draft().or_else(|| tools.resizing())
 }
 
+/// The arrows that follow the gesture in progress, drafted where they land: those bound to
+/// the resize draft, or to the `move_overrides` of the move preview. Empty when idle.
+pub(crate) fn following(
+    tools: &Tools,
+    doc: &Document,
+    m: &dyn TextMeasure,
+) -> Vec<(ElementId, Draft)> {
+    // The tool never starts a gesture on a read-only board; the guard keeps that true here.
+    if doc.is_read_only() {
+        return Vec::new();
+    }
+    if let Some(e) = tools.resizing() {
+        return doc
+            .scene()
+            .dependents(doc.board(), std::slice::from_ref(e), m);
+    }
+    tools.preview().map_or_else(Vec::new, |(dx, dy)| {
+        let overrides = move_overrides(doc, dx, dy);
+        doc.scene().dependents(doc.board(), &overrides, m)
+    })
+}
+
+/// The move preview's overrides: every selected arrow and every selected element some arrow
+/// is bound to, each shifted by `(dx, dy)`; nothing else is cloned.
+pub(crate) fn move_overrides(doc: &Document, dx: i32, dy: i32) -> Vec<Element> {
+    // A selected arrow must be an override even when unbound, or the preview would move its
+    // free ends and its draft would move them again.
+    doc.selection()
+        .iter()
+        .filter_map(|id| doc.board().get(id))
+        .filter(|e| {
+            matches!(e.kind, Kind::Arrow(_)) || doc.scene().bound_to(&e.id).next().is_some()
+        })
+        .map(|e| shifted(e, dx, dy))
+        .collect()
+}
+
+/// `e` moved by `(dx, dy)` whole units, saturating; bound arrow ends stay as they are.
+fn shifted(e: &Element, dx: i32, dy: i32) -> Element {
+    let shift = |p: &mut Point| *p = Point::new(p.x.saturating_add(dx), p.y.saturating_add(dy));
+    let mut copy = e.clone();
+    match &mut copy.kind {
+        Kind::Rect(b) | Kind::Ellipse(b) | Kind::Diamond(b) => shift(&mut b.at),
+        Kind::Line(p) | Kind::Freedraw(p) => shift(&mut p.at),
+        Kind::Text(t) => shift(&mut t.at),
+        Kind::Arrow(a) => {
+            for end in [&mut a.from, &mut a.to] {
+                if let ArrowEnd::Free(p) = end {
+                    shift(p);
+                }
+            }
+        }
+        _ => {}
+    }
+    copy
+}
+
 impl Render for BoardEditor {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
@@ -466,10 +526,13 @@ impl Render for BoardEditor {
             }))
             .on_scroll(cx.listener(|this, e, _, cx| this.scroll(e, cx)))
             .child(
-                BoardElement::new(cx.entity(), Rc::clone(&self.view)).with_draft(
-                    painted_draft(&self.tools)
-                        .map(|e| (e.clone(), Scene::draft(e, self.doc.board(), &*self.measure))),
-                ),
+                BoardElement::new(cx.entity(), Rc::clone(&self.view))
+                    .with_draft(
+                        painted_draft(&self.tools).map(|e| {
+                            (e.clone(), Scene::draft(e, self.doc.board(), &*self.measure))
+                        }),
+                    )
+                    .with_followers(following(&self.tools, &self.doc, &*self.measure)),
             )
             .child(toolbar(
                 self.tools.active(),
@@ -490,8 +553,8 @@ impl Render for BoardEditor {
 #[cfg(test)]
 mod tests {
     use placemat_core::board::{
-        Board, Boxed, Colour, Element, ElementId, Kind, LIMITS, Limit, Path, Point, Rng, Seed,
-        Size, ZKey, load, write,
+        Anchor, Arrow, ArrowEnd, Board, Boxed, Colour, Element, ElementId, Kind, LIMITS, Limit,
+        Path, Point, Rng, Seed, Size, ZKey, load, write,
     };
     use placemat_core::edit::{
         Button, Document, Edit, EditError, Effect, Geometry, Handle, Pointer, Selection,
@@ -500,7 +563,8 @@ mod tests {
     use placemat_core::scene::{FixedAdvance, Scene};
 
     use super::{
-        Says, banner, hover_after, hovered, may_restyle, painted_draft, refusal, says, style_edit,
+        Says, banner, following, hover_after, hovered, may_restyle, move_overrides, painted_draft,
+        refusal, says, style_edit,
     };
 
     const MEASURE: FixedAdvance = FixedAdvance::new(0.6, 1.25);
@@ -788,5 +852,170 @@ mod tests {
         let err = doc.apply(edit, &MEASURE).unwrap_err();
         assert_eq!(banner(kind, &err), Some(RANGE));
         assert_eq!(banner(Says::Style, &EditError::ReadOnly), None);
+    }
+
+    /// The box `id` at `at` with `size`.
+    fn sized(id: &str, z: &str, at: (i32, i32), size: (i32, i32)) -> Element {
+        Element::new(
+            ElementId::new(id).unwrap(),
+            Seed::new(1).unwrap(),
+            ZKey::new(z).unwrap(),
+            Kind::Rect(Boxed::new(
+                Point::new(at.0, at.1),
+                Size::new(size.0, size.1),
+            )),
+        )
+    }
+
+    /// `a` as given, box b at x 400, and arrow x from the middle of a's right side to the
+    /// middle of b's left side.
+    fn linked(a: Element) -> Board {
+        let end = |t: &str, ax: u16| ArrowEnd::Bound {
+            target: ElementId::new(t).unwrap(),
+            anchor: Anchor::new(ax, 5_000),
+        };
+        let x = Element::new(
+            ElementId::new("x").unwrap(),
+            Seed::new(2).unwrap(),
+            ZKey::new("a3").unwrap(),
+            Kind::Arrow(Arrow::new(end("a", 10_000), end("b", 0))),
+        );
+        let mut board = Board::new();
+        board.insert(a).unwrap();
+        board
+            .insert(sized("b", "a2", (400, 0), (200, 100)))
+            .unwrap();
+        board.insert(x).unwrap();
+        board
+    }
+
+    /// A writable document over `linked` with a at the origin and `ids` selected.
+    fn linked_doc(ids: &[&str]) -> Document {
+        let board = linked(sized("a", "a1", (0, 0), (200, 100)));
+        let loaded = load(write(&board).unwrap().as_bytes()).unwrap();
+        let scene = Scene::build(&loaded.board, &MEASURE);
+        let mut doc = Document::new(loaded, scene);
+        doc.select(ids.iter().map(|i| ElementId::new(i).unwrap()).collect());
+        doc
+    }
+
+    fn left_down(at: (f64, f64)) -> Pointer {
+        Pointer::Down {
+            at,
+            button: Button::Left,
+            shift: false,
+            no_bind: false,
+        }
+    }
+
+    fn held_move(at: (f64, f64)) -> Pointer {
+        Pointer::Move {
+            at,
+            held: true,
+            shift: false,
+            no_bind: false,
+        }
+    }
+
+    /// Arrow x drafted on `board`, as the committed board would paint it.
+    fn x_on(board: &Board) -> placemat_core::scene::Draft {
+        let x = board.get(&ElementId::new("x").unwrap()).unwrap();
+        Scene::draft(x, board, &MEASURE)
+    }
+
+    #[test]
+    fn a_move_drafts_the_arrows_bound_to_the_selection_where_they_land() {
+        let doc = linked_doc(&["a"]);
+        let mut tools = Tools::new(Rng::seeded(7));
+        assert!(following(&tools, &doc, &MEASURE).is_empty(), "idle");
+        tools.pointer(&doc, left_down((100.0, 50.0)), 1.0, &MEASURE);
+        tools.pointer(&doc, held_move((100.0, 150.0)), 1.0, &MEASURE);
+        assert_eq!(tools.preview(), Some((0, 100)));
+        let got = following(&tools, &doc, &MEASURE);
+        let landed = linked(sized("a", "a1", (0, 100), (200, 100)));
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert_eq!(got[0].0.as_str(), "x");
+        assert_eq!(got[0].1, x_on(&landed));
+        assert_ne!(got[0].1, x_on(doc.board()), "the draft moved with a");
+    }
+
+    #[test]
+    fn a_selected_arrow_moves_with_the_preview_and_is_not_drafted_again() {
+        let doc = linked_doc(&["a", "x"]);
+        let mut tools = Tools::new(Rng::seeded(7));
+        tools.pointer(&doc, left_down((100.0, 50.0)), 1.0, &MEASURE);
+        tools.pointer(&doc, held_move((100.0, 150.0)), 1.0, &MEASURE);
+        assert_eq!(tools.preview(), Some((0, 100)));
+        assert!(following(&tools, &doc, &MEASURE).is_empty());
+    }
+
+    #[test]
+    fn a_resize_drafts_the_arrows_bound_to_the_resized_box() {
+        let doc = linked_doc(&["a"]);
+        let mut tools = Tools::new(Rng::seeded(7));
+        // The south-east handle sits 4 px outside (200, 100) at zoom 1.
+        tools.pointer(&doc, left_down((204.0, 104.0)), 1.0, &MEASURE);
+        tools.pointer(&doc, held_move((234.0, 124.0)), 1.0, &MEASURE);
+        let draft = tools.resizing().expect("a resize runs").clone();
+        let got = following(&tools, &doc, &MEASURE);
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert_eq!(got[0].0.as_str(), "x");
+        assert_eq!(got[0].1, x_on(&linked(draft)));
+        assert_ne!(got[0].1, x_on(doc.board()), "the draft follows the new box");
+    }
+
+    /// Ids of `v`, sorted.
+    fn names(v: &[Element]) -> Vec<String> {
+        let mut n: Vec<String> = v.iter().map(|e| e.id.as_str().to_owned()).collect();
+        n.sort();
+        n
+    }
+
+    #[test]
+    fn a_select_all_move_overrides_only_the_bound_shapes_and_the_arrows() {
+        // The linked pair beside 2,000 loose boxes that nothing is bound to.
+        let mut board = linked(sized("a", "a1", (0, 0), (200, 100)));
+        for i in 0..2_000 {
+            let at = (1_000 + 40 * (i % 50), 200 + 40 * (i / 50));
+            board
+                .insert(sized(&format!("g{i:04}"), "a1", at, (20, 20)))
+                .unwrap();
+        }
+        let loaded = load(write(&board).unwrap().as_bytes()).unwrap();
+        let scene = Scene::build(&loaded.board, &MEASURE);
+        let mut doc = Document::new(loaded, scene);
+        let all: Selection = doc.board().elements().map(|e| e.id.clone()).collect();
+        let boxes: Selection = all.iter().filter(|i| i.as_str() != "x").cloned().collect();
+
+        doc.select(boxes);
+        assert_eq!(names(&move_overrides(&doc, 0, 100)), ["a", "b"]);
+        let mut tools = Tools::new(Rng::seeded(7));
+        tools.pointer(&doc, left_down((100.0, 50.0)), 1.0, &MEASURE);
+        tools.pointer(&doc, held_move((100.0, 150.0)), 1.0, &MEASURE);
+        assert_eq!(tools.preview(), Some((0, 100)));
+        let got = following(&tools, &doc, &MEASURE);
+        let ids: Vec<&str> = got.iter().map(|(i, _)| i.as_str()).collect();
+        assert_eq!(ids, ["x"], "only the bound arrow follows");
+
+        doc.select(all);
+        assert_eq!(names(&move_overrides(&doc, 0, 100)), ["a", "b", "x"]);
+        assert!(
+            following(&tools, &doc, &MEASURE).is_empty(),
+            "a selected arrow moves with the preview"
+        );
+    }
+
+    #[test]
+    fn an_override_is_shifted_and_its_bound_ends_stay() {
+        let doc = linked_doc(&["a", "x"]);
+        let moved = move_overrides(&doc, 5, -7);
+        let a = moved.iter().find(|e| e.id.as_str() == "a").unwrap();
+        assert_eq!(*a, sized("a", "a1", (5, -7), (200, 100)));
+        let x = moved.iter().find(|e| e.id.as_str() == "x").unwrap();
+        assert_eq!(
+            x,
+            doc.board().get(&ElementId::new("x").unwrap()).unwrap(),
+            "both ends bound"
+        );
     }
 }

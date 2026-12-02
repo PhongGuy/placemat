@@ -320,7 +320,7 @@ impl Scene {
     }
 
     /// The arrows with an end bound to `id`.
-    pub(crate) fn bound_to(&self, id: &ElementId) -> impl Iterator<Item = &ElementId> {
+    pub fn bound_to(&self, id: &ElementId) -> impl Iterator<Item = &ElementId> {
         self.arrows.get(id).into_iter().flatten()
     }
 

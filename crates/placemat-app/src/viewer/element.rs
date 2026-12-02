@@ -1,6 +1,7 @@
 //! The board canvas: one element that culls the scene once per frame, paints the visible
 //! elements hand-drawn and publishes an accessibility leaf for each of them.
 
+use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use gpui_kit::accesskit::{self, Role};
@@ -40,6 +41,7 @@ pub struct BoardElement {
     editor: Entity<BoardEditor>,
     view: Rc<ViewState>,
     draft: Option<(BoardItem, Draft)>,
+    followers: Vec<(placemat_core::board::ElementId, Draft)>,
 }
 
 impl BoardElement {
@@ -49,12 +51,22 @@ impl BoardElement {
             editor,
             view,
             draft: None,
+            followers: Vec::new(),
         }
     }
 
     /// Paints `draft` (the element and its geometry) above every board element.
     pub(crate) fn with_draft(self, draft: Option<(BoardItem, Draft)>) -> Self {
         Self { draft, ..self }
+    }
+
+    /// Paints `followers` (arrows drafted where a gesture leaves them) in place of their
+    /// board versions, under the shape being drawn.
+    pub(crate) fn with_followers(
+        self,
+        followers: Vec<(placemat_core::board::ElementId, Draft)>,
+    ) -> Self {
+        Self { followers, ..self }
     }
 }
 
@@ -163,9 +175,15 @@ impl Element for BoardElement {
             .preview()
             .filter(|_| !doc.is_read_only())
             .map(|(dx, dy)| ((f64::from(dx), f64::from(dy)), doc.selection()));
-        // A resized element's draft paints over the board, so the original steps aside.
-        let hidden = tool.resizing().map(|e| &e.id);
-        let planned = plan(doc.scene(), board, view, drag, hidden);
+        // A resized element and the arrows following a gesture paint as drafts, so their
+        // board versions step aside.
+        let hidden: BTreeSet<placemat_core::board::ElementId> = tool
+            .resizing()
+            .map(|e| e.id.clone())
+            .into_iter()
+            .chain(self.followers.iter().map(|(id, _)| id.clone()))
+            .collect();
+        let planned = plan(doc.scene(), board, view, drag, &hidden);
         let hit = planned.iter().any(|p| !whole(&p.cost, &p.grant));
         if hit != self.view.budget_hit.replace(hit) && cfg!(debug_assertions) {
             let state = if hit { "cuts" } else { "no longer cuts" };
@@ -178,6 +196,12 @@ impl Element for BoardElement {
                 build(&mut draws, &p, e, view, corner, window);
             }
             items.push(p.item);
+        }
+        // Arrows following a gesture paint where it leaves them, in place of their board versions.
+        for (id, d) in &self.followers {
+            if let Some(e) = board.get(id) {
+                draws.extend(draft_draws(e, d, view, corner));
+            }
         }
         // The shape being drawn goes over the board and under the selection overlay, never culled.
         if let Some((e, d)) = &self.draft {
@@ -381,14 +405,14 @@ struct TagColours {
 
 /// Culls the scene through the camera, prices each visible element and grants it what the
 /// frame budget allows, in paint order. `drag` is a move preview: the offset in world units
-/// and the selection it shifts. `hidden` is an element left out, as the original of a resize
-/// whose draft paints in its place.
+/// and the selection it shifts. `hidden` are elements left out, as the original of a resize
+/// or a following arrow, whose drafts paint in their place.
 fn plan<'a>(
     scene: &'a Scene,
     board: &Board,
     view: View,
     drag: Option<((f64, f64), &'a Selection)>,
-    hidden: Option<&placemat_core::board::ElementId>,
+    hidden: &BTreeSet<placemat_core::board::ElementId>,
 ) -> Vec<Planned<'a>> {
     // One cull for both cases: a zero offset culls exactly as `visible` does.
     let offset = drag.map_or((0.0, 0.0), |(offset, _)| offset);
@@ -396,7 +420,7 @@ fn plan<'a>(
         move |id: &placemat_core::board::ElementId| drag.is_some_and(|(_, s)| s.contains(id));
     let culled = frame::cull_moved(scene, view.camera, view.viewport, offset, moved);
     let mut seen: Vec<Planned<'a>> = culled
-        .filter(|(v, _)| hidden != Some(v.id))
+        .filter(|(v, _)| !hidden.contains(v.id))
         .map(|(v, item)| {
             let natural = item.detail;
             let (rough, outline) = match board.get(v.id) {
@@ -1065,7 +1089,7 @@ mod tests {
     fn the_limits_board_at_fit_fills_the_glyph_pool_and_keeps_every_leaf() {
         let board = limits_board();
         let scene = Scene::build(&board, &MEASURE);
-        let planned = plan(&scene, &board, fitted(&scene), None, None);
+        let planned = plan(&scene, &board, fitted(&scene), None, &BTreeSet::new());
         let glyphs: usize = planned
             .iter()
             .filter(|p| p.grant.label)
@@ -1093,7 +1117,7 @@ mod tests {
         for name in ["grid-1000.board", "grid-10000.board"] {
             let board = grid(name);
             let scene = Scene::build(&board, &MEASURE);
-            for p in plan(&scene, &board, fitted(&scene), None, None) {
+            for p in plan(&scene, &board, fitted(&scene), None, &BTreeSet::new()) {
                 assert!(
                     whole(&p.cost, &p.grant),
                     "{name} {}: {:?} for {:?}",
@@ -1109,7 +1133,7 @@ mod tests {
     fn a_hachured_box_keeps_its_fill_at_full_zoom() {
         let board = hachured_box(1000);
         let scene = Scene::build(&board, &MEASURE);
-        let planned = plan(&scene, &board, at_max_zoom(&scene), None, None);
+        let planned = plan(&scene, &board, at_max_zoom(&scene), None, &BTreeSet::new());
         let p = &planned[0];
         assert_eq!(p.grant.detail, Detail::Full, "{:?}", p.cost);
         assert!(
@@ -1123,7 +1147,7 @@ mod tests {
     fn the_largest_box_at_fit_drops_to_its_outline_when_full_overflows_the_pool() {
         let board = hachured_box(1 << 24);
         let scene = Scene::build(&board, &MEASURE);
-        let planned = plan(&scene, &board, fitted(&scene), None, None);
+        let planned = plan(&scene, &board, fitted(&scene), None, &BTreeSet::new());
         let p = &planned[0];
         assert_eq!(p.grant.detail, Detail::Simple, "{:?}", p.cost);
         assert!(
@@ -1167,7 +1191,7 @@ mod tests {
     fn the_limits_board_at_full_zoom_degrades_only_what_the_pool_cannot_hold() {
         let board = limits_board();
         let scene = Scene::build(&board, &MEASURE);
-        let planned = plan(&scene, &board, at_max_zoom(&scene), None, None);
+        let planned = plan(&scene, &board, at_max_zoom(&scene), None, &BTreeSet::new());
         let top = planned.last().unwrap();
         assert_eq!(
             top.grant.detail, top.cost.natural,
@@ -1182,7 +1206,7 @@ mod tests {
         let scene = Scene::build(&board, &MEASURE);
         assert_the_rule(
             "stacked at fit",
-            &plan(&scene, &board, fitted(&scene), None, None),
+            &plan(&scene, &board, fitted(&scene), None, &BTreeSet::new()),
         );
     }
 
@@ -1190,7 +1214,7 @@ mod tests {
     fn a_hundred_stacked_small_boxes_at_full_zoom_nearly_fill_the_pool() {
         let board = stacked_hachure_boxes(1000);
         let scene = Scene::build(&board, &MEASURE);
-        let planned = plan(&scene, &board, at_max_zoom(&scene), None, None);
+        let planned = plan(&scene, &board, at_max_zoom(&scene), None, &BTreeSet::new());
         assert_the_rule("small stacked at zoom 30", &planned);
         let full = planned
             .iter()
@@ -1210,7 +1234,7 @@ mod tests {
     fn curve_counts(name: &str, board: &Board, view: View) -> (Vec<String>, [f64; 2]) {
         let scene = Scene::build(board, &MEASURE);
         let (mut breaches, mut worst) = (Vec::new(), [0.0_f64; 2]);
-        for p in plan(&scene, board, view, None, None) {
+        for p in plan(&scene, board, view, None, &BTreeSet::new()) {
             let Some(e) = board.get(&p.item.id) else {
                 continue;
             };
@@ -1300,7 +1324,7 @@ mod tests {
         view: View,
     ) -> (Vec<String>, f64, usize) {
         let (mut overruns, mut worst, mut binned) = (Vec::new(), 0.0_f64, 0);
-        for p in plan(scene, board, view, None, None) {
+        for p in plan(scene, board, view, None, &BTreeSet::new()) {
             let Some(e) = board.get(&p.item.id) else {
                 continue;
             };
@@ -1481,7 +1505,7 @@ mod tests {
             appearance: Appearance::Dark,
             ..fitted(&scene)
         };
-        let planned = plan(&scene, &board, view, None, None);
+        let planned = plan(&scene, &board, view, None, &BTreeSet::new());
         let (p, stroke) = planned
             .iter()
             .filter(|p| p.grant.detail == Detail::Dot)
@@ -1592,10 +1616,11 @@ mod tests {
     }
 
     #[test]
-    fn the_hidden_element_is_culled_out_of_the_frame() {
+    fn the_hidden_elements_are_culled_out_of_the_frame() {
         use placemat_core::board::{
             Board, Boxed, Element, ElementId, Kind, Point, Seed, Size, ZKey,
         };
+        use std::collections::BTreeSet;
         let boxed = |id: &str, z: &str, x: i32| {
             Element::new(
                 ElementId::new(id).unwrap(),
@@ -1607,15 +1632,19 @@ mod tests {
         let mut board = Board::new();
         board.insert(boxed("a", "a1", 0)).unwrap();
         board.insert(boxed("b", "a2", 200)).unwrap();
+        board.insert(boxed("c", "a3", 400)).unwrap();
         let scene = Scene::build(&board, &MEASURE);
         let view = fitted(&scene);
-        let ids = |hidden: Option<&ElementId>| -> Vec<String> {
-            plan(&scene, &board, view, None, hidden)
+        let ids = |hidden: &[&str]| -> Vec<String> {
+            let hidden: BTreeSet<ElementId> =
+                hidden.iter().map(|i| ElementId::new(i).unwrap()).collect();
+            plan(&scene, &board, view, None, &hidden)
                 .iter()
                 .map(|p| p.item.id.as_str().to_owned())
                 .collect()
         };
-        assert_eq!(ids(None), ["a", "b"]);
-        assert_eq!(ids(Some(&ElementId::new("a").unwrap())), ["b"]);
+        assert_eq!(ids(&[]), ["a", "b", "c"]);
+        assert_eq!(ids(&["a"]), ["b", "c"]);
+        assert_eq!(ids(&["a", "c"]), ["b"]);
     }
 }

@@ -44,6 +44,34 @@ fn refusal(r: &LimitReached) -> &'static str {
     }
 }
 
+/// Which edits raise the edit-error banner when refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Says {
+    Insert,
+    Resize,
+    Silent,
+}
+
+/// The banner kind of an edit, taken before applying it consumes the edit.
+fn says(e: &Edit) -> Says {
+    match e {
+        Edit::Insert { .. } => Says::Insert,
+        Edit::Resize { .. } => Says::Resize,
+        Edit::Translate { .. } | Edit::Delete { .. } | _ => Says::Silent,
+    }
+}
+
+/// The banner text for an edit of kind `says` refused with `err`, or None to stay silent:
+/// an insert or a resize refused by a limit names it, any other refused insert says it could
+/// not add the shape, and everything else is silent.
+fn banner(says: Says, err: &EditError) -> Option<&'static str> {
+    match (says, err) {
+        (Says::Insert | Says::Resize, EditError::Limit(r)) => Some(refusal(r)),
+        (Says::Insert, _) => Some(NOT_ADDED),
+        (Says::Resize | Says::Silent, _) => None,
+    }
+}
+
 /// The view state the editor shares with the canvas element, which fits the camera to the
 /// canvas bounds until the user pans or zooms.
 #[derive(Default)]
@@ -216,9 +244,9 @@ impl BoardEditor {
         self.effect(effect, cx);
     }
 
-    /// Carries out one effect of the tool. A refused shape sets the edit error the window
-    /// shows, and a landed edit clears it; a refused move or delete stays silent, since the
-    /// read-only banner or the unmoved shape already says why.
+    /// Carries out one effect of the tool. A refused shape, or a resize past a limit, sets the
+    /// edit error the window shows, and a landed edit clears it; a refused move or delete stays
+    /// silent, since the read-only banner or the unmoved shape already says why.
     fn effect(&mut self, effect: Effect, cx: &mut Context<Self>) {
         match effect {
             Effect::None => {}
@@ -227,14 +255,14 @@ impl BoardEditor {
                 cx.notify();
             }
             Effect::Commit(e) => {
-                let insert = matches!(e, Edit::Insert { .. });
+                let kind = says(&e);
                 match self.doc.apply(e, &*self.measure) {
                     Ok(_) => self.edit_error = None,
-                    Err(EditError::Limit(r)) if insert => {
-                        self.edit_error = Some(refusal(&r).into())
+                    Err(err) => {
+                        if let Some(text) = banner(kind, &err) {
+                            self.edit_error = Some(text.into());
+                        }
                     }
-                    Err(_) if insert => self.edit_error = Some(NOT_ADDED.into()),
-                    Err(_) => {}
                 }
                 cx.notify();
             }
@@ -391,10 +419,12 @@ mod tests {
         Board, Boxed, Element, ElementId, Kind, LIMITS, Limit, Path, Point, Rng, Seed, Size, ZKey,
         load, write,
     };
-    use placemat_core::edit::{Button, Document, Handle, Pointer, Tools};
+    use placemat_core::edit::{
+        Button, Document, Edit, EditError, Geometry, Handle, Pointer, Tools,
+    };
     use placemat_core::scene::{FixedAdvance, Scene};
 
-    use super::{hovered, painted_draft, refusal};
+    use super::{banner, hovered, painted_draft, refusal, says};
 
     const MEASURE: FixedAdvance = FixedAdvance::new(0.6, 1.25);
 
@@ -447,6 +477,53 @@ mod tests {
         let points = Board::new().insert(long).unwrap_err();
         assert_eq!(points.limit, Limit::PointsPerElement);
         assert_eq!(refusal(&points), "Could not add the shape");
+    }
+
+    const RANGE: &str = "That shape reaches too far from the middle of the board";
+
+    #[test]
+    fn a_resize_refused_for_range_says_why() {
+        let mut doc = doc_with_a(0);
+        let resize = Edit::Resize {
+            id: ElementId::new("a").unwrap(),
+            geometry: Geometry::Box {
+                at: Point::new(0, 0),
+                size: Size::new(1 << 25, 100),
+            },
+        };
+        let kind = says(&resize);
+        let err = doc.apply(resize, &MEASURE).unwrap_err();
+        assert_eq!(banner(kind, &err), Some(RANGE));
+    }
+
+    #[test]
+    fn an_insert_keeps_its_words_and_other_edits_stay_silent() {
+        let range = Board::new()
+            .insert(boxed("wide", "a1", 1 << 25))
+            .unwrap_err();
+        let limit = EditError::Limit(range);
+        let insert = says(&Edit::Insert {
+            elements: Vec::new(),
+        });
+        let resize = says(&Edit::Resize {
+            id: ElementId::new("a").unwrap(),
+            geometry: Geometry::Box {
+                at: Point::new(0, 0),
+                size: Size::new(1, 1),
+            },
+        });
+        let shift = says(&Edit::Translate {
+            ids: Vec::new(),
+            dx: 1,
+            dy: 0,
+        });
+        assert_eq!(banner(insert, &limit), Some(RANGE));
+        assert_eq!(
+            banner(insert, &EditError::ReadOnly),
+            Some("Could not add the shape")
+        );
+        assert_eq!(banner(resize, &EditError::ReadOnly), None);
+        assert_eq!(banner(shift, &limit), None);
     }
 
     /// A document over the 200 x 100 box `a` at the origin, selected; `version` 1 makes the

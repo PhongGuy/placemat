@@ -16,6 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::board::{ArrowEnd, Board, Element, ElementId, Fill, Kind, ZKey};
 
+pub(crate) mod anchor;
 mod hit;
 mod label;
 mod rough;

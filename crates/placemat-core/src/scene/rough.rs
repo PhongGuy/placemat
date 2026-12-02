@@ -370,7 +370,7 @@ pub(crate) fn resolve(end: &ArrowEnd, board: &dyn Lookup, measure: &dyn TextMeas
 
 /// An arrow target's box as corner and size: a box as written, a text's measured block, a
 /// path's vertex bounds; an arrow has none.
-fn nominal(kind: &Kind, measure: &dyn TextMeasure) -> Option<(f64, f64, f64, f64)> {
+pub(crate) fn nominal(kind: &Kind, measure: &dyn TextMeasure) -> Option<(f64, f64, f64, f64)> {
     match kind {
         Kind::Rect(b) | Kind::Ellipse(b) | Kind::Diamond(b) => Some((
             f64::from(b.at.x),

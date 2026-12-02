@@ -1,6 +1,7 @@
 //! Editing a loaded board: [`Document`] owns the board, its scene and the selection, applies
 //! [`Edit`]s as single undo steps, and tracks whether the board differs from its saved state.
 
+mod bind;
 mod create;
 mod handle;
 mod history;
@@ -11,6 +12,7 @@ mod tools;
 
 use std::collections::{BTreeMap, BTreeSet};
 
+pub use bind::{BIND_DISTANCE_PX, bind_target};
 pub use handle::{
     EDGE_HANDLE_MIN_PX, Geometry, Handle, LineEnd, OUTLINE_GAP_PX, handle_at, handles,
 };

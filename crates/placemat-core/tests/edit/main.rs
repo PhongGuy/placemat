@@ -2,6 +2,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 mod abandon;
+mod bind;
 #[allow(dead_code)]
 #[path = "../board/util.rs"]
 mod board_util;

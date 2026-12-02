@@ -189,7 +189,7 @@ impl Element for BoardElement {
             .and(self.draft.as_ref().map(|(_, d)| d.bounds));
         let focus = tool
             .handle_target(doc)
-            .map(|e| handles::focus(e, draft, camera));
+            .map(|e| handles::focus(e, doc.board(), editor.measure(), draft, camera));
         let (outlines, marquee) = overlay(
             &items,
             doc.selection(),

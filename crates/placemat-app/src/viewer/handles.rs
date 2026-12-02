@@ -1,9 +1,9 @@
 //! The handle target as the canvas paints it: its outline and its resize handle squares.
 
 use gpui_kit::CursorStyle;
-use placemat_core::board::{Element, ElementId, Kind};
+use placemat_core::board::{Board, Element, ElementId, Kind};
 use placemat_core::edit::{Handle, OUTLINE_GAP_PX, handles};
-use placemat_core::scene::{Camera, Rect};
+use placemat_core::scene::{Camera, Rect, TextMeasure};
 
 /// The side of a handle square, in screen pixels.
 pub const HANDLE_PX: f64 = 8.0;
@@ -20,8 +20,15 @@ pub struct Focus {
     pub squares: Vec<(Handle, Rect)>,
 }
 
-/// `e` at `camera`; `draft` is the resize draft's world bounds while one is dragged.
-pub fn focus(e: &Element, draft: Option<Rect>, camera: Camera) -> Focus {
+/// `e` at `camera`; `draft` is the resize draft's world bounds while one is dragged. Bound
+/// arrow ends resolve against `board`, measuring text targets with `m`.
+pub fn focus(
+    e: &Element,
+    board: &Board,
+    m: &dyn TextMeasure,
+    draft: Option<Rect>,
+    camera: Camera,
+) -> Focus {
     let screen = |r: Rect| {
         let (x0, y0) = camera.to_screen((r.x0, r.y0));
         let (x1, y1) = camera.to_screen((r.x1, r.y1));
@@ -44,7 +51,7 @@ pub fn focus(e: &Element, draft: Option<Rect>, camera: Camera) -> Focus {
         .map(screen)
         .map(|r| Rect::new(r.x0 - g, r.y0 - g, r.x1 + g, r.y1 + g));
     let half = HANDLE_PX / 2.0;
-    let squares = handles(e, camera.zoom)
+    let squares = handles(e, board, m, camera.zoom)
         .into_iter()
         .map(|(h, c)| {
             let (x, y) = camera.to_screen(c);
@@ -74,11 +81,15 @@ pub fn cursor(h: Handle) -> CursorStyle {
 #[cfg(test)]
 mod tests {
     use gpui_kit::CursorStyle;
-    use placemat_core::board::{Boxed, Element, ElementId, Kind, Path, Point, Seed, Size, ZKey};
+    use placemat_core::board::{
+        Board, Boxed, Element, ElementId, Kind, Path, Point, Seed, Size, ZKey,
+    };
     use placemat_core::edit::{Handle, handles};
-    use placemat_core::scene::{Camera, Rect};
+    use placemat_core::scene::{Camera, FixedAdvance, Rect};
 
     use super::{cursor, focus};
+
+    const MEASURE: FixedAdvance = FixedAdvance::new(0.5, 1.25);
 
     fn el(kind: Kind) -> Element {
         Element::new(
@@ -97,6 +108,8 @@ mod tests {
     fn a_box_outline_is_its_geometric_box_four_pixels_out() {
         let f = focus(
             &boxed(480, 120, 200, 100),
+            &Board::new(),
+            &MEASURE,
             None,
             Camera::new((400.0, 100.0), 2.0),
         );
@@ -106,14 +119,20 @@ mod tests {
     #[test]
     fn each_handle_is_an_eight_pixel_square_on_its_core_centre() {
         let e = boxed(480, 120, 200, 100);
-        let f = focus(&e, None, Camera::new((0.0, 0.0), 1.0));
+        let f = focus(
+            &e,
+            &Board::new(),
+            &MEASURE,
+            None,
+            Camera::new((0.0, 0.0), 1.0),
+        );
         let se = f
             .squares
             .iter()
             .find(|(h, _)| *h == Handle::Se)
             .map(|(_, r)| *r);
         assert_eq!(se, Some(Rect::new(680.0, 220.0, 688.0, 228.0)));
-        let want = handles(&e, 1.0);
+        let want = handles(&e, &Board::new(), &MEASURE, 1.0);
         assert_eq!(f.squares.len(), want.len());
         for ((h, r), (k, c)) in f.squares.iter().zip(&want) {
             assert_eq!(h, k);
@@ -125,6 +144,8 @@ mod tests {
     fn a_negative_size_box_outlines_its_normalised_box() {
         let f = focus(
             &boxed(100, 100, -50, -20),
+            &Board::new(),
+            &MEASURE,
             None,
             Camera::new((0.0, 0.0), 1.0),
         );
@@ -136,11 +157,17 @@ mod tests {
         let points = vec![Point::new(0, 0), Point::new(1000, 0)];
         let line = el(Kind::Line(Path::new(Point::new(10, 20), points)));
         let cam = Camera::new((0.0, 0.0), 1.0);
-        let idle = focus(&line, None, cam);
+        let idle = focus(&line, &Board::new(), &MEASURE, None, cam);
         assert_eq!(idle.outline, None);
         let ends: Vec<Handle> = idle.squares.iter().map(|(h, _)| *h).collect();
         assert_eq!(ends, [Handle::Start, Handle::End]);
-        let dragged = focus(&line, Some(Rect::new(10.0, 18.0, 110.0, 22.0)), cam);
+        let dragged = focus(
+            &line,
+            &Board::new(),
+            &MEASURE,
+            Some(Rect::new(10.0, 18.0, 110.0, 22.0)),
+            cam,
+        );
         assert_eq!(dragged.outline, Some(Rect::new(6.0, 14.0, 114.0, 26.0)));
     }
 

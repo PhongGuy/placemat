@@ -154,6 +154,11 @@ impl BoardEditor {
         cx.notify();
     }
 
+    /// The text measure the board is laid out with.
+    pub(crate) fn measure(&self) -> &dyn TextMeasure {
+        &*self.measure
+    }
+
     /// The tools, for painting the drag preview, the marquee and the shape being drawn.
     pub(crate) fn tools(&self) -> &Tools {
         &self.tools
@@ -232,7 +237,7 @@ impl BoardEditor {
             return;
         };
         let at = world_at(window_px(event.position), origin, camera);
-        let now = hovered(&self.tools, &self.doc, at, camera.zoom);
+        let now = hovered(&self.tools, &self.doc, at, camera.zoom, &*self.measure);
         if now != self.hover {
             self.hover = now;
             cx.notify();
@@ -399,9 +404,16 @@ impl BoardEditor {
     }
 }
 
-/// The handle under world point `at` that a left press there would grab.
-pub(crate) fn hovered(tools: &Tools, doc: &Document, at: (f64, f64), zoom: f64) -> Option<Handle> {
-    tools.press_handle(doc, at, zoom)
+/// The handle under world point `at` that a left press there would grab, measuring text
+/// targets of bound arrow ends with `m`.
+pub(crate) fn hovered(
+    tools: &Tools,
+    doc: &Document,
+    at: (f64, f64),
+    zoom: f64,
+    m: &dyn TextMeasure,
+) -> Option<Handle> {
+    tools.press_handle(doc, at, zoom, m)
 }
 
 /// The hovered handle once `effect` has run: a gesture keeps it latched, and any effect that
@@ -638,16 +650,25 @@ mod tests {
     fn the_hovered_handle_follows_the_press_hit_rule() {
         let doc = doc_with_a(0);
         let tools = Tools::new(Rng::seeded(7));
-        assert_eq!(hovered(&tools, &doc, (204.0, 104.0), 1.0), Some(Handle::Se));
-        assert_eq!(hovered(&tools, &doc, (208.5, 104.0), 1.0), Some(Handle::Se));
-        assert_eq!(hovered(&tools, &doc, (208.6, 104.0), 1.0), None);
         assert_eq!(
-            hovered(&tools, &doc, (100.0, 50.0), 1.0),
+            hovered(&tools, &doc, (204.0, 104.0), 1.0, &MEASURE),
+            Some(Handle::Se)
+        );
+        assert_eq!(
+            hovered(&tools, &doc, (208.5, 104.0), 1.0, &MEASURE),
+            Some(Handle::Se)
+        );
+        assert_eq!(hovered(&tools, &doc, (208.6, 104.0), 1.0, &MEASURE), None);
+        assert_eq!(
+            hovered(&tools, &doc, (100.0, 50.0), 1.0, &MEASURE),
             None,
             "the body is not a handle"
         );
         let read_only = doc_with_a(1);
-        assert_eq!(hovered(&tools, &read_only, (204.0, 104.0), 1.0), None);
+        assert_eq!(
+            hovered(&tools, &read_only, (204.0, 104.0), 1.0, &MEASURE),
+            None
+        );
     }
 
     #[test]
@@ -655,7 +676,7 @@ mod tests {
         let doc = doc_with_a(0);
         let mut tools = Tools::new(Rng::seeded(7));
         let se = (204.0, 104.0);
-        let mut hover = hovered(&tools, &doc, se, 1.0);
+        let mut hover = hovered(&tools, &doc, se, 1.0, &MEASURE);
         assert_eq!(hover, Some(Handle::Se));
         let feed = |tools: &mut Tools, ev, hover: Option<Handle>| {
             let effect = tools.pointer(&doc, ev, 1.0, &MEASURE);
@@ -700,7 +721,7 @@ mod tests {
         let mut tools = Tools::new(Rng::seeded(7));
         tools.set(ToolKind::Rect, &doc);
         assert_eq!(doc.selection().len(), 1, "a stays selected");
-        assert_eq!(hovered(&tools, &doc, (204.0, 104.0), 1.0), None);
+        assert_eq!(hovered(&tools, &doc, (204.0, 104.0), 1.0, &MEASURE), None);
     }
 
     fn red_stroke() -> StylePatch {

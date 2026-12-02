@@ -2,7 +2,8 @@
 //! an element, and the rule for writing it.
 
 use super::tool::HIT_MARGIN_PX;
-use crate::board::{Anchor, ArrowEnd, Element, ElementId, Kind, Point, Size};
+use crate::board::{Anchor, ArrowEnd, Board, Element, ElementId, Kind, Point, Size};
+use crate::scene::{TextMeasure, resolve};
 
 /// How far a selection outline sits outside its element's box, in screen pixels.
 pub const OUTLINE_GAP_PX: f64 = 4.0;
@@ -29,17 +30,23 @@ pub enum Handle {
     Sw,
     /// The left edge's midpoint.
     W,
-    /// A line's first point, or an arrow's free `from`.
+    /// A line's first point, or an arrow's `from`.
     Start,
-    /// A line's last point, or an arrow's free `to`.
+    /// A line's last point, or an arrow's `to`.
     End,
 }
 
 /// World-space handle centres of `element` at `zoom`, in declaration order. A box's sit on
 /// its outline, the normalised box grown by [`OUTLINE_GAP_PX`] screen pixels, and an edge
 /// handle is left out when its side is under [`EDGE_HANDLE_MIN_PX`] on screen. Lines get
-/// both ends, arrows their free ends, and text and freehand none.
-pub fn handles(element: &Element, zoom: f64) -> Vec<(Handle, (f64, f64))> {
+/// both ends, and text and freehand none. Arrows get both ends too: a free one at its point,
+/// a bound one where it resolves against `board`, measuring text targets with `measure`.
+pub fn handles(
+    element: &Element,
+    board: &Board,
+    measure: &dyn TextMeasure,
+    zoom: f64,
+) -> Vec<(Handle, (f64, f64))> {
     match &element.kind {
         Kind::Rect(b) | Kind::Ellipse(b) | Kind::Diamond(b) => box_handles(b.at, b.size, zoom),
         Kind::Line(p) => {
@@ -53,13 +60,10 @@ pub fn handles(element: &Element, zoom: f64) -> Vec<(Handle, (f64, f64))> {
                 _ => Vec::new(),
             }
         }
-        Kind::Arrow(a) => [(Handle::Start, &a.from), (Handle::End, &a.to)]
-            .into_iter()
-            .filter_map(|(h, end)| match end {
-                ArrowEnd::Free(p) => Some((h, (f64::from(p.x), f64::from(p.y)))),
-                ArrowEnd::Bound { .. } => None,
-            })
-            .collect(),
+        Kind::Arrow(a) => vec![
+            (Handle::Start, resolve(&a.from, board, measure)),
+            (Handle::End, resolve(&a.to, board, measure)),
+        ],
         Kind::Text(_) | Kind::Freedraw(_) => Vec::new(),
     }
 }
@@ -91,11 +95,18 @@ fn box_handles(at: Point, size: Size, zoom: f64) -> Vec<(Handle, (f64, f64))> {
 
 /// The handle of `element` a press at world point `at` grabs at `zoom`: one whose centre lies
 /// within [`HIT_MARGIN_PX`] screen pixels on both axes, the nearest centre winning so a short
-/// line's overlapping ends stay apart, and a tie keeping the handle declared first.
-pub fn handle_at(element: &Element, at: (f64, f64), zoom: f64) -> Option<Handle> {
+/// line's overlapping ends stay apart, and a tie keeping the handle declared first. Bound
+/// arrow ends are placed as [`handles`] places them.
+pub fn handle_at(
+    element: &Element,
+    board: &Board,
+    measure: &dyn TextMeasure,
+    at: (f64, f64),
+    zoom: f64,
+) -> Option<Handle> {
     let reach = HIT_MARGIN_PX / zoom;
     let mut best: Option<(Handle, f64)> = None;
-    for (h, (x, y)) in handles(element, zoom) {
+    for (h, (x, y)) in handles(element, board, measure, zoom) {
         let (dx, dy) = (at.0 - x, at.1 - y);
         if dx.abs() > reach || dy.abs() > reach {
             continue;

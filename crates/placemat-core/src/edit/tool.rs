@@ -4,7 +4,7 @@
 use super::handle::{Handle, handle_at};
 use super::{Document, Edit, Selection, resize};
 use crate::board::{Element, ElementId, LimitReached};
-use crate::scene::Rect;
+use crate::scene::{Rect, TextMeasure};
 
 /// How far, in screen pixels, the pointer must travel from the press before a drag starts.
 pub const DRAG_THRESHOLD_PX: f64 = 4.0;
@@ -135,12 +135,19 @@ pub struct SelectTool {
 }
 
 impl SelectTool {
-    /// Advances the gesture by one event at the given zoom (screen pixels per world unit).
-    pub fn pointer(&mut self, doc: &Document, ev: Pointer, zoom: f64) -> Effect {
+    /// Advances the gesture by one event at the given zoom (screen pixels per world unit),
+    /// measuring text targets with `m`.
+    pub fn pointer(
+        &mut self,
+        doc: &Document,
+        ev: Pointer,
+        zoom: f64,
+        m: &dyn TextMeasure,
+    ) -> Effect {
         match ev {
             Pointer::Down {
                 at, button, shift, ..
-            } => self.down(doc, at, button, shift, zoom),
+            } => self.down(doc, at, button, shift, zoom, m),
             Pointer::Move {
                 at, held, shift, ..
             } => self.moved(doc, at, held, shift, zoom),
@@ -195,6 +202,7 @@ impl SelectTool {
         button: Button,
         shift: bool,
         zoom: f64,
+        m: &dyn TextMeasure,
     ) -> Effect {
         if !self.is_idle() {
             return Effect::None;
@@ -208,7 +216,7 @@ impl SelectTool {
         }
         // A handle of the selected element wins over everything under it, Shift or not.
         if let Some(e) = resize::target(doc)
-            && let Some(handle) = handle_at(e, at, zoom)
+            && let Some(handle) = handle_at(e, doc.board(), m, at, zoom)
         {
             self.state = State::PointingHandle {
                 id: e.id.clone(),

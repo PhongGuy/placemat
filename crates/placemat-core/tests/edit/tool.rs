@@ -5,7 +5,7 @@ use placemat_core::scene::Rect;
 
 use placemat_core::board::write;
 
-use crate::util::{board_of, doc, doc_from_text, filled, id, rect, sel};
+use crate::util::{STUB, board_of, doc, doc_from_text, filled, id, rect, sel};
 
 fn down(x: f64, y: f64, shift: bool) -> Pointer {
     Pointer::Down {
@@ -32,7 +32,7 @@ fn up(x: f64, y: f64) -> Pointer {
 
 /// Feeds one event and applies a Select effect, as the app does.
 fn feed(t: &mut SelectTool, d: &mut Document, ev: Pointer, zoom: f64) -> Effect {
-    let effect = t.pointer(d, ev, zoom);
+    let effect = t.pointer(d, ev, zoom, &STUB);
     if let Effect::Select(s) = &effect {
         d.select(s.clone());
     }

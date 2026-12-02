@@ -25,7 +25,7 @@ pub fn selected(ids: &[&str]) -> Document {
 /// Where handle `h` of the tools' handle target sits at `zoom`.
 pub fn spot(d: &Document, t: &Tools, h: Handle, zoom: f64) -> (f64, f64) {
     let e = t.handle_target(d).expect("a handle target");
-    handles(e, zoom)
+    handles(e, d.board(), &STUB, zoom)
         .into_iter()
         .find(|(k, _)| *k == h)
         .expect("that handle")
@@ -292,7 +292,7 @@ fn a_press_where_a_handle_would_be_does_not_resize_without_handles() {
     ro.select(sel(&[RECT]));
     for mut d in [ro, selected(&[RECT, "3kTq8wZp"])] {
         let e = d.board().get(&id(RECT)).unwrap();
-        let (x, y) = handles(e, 1.0)
+        let (x, y) = handles(e, d.board(), &STUB, 1.0)
             .into_iter()
             .find(|(k, _)| *k == Handle::Se)
             .unwrap()
@@ -602,11 +602,11 @@ fn an_arrow_end_draft_is_what_commits() {
 fn the_press_handle_is_the_one_a_left_press_would_grab() {
     let (mut t, mut d) = (tools(), selected(&[RECT]));
     let (x, y) = spot(&d, &t, Handle::Se, 1.0);
-    assert_eq!(t.press_handle(&d, (x, y), 1.0), Some(Handle::Se));
-    assert_eq!(t.press_handle(&d, (x + 20.0, y), 1.0), None);
+    assert_eq!(t.press_handle(&d, (x, y), 1.0, &STUB), Some(Handle::Se));
+    assert_eq!(t.press_handle(&d, (x + 20.0, y), 1.0, &STUB), None);
     // A creation tool draws where the handle sits, so it offers no handle.
     t.set(ToolKind::Rect, &d);
-    assert_eq!(t.press_handle(&d, (x, y), 1.0), None);
+    assert_eq!(t.press_handle(&d, (x, y), 1.0, &STUB), None);
     feed(&mut t, &mut d, left(x, y), 1.0);
     feed(&mut t, &mut d, mv(x + 60.0, y + 40.0, true), 1.0);
     assert!(
@@ -620,5 +620,5 @@ fn a_gesture_in_progress_offers_no_press_handle() {
     let (mut t, mut d) = (tools(), selected(&[RECT]));
     let (x, y) = spot(&d, &t, Handle::Se, 1.0);
     feed(&mut t, &mut d, left(x, y), 1.0);
-    assert_eq!(t.press_handle(&d, (x, y), 1.0), None);
+    assert_eq!(t.press_handle(&d, (x, y), 1.0, &STUB), None);
 }

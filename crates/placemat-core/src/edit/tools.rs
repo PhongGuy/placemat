@@ -96,7 +96,7 @@ impl Tools {
             }
         };
         if to_select {
-            return self.select.pointer(doc, ev, zoom);
+            return self.select.pointer(doc, ev, zoom, m);
         }
         let r = Reach {
             doc,
@@ -253,12 +253,19 @@ impl Tools {
     }
 
     /// The handle a left press at `at` would grab at `zoom`: only the idle select tool grabs
-    /// one, so the pointer can promise a resize exactly where a press starts it.
-    pub fn press_handle(&self, doc: &Document, at: (f64, f64), zoom: f64) -> Option<Handle> {
+    /// one, so the pointer can promise a resize exactly where a press starts it. Text targets
+    /// of bound arrow ends are measured with `m`.
+    pub fn press_handle(
+        &self,
+        doc: &Document,
+        at: (f64, f64),
+        zoom: f64,
+        m: &dyn TextMeasure,
+    ) -> Option<Handle> {
         if !self.is_idle() || self.active != ToolKind::Select {
             return None;
         }
-        handle_at(resize::target(doc)?, at, zoom)
+        handle_at(resize::target(doc)?, doc.board(), m, at, zoom)
     }
 
     /// The draft being resized, once the drag has passed the threshold.

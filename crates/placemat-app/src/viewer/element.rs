@@ -24,6 +24,7 @@ use crate::viewer::budget::{
 };
 use crate::viewer::editor::{BoardEditor, ViewState};
 use crate::viewer::frame::{self, Item, Leaf};
+use crate::viewer::handles::{self, Focus};
 use crate::viewer::measure::LINE_HEIGHT_EM;
 use crate::viewer::paint;
 
@@ -83,8 +84,12 @@ pub struct Frame {
     outlines: Vec<Bounds<Pixels>>,
     /// The marquee being dragged, in window pixels.
     marquee: Option<Bounds<Pixels>>,
+    /// The handle target's resize handle squares, in window pixels.
+    squares: Vec<Bounds<Pixels>>,
     /// The theme colour outlines and the marquee paint in.
     accent: Hsla,
+    /// The theme colour handle squares fill with.
+    handle_fill: Hsla,
 }
 
 impl Element for BoardElement {
@@ -172,13 +177,34 @@ impl Element for BoardElement {
         if let Some((e, d)) = &self.draft {
             draws.extend(draft_draws(e, d, view, corner));
         }
-        let (outlines, marquee) = overlay(&items, doc.selection(), tool.marquee(), camera, corner);
+        // While a resize runs, its draft's bounds stand in for a line's or arrow's outline.
+        let draft = tool
+            .resizing()
+            .and(self.draft.as_ref().map(|(_, d)| d.bounds));
+        let focus = tool
+            .handle_target(doc)
+            .map(|e| handles::focus(e, draft, camera));
+        let (outlines, marquee) = overlay(
+            &items,
+            doc.selection(),
+            focus.as_ref(),
+            tool.marquee(),
+            camera,
+            corner,
+        );
+        let squares = focus
+            .iter()
+            .flat_map(|f| &f.squares)
+            .map(|(_, r)| on_canvas(*r, corner))
+            .collect();
         Frame {
             leaves: frame::leaves(&items, board, doc.selection(), rect_of(bounds), scale),
             draws,
             outlines,
             marquee,
+            squares,
             accent: cx.theme().primary,
+            handle_fill: cx.theme().background,
         }
     }
 
@@ -230,9 +256,13 @@ impl Element for BoardElement {
                     }
                 }
             }
-            // Outlines and the marquee sit over every element, the marquee topmost.
+            // Outlines, handle squares and the marquee sit over every element, the marquee topmost.
             for at in &frame.outlines {
                 window.paint_quad(outline(*at, frame.accent, BorderStyle::Solid));
+            }
+            for at in &frame.squares {
+                let square = outline(*at, frame.accent, BorderStyle::Solid);
+                window.paint_quad(square.background(frame.handle_fill));
             }
             if let Some(at) = frame.marquee {
                 let wash = frame.accent.opacity(MARQUEE_ALPHA);
@@ -540,39 +570,47 @@ fn dot(p: &Planned<'_>, stroke: &Stroke, view: View, corner: (f32, f32)) -> Draw
     Draw::Dot(at, paint::rgba(stroke.colour.shown(view.appearance)))
 }
 
+/// The canvas-relative rectangle `r` in window pixels, with `corner` the canvas origin.
+fn on_canvas(r: Rect, corner: (f32, f32)) -> Bounds<Pixels> {
+    Bounds::new(
+        point(px(corner.0 + r.x0 as f32), px(corner.1 + r.y0 as f32)),
+        size(px(r.width() as f32), px(r.height() as f32)),
+    )
+}
+
 /// The selection outlines and the marquee in window pixels: each selected item's screen box
-/// grown by `OUTLINE_GAP_PX`, and `marquee` (world units) mapped through `camera`; `corner`
-/// is the canvas origin in the window.
+/// grown by `OUTLINE_GAP_PX`, except that `focus`'s own outline replaces its item's when it
+/// has one, and `marquee` (world units) mapped through `camera`; `corner` is the canvas
+/// origin in the window.
 fn overlay(
     items: &[Item],
     selection: &Selection,
+    focus: Option<&Focus>,
     marquee: Option<Rect>,
     camera: Camera,
     corner: (f32, f32),
 ) -> (Vec<Bounds<Pixels>>, Option<Bounds<Pixels>>) {
-    let on_canvas = |r: Rect| {
-        Bounds::new(
-            point(px(corner.0 + r.x0 as f32), px(corner.1 + r.y0 as f32)),
-            size(px(r.width() as f32), px(r.height() as f32)),
-        )
-    };
+    let replaced = focus.and_then(|f| f.outline.map(|o| (&f.id, o)));
     let g = OUTLINE_GAP_PX;
     let outlines = items
         .iter()
         .filter(|i| selection.contains(&i.id))
+        .filter(|i| replaced.is_none_or(|(id, _)| *id != i.id))
         .map(|i| {
-            on_canvas(Rect::new(
+            Rect::new(
                 i.screen.x0 - g,
                 i.screen.y0 - g,
                 i.screen.x1 + g,
                 i.screen.y1 + g,
-            ))
+            )
         })
+        .chain(replaced.map(|(_, o)| o))
+        .map(|r| on_canvas(r, corner))
         .collect();
     let marquee = marquee.map(|m| {
         let (x0, y0) = camera.to_screen((m.x0, m.y0));
         let (x1, y1) = camera.to_screen((m.x1, m.y1));
-        on_canvas(Rect::new(x0, y0, x1, y1))
+        on_canvas(Rect::new(x0, y0, x1, y1), corner)
     });
     (outlines, marquee)
 }
@@ -1467,18 +1505,43 @@ mod tests {
         ];
         let selection: Selection = [items[1].id.clone()].into_iter().collect();
         let camera = Camera::new((0.0, 0.0), 1.0);
-        let (outlines, marquee) = overlay(&items, &selection, None, camera, (5.0, 7.0));
+        let (outlines, marquee) = overlay(&items, &selection, None, None, camera, (5.0, 7.0));
         let want = Bounds::new(point(px(201.0), px(23.0)), size(px(108.0), px(58.0)));
         assert_eq!(outlines, [want]);
         assert_eq!(marquee, None);
     }
 
     #[test]
+    fn a_focus_outline_replaces_its_items_scene_outline() {
+        use crate::viewer::handles::Focus;
+        let items = [
+            placed("a", Rect::new(10.0, 20.0, 110.0, 70.0)),
+            placed("b", Rect::new(200.0, 20.0, 300.0, 70.0)),
+        ];
+        let selection: Selection = [items[0].id.clone()].into_iter().collect();
+        let focus = Focus {
+            id: items[0].id.clone(),
+            outline: Some(Rect::new(12.0, 22.0, 108.0, 68.0)),
+            squares: Vec::new(),
+        };
+        let camera = Camera::new((0.0, 0.0), 1.0);
+        let (outlines, _) = overlay(&items, &selection, Some(&focus), None, camera, (5.0, 7.0));
+        let want = Bounds::new(point(px(17.0), px(29.0)), size(px(96.0), px(46.0)));
+        assert_eq!(outlines, [want]);
+    }
+
+    #[test]
     fn the_marquee_maps_through_the_camera_onto_the_canvas() {
         let camera = Camera::new((100.0, 50.0), 2.0);
         let area = Rect::new(110.0, 60.0, 160.0, 90.0);
-        let (outlines, marquee) =
-            overlay(&[], &Selection::default(), Some(area), camera, (5.0, 7.0));
+        let (outlines, marquee) = overlay(
+            &[],
+            &Selection::default(),
+            None,
+            Some(area),
+            camera,
+            (5.0, 7.0),
+        );
         assert!(outlines.is_empty());
         let want = Bounds::new(point(px(25.0), px(27.0)), size(px(100.0), px(60.0)));
         assert_eq!(marquee, Some(want));

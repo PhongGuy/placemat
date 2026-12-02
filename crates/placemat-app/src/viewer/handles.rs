@@ -1,0 +1,131 @@
+//! The handle target as the canvas paints it: its outline and its resize handle squares.
+
+use placemat_core::board::{Element, ElementId, Kind};
+use placemat_core::edit::{Handle, OUTLINE_GAP_PX, handles};
+use placemat_core::scene::{Camera, Rect};
+
+/// The side of a handle square, in screen pixels.
+pub const HANDLE_PX: f64 = 8.0;
+
+/// The handle target as the canvas paints it, in canvas-relative logical pixels.
+#[non_exhaustive]
+#[derive(Clone, Debug, PartialEq)]
+pub struct Focus {
+    /// The element's id.
+    pub id: ElementId,
+    /// Its outline when it replaces the scene-bounds one, else None.
+    pub outline: Option<Rect>,
+    /// Each handle as a HANDLE_PX square centred on its `handles()` centre.
+    pub squares: Vec<(Handle, Rect)>,
+}
+
+/// `e` at `camera`; `draft` is the resize draft's world bounds while one is dragged.
+pub fn focus(e: &Element, draft: Option<Rect>, camera: Camera) -> Focus {
+    let screen = |r: Rect| {
+        let (x0, y0) = camera.to_screen((r.x0, r.y0));
+        let (x1, y1) = camera.to_screen((r.x1, r.y1));
+        Rect::new(x0, y0, x1, y1)
+    };
+    // A box outlines its geometry rather than its rough strokes, and a dragged line or
+    // arrow its draft; anything else keeps the scene-bounds outline.
+    let world = match &e.kind {
+        Kind::Rect(b) | Kind::Ellipse(b) | Kind::Diamond(b) => {
+            let (x0, y0) = (f64::from(b.at.x), f64::from(b.at.y));
+            let (x1, y1) = (x0 + f64::from(b.size.w), y0 + f64::from(b.size.h));
+            Some(Rect::new(x0, y0, x1, y1))
+        }
+        Kind::Line(_) | Kind::Arrow(_) => draft,
+        Kind::Text(_) | Kind::Freedraw(_) => None,
+        _ => None,
+    };
+    let g = OUTLINE_GAP_PX;
+    let outline = world
+        .map(screen)
+        .map(|r| Rect::new(r.x0 - g, r.y0 - g, r.x1 + g, r.y1 + g));
+    let half = HANDLE_PX / 2.0;
+    let squares = handles(e, camera.zoom)
+        .into_iter()
+        .map(|(h, c)| {
+            let (x, y) = camera.to_screen(c);
+            (h, Rect::new(x - half, y - half, x + half, y + half))
+        })
+        .collect();
+    Focus {
+        id: e.id.clone(),
+        outline,
+        squares,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use placemat_core::board::{Boxed, Element, ElementId, Kind, Path, Point, Seed, Size, ZKey};
+    use placemat_core::edit::{Handle, handles};
+    use placemat_core::scene::{Camera, Rect};
+
+    use super::focus;
+
+    fn el(kind: Kind) -> Element {
+        Element::new(
+            ElementId::new("a").unwrap(),
+            Seed::new(1).unwrap(),
+            ZKey::new("a1").unwrap(),
+            kind,
+        )
+    }
+
+    fn boxed(x: i32, y: i32, w: i32, h: i32) -> Element {
+        el(Kind::Rect(Boxed::new(Point::new(x, y), Size::new(w, h))))
+    }
+
+    #[test]
+    fn a_box_outline_is_its_geometric_box_four_pixels_out() {
+        let f = focus(
+            &boxed(480, 120, 200, 100),
+            None,
+            Camera::new((400.0, 100.0), 2.0),
+        );
+        assert_eq!(f.outline, Some(Rect::new(156.0, 36.0, 564.0, 244.0)));
+    }
+
+    #[test]
+    fn each_handle_is_an_eight_pixel_square_on_its_core_centre() {
+        let e = boxed(480, 120, 200, 100);
+        let f = focus(&e, None, Camera::new((0.0, 0.0), 1.0));
+        let se = f
+            .squares
+            .iter()
+            .find(|(h, _)| *h == Handle::Se)
+            .map(|(_, r)| *r);
+        assert_eq!(se, Some(Rect::new(680.0, 220.0, 688.0, 228.0)));
+        let want = handles(&e, 1.0);
+        assert_eq!(f.squares.len(), want.len());
+        for ((h, r), (k, c)) in f.squares.iter().zip(&want) {
+            assert_eq!(h, k);
+            assert_eq!(((r.x0 + r.x1) / 2.0, (r.y0 + r.y1) / 2.0), *c);
+        }
+    }
+
+    #[test]
+    fn a_negative_size_box_outlines_its_normalised_box() {
+        let f = focus(
+            &boxed(100, 100, -50, -20),
+            None,
+            Camera::new((0.0, 0.0), 1.0),
+        );
+        assert_eq!(f.outline, Some(Rect::new(46.0, 76.0, 104.0, 104.0)));
+    }
+
+    #[test]
+    fn a_line_keeps_the_scene_outline_until_a_draft_gives_bounds() {
+        let points = vec![Point::new(0, 0), Point::new(1000, 0)];
+        let line = el(Kind::Line(Path::new(Point::new(10, 20), points)));
+        let cam = Camera::new((0.0, 0.0), 1.0);
+        let idle = focus(&line, None, cam);
+        assert_eq!(idle.outline, None);
+        let ends: Vec<Handle> = idle.squares.iter().map(|(h, _)| *h).collect();
+        assert_eq!(ends, [Handle::Start, Handle::End]);
+        let dragged = focus(&line, Some(Rect::new(10.0, 18.0, 110.0, 22.0)), cam);
+        assert_eq!(dragged.outline, Some(Rect::new(6.0, 14.0, 114.0, 26.0)));
+    }
+}

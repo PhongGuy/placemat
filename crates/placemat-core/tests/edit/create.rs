@@ -12,6 +12,7 @@ pub fn left(x: f64, y: f64) -> Pointer {
         at: (x, y),
         button: Button::Left,
         shift: false,
+        no_bind: false,
     }
 }
 pub fn middle(x: f64, y: f64) -> Pointer {
@@ -19,6 +20,7 @@ pub fn middle(x: f64, y: f64) -> Pointer {
         at: (x, y),
         button: Button::Middle,
         shift: false,
+        no_bind: false,
     }
 }
 pub fn mv(x: f64, y: f64, shift: bool) -> Pointer {
@@ -26,6 +28,25 @@ pub fn mv(x: f64, y: f64, shift: bool) -> Pointer {
         at: (x, y),
         held: true,
         shift,
+        no_bind: false,
+    }
+}
+/// A left press with the no-bind key held.
+pub fn left_unbound(x: f64, y: f64) -> Pointer {
+    Pointer::Down {
+        at: (x, y),
+        button: Button::Left,
+        shift: false,
+        no_bind: true,
+    }
+}
+/// A held move with the no-bind key held.
+pub fn mv_unbound(x: f64, y: f64) -> Pointer {
+    Pointer::Move {
+        at: (x, y),
+        held: true,
+        shift: false,
+        no_bind: true,
     }
 }
 pub fn up(x: f64, y: f64) -> Pointer {
@@ -43,7 +64,7 @@ pub fn empty() -> Document {
 
 /// Feeds one event at `zoom` and applies Select and Commit effects, as the app does.
 pub fn feed(t: &mut Tools, d: &mut Document, ev: Pointer, zoom: f64) -> Effect {
-    let effect = t.pointer(d, ev, zoom);
+    let effect = t.pointer(d, ev, zoom, &STUB);
     apply(d, &effect);
     effect
 }
@@ -227,6 +248,7 @@ fn a_hover_move_with_no_gesture_does_nothing() {
         at: (5.0, 5.0),
         held: false,
         shift: false,
+        no_bind: false,
     };
     assert_eq!(feed(&mut t, &mut d, hover, 1.0), Effect::None);
 }
@@ -241,6 +263,7 @@ fn a_lost_release_drops_the_draft_and_commits_nothing() {
         at: (90.0, 90.0),
         held: false,
         shift: false,
+        no_bind: false,
     };
     assert_eq!(feed(&mut t, &mut d, lost, 1.0), Effect::Redraw);
     assert!(t.draft().is_none());
@@ -365,7 +388,7 @@ fn a_shape_wider_than_the_board_is_refused_as_out_of_range() {
     feed(&mut t, &mut d, left(-1.6e7, 0.0), 1.0);
     feed(&mut t, &mut d, mv(1.6e7, 0.0, false), 1.0);
     // `feed` unwraps a commit, so the release goes straight to the tools.
-    let Effect::Commit(edit) = t.pointer(&d, up(1.6e7, 0.0), 1.0) else {
+    let Effect::Commit(edit) = t.pointer(&d, up(1.6e7, 0.0), 1.0, &STUB) else {
         panic!("a drag commits an insert");
     };
     match d.apply(edit, &STUB) {
@@ -385,7 +408,7 @@ fn a_board_at_the_element_cap_refuses_the_new_shape() {
     apply(&mut d, &picked);
     feed(&mut t, &mut d, left(0.0, 0.0), 1.0);
     feed(&mut t, &mut d, mv(60.0, 30.0, false), 1.0);
-    let Effect::Commit(edit) = t.pointer(&d, up(60.0, 30.0), 1.0) else {
+    let Effect::Commit(edit) = t.pointer(&d, up(60.0, 30.0), 1.0, &STUB) else {
         panic!("a drag commits an insert");
     };
     match d.apply(edit, &STUB) {

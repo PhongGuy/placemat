@@ -154,6 +154,11 @@ impl BoardEditor {
         cx.notify();
     }
 
+    /// The text measure the board is laid out with.
+    pub(crate) fn measure(&self) -> &dyn TextMeasure {
+        &*self.measure
+    }
+
     /// The tools, for painting the drag preview, the marquee and the shape being drawn.
     pub(crate) fn tools(&self) -> &Tools {
         &self.tools
@@ -232,7 +237,7 @@ impl BoardEditor {
             return;
         };
         let at = world_at(window_px(event.position), origin, camera);
-        let now = hovered(&self.tools, &self.doc, at, camera.zoom);
+        let now = hovered(&self.tools, &self.doc, at, camera.zoom, &*self.measure);
         if now != self.hover {
             self.hover = now;
             cx.notify();
@@ -255,7 +260,13 @@ impl BoardEditor {
         };
         let at = world_at(window_px(event.position), origin, camera);
         let shift = event.modifiers.shift;
-        self.pointer(Pointer::Down { at, button, shift }, cx);
+        let down = Pointer::Down {
+            at,
+            button,
+            shift,
+            no_bind: false,
+        };
+        self.pointer(down, cx);
     }
 
     /// Every pointer move reaches the tool here, built by `move_pointer`, never clamped to
@@ -278,7 +289,8 @@ impl BoardEditor {
 
     /// Feeds one pointer event to the tool at the current zoom and carries out its effect.
     fn pointer(&mut self, ev: Pointer, cx: &mut Context<Self>) {
-        let effect = self.tools.pointer(&self.doc, ev, self.camera().zoom);
+        let zoom = self.camera().zoom;
+        let effect = self.tools.pointer(&self.doc, ev, zoom, &*self.measure);
         self.effect(effect, cx);
     }
 
@@ -392,9 +404,16 @@ impl BoardEditor {
     }
 }
 
-/// The handle under world point `at` that a left press there would grab.
-pub(crate) fn hovered(tools: &Tools, doc: &Document, at: (f64, f64), zoom: f64) -> Option<Handle> {
-    tools.press_handle(doc, at, zoom)
+/// The handle under world point `at` that a left press there would grab, measuring text
+/// targets of bound arrow ends with `m`.
+pub(crate) fn hovered(
+    tools: &Tools,
+    doc: &Document,
+    at: (f64, f64),
+    zoom: f64,
+    m: &dyn TextMeasure,
+) -> Option<Handle> {
+    tools.press_handle(doc, at, zoom, m)
 }
 
 /// The hovered handle once `effect` has run: a gesture keeps it latched, and any effect that
@@ -609,14 +628,16 @@ mod tests {
             at: (204.0, 104.0),
             button: Button::Left,
             shift: false,
+            no_bind: false,
         };
-        tools.pointer(&doc, down, 1.0);
+        tools.pointer(&doc, down, 1.0, &MEASURE);
         let drag = Pointer::Move {
             at: (234.0, 124.0),
             held: true,
             shift: false,
+            no_bind: false,
         };
-        tools.pointer(&doc, drag, 1.0);
+        tools.pointer(&doc, drag, 1.0, &MEASURE);
         let draft = painted_draft(&tools).expect("the resize draft");
         assert_eq!(draft.id.as_str(), "a");
         let Kind::Rect(b) = &draft.kind else {
@@ -629,16 +650,25 @@ mod tests {
     fn the_hovered_handle_follows_the_press_hit_rule() {
         let doc = doc_with_a(0);
         let tools = Tools::new(Rng::seeded(7));
-        assert_eq!(hovered(&tools, &doc, (204.0, 104.0), 1.0), Some(Handle::Se));
-        assert_eq!(hovered(&tools, &doc, (208.5, 104.0), 1.0), Some(Handle::Se));
-        assert_eq!(hovered(&tools, &doc, (208.6, 104.0), 1.0), None);
         assert_eq!(
-            hovered(&tools, &doc, (100.0, 50.0), 1.0),
+            hovered(&tools, &doc, (204.0, 104.0), 1.0, &MEASURE),
+            Some(Handle::Se)
+        );
+        assert_eq!(
+            hovered(&tools, &doc, (208.5, 104.0), 1.0, &MEASURE),
+            Some(Handle::Se)
+        );
+        assert_eq!(hovered(&tools, &doc, (208.6, 104.0), 1.0, &MEASURE), None);
+        assert_eq!(
+            hovered(&tools, &doc, (100.0, 50.0), 1.0, &MEASURE),
             None,
             "the body is not a handle"
         );
         let read_only = doc_with_a(1);
-        assert_eq!(hovered(&tools, &read_only, (204.0, 104.0), 1.0), None);
+        assert_eq!(
+            hovered(&tools, &read_only, (204.0, 104.0), 1.0, &MEASURE),
+            None
+        );
     }
 
     #[test]
@@ -646,22 +676,24 @@ mod tests {
         let doc = doc_with_a(0);
         let mut tools = Tools::new(Rng::seeded(7));
         let se = (204.0, 104.0);
-        let mut hover = hovered(&tools, &doc, se, 1.0);
+        let mut hover = hovered(&tools, &doc, se, 1.0, &MEASURE);
         assert_eq!(hover, Some(Handle::Se));
         let feed = |tools: &mut Tools, ev, hover: Option<Handle>| {
-            let effect = tools.pointer(&doc, ev, 1.0);
+            let effect = tools.pointer(&doc, ev, 1.0, &MEASURE);
             hover_after(tools, &effect, hover)
         };
         let down = Pointer::Down {
             at: se,
             button: Button::Left,
             shift: false,
+            no_bind: false,
         };
         hover = feed(&mut tools, down, hover);
         let drag = Pointer::Move {
             at: (234.0, 124.0),
             held: true,
             shift: false,
+            no_bind: false,
         };
         hover = feed(&mut tools, drag, hover);
         assert_eq!(hover, Some(Handle::Se), "latched while dragging");
@@ -689,7 +721,7 @@ mod tests {
         let mut tools = Tools::new(Rng::seeded(7));
         tools.set(ToolKind::Rect, &doc);
         assert_eq!(doc.selection().len(), 1, "a stays selected");
-        assert_eq!(hovered(&tools, &doc, (204.0, 104.0), 1.0), None);
+        assert_eq!(hovered(&tools, &doc, (204.0, 104.0), 1.0, &MEASURE), None);
     }
 
     fn red_stroke() -> StylePatch {
@@ -729,14 +761,16 @@ mod tests {
             at: (204.0, 104.0),
             button: Button::Left,
             shift: false,
+            no_bind: false,
         };
-        tools.pointer(&doc, down, 1.0);
+        tools.pointer(&doc, down, 1.0, &MEASURE);
         let drag = Pointer::Move {
             at: (234.0, 124.0),
             held: true,
             shift: false,
+            no_bind: false,
         };
-        tools.pointer(&doc, drag, 1.0);
+        tools.pointer(&doc, drag, 1.0, &MEASURE);
         assert!(!may_restyle(&tools, &doc), "a resize is running");
         assert!(
             !may_restyle(&Tools::new(Rng::seeded(7)), &doc_with_a(1)),

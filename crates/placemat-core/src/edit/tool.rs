@@ -1,10 +1,11 @@
 //! The select tool: world-space pointer events in, [`Effect`]s out. A drag never touches the
 //! board while it runs; it holds a preview offset and commits one translate on release.
 
-use super::handle::{Handle, handle_at};
+use super::bind::bind_target;
+use super::handle::{Handle, LineEnd, handle_at};
 use super::{Document, Edit, Selection, resize};
-use crate::board::{Element, ElementId, LimitReached};
-use crate::scene::Rect;
+use crate::board::{ArrowEnd, Element, ElementId, Kind, LimitReached};
+use crate::scene::{Rect, TextMeasure};
 
 /// How far, in screen pixels, the pointer must travel from the press before a drag starts.
 pub const DRAG_THRESHOLD_PX: f64 = 4.0;
@@ -34,6 +35,8 @@ pub enum Pointer {
         button: Button,
         /// Whether Shift was held.
         shift: bool,
+        /// The platform no-bind key is held.
+        no_bind: bool,
     },
     /// The pointer moved.
     Move {
@@ -43,6 +46,8 @@ pub enum Pointer {
         held: bool,
         /// Whether Shift is held.
         shift: bool,
+        /// The platform no-bind key is held.
+        no_bind: bool,
     },
     /// A button came up.
     Up {
@@ -110,12 +115,13 @@ enum State {
         shift: bool,
     },
     /// Dragging a handle; `draft` is `base` reshaped for the latest pointer, and the board
-    /// keeps `base` until the release commits.
+    /// keeps `base` until the release commits. `shift` and `no_bind` are the last move's.
     Resizing {
         id: ElementId,
         handle: Handle,
         start: (f64, f64),
         shift: bool,
+        no_bind: bool,
         base: Box<Element>,
         draft: Box<Element>,
     },
@@ -131,12 +137,26 @@ pub struct SelectTool {
 }
 
 impl SelectTool {
-    /// Advances the gesture by one event at the given zoom (screen pixels per world unit).
-    pub fn pointer(&mut self, doc: &Document, ev: Pointer, zoom: f64) -> Effect {
+    /// Advances the gesture by one event at the given zoom (screen pixels per world unit),
+    /// measuring text targets with `m`.
+    pub fn pointer(
+        &mut self,
+        doc: &Document,
+        ev: Pointer,
+        zoom: f64,
+        m: &dyn TextMeasure,
+    ) -> Effect {
         match ev {
-            Pointer::Down { at, button, shift } => self.down(doc, at, button, shift, zoom),
-            Pointer::Move { at, held, shift } => self.moved(doc, at, held, shift, zoom),
-            Pointer::Up { at, button } => self.up(doc, at, button),
+            Pointer::Down {
+                at, button, shift, ..
+            } => self.down(doc, at, button, shift, zoom, m),
+            Pointer::Move {
+                at,
+                held,
+                shift,
+                no_bind,
+            } => self.moved(doc, at, held, (shift, no_bind), zoom, m),
+            Pointer::Up { at, button } => self.up(doc, at, button, zoom, m),
         }
     }
 
@@ -180,6 +200,17 @@ impl SelectTool {
         }
     }
 
+    /// The target of the dragged end while a resize draft holds it bound.
+    pub(crate) fn bind_hint(&self) -> Option<&ElementId> {
+        let State::Resizing { handle, draft, .. } = &self.state else {
+            return None;
+        };
+        match own_end(draft, *handle)? {
+            ArrowEnd::Bound { target, .. } => Some(target),
+            ArrowEnd::Free(_) => None,
+        }
+    }
+
     fn down(
         &mut self,
         doc: &Document,
@@ -187,6 +218,7 @@ impl SelectTool {
         button: Button,
         shift: bool,
         zoom: f64,
+        m: &dyn TextMeasure,
     ) -> Effect {
         if !self.is_idle() {
             return Effect::None;
@@ -200,7 +232,7 @@ impl SelectTool {
         }
         // A handle of the selected element wins over everything under it, Shift or not.
         if let Some(e) = resize::target(doc)
-            && let Some(handle) = handle_at(e, at, zoom)
+            && let Some(handle) = handle_at(e, doc.board(), m, at, zoom)
         {
             self.state = State::PointingHandle {
                 id: e.id.clone(),
@@ -254,8 +286,9 @@ impl SelectTool {
         doc: &Document,
         at: (f64, f64),
         held: bool,
-        shift: bool,
+        (shift, no_bind): (bool, bool),
         zoom: f64,
+        m: &dyn TextMeasure,
     ) -> Effect {
         // A move with nothing held means the release went elsewhere: cancel, never commit.
         if !held {
@@ -298,7 +331,10 @@ impl SelectTool {
                 }
                 let base = doc.board().get(id).cloned();
                 let Some((base, draft)) = base.and_then(|b| {
-                    let d = resize::resized(&b, handle, start, at, shift)?;
+                    let mut d = resize::resized(&b, handle, start, at, shift, doc.board(), m)?;
+                    if !no_bind {
+                        bound_end(doc, &mut d, handle, at, zoom, m);
+                    }
                     Some((b, d))
                 }) else {
                     self.state = State::Ignoring;
@@ -309,6 +345,7 @@ impl SelectTool {
                     handle,
                     start,
                     shift,
+                    no_bind,
                     base: Box::new(base),
                     draft: Box::new(draft),
                 };
@@ -318,14 +355,21 @@ impl SelectTool {
                 handle,
                 start,
                 shift: held_shift,
+                no_bind: held_no_bind,
                 base,
                 draft,
                 ..
             } => {
-                if let Some(d) = resize::resized(base, *handle, *start, at, shift) {
+                if let Some(mut d) =
+                    resize::resized(base, *handle, *start, at, shift, doc.board(), m)
+                {
+                    if !no_bind {
+                        bound_end(doc, &mut d, *handle, at, zoom, m);
+                    }
                     **draft = d;
                 }
                 *held_shift = shift;
+                *held_no_bind = no_bind;
                 Effect::Redraw
             }
             State::Translating { start, offset: o } => {
@@ -343,7 +387,14 @@ impl SelectTool {
         }
     }
 
-    fn up(&mut self, doc: &Document, at: (f64, f64), button: Button) -> Effect {
+    fn up(
+        &mut self,
+        doc: &Document,
+        at: (f64, f64),
+        button: Button,
+        zoom: f64,
+        m: &dyn TextMeasure,
+    ) -> Effect {
         let own = if matches!(self.state, State::Panning { .. }) {
             Button::Middle
         } else {
@@ -384,17 +435,25 @@ impl SelectTool {
                     dy,
                 }),
             },
-            // The release point decides the result, with the Shift of the last move.
+            // The release point decides the result, with the Shift and no-bind of the last move.
             State::Resizing {
                 id,
                 handle,
                 start,
                 shift,
+                no_bind,
                 base,
                 draft,
-                ..
             } => {
-                let draft = resize::resized(&base, handle, start, at, shift).unwrap_or(*draft);
+                let draft = match resize::resized(&base, handle, start, at, shift, doc.board(), m) {
+                    Some(mut d) => {
+                        if !no_bind {
+                            bound_end(doc, &mut d, handle, at, zoom, m);
+                        }
+                        d
+                    }
+                    None => *draft,
+                };
                 match resize::geometry_of(&draft, handle) {
                     Some(geometry) if draft != *base => {
                         Effect::Commit(Edit::Resize { id, geometry })
@@ -426,6 +485,45 @@ impl SelectTool {
         } else {
             Effect::None
         }
+    }
+}
+
+/// Binds `draft`'s end under `handle` to [`bind_target`] at `at`, skipping the arrow and its
+/// other end's target; leaves it free when nothing is in reach. Arrows only.
+fn bound_end(
+    doc: &Document,
+    draft: &mut Element,
+    handle: Handle,
+    at: (f64, f64),
+    zoom: f64,
+    m: &dyn TextMeasure,
+) {
+    let id = draft.id.clone();
+    let Kind::Arrow(a) = &mut draft.kind else {
+        return;
+    };
+    let (own, other) = match resize::line_end(handle) {
+        Some(LineEnd::Start) => (&mut a.from, &a.to),
+        Some(LineEnd::End) => (&mut a.to, &a.from),
+        None => return,
+    };
+    let mut skip = vec![id];
+    if let ArrowEnd::Bound { target, .. } = other {
+        skip.push(target.clone());
+    }
+    if let Some((target, anchor)) = bind_target(doc, at, zoom, &skip, m) {
+        *own = ArrowEnd::Bound { target, anchor };
+    }
+}
+
+/// The arrow end `handle` grabs on `e`; None for anything but an arrow end.
+fn own_end(e: &Element, handle: Handle) -> Option<&ArrowEnd> {
+    let Kind::Arrow(a) = &e.kind else {
+        return None;
+    };
+    match resize::line_end(handle)? {
+        LineEnd::Start => Some(&a.from),
+        LineEnd::End => Some(&a.to),
     }
 }
 

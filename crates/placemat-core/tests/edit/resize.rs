@@ -117,7 +117,6 @@ fn a_resize_that_does_not_fit_the_element_records_nothing() {
     for (i, g) in [
         (LINE, boxed((0, 0), (10, 10))),
         (RECT, tip(LineEnd::End, 0, 0)),
-        (BOUND, tip(LineEnd::Start, 0, 0)),
         ("q1Nf3jTb", boxed((0, 0), (10, 10))),
         ("f7Hj2kLm", tip(LineEnd::End, 0, 0)),
         ("zz404zzz", boxed((0, 0), (10, 10))),

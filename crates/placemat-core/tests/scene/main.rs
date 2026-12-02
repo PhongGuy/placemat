@@ -10,6 +10,7 @@ mod board_util;
 #[path = "../board/boardgen.rs"]
 mod boardgen;
 mod cull;
+mod dependents;
 mod draft;
 mod extreme;
 mod fill;

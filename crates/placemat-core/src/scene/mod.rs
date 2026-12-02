@@ -16,16 +16,21 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::board::{ArrowEnd, Board, Element, ElementId, Fill, Kind, ZKey};
 
+pub(crate) mod anchor;
 mod hit;
 mod label;
 mod rough;
 mod view;
 
-pub(crate) use rough::resolve;
+pub(crate) use rough::{resolve, tips};
 pub use view::{
     Camera, DASHES_MAX, DOT_BELOW_PX, Detail, Framing, LABEL_MAX_PX, LABEL_MIN_PX, SIMPLE_BELOW_PX,
     dash_array, detail, label_px,
 };
+
+/// The most arrows [`Scene::dependents`] drafts; past it, none follow until release.
+// Sized to an 8 ms per-move budget; see docs/research/2026-12-02-dependents-cost.md.
+pub const FOLLOW_MAX: usize = 3500;
 
 /// Measures text for layout, so the core stays free of any font engine.
 ///
@@ -246,20 +251,77 @@ pub struct Draft {
     pub geometry: Geometry,
 }
 
+impl From<rough::Built> for Draft {
+    fn from(b: rough::Built) -> Self {
+        Draft {
+            bounds: b.bounds,
+            origin: b.origin,
+            geometry: b.geometry,
+        }
+    }
+}
+
 impl Scene {
     /// Builds `e`'s geometry without adding it to any scene, resolving bound arrow ends against
     /// `board` and laying out text with `m`.
     pub fn draft(e: &Element, board: &Board, m: &dyn TextMeasure) -> Draft {
-        let rough::Built {
-            origin,
-            bounds,
-            geometry,
-        } = rough::build(e, board, m);
-        Draft {
-            bounds,
-            origin,
-            geometry,
+        Draft::from(rough::build(e, board, m))
+    }
+
+    /// Drafts, in paint order, of each arrow not among `overrides` that is bound to one of
+    /// them, with ends resolved against `overrides` before `board`. Empty past [`FOLLOW_MAX`].
+    pub fn dependents(
+        &self,
+        board: &Board,
+        overrides: &[Element],
+        measure: &dyn TextMeasure,
+    ) -> Vec<(ElementId, Draft)> {
+        // Gather followers keyed by paint position, which dedups and orders them, and give up
+        // as soon as the count passes the cap so a capped call costs only this scan.
+        let overlay = rough::Overlay::new(board, overrides);
+        let mut followers = BTreeMap::new();
+        let linked = overrides
+            .iter()
+            .filter_map(|o| self.arrows.get(&o.id))
+            .flatten();
+        for arrow in linked.filter(|a| !overlay.overrides(a)) {
+            if let Some(&at) = self.index.get(arrow) {
+                followers.insert(at, arrow);
+            }
+            if followers.len() > FOLLOW_MAX {
+                return Vec::new();
+            }
         }
+        // Mirror anchors on any override that normalises its board version's negative side,
+        // as the committed resize will.
+        let flips: Vec<_> = overrides
+            .iter()
+            .filter_map(|o| {
+                let axes = anchor::flips(&board.get(&o.id)?.kind, &o.kind);
+                (axes != (false, false)).then_some((&o.id, axes))
+            })
+            .collect();
+        followers
+            .into_values()
+            .filter_map(|id| {
+                let stored = board.get(id)?;
+                let built = if flips.is_empty() {
+                    rough::build(stored, &overlay, measure)
+                } else {
+                    let mut arrow = stored.clone();
+                    for &(target, axes) in &flips {
+                        arrow = anchor::flipped(&arrow, target, axes);
+                    }
+                    rough::build(&arrow, &overlay, measure)
+                };
+                Some((id.clone(), Draft::from(built)))
+            })
+            .collect()
+    }
+
+    /// The arrows with an end bound to `id`.
+    pub(crate) fn bound_to(&self, id: &ElementId) -> impl Iterator<Item = &ElementId> {
+        self.arrows.get(id).into_iter().flatten()
     }
 
     /// Generates every element of `board` in paint order, laying out text with `m`.

@@ -1,6 +1,6 @@
 //! roughr behind Placemat's op type: determinism, local coordinates, degenerate shapes, the caps.
 
-use super::{Built, Style, arrow, build, checked, guarded, hachure_gap, path};
+use super::{Built, Style, arrow, build, checked, guarded, hachure_gap, path, resolve};
 use crate::board::{
     Anchor, Arrow, ArrowEnd, Board, Boxed, COORD_MAX, Colour, Dash, Element, ElementId, Fill,
     FillStyle, Head, Kind, Path, Point, Seed, Size, Text, ZKey,
@@ -307,18 +307,37 @@ fn bound_ends_sit_on_their_targets_at_the_anchor() {
     );
     assert_eq!(
         (ab.origin, ab.geometry.outline),
-        ((200.0, 50.0), shaft(200.0, 0.0))
+        ((205.0, 50.0), shaft(190.0, 0.0))
     );
     // The text block spans 1000..1040 by 0..25.
-    let at = build(
-        &straight(bound("a", 0, 0), bound("t", 5_000, 10_000)),
-        &board,
-        &STUB,
-    );
     assert_eq!(
-        (at.origin, at.geometry.outline),
-        ((0.0, 0.0), shaft(1020.0, 25.0))
+        resolve(&bound("t", 5_000, 10_000), &board, &STUB),
+        (1020.0, 25.0)
     );
+}
+
+#[test]
+fn a_bound_end_stops_a_gap_short_unless_the_shaft_is_short() {
+    let mut board = Board::new();
+    for (id, x) in [("a", 0), ("b", 400), ("c", 205)] {
+        let body = Kind::Rect(boxed((x, 0), (200, 100), None));
+        board.insert(named(id, body)).unwrap();
+    }
+    let at = |e: &Element| {
+        let b = build(e, &board, &STUB);
+        (b.origin, b.geometry.outline)
+    };
+    // Width 2 gives a gap of 4 + 20 / 20 = 5 at each bound end.
+    let ab = straight(bound("a", 10_000, 5_000), bound("b", 0, 5_000));
+    assert_eq!(at(&ab), ((205.0, 50.0), shaft(190.0, 0.0)));
+    let fb = straight(ArrowEnd::Free(Point::new(100, 50)), bound("b", 0, 5_000));
+    assert_eq!(at(&fb), ((100.0, 50.0), shaft(295.0, 0.0)));
+    let mut wide = ab.clone();
+    wide.stroke.width = 100;
+    assert_eq!(at(&wide), ((209.0, 50.0), shaft(182.0, 0.0)));
+    // a and c are five units apart, under two gaps.
+    let ac = straight(bound("a", 10_000, 5_000), bound("c", 0, 5_000));
+    assert_eq!(at(&ac), ((200.0, 50.0), shaft(5.0, 0.0)));
 }
 
 #[test]
@@ -626,7 +645,7 @@ fn a_failed_arrow_falls_back_to_the_box_over_its_span_in_any_direction() {
             ArrowEnd::Free(Point::new(10, 20)),
             ArrowEnd::Free(Point::new(10 + dx, 20 + dy)),
         );
-        let (origin, g, _) = arrow(&a, &Board::new(), &flat(1.0), &STUB, |_, _| failing());
+        let (origin, g, _) = arrow(&a, 10, &Board::new(), &flat(1.0), &STUB, |_, _| failing());
         assert_eq!(origin, (10.0, 20.0));
         assert!(g.fallback, "{g:?}");
         let (dx, dy) = (dx as f32, dy as f32);
@@ -657,9 +676,12 @@ fn the_widest_arrow_a_board_holds_spans_both_extreme_corners() {
     let e = straight(bound("lo", 10_000, 10_000), bound("hi", 10_000, 10_000));
     let b = build(&e, &board, &STUB);
     let widest = f64::from(extreme_spans()[3]);
-    assert_eq!(b.origin, (-widest / 2.0, -widest / 2.0));
+    let inset = 5.0 / 2f64.sqrt();
+    let o = -widest / 2.0 + inset;
+    let near = |v: f64| (v - o).abs() < 1e-6;
+    assert!(near(b.origin.0) && near(b.origin.1), "{:?}", b.origin);
     assert!(within_caps(&b.geometry), "{:?}", b.geometry);
-    let w = widest as f32;
+    let w = (widest - 2.0 * inset) as f32;
     assert_eq!(b.geometry.outline, shaft(w, w));
 }
 

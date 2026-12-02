@@ -2,14 +2,19 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 mod abandon;
+mod arrow_tool;
+mod bind;
+mod binding;
 #[allow(dead_code)]
 #[path = "../board/util.rs"]
 mod board_util;
+mod bound_handles;
 mod create;
 mod defaults;
 mod delete;
 mod document;
 mod fill;
+mod flip;
 mod handles;
 mod history;
 mod insert;
@@ -21,5 +26,6 @@ mod shapes;
 mod style;
 mod summary;
 mod tool;
+mod translate_free;
 #[allow(dead_code)]
 mod util;

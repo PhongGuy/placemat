@@ -6,7 +6,7 @@ use placemat_core::edit::{
 };
 
 use crate::board_util::ALL_KINDS;
-use crate::create::{feed, left, mv, tools, up};
+use crate::create::{feed, left, mv, mv_unbound, tools, up};
 use crate::util::{
     STUB, arrow, board_of, bound, doc, doc_from_text, el, free, id, rect, sel, text,
 };
@@ -25,7 +25,7 @@ pub fn selected(ids: &[&str]) -> Document {
 /// Where handle `h` of the tools' handle target sits at `zoom`.
 pub fn spot(d: &Document, t: &Tools, h: Handle, zoom: f64) -> (f64, f64) {
     let e = t.handle_target(d).expect("a handle target");
-    handles(e, zoom)
+    handles(e, d.board(), &STUB, zoom)
         .into_iter()
         .find(|(k, _)| *k == h)
         .expect("that handle")
@@ -217,6 +217,7 @@ fn a_shift_press_on_a_handle_still_resizes() {
         at: (x, y),
         button: Button::Left,
         shift: true,
+        no_bind: false,
     };
     assert_eq!(feed(&mut t, &mut d, press, 1.0), Effect::None);
     assert_eq!(d.selection(), &sel(&[RECT]));
@@ -269,6 +270,7 @@ fn a_lost_release_mid_resize_commits_nothing() {
         at,
         held: false,
         shift: false,
+        no_bind: false,
     };
     assert_eq!(feed(&mut t, &mut d, lost, 1.0), Effect::Redraw);
     assert_dropped(&mut t, &mut d, at);
@@ -290,7 +292,7 @@ fn a_press_where_a_handle_would_be_does_not_resize_without_handles() {
     ro.select(sel(&[RECT]));
     for mut d in [ro, selected(&[RECT, "3kTq8wZp"])] {
         let e = d.board().get(&id(RECT)).unwrap();
-        let (x, y) = handles(e, 1.0)
+        let (x, y) = handles(e, d.board(), &STUB, 1.0)
             .into_iter()
             .find(|(k, _)| *k == Handle::Se)
             .unwrap()
@@ -481,8 +483,12 @@ fn a_line_end_changes_only_the_points_line() {
 
 #[test]
 fn an_arrow_free_end_changes_only_its_own_line() {
+    // No-bind held: (10, 3) is within bind reach of the code text.
     let (mut t, mut d) = (tools(), selected(&[ARROW]));
-    let effect = drag(&mut t, &mut d, Handle::End, (50.4, 10.2), false);
+    let (x, y) = spot(&d, &t, Handle::End, 1.0);
+    feed(&mut t, &mut d, left(x, y), 1.0);
+    feed(&mut t, &mut d, mv_unbound(x + 50.4, y + 10.2), 1.0);
+    let effect = feed(&mut t, &mut d, up(x + 50.4, y + 10.2), 1.0);
     assert_eq!(effect, resize_end(ARROW, LineEnd::End, 100, 30));
     assert_eq!(text(&d), ALL_KINDS.replacen("to -40 -7", "to 10 3", 1));
     assert!(d.undo(&STUB));
@@ -600,11 +606,11 @@ fn an_arrow_end_draft_is_what_commits() {
 fn the_press_handle_is_the_one_a_left_press_would_grab() {
     let (mut t, mut d) = (tools(), selected(&[RECT]));
     let (x, y) = spot(&d, &t, Handle::Se, 1.0);
-    assert_eq!(t.press_handle(&d, (x, y), 1.0), Some(Handle::Se));
-    assert_eq!(t.press_handle(&d, (x + 20.0, y), 1.0), None);
+    assert_eq!(t.press_handle(&d, (x, y), 1.0, &STUB), Some(Handle::Se));
+    assert_eq!(t.press_handle(&d, (x + 20.0, y), 1.0, &STUB), None);
     // A creation tool draws where the handle sits, so it offers no handle.
     t.set(ToolKind::Rect, &d);
-    assert_eq!(t.press_handle(&d, (x, y), 1.0), None);
+    assert_eq!(t.press_handle(&d, (x, y), 1.0, &STUB), None);
     feed(&mut t, &mut d, left(x, y), 1.0);
     feed(&mut t, &mut d, mv(x + 60.0, y + 40.0, true), 1.0);
     assert!(
@@ -618,5 +624,5 @@ fn a_gesture_in_progress_offers_no_press_handle() {
     let (mut t, mut d) = (tools(), selected(&[RECT]));
     let (x, y) = spot(&d, &t, Handle::Se, 1.0);
     feed(&mut t, &mut d, left(x, y), 1.0);
-    assert_eq!(t.press_handle(&d, (x, y), 1.0), None);
+    assert_eq!(t.press_handle(&d, (x, y), 1.0, &STUB), None);
 }

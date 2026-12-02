@@ -2,7 +2,9 @@
 
 use placemat_core::board::{load, write};
 use placemat_core::edit::EditError;
+use placemat_core::scene::Scene;
 
+use crate::board_util::ALL_KINDS;
 use crate::document::{delete, translate};
 use crate::util::{STUB, arrow, board_of, bound, doc, doc_from_text, free, id, rect, sel, text};
 
@@ -29,11 +31,23 @@ fn delete_frees_bound_arrows_where_they_were_drawn() {
     ]);
     let mut d = doc(&before);
     d.apply(delete(&["a"]), &STUB).unwrap();
-    // The nominal box is (0,0)-(200,100); anchor (1.0, 0.5) puts the end at (200, 50).
-    let expected = board_of(vec![arrow("x", "a2", free(200, 50), free(500, 50))]);
+    // Anchor (1.0, 0.5) on the (0,0)-(200,100) box is (200, 50); the tip sits five units right.
+    let expected = board_of(vec![arrow("x", "a2", free(205, 50), free(500, 50))]);
     assert_eq!(text(&d), write(&expected).unwrap());
     d.undo(&STUB);
     assert_eq!(text(&d), write(&before).unwrap());
+}
+
+#[test]
+fn a_deleted_target_frees_the_end_at_its_painted_tip() {
+    let mut d = doc_from_text(ALL_KINDS);
+    let x = d.board().get(&id("9rLm2xQe")).unwrap();
+    let tip = Scene::draft(x, d.board(), &STUB).origin;
+    d.apply(delete(&["3kTq8wZp"]), &STUB).unwrap();
+    let after = text(&d);
+    let want = format!("    from {} {}\n", tip.0.round(), tip.1.round());
+    assert!(after.contains(&want), "{want:?} in {after}");
+    assert!(after.contains("    from 285 170\n"), "{after}");
 }
 
 #[test]

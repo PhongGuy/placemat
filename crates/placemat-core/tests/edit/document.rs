@@ -68,7 +68,6 @@ fn no_op_edits_record_nothing() {
         arrow("x", "a3", bound("a", 0, 0), bound("b", 0, 0)),
     ]));
     assert!(!d.apply(translate(&["a"], 0, 0), &STUB).unwrap());
-    assert!(!d.apply(translate(&["x"], 10, 10), &STUB).unwrap());
     assert!(!d.apply(translate(&["missing"], 10, 10), &STUB).unwrap());
     assert!(!d.apply(delete(&[]), &STUB).unwrap());
     assert_eq!(d.state(), StateId::LOADED);

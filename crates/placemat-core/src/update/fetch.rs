@@ -89,7 +89,7 @@ fn read_capped(response: Response<Body>, cap: u64, what: &str) -> Result<Vec<u8>
     response
         .into_body()
         .into_with_config()
-        .limit(cap + 1)
+        .limit(cap)
         .read_to_vec()
         .map_err(|e| {
             // `matches!`, not a binding arm: the workspace warns on wildcard enum arms.

@@ -27,7 +27,7 @@ image = { version = "=0.25.10", default-features = false, features = ["png", "gi
 
 [dev-dependencies]
 tempfile.workspace = true
-object = { version = "=0.40.0", default-features = false, features = ["read_core", "pe", "std"] }
+object = { version = "=0.41.0", default-features = false, features = ["read_core", "pe", "std"] }
 
 [build-dependencies]
 winresource = "=0.1.34"

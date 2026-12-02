@@ -2,7 +2,7 @@
 //! an element, and the rule for writing it.
 
 use super::tool::HIT_MARGIN_PX;
-use crate::board::{ArrowEnd, Element, Kind, Point, Size};
+use crate::board::{Anchor, ArrowEnd, Element, ElementId, Kind, Point, Size};
 
 /// How far a selection outline sits outside its element's box, in screen pixels.
 pub const OUTLINE_GAP_PX: f64 = 4.0;
@@ -136,12 +136,21 @@ pub enum Geometry {
         /// The box's extent.
         size: Size,
     },
-    /// One end of a line or of an arrow whose end is free.
+    /// One end of a line or arrow; a bound arrow end is freed there.
     End {
         /// Which end moves.
         end: LineEnd,
         /// The end's world position in tenths of a unit.
         to: Point,
+    },
+    /// Binds one arrow end to `target` at `anchor`.
+    Bind {
+        /// Which end binds.
+        end: LineEnd,
+        /// The element the end follows.
+        target: ElementId,
+        /// Where on the target's box the end sits, in ten-thousandths.
+        anchor: Anchor,
     },
 }
 
@@ -173,14 +182,32 @@ pub(crate) fn reshaped(e: &Element, g: &Geometry) -> Option<Element> {
                 LineEnd::Start => &mut a.from,
                 LineEnd::End => &mut a.to,
             };
-            match slot {
-                ArrowEnd::Free(p) => *p = Point::new(unit(to.x), unit(to.y)),
-                ArrowEnd::Bound { .. } => return None,
-            }
+            *slot = ArrowEnd::Free(Point::new(unit(to.x), unit(to.y)));
         }
-        (Kind::Rect(_) | Kind::Ellipse(_) | Kind::Diamond(_), Geometry::End { .. })
-        | (Kind::Line(_) | Kind::Arrow(_), Geometry::Box { .. })
-        | (Kind::Text(_) | Kind::Freedraw(_), Geometry::Box { .. } | Geometry::End { .. }) => {
+        (
+            Kind::Arrow(a),
+            Geometry::Bind {
+                end,
+                target,
+                anchor,
+            },
+        ) => {
+            let slot = match end {
+                LineEnd::Start => &mut a.from,
+                LineEnd::End => &mut a.to,
+            };
+            *slot = ArrowEnd::Bound {
+                target: target.clone(),
+                anchor: *anchor,
+            };
+        }
+        (
+            Kind::Rect(_) | Kind::Ellipse(_) | Kind::Diamond(_),
+            Geometry::End { .. } | Geometry::Bind { .. },
+        )
+        | (Kind::Line(_), Geometry::Box { .. } | Geometry::Bind { .. })
+        | (Kind::Arrow(_), Geometry::Box { .. })
+        | (Kind::Text(_) | Kind::Freedraw(_), _) => {
             return None;
         }
     }

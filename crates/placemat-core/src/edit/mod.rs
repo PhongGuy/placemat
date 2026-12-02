@@ -66,11 +66,12 @@ pub enum Edit {
         /// The new elements, each with an id not yet on the board.
         elements: Vec<Element>,
     },
-    /// Writes new geometry into one element; a geometry that does not fit it changes nothing.
+    /// Writes new geometry into one element; a geometry that does not fit it changes nothing,
+    /// and a binding to a target an arrow cannot bind to is refused.
     Resize {
         /// The element to reshape; an id not on the board is skipped.
         id: ElementId,
-        /// Its new box, or the new position of one line or free arrow end.
+        /// Its new box, the new position of one line or arrow end, or an arrow end's binding.
         geometry: Geometry,
     },
     /// Restyles each listed element; ids not on the board are skipped, fields a kind does not
@@ -105,6 +106,10 @@ pub enum EditError {
         /// The first id found taken.
         id: ElementId,
     },
+    /// The arrow cannot bind there: the target is missing, is an arrow, line or freehand,
+    /// is the arrow itself, or is already its other end's target.
+    #[error("an arrow cannot bind to that element")]
+    Unbindable,
 }
 
 /// The selected elements, in id order.
@@ -216,7 +221,7 @@ impl Document {
                 selected = Some(Selection(changes.keys().cloned().collect()));
                 changes
             }
-            Edit::Resize { id, geometry } => self.resized(&id, &geometry),
+            Edit::Resize { id, geometry } => self.resized(&id, &geometry)?,
             Edit::Style { ids, patch } => self.styled(&ids, &patch),
         };
         if changes.is_empty() {
@@ -339,13 +344,22 @@ impl Document {
     }
 
     /// The element `id` with `g` written into it, or nothing when the id is missing, `g` does
-    /// not fit, or the element would stay as it is. Range checks happen when the change is put.
-    fn resized(&self, id: &ElementId, g: &Geometry) -> BTreeMap<ElementId, Change> {
+    /// not fit, or the element would stay as it is. A binding is checked against the board;
+    /// range checks happen when the change is put.
+    fn resized(
+        &self,
+        id: &ElementId,
+        g: &Geometry,
+    ) -> Result<BTreeMap<ElementId, Change>, EditError> {
         let mut changes = BTreeMap::new();
         if let Some(e) = self.board.get(id)
             && let Some(after) = handle::reshaped(e, g)
             && after != *e
         {
+            if matches!(g, Geometry::Bind { .. }) && !bind::bindable(&after, |t| self.board.get(t))
+            {
+                return Err(EditError::Unbindable);
+            }
             // Normalising a stored negative side flips the frame anchors live in, so the
             // arrows bound here mirror on that axis to stay where they were drawn.
             let axes = anchor::flips(&e.kind, &after.kind);
@@ -364,7 +378,7 @@ impl Document {
             };
             changes.insert(id.clone(), change);
         }
-        changes
+        Ok(changes)
     }
 
     /// Every element `ids` names that `patch` alters, before and after. Ranges are checked
@@ -388,7 +402,8 @@ impl Document {
     }
 
     /// Each new element as a change from nothing. Ids are checked here because the board's own
-    /// insert silently replaces an element with the same id.
+    /// insert silently replaces an element with the same id, and bound arrow ends may target
+    /// the board or the insert's own elements.
     fn inserted(&self, elements: Vec<Element>) -> Result<BTreeMap<ElementId, Change>, EditError> {
         let mut changes = BTreeMap::new();
         for e in elements {
@@ -401,6 +416,18 @@ impl Document {
                 after: Some(e),
             };
             changes.insert(id, change);
+        }
+        let find = |t: &ElementId| {
+            self.board
+                .get(t)
+                .or_else(|| changes.get(t).and_then(|c| c.after.as_ref()))
+        };
+        if !changes
+            .values()
+            .filter_map(|c| c.after.as_ref())
+            .all(|e| bind::bindable(e, find))
+        {
+            return Err(EditError::Unbindable);
         }
         Ok(changes)
     }

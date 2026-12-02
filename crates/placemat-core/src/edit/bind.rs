@@ -1,7 +1,7 @@
 //! Choosing the shape an arrow end binds to.
 
 use super::Document;
-use crate::board::{Anchor, ElementId};
+use crate::board::{Anchor, ArrowEnd, Element, ElementId, Kind};
 use crate::scene::anchor::snap;
 use crate::scene::{Rect, TextMeasure};
 
@@ -29,4 +29,30 @@ pub fn bind_target(
             (s.distance <= reach).then(|| (v.id.clone(), s.anchor))
         })
         .last()
+}
+
+/// Whether every bound end of `e` may bind where it points: the target is found by `find`,
+/// is a rect, ellipse, diamond or text, is not `e` itself, and is not the other end's target.
+/// Anything but an arrow passes.
+pub(super) fn bindable<'a>(e: &Element, find: impl Fn(&ElementId) -> Option<&'a Element>) -> bool {
+    let Kind::Arrow(a) = &e.kind else {
+        return true;
+    };
+    let target = |end: &ArrowEnd| match end {
+        ArrowEnd::Bound { target, .. } => Some(target.clone()),
+        ArrowEnd::Free(_) => None,
+    };
+    let (from, to) = (target(&a.from), target(&a.to));
+    if from.is_some() && from == to {
+        return false;
+    }
+    [from, to].into_iter().flatten().all(|t| {
+        t != e.id
+            && find(&t).is_some_and(|el| {
+                matches!(
+                    el.kind,
+                    Kind::Rect(_) | Kind::Ellipse(_) | Kind::Diamond(_) | Kind::Text(_)
+                )
+            })
+    })
 }

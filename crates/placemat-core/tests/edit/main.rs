@@ -3,6 +3,7 @@
 
 mod abandon;
 mod bind;
+mod binding;
 #[allow(dead_code)]
 #[path = "../board/util.rs"]
 mod board_util;

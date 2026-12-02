@@ -1,8 +1,8 @@
 # The gate on every push to master and every pull request. The Linux job runs what `make check`
 # runs locally, with a locked Cargo.lock, plus the workflow lint, the script tests, the icons
 # and the notices. macOS runs clippy only, and the pilot job drives the app through the headless
-# gpui-pilot scenarios on software Vulkan. A manual run with `windows` ticked also runs clippy
-# and the whole workspace test suite on windows-latest.
+# gpui-pilot scenarios on software Vulkan. The Windows job runs clippy and the whole workspace
+# test suite on windows-latest, so Windows-only code is compiled and tested on every change.
 name: CI
 
 on:
@@ -10,11 +10,6 @@ on:
     branches: [master]
   pull_request:
   workflow_dispatch:
-    inputs:
-      windows:
-        description: Also run clippy and the whole test suite on windows-latest
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -123,7 +118,6 @@ jobs:
         run: cargo clippy --workspace --all-targets --all-features --locked -- -Dwarnings
 
   windows:
-    if: inputs.windows
     runs-on: windows-latest
     # ASSUMED until the first full test run is measured; 45 bounds a hung run.
     timeout-minutes: 45
@@ -138,6 +132,7 @@ jobs:
         with:
           toolchain: stable
           components: clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Clippy
         run: cargo clippy --locked --workspace --all-targets --all-features -- -Dwarnings
       # The pilot host is its own workspace and is not run here.

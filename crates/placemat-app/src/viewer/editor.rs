@@ -20,7 +20,7 @@ use placemat_core::edit::{
 use placemat_core::scene::{Camera, Draft, Framing, Scene, TextMeasure};
 
 use crate::viewer::element::BoardElement;
-use crate::viewer::input::{Wheel, move_pointer, tool_button, wheel, window_px, world_at};
+use crate::viewer::input::{Wheel, move_pointer, no_bind, tool_button, wheel, window_px, world_at};
 use crate::viewer::open::OpenedBoard;
 use crate::viewer::palette::card_rows;
 use crate::viewer::style_card::style_card;
@@ -269,7 +269,7 @@ impl BoardEditor {
             at,
             button,
             shift,
-            no_bind: false,
+            no_bind: no_bind(event.modifiers),
         };
         self.pointer(down, cx);
     }

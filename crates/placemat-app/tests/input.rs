@@ -1,7 +1,7 @@
 //! The wheel (zoom by notches, Shift to pan) and the pointer mapping into the select tool.
 
-use gpui_kit::{MouseButton, MouseMoveEvent, ScrollDelta, point, px};
-use placemat_app::viewer::input::{Wheel, move_pointer, tool_button, wheel, world_at};
+use gpui_kit::{Modifiers, MouseButton, MouseMoveEvent, ScrollDelta, point, px};
+use placemat_app::viewer::input::{Wheel, move_pointer, no_bind, tool_button, wheel, world_at};
 use placemat_app::viewer::{board_bindings, main_bindings, tool_bindings, tool_label};
 use placemat_core::edit::{Button, Pointer, ToolKind};
 use placemat_core::scene::Camera;
@@ -157,4 +157,58 @@ fn tool_keys_never_collide_with_the_board_keys() {
     for (key, _) in tool_bindings() {
         assert!(!taken.contains(&key), "{key} is bound twice");
     }
+}
+
+/// The modifiers with only the no-bind key of this platform held.
+fn secondary() -> Modifiers {
+    if cfg!(target_os = "macos") {
+        Modifiers {
+            platform: true,
+            ..Default::default()
+        }
+    } else {
+        Modifiers {
+            control: true,
+            ..Default::default()
+        }
+    }
+}
+
+#[test]
+fn the_no_bind_key_is_cmd_on_macos_and_ctrl_elsewhere() {
+    let ctrl = Modifiers {
+        control: true,
+        ..Default::default()
+    };
+    let cmd = Modifiers {
+        platform: true,
+        ..Default::default()
+    };
+    let shift = Modifiers {
+        shift: true,
+        ..Default::default()
+    };
+    assert_eq!(no_bind(ctrl), !cfg!(target_os = "macos"));
+    assert_eq!(no_bind(cmd), cfg!(target_os = "macos"));
+    assert!(!no_bind(shift));
+    assert!(!no_bind(Modifiers::default()));
+}
+
+#[test]
+fn a_move_carries_the_no_bind_key() {
+    let at = |modifiers| MouseMoveEvent {
+        position: point(px(30.0), px(40.0)),
+        pressed_button: Some(MouseButton::Left),
+        modifiers,
+    };
+    let camera = Camera::new((100.0, 50.0), 2.0);
+    let flag = |e: &MouseMoveEvent| {
+        let p = move_pointer(e, (10.0, 20.0), camera);
+        let Pointer::Move { no_bind, .. } = p else {
+            panic!("not a move: {p:?}")
+        };
+        no_bind
+    };
+    assert!(flag(&at(secondary())));
+    assert!(!flag(&at(Modifiers::default())));
 }

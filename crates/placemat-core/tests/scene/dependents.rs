@@ -1,9 +1,9 @@
 //! Live follow: drafts of the arrows bound to overridden elements, and what they cost.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use placemat_core::board::{
-    Anchor, Arrow, ArrowEnd, Board, Boxed, Element, Kind, Point, Seed, Size,
+    Anchor, Arrow, ArrowEnd, Board, Boxed, Element, Kind, LIMITS, Point, Seed, Size,
 };
 use placemat_core::scene::{FOLLOW_MAX, Scene};
 
@@ -151,40 +151,74 @@ pub fn bound_grid(n: usize) -> Board {
     b
 }
 
+/// A board within the element limit holding `arrows` bound arrows: a [`bound_grid`] whose
+/// runs each also carry extra arrows from the diamond's bottom to the labelled rect's bottom.
+fn crowded_grid(arrows: usize) -> Board {
+    // Each run of five holds one arrow, so the runs that fit beside the extra arrows decide both.
+    let runs = (LIMITS.elements - arrows) / 4;
+    let mut b = bound_grid(5 * runs);
+    for k in 0..arrows - runs {
+        let run = 5 * (k % runs);
+        let end = |t: usize| ArrowEnd::Bound {
+            target: id(&format!("g{t:05}")),
+            anchor: Anchor::new(5_000, 10_000),
+        };
+        let kind = Kind::Arrow(Arrow::new(end(run + 2), end(run + 4)));
+        let seed = Seed::new(u32::try_from(LIMITS.elements + k).unwrap()).unwrap();
+        b.insert(Element::new(id(&format!("h{k:05}")), seed, z("a1"), kind))
+            .unwrap();
+    }
+    b
+}
+
 #[test]
 #[ignore = "release timing: see the dependents task's Verify line"]
 fn dependents_benchmark() {
     let board = bound_grid(10_000);
     let scene = Scene::build(&board, &STUB);
-    let is_arrow = |e: &&Element| matches!(e.kind, Kind::Arrow(_));
     let all: Vec<Element> = board.elements().map(|e| moved(e, 7, 3)).collect();
-    let mut capped: Vec<Element> = board
+    let (follow, capped) = follow_only(&board, FOLLOW_MAX);
+    let base = median(&scene, &board, &all, 0);
+    let at_follow = median(&scene, &board, &capped, follow);
+    let each = at_follow.saturating_sub(base) / u32::try_from(follow.max(1)).unwrap();
+    println!(
+        "dependents, 10,000 elements: select-all {base:?}; \
+         {follow} following {at_follow:?}, {each:?} each"
+    );
+    let big = crowded_grid(FOLLOW_MAX + 1);
+    let n = big.elements().count();
+    let big_scene = Scene::build(&big, &STUB);
+    let (follow, capped) = follow_only(&big, FOLLOW_MAX);
+    assert_eq!(follow, FOLLOW_MAX);
+    let at_cap = median(&big_scene, &big, &capped, follow);
+    println!("dependents, {n} elements: {follow} following (FOLLOW_MAX) {at_cap:?}");
+}
+
+/// Every shape of `board` moved, plus its arrows past the first `limit` unchanged, so exactly
+/// the returned count of arrows follow.
+fn follow_only(board: &Board, limit: usize) -> (usize, Vec<Element>) {
+    let is_arrow = |e: &&Element| matches!(e.kind, Kind::Arrow(_));
+    let mut overrides: Vec<Element> = board
         .elements()
         .filter(|e| !is_arrow(e))
         .map(|e| moved(e, 7, 3))
         .collect();
-    let arrows = all.len() - capped.len();
-    // Every shape plus the arrows past the first `follow`, so exactly `follow` arrows follow.
-    let follow = FOLLOW_MAX.min(arrows);
-    capped.extend(board.elements().filter(is_arrow).skip(follow).cloned());
-    let time = |overrides: &[Element], want: usize| {
-        let mut times: Vec<_> = (0..21)
-            .map(|_| {
-                let start = Instant::now();
-                let n = scene.dependents(&board, overrides, &STUB).len();
-                let t = start.elapsed();
-                assert_eq!(n, want);
-                t
-            })
-            .collect();
-        times.sort();
-        times[10]
-    };
-    let base = time(&all, 0);
-    let at_cap = time(&capped, follow);
-    let each = at_cap.saturating_sub(base) / u32::try_from(follow.max(1)).unwrap();
-    println!(
-        "dependents, 10,000 elements: select-all {base:?}; \
-         {follow} following {at_cap:?}, {each:?} each"
-    );
+    let follow = limit.min(board.elements().filter(is_arrow).count());
+    overrides.extend(board.elements().filter(is_arrow).skip(follow).cloned());
+    (follow, overrides)
+}
+
+/// The median of 21 timed `dependents` calls, each checked to draft `want` arrows.
+fn median(scene: &Scene, board: &Board, overrides: &[Element], want: usize) -> Duration {
+    let mut times: Vec<_> = (0..21)
+        .map(|_| {
+            let start = Instant::now();
+            let n = scene.dependents(board, overrides, &STUB).len();
+            let t = start.elapsed();
+            assert_eq!(n, want, "drafted arrows");
+            t
+        })
+        .collect();
+    times.sort();
+    times[10]
 }

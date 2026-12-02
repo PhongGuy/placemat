@@ -1,7 +1,7 @@
 //! Input mappings: what one scroll event does to the camera, and how window pointer events
 //! become the select tool's world-space pointers.
 
-use gpui_kit::{MouseButton, MouseMoveEvent, ScrollDelta, px};
+use gpui_kit::{Modifiers, MouseButton, MouseMoveEvent, ScrollDelta, px};
 use placemat_core::edit::{Button, Pointer};
 use placemat_core::scene::Camera;
 
@@ -51,6 +51,16 @@ pub fn tool_button(b: MouseButton) -> Option<Button> {
     }
 }
 
+/// Whether `m` holds the no-bind key: Cmd on macOS, where Ctrl-click is a secondary click,
+/// and Ctrl elsewhere. The same rule as GPUI's `Modifiers::secondary`, without its `&App`.
+pub fn no_bind(m: Modifiers) -> bool {
+    if cfg!(target_os = "macos") {
+        m.platform
+    } else {
+        m.control
+    }
+}
+
 /// The tool's move for a window pointer move over a canvas at `canvas_origin`. Any held
 /// button keeps the gesture alive: `dragging()` reports the left button only, so a middle
 /// pan would cancel on its first step.
@@ -59,7 +69,7 @@ pub fn move_pointer(event: &MouseMoveEvent, canvas_origin: (f64, f64), camera: C
         at: world_at(window_px(event.position), canvas_origin, camera),
         held: event.pressed_button.is_some(),
         shift: event.modifiers.shift,
-        no_bind: false,
+        no_bind: no_bind(event.modifiers),
     }
 }
 

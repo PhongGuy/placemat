@@ -267,7 +267,7 @@ async fn two_boxes_restyled_red_change_exactly_two_stroke_lines_and_undo_restore
         );
     }
 
-    // The card handed focus back to the board, so its keys still work.
+    // One undo takes back the whole restyle of both boxes.
     pilot.ok("key", json!({"keys": "ctrl-z"})).await;
     assert_eq!(
         save(&pilot, &path).await,
@@ -360,5 +360,24 @@ async fn a_wheel_over_the_card_leaves_the_canvas_still() {
         rect(node(&tree(&pilot).await, "shape-a")),
         before,
         "no pan or zoom"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_board_keeps_focus_after_a_pick_once_the_card_is_gone() {
+    let original = write(&style_board(BLACK)).unwrap();
+    let (pilot, _dir, path) = open(&original, DEFAULT, "light").await;
+    click_shape(&pilot, "a", false).await;
+    click_shape(&pilot, "c", true).await;
+    press(&pilot, "style-stroke-red").await;
+    // Escape empties the selection and so removes the card and its clicked toggle; undo then
+    // reaches the board only if the pick handed focus back to it.
+    pilot.ok("key", json!({"keys": "escape"})).await;
+    assert!(find_node(&tree(&pilot).await, "style-card").is_none());
+    pilot.ok("key", json!({"keys": "ctrl-z"})).await;
+    assert_eq!(
+        save(&pilot, &path).await,
+        original,
+        "undo reached the board"
     );
 }

@@ -31,28 +31,37 @@ pub fn bind_target(
         .last()
 }
 
-/// Whether every bound end of `e` may bind where it points: the target is found by `find`,
-/// is a rect, ellipse, diamond or text, is not `e` itself, and is not the other end's target.
-/// Anything but an arrow passes.
-pub(super) fn bindable<'a>(e: &Element, find: impl Fn(&ElementId) -> Option<&'a Element>) -> bool {
+/// Whether every bound end of `e` passes [`end_bindable`] against its other end. Anything
+/// but an arrow passes.
+pub(super) fn bindable<'a>(
+    e: &Element,
+    find: impl Fn(&ElementId) -> Option<&'a Element> + Copy,
+) -> bool {
     let Kind::Arrow(a) = &e.kind else {
         return true;
     };
-    let target = |end: &ArrowEnd| match end {
-        ArrowEnd::Bound { target, .. } => Some(target.clone()),
-        ArrowEnd::Free(_) => None,
-    };
-    let (from, to) = (target(&a.from), target(&a.to));
-    if from.is_some() && from == to {
-        return false;
-    }
-    [from, to].into_iter().flatten().all(|t| {
-        t != e.id
-            && find(&t).is_some_and(|el| {
-                matches!(
-                    el.kind,
-                    Kind::Rect(_) | Kind::Ellipse(_) | Kind::Diamond(_) | Kind::Text(_)
-                )
-            })
-    })
+    [(&a.from, &a.to), (&a.to, &a.from)]
+        .into_iter()
+        .all(|(end, other)| match end {
+            ArrowEnd::Bound { target, .. } => end_bindable(&e.id, target, other, find),
+            ArrowEnd::Free(_) => true,
+        })
+}
+
+/// Whether arrow `arrow`'s end may bind to `target`: `find` finds it as a rect, ellipse,
+/// diamond or text, it is not the arrow itself, and `other` end is not bound to it.
+pub(super) fn end_bindable<'a>(
+    arrow: &ElementId,
+    target: &ElementId,
+    other: &ArrowEnd,
+    find: impl Fn(&ElementId) -> Option<&'a Element>,
+) -> bool {
+    let shared = matches!(other, ArrowEnd::Bound { target: t, .. } if t == target);
+    let kind_ok = find(target).is_some_and(|el| {
+        matches!(
+            el.kind,
+            Kind::Rect(_) | Kind::Ellipse(_) | Kind::Diamond(_) | Kind::Text(_)
+        )
+    });
+    target != arrow && !shared && kind_ok
 }

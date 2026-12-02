@@ -150,3 +150,13 @@ fn an_insert_with_an_unbindable_end_is_refused_whole() {
     assert_eq!(text(&d), before);
     assert_eq!(d.history_len(), 0);
 }
+
+#[test]
+fn binding_one_end_ignores_a_loaded_bad_binding_on_the_other() {
+    let loaded = ALL_KINDS.replace("    from 120 340", "    from \"e5Gp0vXa\" x=0 y=0");
+    let mut d = doc_from_text(&loaded);
+    assert!(
+        d.apply(bind(FREE, LineEnd::End, RECT, 0, 5_000), &STUB)
+            .unwrap()
+    );
+}

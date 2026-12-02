@@ -356,9 +356,16 @@ impl Document {
             && let Some(after) = handle::reshaped(e, g)
             && after != *e
         {
-            if matches!(g, Geometry::Bind { .. }) && !bind::bindable(&after, |t| self.board.get(t))
-            {
-                return Err(EditError::Unbindable);
+            // Only the end being bound is checked, so a loaded bad binding on the other end
+            // does not block it.
+            if let (Geometry::Bind { end, target, .. }, Kind::Arrow(a)) = (g, &e.kind) {
+                let other = match end {
+                    LineEnd::Start => &a.to,
+                    LineEnd::End => &a.from,
+                };
+                if !bind::end_bindable(id, target, other, |t| self.board.get(t)) {
+                    return Err(EditError::Unbindable);
+                }
             }
             // Normalising a stored negative side flips the frame anchors live in, so the
             // arrows bound here mirror on that axis to stay where they were drawn.

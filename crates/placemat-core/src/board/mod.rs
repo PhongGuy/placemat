@@ -122,7 +122,7 @@ impl LimitReached {
 /// Largest magnitude of a coordinate or size, in whole units.
 pub(crate) const COORD_MAX: i32 = 1 << 24;
 /// Largest magnitude of a path point, in tenths.
-const POINT_MAX: i32 = 10 * COORD_MAX;
+pub(crate) const POINT_MAX: i32 = 10 * COORD_MAX;
 /// Largest stroke width and font size, in tenths.
 const TENTHS_MAX: u16 = 1000;
 /// Largest roughness, in tenths.

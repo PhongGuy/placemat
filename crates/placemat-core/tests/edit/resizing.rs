@@ -1,13 +1,15 @@
 //! Resizing through the handles: the gesture, its draft, the one commit, and the cancels.
 
-use placemat_core::board::{Boxed, Element, Kind, Point, Size};
+use placemat_core::board::{ArrowEnd, Boxed, Element, Kind, Path, Point, Size};
 use placemat_core::edit::{
-    Button, Document, Edit, Effect, Geometry, Handle, Pointer, Tools, handles,
+    Button, Document, Edit, Effect, Geometry, Handle, LineEnd, Pointer, Tools, handles,
 };
 
 use crate::board_util::ALL_KINDS;
 use crate::create::{feed, left, mv, tools, up};
-use crate::util::{STUB, board_of, doc, doc_from_text, el, id, rect, sel, text};
+use crate::util::{
+    STUB, arrow, board_of, bound, doc, doc_from_text, el, free, id, rect, sel, text,
+};
 
 /// The second rect of `ALL_KINDS`: at 480 120, size 200 100.
 pub const RECT: &str = "7hWc4nRd";
@@ -424,4 +426,170 @@ fn shift_keeps_the_ratio_at_the_coordinate_limit() {
     let far = 3.0 * f64::from(M);
     let effect = drag(&mut t, &mut d, Handle::Se, (far, 0.0), true);
     assert_eq!(effect, resize_box("w", (0, 0), (M, M / 2)));
+}
+
+/// At 580 220; its two ends are 1.6 units apart, so their handles overlap.
+const LINE: &str = "e5Gp0vXa";
+const LINE_POINTS: &str = "points 0 0 0 100 -0.5 1.5";
+/// Free from 120 340 to -40 -7.
+const ARROW: &str = "aFree001";
+
+fn resize_end(i: &str, end: LineEnd, x: i32, y: i32) -> Effect {
+    Effect::Commit(Edit::Resize {
+        id: id(i),
+        geometry: Geometry::End {
+            end,
+            to: Point::new(x, y),
+        },
+    })
+}
+
+fn points_of(d: &Document, i: &str) -> Vec<Point> {
+    if let Kind::Line(p) = &d.board().get(&id(i)).expect("on the board").kind {
+        return p.points.clone();
+    }
+    panic!("{i} is not a line")
+}
+
+fn to_of(d: &Document) -> ArrowEnd {
+    if let Kind::Arrow(a) = &d.board().get(&id("a")).expect("on the board").kind {
+        return a.to.clone();
+    }
+    panic!("a is not an arrow")
+}
+
+#[test]
+fn a_line_end_changes_only_the_points_line() {
+    let (mut t, mut d) = (tools(), selected(&[LINE]));
+    let effect = drag(&mut t, &mut d, Handle::End, (3.0, 4.5), false);
+    assert_eq!(effect, resize_end(LINE, LineEnd::End, 5825, 2260));
+    assert_eq!(
+        text(&d),
+        ALL_KINDS.replacen(LINE_POINTS, "points 0 0 0 100 2.5 6", 1)
+    );
+    assert!(d.undo(&STUB));
+    assert_eq!(text(&d), ALL_KINDS);
+
+    let (mut t, mut d) = (tools(), selected(&[LINE]));
+    let effect = drag(&mut t, &mut d, Handle::Start, (-4.0, -3.0), false);
+    assert_eq!(effect, resize_end(LINE, LineEnd::Start, 5760, 2170));
+    assert_eq!(
+        text(&d),
+        ALL_KINDS.replacen(LINE_POINTS, "points -4 -3 0 100 -0.5 1.5", 1)
+    );
+}
+
+#[test]
+fn an_arrow_free_end_changes_only_its_own_line() {
+    let (mut t, mut d) = (tools(), selected(&[ARROW]));
+    let effect = drag(&mut t, &mut d, Handle::End, (50.4, 10.2), false);
+    assert_eq!(effect, resize_end(ARROW, LineEnd::End, 100, 30));
+    assert_eq!(text(&d), ALL_KINDS.replacen("to -40 -7", "to 10 3", 1));
+    assert!(d.undo(&STUB));
+    assert_eq!(text(&d), ALL_KINDS);
+
+    let (mut t, mut d) = (tools(), selected(&[ARROW]));
+    drag(&mut t, &mut d, Handle::Start, (0.0, 5.0), false);
+    assert_eq!(
+        text(&d),
+        ALL_KINDS.replacen("from 120 340", "from 120 345", 1)
+    );
+}
+
+/// Line `l` through (0, 0), (100, 0), (100, 100), selected.
+fn three_point_line() -> Document {
+    let points = vec![
+        Point::new(0, 0),
+        Point::new(1000, 0),
+        Point::new(1000, 1000),
+    ];
+    let line = el("l", "a1", Kind::Line(Path::new(Point::new(0, 0), points)));
+    let mut d = doc(&board_of(vec![line]));
+    d.select(sel(&["l"]));
+    d
+}
+
+#[test]
+fn shift_snaps_a_line_end_about_its_neighbouring_vertex() {
+    // About the middle vertex the end lands straight below it; about the start it would not.
+    let (mut t, mut d) = (tools(), three_point_line());
+    drag(&mut t, &mut d, Handle::End, (10.0, 100.0), true);
+    let want = vec![
+        Point::new(0, 0),
+        Point::new(1000, 0),
+        Point::new(1000, 2002),
+    ];
+    assert_eq!(points_of(&d, "l"), want);
+
+    let (mut t, mut d) = (tools(), three_point_line());
+    drag(&mut t, &mut d, Handle::End, (10.0, 100.0), false);
+    let want = vec![
+        Point::new(0, 0),
+        Point::new(1000, 0),
+        Point::new(1100, 2000),
+    ];
+    assert_eq!(points_of(&d, "l"), want);
+}
+
+/// Arrow `a` from `from` to a free (100, 0), beside rect `r` whose right middle is (-100, 0).
+fn arrow_board(from: ArrowEnd) -> Document {
+    let mut d = doc(&board_of(vec![
+        rect("r", "a1", -300, -50),
+        arrow("a", "a2", from, free(100, 0)),
+    ]));
+    d.select(sel(&["a"]));
+    d
+}
+
+#[test]
+fn shift_snaps_a_free_arrow_end_about_its_other_free_end() {
+    let (mut t, mut d) = (tools(), arrow_board(free(0, 0)));
+    drag(&mut t, &mut d, Handle::End, (0.0, 60.0), true);
+    assert_eq!(to_of(&d), free(101, 58));
+    // With the other end bound, Shift moves the end unsnapped (snapping about it waits for #16).
+    let (mut t, mut d) = (tools(), arrow_board(bound("r", 10000, 5000)));
+    drag(&mut t, &mut d, Handle::End, (0.0, 60.0), true);
+    assert_eq!(to_of(&d), free(100, 60));
+}
+
+#[test]
+fn ends_clamp_to_the_range_and_the_commit_lands() {
+    let far = 3.0 * f64::from(M);
+    let line = el(
+        "l",
+        "a1",
+        Kind::Line(Path::new(
+            Point::new(0, 0),
+            vec![Point::new(0, 0), Point::new(1000, 0)],
+        )),
+    );
+    let mut d = doc(&board_of(vec![line]));
+    d.select(sel(&["l"]));
+    let mut t = tools();
+    drag(&mut t, &mut d, Handle::End, (far, 0.0), false);
+    assert_eq!(
+        points_of(&d, "l"),
+        vec![Point::new(0, 0), Point::new(10 * M, 0)]
+    );
+    drag(&mut t, &mut d, Handle::Start, (-far, 0.0), false);
+    assert_eq!(
+        points_of(&d, "l"),
+        vec![Point::new(-10 * M, 0), Point::new(10 * M, 0)]
+    );
+
+    let (mut t, mut d) = (tools(), arrow_board(free(0, 0)));
+    drag(&mut t, &mut d, Handle::End, (far, 0.0), false);
+    assert_eq!(to_of(&d), free(M, 0));
+    assert_eq!(d.history_len(), 1);
+}
+#[test]
+fn an_arrow_end_draft_is_what_commits() {
+    let (mut t, mut d) = (tools(), arrow_board(free(0, 0)));
+    let (x, y) = spot(&d, &t, Handle::End, 1.0);
+    feed(&mut t, &mut d, left(x, y), 1.0);
+    feed(&mut t, &mut d, mv(x + 30.4, y + 20.6, false), 1.0);
+    let draft = t.resizing().cloned().expect("a draft");
+    feed(&mut t, &mut d, up(x + 30.4, y + 20.6), 1.0);
+    assert_eq!(d.board().get(&id("a")), Some(&draft));
+    assert_eq!(to_of(&d), free(130, 21));
 }

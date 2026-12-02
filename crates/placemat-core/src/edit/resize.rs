@@ -1,10 +1,11 @@
 //! The resize gesture's maths: which handle a press grabs, the draft a drag makes from the
 //! element as it was, and the geometry that draft commits.
 
-use super::Document;
-use super::handle::{Geometry, Handle, handles};
+use super::create::end;
+use super::handle::{Geometry, Handle, LineEnd, handles};
 use super::tool::{HIT_MARGIN_PX, offset};
-use crate::board::{COORD_MAX, Element, Kind, Point, Size};
+use super::{Document, snapped};
+use crate::board::{ArrowEnd, COORD_MAX, Element, Kind, POINT_MAX, Point, Size};
 
 /// The element whose handles show: the only one selected, on a writable board.
 pub(crate) fn target(doc: &Document) -> Option<&Element> {
@@ -58,19 +59,115 @@ pub(crate) fn resized(
             b.at = Point::new(ax, ay);
             b.size = Size::new(w, h);
         }
-        Kind::Line(_) | Kind::Arrow(_) | Kind::Text(_) | Kind::Freedraw(_) => return None,
+        Kind::Line(p) => {
+            // Work in tenths relative to the origin; the snap pivots on the neighbouring vertex.
+            let which = line_end(handle)?;
+            let i = slot(which, p.points.len())?;
+            let neighbour = match which {
+                LineEnd::Start => p.points.get(1),
+                LineEnd::End => i.checked_sub(1).and_then(|j| p.points.get(j)),
+            }
+            .map(|q| (f64::from(q.x), f64::from(q.y)));
+            let base_point = *p.points.get(i)?;
+            let tenths = |from: f64, to: f64| ((to - from) * 10.0).round();
+            let moved = (
+                f64::from(base_point.x) + tenths(start.0, at.0),
+                f64::from(base_point.y) + tenths(start.1, at.1),
+            );
+            let moved = match neighbour {
+                Some(n) if shift && n != moved => end(base, n, moved, true),
+                Some(_) | None => moved,
+            };
+            let max = f64::from(POINT_MAX);
+            let clamp = |v: f64| v.round().clamp(-max, max) as i32;
+            *p.points.get_mut(i)? = Point::new(clamp(moved.0), clamp(moved.1));
+        }
+        Kind::Arrow(a) => {
+            let (own, other) = match line_end(handle)? {
+                LineEnd::Start => (&mut a.from, &a.to),
+                LineEnd::End => (&mut a.to, &a.from),
+            };
+            let ArrowEnd::Free(p) = own else {
+                return None;
+            };
+            let (dx, dy) = offset(start, at);
+            let moved = (
+                f64::from(p.x) + f64::from(dx),
+                f64::from(p.y) + f64::from(dy),
+            );
+            // Shift snaps only about a free other end; a bound one has no fixed point here.
+            let moved = match other {
+                ArrowEnd::Free(o) if shift => {
+                    let o = (f64::from(o.x), f64::from(o.y));
+                    if o == moved {
+                        moved
+                    } else {
+                        end(base, o, moved, true)
+                    }
+                }
+                ArrowEnd::Free(_) | ArrowEnd::Bound { .. } => moved,
+            };
+            *p = snapped(moved);
+        }
+        Kind::Text(_) | Kind::Freedraw(_) => return None,
     }
     Some(draft)
 }
 
 /// The geometry `draft` commits for `handle`, or None when it has none to write.
-pub(crate) fn geometry_of(draft: &Element, _handle: Handle) -> Option<Geometry> {
+pub(crate) fn geometry_of(draft: &Element, handle: Handle) -> Option<Geometry> {
     match &draft.kind {
         Kind::Rect(b) | Kind::Ellipse(b) | Kind::Diamond(b) => Some(Geometry::Box {
             at: b.at,
             size: b.size,
         }),
-        Kind::Line(_) | Kind::Arrow(_) | Kind::Text(_) | Kind::Freedraw(_) => None,
+        Kind::Line(p) => {
+            let end = line_end(handle)?;
+            let q = p.points.get(slot(end, p.points.len())?)?;
+            // World tenths of the end: the origin in tenths plus the point.
+            let world = |o: i32, v: i32| o.checked_mul(10)?.checked_add(v);
+            let to = Point::new(world(p.at.x, q.x)?, world(p.at.y, q.y)?);
+            Some(Geometry::End { end, to })
+        }
+        Kind::Arrow(a) => {
+            let end = line_end(handle)?;
+            let point = match end {
+                LineEnd::Start => &a.from,
+                LineEnd::End => &a.to,
+            };
+            match point {
+                ArrowEnd::Free(q) => Some(Geometry::End {
+                    end,
+                    to: Point::new(q.x.checked_mul(10)?, q.y.checked_mul(10)?),
+                }),
+                ArrowEnd::Bound { .. } => None,
+            }
+        }
+        Kind::Text(_) | Kind::Freedraw(_) => None,
+    }
+}
+
+/// The line end a handle grabs; None for a box handle.
+fn line_end(h: Handle) -> Option<LineEnd> {
+    match h {
+        Handle::Start => Some(LineEnd::Start),
+        Handle::End => Some(LineEnd::End),
+        Handle::Nw
+        | Handle::N
+        | Handle::Ne
+        | Handle::E
+        | Handle::Se
+        | Handle::S
+        | Handle::Sw
+        | Handle::W => None,
+    }
+}
+
+/// The index of `end` among `len` points; None for a line with no points.
+fn slot(end: LineEnd, len: usize) -> Option<usize> {
+    match end {
+        LineEnd::Start => (len > 0).then_some(0),
+        LineEnd::End => len.checked_sub(1),
     }
 }
 

@@ -546,7 +546,8 @@ fn shift_snaps_a_free_arrow_end_about_its_other_free_end() {
     let (mut t, mut d) = (tools(), arrow_board(free(0, 0)));
     drag(&mut t, &mut d, Handle::End, (0.0, 60.0), true);
     assert_eq!(to_of(&d), free(101, 58));
-    // With the other end bound, Shift moves the end unsnapped (snapping about it waits for #16).
+    // With the other end bound, Shift moves the end unsnapped; snapping about a bound end
+    // waits for arrow binding.
     let (mut t, mut d) = (tools(), arrow_board(bound("r", 10000, 5000)));
     drag(&mut t, &mut d, Handle::End, (0.0, 60.0), true);
     assert_eq!(to_of(&d), free(100, 60));
@@ -582,6 +583,7 @@ fn ends_clamp_to_the_range_and_the_commit_lands() {
     assert_eq!(to_of(&d), free(M, 0));
     assert_eq!(d.history_len(), 1);
 }
+
 #[test]
 fn an_arrow_end_draft_is_what_commits() {
     let (mut t, mut d) = (tools(), arrow_board(free(0, 0)));

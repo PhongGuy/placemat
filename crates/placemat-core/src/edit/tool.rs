@@ -115,7 +115,6 @@ enum State {
         id: ElementId,
         handle: Handle,
         start: (f64, f64),
-        at: (f64, f64),
         shift: bool,
         base: Box<Element>,
         draft: Box<Element>,
@@ -309,7 +308,6 @@ impl SelectTool {
                     id: id.clone(),
                     handle,
                     start,
-                    at,
                     shift,
                     base: Box::new(base),
                     draft: Box::new(draft),
@@ -319,7 +317,6 @@ impl SelectTool {
             State::Resizing {
                 handle,
                 start,
-                at: last,
                 shift: held_shift,
                 base,
                 draft,
@@ -328,7 +325,7 @@ impl SelectTool {
                 if let Some(d) = resize::resized(base, *handle, *start, at, shift) {
                     **draft = d;
                 }
-                (*last, *held_shift) = (at, shift);
+                *held_shift = shift;
                 Effect::Redraw
             }
             State::Translating { start, offset: o } => {

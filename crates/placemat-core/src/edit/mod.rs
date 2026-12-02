@@ -10,7 +10,9 @@ mod tools;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-pub use handle::{EDGE_HANDLE_MIN_PX, Geometry, Handle, LineEnd, OUTLINE_GAP_PX, handles};
+pub use handle::{
+    EDGE_HANDLE_MIN_PX, Geometry, Handle, LineEnd, OUTLINE_GAP_PX, handle_at, handles,
+};
 use history::{Change, Entry, History};
 pub use tool::*;
 pub use tools::{ToolKind, Tools};

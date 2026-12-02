@@ -250,3 +250,46 @@ async fn a_read_only_board_shows_no_handles() {
     let after = rect(node(&pilot.ok("tree", json!({})).await, "shape-a"));
     assert_eq!(after, before, "a read-only board does not resize");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn escape_mid_resize_leaves_the_board_unchanged() {
+    let original = write(&resize_board()).unwrap();
+    let (pilot, _dir, path) = open(&original).await;
+    let bytes = std::fs::read(&path).unwrap();
+    let tree = select(&pilot, "a").await;
+    assert!(
+        find_node(&tree, "handle-a-se").is_some(),
+        "{:?}",
+        handle_ids(&tree)
+    );
+    let from = leaf_centre(&tree, "handle-a-se");
+    let to = (from.0 + 60.0, from.1 + 40.0);
+    // The button stays down after the reply, so the draft is live while Escape arrives.
+    let held = pilot
+        .ok(
+            "drag",
+            json!({"from": at(from), "to": at(to), "hold": true}),
+        )
+        .await;
+    assert_eq!(held["held"], json!(true), "{held}");
+    let live = leaf_centre(&pilot.ok("tree", json!({})).await, "handle-a-se");
+    assert!(
+        (live.0 - to.0).abs() < 2.0 && (live.1 - to.1).abs() < 2.0,
+        "the held draft follows the pointer: {from:?} -> {live:?}"
+    );
+    pilot.ok("key", json!({"keys": "escape"})).await;
+    // Releasing where the pointer already is must not revive the cancelled gesture.
+    pilot.ok("drag", json!({})).await;
+    // Escape ends the gesture but keeps the selection, so the handle is back at its corner.
+    let back = leaf_centre(&pilot.ok("tree", json!({})).await, "handle-a-se");
+    assert!(
+        (back.0 - from.0).abs() < 2.0 && (back.1 - from.1).abs() < 2.0,
+        "the handle returns: {from:?} -> {back:?}"
+    );
+    save(&pilot, &path).await;
+    assert_eq!(
+        std::fs::read(&path).unwrap(),
+        bytes,
+        "Escape leaves the file byte for byte as it was"
+    );
+}

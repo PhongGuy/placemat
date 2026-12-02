@@ -5,6 +5,7 @@ mod create;
 mod handle;
 mod history;
 mod resize;
+mod style;
 mod tool;
 mod tools;
 
@@ -14,6 +15,7 @@ pub use handle::{
     EDGE_HANDLE_MIN_PX, Geometry, Handle, LineEnd, OUTLINE_GAP_PX, handle_at, handles,
 };
 use history::{Change, Entry, History};
+pub use style::StylePatch;
 pub use tool::*;
 pub use tools::{ToolKind, Tools};
 
@@ -68,6 +70,14 @@ pub enum Edit {
         id: ElementId,
         /// Its new box, or the new position of one line or free arrow end.
         geometry: Geometry,
+    },
+    /// Restyles each listed element; ids not on the board are skipped, fields a kind does not
+    /// take are ignored, and an element left equal is not recorded.
+    Style {
+        /// The elements to restyle.
+        ids: Vec<ElementId>,
+        /// The style fields to write.
+        patch: StylePatch,
     },
 }
 
@@ -205,6 +215,7 @@ impl Document {
                 changes
             }
             Edit::Resize { id, geometry } => self.resized(&id, &geometry),
+            Edit::Style { ids, patch } => self.styled(&ids, &patch),
         };
         if changes.is_empty() {
             return Ok(false);
@@ -338,6 +349,26 @@ impl Document {
                 after: Some(after),
             };
             changes.insert(id.clone(), change);
+        }
+        changes
+    }
+
+    /// Every element `ids` names that `patch` alters, before and after. Ranges are checked
+    /// when the changes are put, which refuses the whole restyle.
+    fn styled(&self, ids: &[ElementId], patch: &StylePatch) -> BTreeMap<ElementId, Change> {
+        let mut changes = BTreeMap::new();
+        for id in ids {
+            let Some(e) = self.board.get(id) else {
+                continue;
+            };
+            let after = style::restyled(e, patch);
+            if after != *e {
+                let change = Change {
+                    before: Some(e.clone()),
+                    after: Some(after),
+                };
+                changes.insert(id.clone(), change);
+            }
         }
         changes
     }

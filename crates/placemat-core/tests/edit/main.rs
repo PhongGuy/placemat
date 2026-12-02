@@ -15,6 +15,7 @@ mod memory;
 mod resize;
 mod resizing;
 mod shapes;
+mod style;
 mod tool;
 #[allow(dead_code)]
 mod util;

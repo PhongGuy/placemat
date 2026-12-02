@@ -3,7 +3,9 @@
 
 use gpui_kit::Rgba;
 use placemat_core::board::{Appearance, Colour, Dash, FillStyle, Head};
-use placemat_core::edit::{FillSet, StylePatch};
+use placemat_core::edit::{
+    Document, FillSet, Mixed, StylePatch, StyleSummary, Tools, style_summary,
+};
 
 use crate::viewer::paint;
 
@@ -97,6 +99,20 @@ impl Row {
             Row::EndHead => &END_HEADS,
         }
     }
+
+    /// Whether the summarised elements take this row at all.
+    pub fn shown(self, s: &StyleSummary) -> bool {
+        match self {
+            Row::Stroke => s.stroke_colour != Mixed::Absent,
+            Row::Fill => s.fill_colour != Mixed::Absent,
+            Row::FillStyle => s.fill_style != Mixed::Absent,
+            Row::Width => s.width != Mixed::Absent,
+            Row::Roughness => s.roughness != Mixed::Absent,
+            Row::Dash => s.dash != Mixed::Absent,
+            Row::StartHead => s.start_head != Mixed::Absent,
+            Row::EndHead => s.end_head != Mixed::Absent,
+        }
+    }
 }
 
 /// What one toggle sets.
@@ -158,6 +174,20 @@ impl Pick {
         }
         p
     }
+
+    /// Whether every summarised element holds exactly this pick's value.
+    pub fn checked(self, s: &StyleSummary) -> bool {
+        match self {
+            Pick::Stroke(c) => s.stroke_colour == Mixed::Uniform(c),
+            Pick::Fill(c) => s.fill_colour == Mixed::Uniform(c),
+            Pick::FillStyle(f) => s.fill_style == Mixed::Uniform(f),
+            Pick::Width(w) => s.width == Mixed::Uniform(w),
+            Pick::Roughness(r) => s.roughness == Mixed::Uniform(r),
+            Pick::Dash(d) => s.dash == Mixed::Uniform(d),
+            Pick::StartHead(h) => s.start_head == Mixed::Uniform(h),
+            Pick::EndHead(h) => s.end_head == Mixed::Uniform(h),
+        }
+    }
 }
 
 /// One toggle on the card: its slug and what it sets.
@@ -180,6 +210,17 @@ impl Choice {
     pub fn tooltip(&self) -> String {
         format!("{} {}", self.pick.row().label(), self.slug)
     }
+}
+
+/// The style the card shows: the selection's summary when anything is selected, else the
+/// active tool's defaults. `None` when no row is shown, as for Select with nothing selected.
+pub fn card_rows(doc: &Document, tools: &Tools) -> Option<StyleSummary> {
+    let s = if doc.selection().is_empty() {
+        tools.style_defaults()
+    } else {
+        style_summary(doc)
+    };
+    ROWS.iter().any(|r| r.shown(&s)).then_some(s)
 }
 
 /// The colour `colour` is painted with on the canvas, so a swatch matches the shapes.
@@ -254,11 +295,70 @@ const END_HEADS: [Choice; 5] = [
 mod tests {
     use std::collections::BTreeSet;
 
-    use placemat_core::board::{Appearance, Colour, Dash, FillStyle, Head};
-    use placemat_core::edit::{FillSet, StylePatch};
+    use placemat_core::board::{
+        Appearance, Arrow, ArrowEnd, Board, Boxed, Colour, Dash, Element, ElementId, Fill,
+        FillStyle, Head, Kind, Point, Rng, Seed, Size, ZKey, load, write,
+    };
+    use placemat_core::edit::{
+        Document, FillSet, Mixed, StylePatch, StyleSummary, ToolKind, Tools,
+    };
+    use placemat_core::scene::{FixedAdvance, Scene};
 
-    use super::{Choice, Pick, ROWS, Row, swatch};
+    use super::{Choice, Pick, ROWS, Row, card_rows, swatch};
     use crate::viewer::paint;
+
+    const MEASURE: FixedAdvance = FixedAdvance::new(0.6, 1.25);
+
+    fn black() -> Colour {
+        hex(0x1e1e1e)
+    }
+
+    fn id(s: &str) -> ElementId {
+        ElementId::new(s).unwrap()
+    }
+
+    /// A 200 x 100 box at the origin, solid #a5d8ff, outlined in `stroke`.
+    fn rect(i: &str, z: &str, stroke: Colour) -> Element {
+        let mut b = Boxed::new(Point::new(0, 0), Size::new(200, 100));
+        b.fill = Fill::Colour {
+            colour: hex(0xa5d8ff),
+            style: FillStyle::Solid,
+        };
+        let mut e = Element::new(
+            id(i),
+            Seed::new(1).unwrap(),
+            ZKey::new(z).unwrap(),
+            Kind::Rect(b),
+        );
+        e.stroke.colour = stroke;
+        e
+    }
+
+    /// A free arrow from (0, 300) to (200, 300) with the default heads.
+    fn arrow(i: &str, z: &str) -> Element {
+        let a = Arrow::new(
+            ArrowEnd::Free(Point::new(0, 300)),
+            ArrowEnd::Free(Point::new(200, 300)),
+        );
+        Element::new(
+            id(i),
+            Seed::new(2).unwrap(),
+            ZKey::new(z).unwrap(),
+            Kind::Arrow(a),
+        )
+    }
+
+    fn doc_with(elements: Vec<Element>, selected: &[&str]) -> Document {
+        let mut board = Board::new();
+        for e in elements {
+            board.insert(e).unwrap();
+        }
+        let loaded = load(write(&board).unwrap().as_bytes()).unwrap();
+        let scene = Scene::build(&loaded.board, &MEASURE);
+        let mut doc = Document::new(loaded, scene);
+        doc.select(selected.iter().map(|i| id(i)).collect());
+        doc
+    }
 
     fn hex(v: u32) -> Colour {
         let [_, r, g, b] = v.to_be_bytes();
@@ -409,5 +509,106 @@ mod tests {
             swatch(red, Appearance::Light),
             swatch(red, Appearance::Dark)
         );
+    }
+
+    #[test]
+    fn a_uniform_row_checks_its_value_and_mixed_absent_or_unknown_check_nothing() {
+        let mut s = StyleSummary::default();
+        s.stroke_colour = Mixed::Uniform(hex(0xe03131));
+        s.fill_colour = Mixed::Uniform(None);
+        s.width = Mixed::Mixed;
+        s.roughness = Mixed::Uniform(30);
+        let checked = |row: Row| -> Vec<String> {
+            row.choices()
+                .iter()
+                .filter(|c| c.pick.checked(&s))
+                .map(|c| c.id())
+                .collect()
+        };
+        assert_eq!(checked(Row::Stroke), ["style-stroke-red"]);
+        assert_eq!(checked(Row::Fill), ["style-fill-none"]);
+        assert!(checked(Row::Width).is_empty(), "mixed checks nothing");
+        assert!(
+            checked(Row::Roughness).is_empty(),
+            "a value off the palette checks nothing"
+        );
+        assert!(checked(Row::Dash).is_empty(), "absent checks nothing");
+        for row in [Row::Stroke, Row::Fill, Row::Width, Row::Roughness] {
+            assert!(row.shown(&s), "{row:?}");
+        }
+        for row in [Row::FillStyle, Row::Dash, Row::StartHead, Row::EndHead] {
+            assert!(!row.shown(&s), "{row:?}");
+        }
+    }
+
+    #[test]
+    fn select_with_nothing_selected_hides_the_card() {
+        let doc = doc_with(vec![rect("a", "a1", black())], &[]);
+        assert_eq!(card_rows(&doc, &Tools::new(Rng::seeded(7))), None);
+    }
+
+    #[test]
+    fn a_creation_tool_shows_its_defaults() {
+        let doc = doc_with(Vec::new(), &[]);
+        let mut tools = Tools::new(Rng::seeded(7));
+        tools.set(ToolKind::Rect, &doc);
+        let s = card_rows(&doc, &tools).expect("the rect tool shows the card");
+        for row in [
+            Row::Stroke,
+            Row::Fill,
+            Row::FillStyle,
+            Row::Width,
+            Row::Roughness,
+            Row::Dash,
+        ] {
+            assert!(row.shown(&s), "{row:?}");
+        }
+        assert!(
+            !Row::StartHead.shown(&s) && !Row::EndHead.shown(&s),
+            "{s:?}"
+        );
+        assert!(Pick::Stroke(black()).checked(&s));
+        assert!(Pick::Fill(None).checked(&s));
+        assert!(Pick::FillStyle(FillStyle::Hachure).checked(&s));
+        assert!(Pick::Width(20).checked(&s));
+        assert!(Pick::Roughness(10).checked(&s));
+        assert!(Pick::Dash(Dash::Solid).checked(&s));
+
+        tools.set(ToolKind::Arrow, &doc);
+        let s = card_rows(&doc, &tools).expect("the arrow tool shows the card");
+        assert!(Row::StartHead.shown(&s) && Row::EndHead.shown(&s), "{s:?}");
+        assert!(!Row::Fill.shown(&s) && !Row::FillStyle.shown(&s), "{s:?}");
+        assert!(Pick::StartHead(Head::None).checked(&s));
+        assert!(Pick::EndHead(Head::Arrow).checked(&s));
+    }
+
+    #[test]
+    fn a_selection_shows_its_own_rows() {
+        let red = hex(0xe03131);
+        let tools = Tools::new(Rng::seeded(7));
+        let elements = || {
+            vec![
+                rect("a", "a1", black()),
+                rect("c", "a2", red),
+                arrow("x", "a3"),
+            ]
+        };
+
+        let s = card_rows(&doc_with(elements(), &["a", "x"]), &tools).expect("a selection shows");
+        assert!(
+            ROWS.iter().all(|r| r.shown(&s)),
+            "a box and an arrow take every row: {s:?}"
+        );
+        assert!(Pick::Fill(Some(hex(0xa5d8ff))).checked(&s));
+        assert!(Pick::FillStyle(FillStyle::Solid).checked(&s));
+        assert!(Pick::Stroke(black()).checked(&s));
+
+        let s = card_rows(&doc_with(elements(), &["a", "c"]), &tools).expect("a selection shows");
+        assert!(
+            Row::Stroke.choices().iter().all(|c| !c.pick.checked(&s)),
+            "mixed strokes check nothing: {s:?}"
+        );
+        assert!(Pick::Width(20).checked(&s), "the widths agree");
+        assert!(!Row::EndHead.shown(&s), "boxes take no heads");
     }
 }

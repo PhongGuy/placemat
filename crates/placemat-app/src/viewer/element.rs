@@ -34,6 +34,10 @@ const DOT_PX: f32 = 2.0;
 
 /// The marquee's fill opacity over the theme's primary colour.
 const MARQUEE_ALPHA: f32 = 0.1;
+/// The bind hint's border width, in logical pixels.
+const HINT_BORDER_PX: f32 = 2.0;
+/// The bind hint's wash opacity over the theme's primary colour.
+const HINT_ALPHA: f32 = 0.15;
 
 /// The canvas that paints an editor's board through the shared camera.
 #[non_exhaustive]
@@ -98,6 +102,8 @@ pub struct Frame {
     marquee: Option<Bounds<Pixels>>,
     /// The handle target's resize handle squares, in window pixels.
     squares: Vec<Bounds<Pixels>>,
+    /// The box around the shape an arrow end would bind to, in window pixels.
+    hint: Option<Bounds<Pixels>>,
     /// The theme colour outlines and the marquee paint in.
     accent: Hsla,
     /// The theme colour handle squares fill with.
@@ -222,6 +228,12 @@ impl Element for BoardElement {
             camera,
             corner,
         );
+        // A read-only board never binds, so it never hints.
+        let hint = tool
+            .bind_hint()
+            .filter(|_| !doc.is_read_only())
+            .and_then(|id| hint_box(&items, &id))
+            .map(|r| on_canvas(r, corner));
         let squares = focus
             .iter()
             .flat_map(|f| &f.squares)
@@ -240,6 +252,7 @@ impl Element for BoardElement {
             outlines,
             marquee,
             squares,
+            hint,
             accent: cx.theme().primary,
             handle_fill: cx.theme().background,
             hitbox: window.insert_hitbox(bounds, HitboxBehavior::Normal),
@@ -303,9 +316,16 @@ impl Element for BoardElement {
                     }
                 }
             }
-            // Outlines, handle squares and the marquee sit over every element, the marquee topmost.
+            // Outlines, the bind hint, handle squares and the marquee sit over every element,
+            // the marquee topmost.
             for at in &frame.outlines {
                 window.paint_quad(outline(*at, frame.accent, BorderStyle::Solid));
+            }
+            if let Some(at) = frame.hint {
+                let hint = outline(at, frame.accent, BorderStyle::Solid)
+                    .border_widths(px(HINT_BORDER_PX))
+                    .background(frame.accent.opacity(HINT_ALPHA));
+                window.paint_quad(hint);
             }
             for at in &frame.squares {
                 let square = outline(*at, frame.accent, BorderStyle::Solid);
@@ -623,6 +643,14 @@ fn on_canvas(r: Rect, corner: (f32, f32)) -> Bounds<Pixels> {
         point(px(corner.0 + r.x0 as f32), px(corner.1 + r.y0 as f32)),
         size(px(r.width() as f32), px(r.height() as f32)),
     )
+}
+
+/// The canvas-relative box the bind hint paints for `target`: its painted item's screen box
+/// grown by OUTLINE_GAP_PX; None when the target is not among `items`.
+fn hint_box(items: &[Item], target: &placemat_core::board::ElementId) -> Option<Rect> {
+    let g = OUTLINE_GAP_PX;
+    let s = items.iter().find(|i| i.id == *target)?.screen;
+    Some(Rect::new(s.x0 - g, s.y0 - g, s.x1 + g, s.y1 + g))
 }
 
 /// The selection outlines and the marquee in window pixels: each selected item's screen box
@@ -1646,5 +1674,24 @@ mod tests {
         assert_eq!(ids(&[]), ["a", "b", "c"]);
         assert_eq!(ids(&["a"]), ["b", "c"]);
         assert_eq!(ids(&["a", "c"]), ["b"]);
+    }
+
+    #[test]
+    fn the_bind_hint_boxes_its_target_four_pixels_out_and_skips_an_unpainted_one() {
+        let items = [
+            placed("a", Rect::new(10.0, 20.0, 110.0, 70.0)),
+            placed("b", Rect::new(200.0, 20.0, 300.0, 70.0)),
+        ];
+        let b = placemat_core::board::ElementId::new("b").unwrap();
+        assert_eq!(
+            hint_box(&items, &b),
+            Some(Rect::new(196.0, 16.0, 304.0, 74.0))
+        );
+        let gone = placemat_core::board::ElementId::new("gone").unwrap();
+        assert_eq!(
+            hint_box(&items, &gone),
+            None,
+            "a culled target shows no hint"
+        );
     }
 }

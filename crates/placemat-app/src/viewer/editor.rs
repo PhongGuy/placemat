@@ -15,7 +15,7 @@ use placemat_core::board::{
     save,
 };
 use placemat_core::edit::{
-    Document, Edit, EditError, Effect, Handle, Pointer, StylePatch, ToolKind, Tools,
+    Button, Document, Edit, EditError, Effect, Handle, Pointer, StylePatch, ToolKind, Tools,
 };
 use placemat_core::scene::{Camera, Draft, Framing, Scene, TextMeasure};
 
@@ -263,6 +263,8 @@ impl BoardEditor {
         };
         let at = world_at(window_px(event.position), origin, camera);
         let shift = event.modifiers.shift;
+        let readied = before_press(&mut self.tools, &self.doc, button);
+        self.effect(readied, cx);
         let down = Pointer::Down {
             at,
             button,
@@ -432,6 +434,16 @@ pub(crate) fn painted_draft(tools: &Tools) -> Option<&Element> {
     tools.draft().or_else(|| tools.resizing())
 }
 
+/// Readies the tools for a press of `button`: an idle middle press drops the arrow tool's
+/// hover hint, which the pan would otherwise leave painted. Returns abandon's effect for
+/// that case, else `Effect::None`.
+pub(crate) fn before_press(tools: &mut Tools, doc: &Document, button: Button) -> Effect {
+    if button == Button::Middle && tools.is_idle() {
+        return tools.abandon(doc);
+    }
+    Effect::None
+}
+
 /// The arrows that follow the gesture in progress, drafted where they land: those bound to
 /// the resize draft, or to the `move_overrides` of the move preview. Empty when idle.
 pub(crate) fn following(
@@ -563,8 +575,8 @@ mod tests {
     use placemat_core::scene::{FixedAdvance, Scene};
 
     use super::{
-        Says, banner, following, hover_after, hovered, may_restyle, move_overrides, painted_draft,
-        refusal, says, style_edit,
+        Says, banner, before_press, following, hover_after, hovered, may_restyle, move_overrides,
+        painted_draft, refusal, says, style_edit,
     };
 
     const MEASURE: FixedAdvance = FixedAdvance::new(0.6, 1.25);
@@ -1017,5 +1029,32 @@ mod tests {
             doc.board().get(&ElementId::new("x").unwrap()).unwrap(),
             "both ends bound"
         );
+    }
+
+    #[test]
+    fn a_middle_press_drops_the_arrow_tools_hover_hint_and_a_left_press_keeps_it() {
+        let doc = doc_with_a(0);
+        let mut tools = Tools::new(Rng::seeded(7));
+        tools.set(ToolKind::Arrow, &doc);
+        let hover = Pointer::Move {
+            at: (195.0, 50.0),
+            held: false,
+            shift: false,
+            no_bind: false,
+        };
+        tools.pointer(&doc, hover, 1.0, &MEASURE);
+        let a = ElementId::new("a").unwrap();
+        assert_eq!(
+            tools.bind_hint(),
+            Some(a.clone()),
+            "5 px inside a's right side"
+        );
+        assert_eq!(before_press(&mut tools, &doc, Button::Left), Effect::None);
+        assert_eq!(tools.bind_hint(), Some(a));
+        assert_eq!(
+            before_press(&mut tools, &doc, Button::Middle),
+            Effect::Redraw
+        );
+        assert_eq!(tools.bind_hint(), None);
     }
 }

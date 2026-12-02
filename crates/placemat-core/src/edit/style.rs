@@ -1,6 +1,6 @@
 //! Restyling: which style rows each kind takes, and the copy of an element a style pick makes.
 
-use crate::board::{Colour, Dash, Element, Head, Kind};
+use crate::board::{Colour, Dash, Element, Fill, FillStyle, Head, Kind};
 
 /// A restyle: each set field is written into every element whose kind takes it.
 #[non_exhaustive]
@@ -18,6 +18,26 @@ pub struct StylePatch {
     pub start_head: Option<Head>,
     /// Mark at an arrow's `to` end.
     pub end_head: Option<Head>,
+    /// A box's fill.
+    pub fill: Option<FillSet>,
+}
+
+/// A change to a box's fill.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FillSet {
+    /// Unfilled.
+    None,
+    /// Fill with `colour`, keeping a filled shape's style; an unfilled shape takes
+    /// `style_if_unfilled`.
+    Colour {
+        /// The fill colour.
+        colour: Colour,
+        /// The pattern an unfilled shape is given.
+        style_if_unfilled: FillStyle,
+    },
+    /// Restyle a filled shape's fill; an unfilled shape stays unfilled.
+    Style(FillStyle),
 }
 
 /// Which style rows a kind takes: the one applicability table.
@@ -29,20 +49,23 @@ pub(crate) struct Takes {
     pub(crate) stroke: bool,
     /// The end marks.
     pub(crate) heads: bool,
+    /// The interior fill.
+    pub(crate) fill: bool,
 }
 
 /// The rows `kind` takes. Exhaustive, so a new kind must state its rows here.
 pub(crate) fn takes(kind: &Kind) -> Takes {
-    let (stroke, heads) = match kind {
-        Kind::Rect(_) | Kind::Ellipse(_) | Kind::Diamond(_) => (true, false),
-        Kind::Line(_) | Kind::Freedraw(_) => (true, false),
-        Kind::Arrow(_) => (true, true),
-        Kind::Text(_) => (false, false),
+    let (stroke, heads, fill) = match kind {
+        Kind::Rect(_) | Kind::Ellipse(_) | Kind::Diamond(_) => (true, false, true),
+        Kind::Line(_) | Kind::Freedraw(_) => (true, false, false),
+        Kind::Arrow(_) => (true, true, false),
+        Kind::Text(_) => (false, false, false),
     };
     Takes {
         stroke_colour: true,
         stroke,
         heads,
+        fill,
     }
 }
 
@@ -77,5 +100,35 @@ pub(crate) fn restyled(e: &Element, p: &StylePatch) -> Element {
             a.heads.end = h;
         }
     }
+    if t.fill
+        && let Some(set) = p.fill
+        && let Kind::Rect(b) | Kind::Ellipse(b) | Kind::Diamond(b) = &mut out.kind
+    {
+        b.fill = filled(b.fill, set);
+    }
     out
+}
+
+/// `fill` after `set`, by the rule on `FillSet`'s variants.
+pub(crate) fn filled(fill: Fill, set: FillSet) -> Fill {
+    // A colour pick keeps an existing pattern and a pattern pick keeps an existing colour, so
+    // neither row clobbers the other; only a colour pick can fill an unfilled shape.
+    match (set, fill) {
+        (FillSet::None, _) => Fill::None,
+        (FillSet::Colour { colour, .. }, Fill::Colour { style, .. }) => {
+            Fill::Colour { colour, style }
+        }
+        (
+            FillSet::Colour {
+                colour,
+                style_if_unfilled,
+            },
+            _,
+        ) => Fill::Colour {
+            colour,
+            style: style_if_unfilled,
+        },
+        (FillSet::Style(style), Fill::Colour { colour, .. }) => Fill::Colour { colour, style },
+        (FillSet::Style(_), other) => other,
+    }
 }

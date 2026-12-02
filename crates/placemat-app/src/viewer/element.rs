@@ -197,8 +197,13 @@ impl Element for BoardElement {
             .flat_map(|f| &f.squares)
             .map(|(_, r)| on_canvas(*r, corner))
             .collect();
+        // Handle leaves come from the same focus the squares paint from, after the shapes'.
+        let mut leaves = frame::leaves(&items, board, doc.selection(), rect_of(bounds), scale);
+        if let Some(f) = &focus {
+            leaves.extend(frame::handle_leaves(f, rect_of(bounds), scale));
+        }
         Frame {
-            leaves: frame::leaves(&items, board, doc.selection(), rect_of(bounds), scale),
+            leaves,
             draws,
             outlines,
             marquee,

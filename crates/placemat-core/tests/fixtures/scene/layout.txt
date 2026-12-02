@@ -3,8 +3,8 @@ canonical/arrow.board 3kTq8wZp origin (80.0, 120.0)
   line "Web client" hidden []
 canonical/arrow.board 7hWc4nRd origin (480.0, 120.0)
   no label
-canonical/arrow.board 9rLm2xQe origin (280.0, 170.0)
-  world_size 20.0 at (75.0, -12.5)
+canonical/arrow.board 9rLm2xQe origin (285.0, 170.0)
+  world_size 20.0 at (70.0, -12.5)
   line "HTTPS" hidden []
 canonical/arrow.board aFree001 origin (120.0, 340.0)
   no label

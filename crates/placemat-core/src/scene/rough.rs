@@ -103,7 +103,7 @@ pub(crate) fn build(e: &Element, board: &dyn Lookup, measure: &dyn TextMeasure) 
         Kind::Line(p) => with_no_label(path(p, &style, |v| polyline(v, false, &style))),
         Kind::Freedraw(p) => with_no_label(path(p, &style, |v| polyline(v, true, &style))),
         Kind::Text(t) => return text(t, measure),
-        Kind::Arrow(a) => arrow(a, board, &style, measure, |dx, dy| {
+        Kind::Arrow(a) => arrow(a, e.stroke.width, board, &style, measure, |dx, dy| {
             shaft(dx, dy, a.heads.start, a.heads.end, &style)
         }),
     };
@@ -241,13 +241,13 @@ fn boxed(b: &Boxed, shape: Shape, style: &Style, measure: &dyn TextMeasure) -> S
 /// [`shaft`]), a dot when both ends meet, and a label centred on the shaft's midpoint.
 fn arrow(
     a: &Arrow,
+    width_tenths: u16,
     board: &dyn Lookup,
     style: &Style,
     measure: &dyn TextMeasure,
     generate: impl FnOnce(f32, f32) -> Geometry,
 ) -> Shaped {
-    let start = resolve(&a.from, board, measure);
-    let end = resolve(&a.to, board, measure);
+    let (start, end) = tips(a, width_tenths, board, measure);
     let (dx, dy) = ((end.0 - start.0) as f32, (end.1 - start.1) as f32);
     let geometry = if dx == 0.0 && dy == 0.0 {
         dot((0.0, 0.0), style.width)
@@ -350,22 +350,50 @@ fn solid_then_outline(d: Drawable<f32>) -> Vec<OpSet> {
     std::iter::once(solid).chain(outline).collect()
 }
 
+/// The arrow's start and end as painted: each end resolved, and an attached end moved
+/// `4 + width / 20` world units inward, `width` being the stroke width in tenths.
+pub(crate) fn tips(
+    a: &Arrow,
+    width: u16,
+    board: &dyn Lookup,
+    m: &dyn TextMeasure,
+) -> ((f64, f64), (f64, f64)) {
+    let (mut start, from_attached) = resolved(&a.from, board, m);
+    let (mut end, to_attached) = resolved(&a.to, board, m);
+    // A shaft no longer than both gaps keeps its anchors, so it never turns round or vanishes.
+    let g = 4.0 + f64::from(width) / 20.0;
+    let (dx, dy) = (end.0 - start.0, end.1 - start.1);
+    let len = dx.hypot(dy);
+    if len > 2.0 * g {
+        let (ux, uy) = (dx / len, dy / len);
+        if from_attached {
+            start = (start.0 + ux * g, start.1 + uy * g);
+        }
+        if to_attached {
+            end = (end.0 - ux * g, end.1 - uy * g);
+        }
+    }
+    (start, end)
+}
+
+/// An end's world point, and whether it is bound to a target that resolves.
+fn resolved(end: &ArrowEnd, board: &dyn Lookup, m: &dyn TextMeasure) -> ((f64, f64), bool) {
+    match end {
+        ArrowEnd::Free(p) => ((f64::from(p.x), f64::from(p.y)), false),
+        ArrowEnd::Bound { target, anchor } => {
+            let Some((x, y, w, h)) = board.element(target).and_then(|t| nominal(&t.kind, m)) else {
+                return ((0.0, 0.0), false);
+            };
+            let along = |f: u16| f64::from(f) / 10_000.0;
+            ((x + w * along(anchor.x), y + h * along(anchor.y)), true)
+        }
+    }
+}
+
 /// Where an arrow end sits in the world: a free end's point, or the anchor fraction of the
 /// target's nominal box; an arrow or missing target gives the board origin, as repair does.
 pub(crate) fn resolve(end: &ArrowEnd, board: &dyn Lookup, measure: &dyn TextMeasure) -> (f64, f64) {
-    match end {
-        ArrowEnd::Free(p) => (f64::from(p.x), f64::from(p.y)),
-        ArrowEnd::Bound { target, anchor } => {
-            let Some((x, y, w, h)) = board
-                .element(target)
-                .and_then(|t| nominal(&t.kind, measure))
-            else {
-                return (0.0, 0.0);
-            };
-            let along = |f: u16| f64::from(f) / 10_000.0;
-            (x + w * along(anchor.x), y + h * along(anchor.y))
-        }
-    }
+    resolved(end, board, measure).0
 }
 
 /// An arrow target's box as corner and size: a box as written, a text's measured block, a

@@ -24,7 +24,7 @@ pub use tools::{ToolKind, Tools};
 use crate::board::{
     Access, ArrowEnd, Board, COORD_MAX, Element, ElementId, Kind, LimitReached, Loaded, Point,
 };
-use crate::scene::{Scene, TextMeasure, anchor, resolve};
+use crate::scene::{Scene, TextMeasure, anchor, tips};
 
 /// The most undo steps a document keeps.
 pub const HISTORY_ENTRIES: usize = 100;
@@ -469,11 +469,13 @@ impl Document {
             if !gone(&a.from) && !gone(&a.to) {
                 continue;
             }
+            // Freed at the painted tips, so the arrow looks the same once its target is gone.
+            let (from, to) = tips(a, e.stroke.width, &self.board, m);
             let mut freed = e.clone();
             if let Kind::Arrow(f) = &mut freed.kind {
-                for end in [&mut f.from, &mut f.to] {
+                for (end, tip) in [(&mut f.from, from), (&mut f.to, to)] {
                     if gone(end) {
-                        *end = ArrowEnd::Free(snapped(resolve(end, &self.board, m)));
+                        *end = ArrowEnd::Free(snapped(tip));
                     }
                 }
             }

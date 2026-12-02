@@ -1,8 +1,9 @@
 //! The tools dispatcher: the active tool, and which tool owns the gesture in progress.
 
-use super::create::{CreateTool, Style};
+use super::create::{self, CreateTool, Style};
+use super::style::{self, FillSet, Mixed, StylePatch, StyleSummary};
 use super::{Button, Document, Effect, Handle, Pointer, SelectTool, Selection, handle_at, resize};
-use crate::board::{Element, Rng};
+use crate::board::{Element, Fill, FillStyle, Rng};
 use crate::scene::Rect;
 
 /// A tool the user can pick.
@@ -33,6 +34,8 @@ pub struct Tools {
     create: CreateTool,
     rng: Rng,
     style: Style,
+    /// The fill style the next colour pick gives an unfilled default.
+    fill_style: FillStyle,
 }
 
 impl Tools {
@@ -44,6 +47,7 @@ impl Tools {
             create: CreateTool::default(),
             rng,
             style: Style::default(),
+            fill_style: FillStyle::Hachure,
         }
     }
 
@@ -129,6 +133,67 @@ impl Tools {
         self.select.escape_gesture()
     }
 
+    /// Makes `patch` the style of the next shape drawn. A fill style is remembered for the next
+    /// fill even while the default is unfilled. Undo does not revert it.
+    pub fn restyle(&mut self, patch: &StylePatch) {
+        let s = &mut self.style;
+        if let Some(c) = patch.stroke_colour {
+            s.stroke.colour = c;
+        }
+        if let Some(w) = patch.width {
+            s.stroke.width = w;
+        }
+        if let Some(r) = patch.roughness {
+            s.stroke.roughness = r;
+        }
+        if let Some(d) = patch.dash {
+            s.stroke.dash = d;
+        }
+        if let Some(h) = patch.start_head {
+            s.heads.start = h;
+        }
+        if let Some(h) = patch.end_head {
+            s.heads.end = h;
+        }
+        if let Some(set) = patch.fill {
+            s.fill = style::filled(s.fill, set);
+            if let FillSet::Style(f) = set {
+                self.fill_style = f;
+            }
+        }
+    }
+
+    /// The remembered fill style, which the app passes as `style_if_unfilled`.
+    pub fn fill_style(&self) -> FillStyle {
+        self.fill_style
+    }
+
+    /// What the style card shows with nothing selected: the active tool's rows, from the same
+    /// table as the selection; every row `Absent` for Select.
+    pub fn style_defaults(&self) -> StyleSummary {
+        // Build the shape the tool would draw and read its rows through `takes`, so tools and
+        // selections share one applicability table.
+        let Some(kind) = create::shape(self.active, (0.0, 0.0), &self.style) else {
+            return StyleSummary::default();
+        };
+        let t = style::takes(&kind);
+        let (stroke, heads) = (&self.style.stroke, &self.style.heads);
+        let fill = match self.style.fill {
+            Fill::Colour { colour, .. } => Some(colour),
+            Fill::None => None,
+        };
+        StyleSummary {
+            stroke_colour: row(t.stroke_colour, stroke.colour),
+            width: row(t.stroke, stroke.width),
+            roughness: row(t.stroke, stroke.roughness),
+            dash: row(t.stroke, stroke.dash),
+            fill_colour: row(t.fill, fill),
+            fill_style: row(t.fill, self.fill_style),
+            start_head: row(t.heads, heads.start),
+            end_head: row(t.heads, heads.end),
+        }
+    }
+
     /// Whether no gesture is in progress.
     pub fn is_idle(&self) -> bool {
         self.select.is_idle() && self.create.is_idle()
@@ -168,4 +233,9 @@ impl Tools {
     pub fn draft(&self) -> Option<&Element> {
         self.create.draft()
     }
+}
+
+/// `v` as a card row: shown when the kind takes it, hidden otherwise.
+fn row<T>(on: bool, v: T) -> Mixed<T> {
+    if on { Mixed::Uniform(v) } else { Mixed::Absent }
 }

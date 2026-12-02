@@ -80,3 +80,41 @@ pub fn text(d: &Document) -> String {
 pub fn sel(list: &[&str]) -> Selection {
     list.iter().map(|s| id(s)).collect()
 }
+
+/// `board` with the first `from` inside element `id`'s block replaced by `to`. The block starts
+/// at the unindented line naming `id` and ends at the next unindented `}`.
+pub fn in_block(board: &str, id: &str, from: &str, to: &str) -> String {
+    let name = format!("\"{id}\"");
+    let mut start = None;
+    let mut offset = 0;
+    for line in board.split_inclusive('\n') {
+        if !line.starts_with(' ') && line.contains(&name) {
+            start = Some(offset);
+            break;
+        }
+        offset += line.len();
+    }
+    let start = start.unwrap_or_else(|| panic!("no block for {id}"));
+    let len = board[start..]
+        .find("\n}")
+        .unwrap_or_else(|| panic!("the block of {id} never closes"));
+    let at = start
+        + board[start..start + len]
+            .find(from)
+            .unwrap_or_else(|| panic!("{from:?} is not in the block of {id}"));
+    format!("{}{to}{}", &board[..at], &board[at + from.len()..])
+}
+
+/// The `(before, after)` line pairs that differ between two texts of equal line count.
+pub fn changed_lines<'a>(before: &'a str, after: &'a str) -> Vec<(&'a str, &'a str)> {
+    assert_eq!(
+        before.lines().count(),
+        after.lines().count(),
+        "the line count changed"
+    );
+    before
+        .lines()
+        .zip(after.lines())
+        .filter(|(b, a)| b != a)
+        .collect()
+}

@@ -157,7 +157,7 @@ impl CreateTool {
 
 /// The body of a `kind` shape pressed at `at`, before any drag; `None` for a kind this tool
 /// does not draw.
-fn shape(kind: ToolKind, at: (f64, f64), style: &Style) -> Option<Kind> {
+pub(crate) fn shape(kind: ToolKind, at: (f64, f64), style: &Style) -> Option<Kind> {
     let p = snapped(at);
     let mut b = Boxed::new(p, Size::new(1, 1));
     b.fill = style.fill;

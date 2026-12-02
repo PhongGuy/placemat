@@ -6,15 +6,20 @@ mod abandon;
 #[path = "../board/util.rs"]
 mod board_util;
 mod create;
+mod defaults;
 mod delete;
 mod document;
+mod fill;
 mod handles;
 mod history;
 mod insert;
 mod memory;
+mod refused;
 mod resize;
 mod resizing;
 mod shapes;
+mod style;
+mod summary;
 mod tool;
 #[allow(dead_code)]
 mod util;

@@ -10,7 +10,7 @@ use gpui_kit::{
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Render, ScrollEvent,
     SharedString, Styled as _, TestSupportExt as _, Window, div,
 };
-use placemat_core::board::{Board, Limit, LimitReached, Rng, SaveError, Saved, save};
+use placemat_core::board::{Board, Element, Limit, LimitReached, Rng, SaveError, Saved, save};
 use placemat_core::edit::{Document, Edit, EditError, Effect, Pointer, ToolKind, Tools};
 use placemat_core::scene::{Camera, Framing, Scene, TextMeasure};
 
@@ -300,6 +300,12 @@ impl BoardEditor {
     }
 }
 
+/// The element painted as a draft over the board: the shape being drawn, else the element
+/// being resized, whose original the canvas leaves out.
+pub(crate) fn painted_draft(tools: &Tools) -> Option<&Element> {
+    tools.draft().or_else(|| tools.resizing())
+}
+
 impl Render for BoardEditor {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
@@ -337,8 +343,7 @@ impl Render for BoardEditor {
             .on_scroll(cx.listener(|this, e, _, cx| this.scroll(e, cx)))
             .child(
                 BoardElement::new(cx.entity(), Rc::clone(&self.view)).with_draft(
-                    self.tools
-                        .draft()
+                    painted_draft(&self.tools)
                         .map(|e| (e.clone(), Scene::draft(e, self.doc.board(), &*self.measure))),
                 ),
             )
@@ -353,10 +358,15 @@ impl Render for BoardEditor {
 #[cfg(test)]
 mod tests {
     use placemat_core::board::{
-        Board, Boxed, Element, ElementId, Kind, LIMITS, Limit, Path, Point, Seed, Size, ZKey,
+        Board, Boxed, Element, ElementId, Kind, LIMITS, Limit, Path, Point, Rng, Seed, Size, ZKey,
+        load, write,
     };
+    use placemat_core::edit::{Button, Document, Pointer, Tools};
+    use placemat_core::scene::{FixedAdvance, Scene};
 
-    use super::refusal;
+    use super::{painted_draft, refusal};
+
+    const MEASURE: FixedAdvance = FixedAdvance::new(0.6, 1.25);
 
     fn boxed(id: &str, z: &str, w: i32) -> Element {
         Element::new(
@@ -407,5 +417,46 @@ mod tests {
         let points = Board::new().insert(long).unwrap_err();
         assert_eq!(points.limit, Limit::PointsPerElement);
         assert_eq!(refusal(&points), "Could not add the shape");
+    }
+
+    /// A document over the 200 x 100 box `a` at the origin, selected; `version` 1 makes the
+    /// board read-only.
+    fn doc_with_a(version: u32) -> Document {
+        let mut board = Board::new();
+        board.insert(boxed("a", "a1", 200)).unwrap();
+        let text = write(&board)
+            .unwrap()
+            .replacen("version=0", &format!("version={version}"), 1);
+        let loaded = load(text.as_bytes()).unwrap();
+        let scene = Scene::build(&loaded.board, &MEASURE);
+        let mut doc = Document::new(loaded, scene);
+        doc.select([ElementId::new("a").unwrap()].into_iter().collect());
+        doc
+    }
+
+    #[test]
+    fn a_resize_in_progress_is_the_painted_draft() {
+        let doc = doc_with_a(0);
+        let mut tools = Tools::new(Rng::seeded(7));
+        assert!(painted_draft(&tools).is_none());
+        // The south-east handle sits 4 px outside (200, 100) at zoom 1.
+        let down = Pointer::Down {
+            at: (204.0, 104.0),
+            button: Button::Left,
+            shift: false,
+        };
+        tools.pointer(&doc, down, 1.0);
+        let drag = Pointer::Move {
+            at: (234.0, 124.0),
+            held: true,
+            shift: false,
+        };
+        tools.pointer(&doc, drag, 1.0);
+        let draft = painted_draft(&tools).expect("the resize draft");
+        assert_eq!(draft.id.as_str(), "a");
+        let Kind::Rect(b) = &draft.kind else {
+            panic!("not a box: {draft:?}")
+        };
+        assert_eq!((b.size.w, b.size.h), (230, 120));
     }
 }

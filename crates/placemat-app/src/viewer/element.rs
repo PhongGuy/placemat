@@ -152,7 +152,9 @@ impl Element for BoardElement {
             .preview()
             .filter(|_| !doc.is_read_only())
             .map(|(dx, dy)| ((f64::from(dx), f64::from(dy)), doc.selection()));
-        let planned = plan(doc.scene(), board, view, drag);
+        // A resized element's draft paints over the board, so the original steps aside.
+        let hidden = tool.resizing().map(|e| &e.id);
+        let planned = plan(doc.scene(), board, view, drag, hidden);
         let hit = planned.iter().any(|p| !whole(&p.cost, &p.grant));
         if hit != self.view.budget_hit.replace(hit) && cfg!(debug_assertions) {
             let state = if hit { "cuts" } else { "no longer cuts" };
@@ -326,12 +328,14 @@ struct TagColours {
 
 /// Culls the scene through the camera, prices each visible element and grants it what the
 /// frame budget allows, in paint order. `drag` is a move preview: the offset in world units
-/// and the selection it shifts.
+/// and the selection it shifts. `hidden` is an element left out, as the original of a resize
+/// whose draft paints in its place.
 fn plan<'a>(
     scene: &'a Scene,
     board: &Board,
     view: View,
     drag: Option<((f64, f64), &'a Selection)>,
+    hidden: Option<&placemat_core::board::ElementId>,
 ) -> Vec<Planned<'a>> {
     // One cull for both cases: a zero offset culls exactly as `visible` does.
     let offset = drag.map_or((0.0, 0.0), |(offset, _)| offset);
@@ -339,6 +343,7 @@ fn plan<'a>(
         move |id: &placemat_core::board::ElementId| drag.is_some_and(|(_, s)| s.contains(id));
     let culled = frame::cull_moved(scene, view.camera, view.viewport, offset, moved);
     let mut seen: Vec<Planned<'a>> = culled
+        .filter(|(v, _)| hidden != Some(v.id))
         .map(|(v, item)| {
             let natural = item.detail;
             let (rough, outline) = match board.get(v.id) {
@@ -999,7 +1004,7 @@ mod tests {
     fn the_limits_board_at_fit_fills_the_glyph_pool_and_keeps_every_leaf() {
         let board = limits_board();
         let scene = Scene::build(&board, &MEASURE);
-        let planned = plan(&scene, &board, fitted(&scene), None);
+        let planned = plan(&scene, &board, fitted(&scene), None, None);
         let glyphs: usize = planned
             .iter()
             .filter(|p| p.grant.label)
@@ -1027,7 +1032,7 @@ mod tests {
         for name in ["grid-1000.board", "grid-10000.board"] {
             let board = grid(name);
             let scene = Scene::build(&board, &MEASURE);
-            for p in plan(&scene, &board, fitted(&scene), None) {
+            for p in plan(&scene, &board, fitted(&scene), None, None) {
                 assert!(
                     whole(&p.cost, &p.grant),
                     "{name} {}: {:?} for {:?}",
@@ -1043,7 +1048,7 @@ mod tests {
     fn a_hachured_box_keeps_its_fill_at_full_zoom() {
         let board = hachured_box(1000);
         let scene = Scene::build(&board, &MEASURE);
-        let planned = plan(&scene, &board, at_max_zoom(&scene), None);
+        let planned = plan(&scene, &board, at_max_zoom(&scene), None, None);
         let p = &planned[0];
         assert_eq!(p.grant.detail, Detail::Full, "{:?}", p.cost);
         assert!(
@@ -1057,7 +1062,7 @@ mod tests {
     fn the_largest_box_at_fit_drops_to_its_outline_when_full_overflows_the_pool() {
         let board = hachured_box(1 << 24);
         let scene = Scene::build(&board, &MEASURE);
-        let planned = plan(&scene, &board, fitted(&scene), None);
+        let planned = plan(&scene, &board, fitted(&scene), None, None);
         let p = &planned[0];
         assert_eq!(p.grant.detail, Detail::Simple, "{:?}", p.cost);
         assert!(
@@ -1101,7 +1106,7 @@ mod tests {
     fn the_limits_board_at_full_zoom_degrades_only_what_the_pool_cannot_hold() {
         let board = limits_board();
         let scene = Scene::build(&board, &MEASURE);
-        let planned = plan(&scene, &board, at_max_zoom(&scene), None);
+        let planned = plan(&scene, &board, at_max_zoom(&scene), None, None);
         let top = planned.last().unwrap();
         assert_eq!(
             top.grant.detail, top.cost.natural,
@@ -1116,7 +1121,7 @@ mod tests {
         let scene = Scene::build(&board, &MEASURE);
         assert_the_rule(
             "stacked at fit",
-            &plan(&scene, &board, fitted(&scene), None),
+            &plan(&scene, &board, fitted(&scene), None, None),
         );
     }
 
@@ -1124,7 +1129,7 @@ mod tests {
     fn a_hundred_stacked_small_boxes_at_full_zoom_nearly_fill_the_pool() {
         let board = stacked_hachure_boxes(1000);
         let scene = Scene::build(&board, &MEASURE);
-        let planned = plan(&scene, &board, at_max_zoom(&scene), None);
+        let planned = plan(&scene, &board, at_max_zoom(&scene), None, None);
         assert_the_rule("small stacked at zoom 30", &planned);
         let full = planned
             .iter()
@@ -1144,7 +1149,7 @@ mod tests {
     fn curve_counts(name: &str, board: &Board, view: View) -> (Vec<String>, [f64; 2]) {
         let scene = Scene::build(board, &MEASURE);
         let (mut breaches, mut worst) = (Vec::new(), [0.0_f64; 2]);
-        for p in plan(&scene, board, view, None) {
+        for p in plan(&scene, board, view, None, None) {
             let Some(e) = board.get(&p.item.id) else {
                 continue;
             };
@@ -1234,7 +1239,7 @@ mod tests {
         view: View,
     ) -> (Vec<String>, f64, usize) {
         let (mut overruns, mut worst, mut binned) = (Vec::new(), 0.0_f64, 0);
-        for p in plan(scene, board, view, None) {
+        for p in plan(scene, board, view, None, None) {
             let Some(e) = board.get(&p.item.id) else {
                 continue;
             };
@@ -1415,7 +1420,7 @@ mod tests {
             appearance: Appearance::Dark,
             ..fitted(&scene)
         };
-        let planned = plan(&scene, &board, view, None);
+        let planned = plan(&scene, &board, view, None, None);
         let (p, stroke) = planned
             .iter()
             .filter(|p| p.grant.detail == Detail::Dot)
@@ -1498,5 +1503,33 @@ mod tests {
         assert!(!draws.is_empty());
         assert!(draws.len() <= draft.geometry.rough.len());
         assert!(draws.iter().all(|d| matches!(d, Draw::Path(..))));
+    }
+
+    #[test]
+    fn the_hidden_element_is_culled_out_of_the_frame() {
+        use placemat_core::board::{
+            Board, Boxed, Element, ElementId, Kind, Point, Seed, Size, ZKey,
+        };
+        let boxed = |id: &str, z: &str, x: i32| {
+            Element::new(
+                ElementId::new(id).unwrap(),
+                Seed::new(1).unwrap(),
+                ZKey::new(z).unwrap(),
+                Kind::Rect(Boxed::new(Point::new(x, 0), Size::new(100, 50))),
+            )
+        };
+        let mut board = Board::new();
+        board.insert(boxed("a", "a1", 0)).unwrap();
+        board.insert(boxed("b", "a2", 200)).unwrap();
+        let scene = Scene::build(&board, &MEASURE);
+        let view = fitted(&scene);
+        let ids = |hidden: Option<&ElementId>| -> Vec<String> {
+            plan(&scene, &board, view, None, hidden)
+                .iter()
+                .map(|p| p.item.id.as_str().to_owned())
+                .collect()
+        };
+        assert_eq!(ids(None), ["a", "b"]);
+        assert_eq!(ids(Some(&ElementId::new("a").unwrap())), ["b"]);
     }
 }

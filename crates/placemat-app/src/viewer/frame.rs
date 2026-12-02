@@ -3,9 +3,11 @@
 
 use gpui_kit::accesskit::{self, Role};
 use placemat_core::board::{Board, Element, ElementId, Kind};
-use placemat_core::edit::Selection;
+use placemat_core::edit::{Handle, Selection};
 use placemat_core::scene::{Camera, Detail, Rect, Scene, Visible, detail};
 use placemat_core::text;
+
+use crate::viewer::handles::Focus;
 
 /// A visible element placed on the canvas.
 #[non_exhaustive]
@@ -134,7 +136,7 @@ pub fn leaf_bounds(screen: Rect, canvas: Rect, scale: f64) -> Option<accesskit::
 #[non_exhaustive]
 #[derive(Clone, Debug, PartialEq)]
 pub struct Leaf {
-    /// The author id, `shape-<id>`.
+    /// The author id, `shape-<id>` or a handle's `handle-<id>-<suffix>`.
     pub author: String,
     /// The role for the element's kind.
     pub role: Role,
@@ -168,4 +170,116 @@ pub fn leaves(
             })
         })
         .collect()
+}
+
+/// The accessibility author id of `id`'s handle `h`: `handle-<id>-<nw|n|ne|e|se|s|sw|w|start|end>`.
+pub fn handle_leaf_id(id: &ElementId, h: Handle) -> String {
+    let suffix = match h {
+        Handle::Nw => "nw",
+        Handle::N => "n",
+        Handle::Ne => "ne",
+        Handle::E => "e",
+        Handle::Se => "se",
+        Handle::S => "s",
+        Handle::Sw => "sw",
+        Handle::W => "w",
+        Handle::Start => "start",
+        Handle::End => "end",
+        _ => "handle",
+    };
+    format!("handle-{}-{suffix}", id.as_str())
+}
+
+/// One leaf per square of `focus`, in its order: role Image, name `Resize handle <suffix>`,
+/// bounds through `leaf_bounds(square, canvas, scale)`, never selected; a square wholly off
+/// `canvas` is skipped.
+pub fn handle_leaves(focus: &Focus, canvas: Rect, scale: f64) -> Vec<Leaf> {
+    focus
+        .squares
+        .iter()
+        .filter_map(|(h, square)| {
+            let author = handle_leaf_id(&focus.id, *h);
+            // The name repeats the id's suffix, so a reader hears which handle it is.
+            let suffix = author.rsplit('-').next().unwrap_or_default();
+            Some(Leaf {
+                name: format!("Resize handle {suffix}"),
+                role: Role::Image,
+                bounds: leaf_bounds(*square, canvas, scale)?,
+                selected: false,
+                author,
+            })
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::accesskit;
+    use placemat_core::board::ElementId;
+    use placemat_core::edit::Handle;
+    use placemat_core::scene::Rect;
+
+    use super::{handle_leaf_id, handle_leaves};
+    use crate::viewer::handles::Focus;
+
+    #[test]
+    fn every_handle_has_its_own_suffix() {
+        let id = ElementId::new("a").unwrap();
+        let all = [
+            Handle::Nw,
+            Handle::N,
+            Handle::Ne,
+            Handle::E,
+            Handle::Se,
+            Handle::S,
+            Handle::Sw,
+            Handle::W,
+            Handle::Start,
+            Handle::End,
+        ];
+        let got: Vec<String> = all.iter().map(|h| handle_leaf_id(&id, *h)).collect();
+        let want = [
+            "handle-a-nw",
+            "handle-a-n",
+            "handle-a-ne",
+            "handle-a-e",
+            "handle-a-se",
+            "handle-a-s",
+            "handle-a-sw",
+            "handle-a-w",
+            "handle-a-start",
+            "handle-a-end",
+        ];
+        assert_eq!(got, want);
+    }
+
+    #[test]
+    fn each_handle_square_publishes_a_leaf_on_the_window() {
+        let focus = Focus {
+            id: ElementId::new("a").unwrap(),
+            outline: None,
+            squares: vec![
+                (Handle::Se, Rect::new(680.0, 220.0, 688.0, 228.0)),
+                (Handle::Start, Rect::new(0.0, 0.0, 8.0, 8.0)),
+                (Handle::End, Rect::new(5000.0, 0.0, 5008.0, 8.0)),
+            ],
+        };
+        let canvas = Rect::new(5.0, 7.0, 1285.0, 807.0);
+        let leaves = handle_leaves(&focus, canvas, 2.0);
+        let ids: Vec<&str> = leaves.iter().map(|l| l.author.as_str()).collect();
+        assert_eq!(
+            ids,
+            ["handle-a-se", "handle-a-start"],
+            "off-canvas squares are skipped"
+        );
+        let want = accesskit::Rect {
+            x0: 1370.0,
+            y0: 454.0,
+            x1: 1386.0,
+            y1: 470.0,
+        };
+        assert_eq!(leaves[0].bounds, want);
+        assert_eq!(leaves[0].name, "Resize handle se");
+        assert!(leaves.iter().all(|l| !l.selected));
+    }
 }

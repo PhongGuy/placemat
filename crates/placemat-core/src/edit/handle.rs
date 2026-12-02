@@ -1,6 +1,7 @@
 //! Resize handles: where a selected element's grips sit, the geometry a resize writes into
 //! an element, and the rule for writing it.
 
+use super::tool::HIT_MARGIN_PX;
 use crate::board::{ArrowEnd, Element, Kind, Point, Size};
 
 /// How far a selection outline sits outside its element's box, in screen pixels.
@@ -86,6 +87,26 @@ fn box_handles(at: Point, size: Size, zoom: f64) -> Vec<(Handle, (f64, f64))> {
     .into_iter()
     .filter_map(|(h, c, shown)| shown.then_some((h, c)))
     .collect()
+}
+
+/// The handle of `element` a press at world point `at` grabs at `zoom`: one whose centre lies
+/// within [`HIT_MARGIN_PX`] screen pixels on both axes, the nearest centre winning so a short
+/// line's overlapping ends stay apart, and a tie keeping the handle declared first.
+pub fn handle_at(element: &Element, at: (f64, f64), zoom: f64) -> Option<Handle> {
+    let reach = HIT_MARGIN_PX / zoom;
+    let mut best: Option<(Handle, f64)> = None;
+    for (h, (x, y)) in handles(element, zoom) {
+        let (dx, dy) = (at.0 - x, at.1 - y);
+        if dx.abs() > reach || dy.abs() > reach {
+            continue;
+        }
+        let d = dx.hypot(dy);
+        // Strictly nearer only, so a tie keeps the handle declared first.
+        if best.is_none_or(|(_, b)| d < b) {
+            best = Some((h, d));
+        }
+    }
+    best.map(|(h, _)| h)
 }
 
 /// The low and high world edges of a side starting at `at` with signed length `len`.

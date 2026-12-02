@@ -1,7 +1,7 @@
 //! The tools dispatcher: the active tool, and which tool owns the gesture in progress.
 
 use super::create::{CreateTool, Style};
-use super::{Button, Document, Effect, Pointer, SelectTool, Selection, resize};
+use super::{Button, Document, Effect, Handle, Pointer, SelectTool, Selection, handle_at, resize};
 use crate::board::{Element, Rng};
 use crate::scene::Rect;
 
@@ -148,6 +148,15 @@ impl Tools {
     /// None: the element whose handles show.
     pub fn handle_target<'a>(&'a self, doc: &'a Document) -> Option<&'a Element> {
         self.resizing().or_else(|| resize::target(doc))
+    }
+
+    /// The handle a left press at `at` would grab at `zoom`: only the idle select tool grabs
+    /// one, so the pointer can promise a resize exactly where a press starts it.
+    pub fn press_handle(&self, doc: &Document, at: (f64, f64), zoom: f64) -> Option<Handle> {
+        if !self.is_idle() || self.active != ToolKind::Select {
+            return None;
+        }
+        handle_at(resize::target(doc)?, at, zoom)
     }
 
     /// The draft being resized, once the drag has passed the threshold.

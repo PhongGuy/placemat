@@ -1,9 +1,9 @@
-//! The resize gesture's maths: which handle a press grabs, the draft a drag makes from the
-//! element as it was, and the geometry that draft commits.
+//! The resize gesture's maths: the draft a drag makes from the element as it was, and the
+//! geometry that draft commits.
 
 use super::create::end;
-use super::handle::{Geometry, Handle, LineEnd, handles};
-use super::tool::{HIT_MARGIN_PX, offset};
+use super::handle::{Geometry, Handle, LineEnd};
+use super::tool::offset;
 use super::{Document, snapped};
 use crate::board::{ArrowEnd, COORD_MAX, Element, Kind, POINT_MAX, Point, Size};
 
@@ -14,25 +14,6 @@ pub(crate) fn target(doc: &Document) -> Option<&Element> {
         (Some(id), None) if !doc.is_read_only() => doc.board().get(id),
         _ => None,
     }
-}
-
-/// The handle of `e` a press at `at` grabs at `zoom`: within the hit margin of its centre on
-/// both axes, the nearest centre winning, so a short line's overlapping ends stay apart.
-pub(crate) fn hit(e: &Element, at: (f64, f64), zoom: f64) -> Option<Handle> {
-    let reach = HIT_MARGIN_PX / zoom;
-    let mut best: Option<(Handle, f64)> = None;
-    for (h, (x, y)) in handles(e, zoom) {
-        let (dx, dy) = (at.0 - x, at.1 - y);
-        if dx.abs() > reach || dy.abs() > reach {
-            continue;
-        }
-        let d = dx.hypot(dy);
-        // Strictly nearer only, so a tie keeps the handle declared first.
-        if best.is_none_or(|(_, b)| d < b) {
-            best = Some((h, d));
-        }
-    }
-    best.map(|(h, _)| h)
 }
 
 /// `base` with `handle` dragged from `start` to `at`, derived afresh from `base` so the draft

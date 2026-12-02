@@ -10,8 +10,8 @@ use gpui_kit::{
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Render, ScrollEvent,
     SharedString, Styled as _, TestSupportExt as _, Window, div,
 };
-use placemat_core::board::{Board, Limit, LimitReached, Rng, SaveError, Saved, save};
-use placemat_core::edit::{Document, Edit, EditError, Effect, Pointer, ToolKind, Tools};
+use placemat_core::board::{Board, Element, Limit, LimitReached, Rng, SaveError, Saved, save};
+use placemat_core::edit::{Document, Edit, EditError, Effect, Handle, Pointer, ToolKind, Tools};
 use placemat_core::scene::{Camera, Framing, Scene, TextMeasure};
 
 use crate::viewer::element::BoardElement;
@@ -42,6 +42,34 @@ fn refusal(r: &LimitReached) -> &'static str {
     }
 }
 
+/// Which edits raise the edit-error banner when refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Says {
+    Insert,
+    Resize,
+    Silent,
+}
+
+/// The banner kind of an edit, taken before applying it consumes the edit.
+fn says(e: &Edit) -> Says {
+    match e {
+        Edit::Insert { .. } => Says::Insert,
+        Edit::Resize { .. } => Says::Resize,
+        Edit::Translate { .. } | Edit::Delete { .. } | _ => Says::Silent,
+    }
+}
+
+/// The banner text for an edit of kind `says` refused with `err`, or None to stay silent:
+/// an insert or a resize refused by a limit names it, any other refused insert says it could
+/// not add the shape, and everything else is silent.
+fn banner(says: Says, err: &EditError) -> Option<&'static str> {
+    match (says, err) {
+        (Says::Insert | Says::Resize, EditError::Limit(r)) => Some(refusal(r)),
+        (Says::Insert, _) => Some(NOT_ADDED),
+        (Says::Resize | Says::Silent, _) => None,
+    }
+}
+
 /// The view state the editor shares with the canvas element, which fits the camera to the
 /// canvas bounds until the user pans or zooms.
 #[derive(Default)]
@@ -66,6 +94,8 @@ pub struct BoardEditor {
     measure: Arc<dyn TextMeasure>,
     /// Why the last shape could not be added, until a later edit lands or it is dismissed.
     edit_error: Option<SharedString>,
+    /// The handle under the pointer as of its last idle move; a gesture leaves it latched.
+    hover: Option<Handle>,
 }
 
 impl BoardEditor {
@@ -79,6 +109,7 @@ impl BoardEditor {
             tools: Tools::new(Rng::from_entropy()),
             measure,
             edit_error: None,
+            hover: None,
         }
     }
 
@@ -149,6 +180,25 @@ impl BoardEditor {
         }
     }
 
+    /// The handle the pointer was last over while idle, which picks the canvas cursor.
+    pub(crate) fn hover(&self) -> Option<Handle> {
+        self.hover
+    }
+
+    /// Recomputes the hovered handle at an idle pointer move. The cursor comes from the last
+    /// painted frame, so only a change asks for a repaint.
+    fn track_hover(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+        let Some((origin, camera)) = self.placed() else {
+            return;
+        };
+        let at = world_at(window_px(event.position), origin, camera);
+        let now = hovered(&self.tools, &self.doc, at, camera.zoom);
+        if now != self.hover {
+            self.hover = now;
+            cx.notify();
+        }
+    }
+
     /// The canvas origin in window px and the camera, or None before the first frame fits
     /// one; until then pointer input does nothing.
     fn placed(&self) -> Option<((f64, f64), Camera)> {
@@ -192,10 +242,11 @@ impl BoardEditor {
         self.effect(effect, cx);
     }
 
-    /// Carries out one effect of the tool. A refused shape sets the edit error the window
-    /// shows, and a landed edit clears it; a refused move or delete stays silent, since the
-    /// read-only banner or the unmoved shape already says why.
+    /// Carries out one effect of the tool. A refused shape, or a resize past a limit, sets the
+    /// edit error the window shows, and a landed edit clears it; a refused move or delete stays
+    /// silent, since the read-only banner or the unmoved shape already says why.
     fn effect(&mut self, effect: Effect, cx: &mut Context<Self>) {
+        self.hover = hover_after(&self.tools, &effect, self.hover);
         match effect {
             Effect::None => {}
             Effect::Select(s) => {
@@ -203,14 +254,14 @@ impl BoardEditor {
                 cx.notify();
             }
             Effect::Commit(e) => {
-                let insert = matches!(e, Edit::Insert { .. });
+                let kind = says(&e);
                 match self.doc.apply(e, &*self.measure) {
                     Ok(_) => self.edit_error = None,
-                    Err(EditError::Limit(r)) if insert => {
-                        self.edit_error = Some(refusal(&r).into())
+                    Err(err) => {
+                        if let Some(text) = banner(kind, &err) {
+                            self.edit_error = Some(text.into());
+                        }
                     }
-                    Err(_) if insert => self.edit_error = Some(NOT_ADDED.into()),
-                    Err(_) => {}
                 }
                 cx.notify();
             }
@@ -250,6 +301,7 @@ impl BoardEditor {
         };
         if changed {
             self.edit_error = None;
+            self.hover = None;
             cx.notify();
         }
     }
@@ -300,6 +352,24 @@ impl BoardEditor {
     }
 }
 
+/// The handle under world point `at` that a left press there would grab.
+pub(crate) fn hovered(tools: &Tools, doc: &Document, at: (f64, f64), zoom: f64) -> Option<Handle> {
+    tools.press_handle(doc, at, zoom)
+}
+
+/// The hovered handle once `effect` has run: a gesture keeps it latched, and any effect that
+/// leaves the tool idle drops it, since the handle target may have moved or gone.
+pub(crate) fn hover_after(tools: &Tools, effect: &Effect, hover: Option<Handle>) -> Option<Handle> {
+    let settled = tools.is_idle() && !matches!(effect, Effect::None);
+    if settled { None } else { hover }
+}
+
+/// The element painted as a draft over the board: the shape being drawn, else the element
+/// being resized, whose original the canvas leaves out.
+pub(crate) fn painted_draft(tools: &Tools) -> Option<&Element> {
+    tools.draft().or_else(|| tools.resizing())
+}
+
 impl Render for BoardEditor {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
@@ -332,13 +402,13 @@ impl Render for BoardEditor {
             .on_mouse_move(cx.listener(|this, e, _, cx| {
                 if this.tools.is_idle() {
                     this.pointer_moved(e, cx);
+                    this.track_hover(e, cx);
                 }
             }))
             .on_scroll(cx.listener(|this, e, _, cx| this.scroll(e, cx)))
             .child(
                 BoardElement::new(cx.entity(), Rc::clone(&self.view)).with_draft(
-                    self.tools
-                        .draft()
+                    painted_draft(&self.tools)
                         .map(|e| (e.clone(), Scene::draft(e, self.doc.board(), &*self.measure))),
                 ),
             )
@@ -353,10 +423,17 @@ impl Render for BoardEditor {
 #[cfg(test)]
 mod tests {
     use placemat_core::board::{
-        Board, Boxed, Element, ElementId, Kind, LIMITS, Limit, Path, Point, Seed, Size, ZKey,
+        Board, Boxed, Element, ElementId, Kind, LIMITS, Limit, Path, Point, Rng, Seed, Size, ZKey,
+        load, write,
     };
+    use placemat_core::edit::{
+        Button, Document, Edit, EditError, Effect, Geometry, Handle, Pointer, ToolKind, Tools,
+    };
+    use placemat_core::scene::{FixedAdvance, Scene};
 
-    use super::refusal;
+    use super::{banner, hover_after, hovered, painted_draft, refusal, says};
+
+    const MEASURE: FixedAdvance = FixedAdvance::new(0.6, 1.25);
 
     fn boxed(id: &str, z: &str, w: i32) -> Element {
         Element::new(
@@ -407,5 +484,160 @@ mod tests {
         let points = Board::new().insert(long).unwrap_err();
         assert_eq!(points.limit, Limit::PointsPerElement);
         assert_eq!(refusal(&points), "Could not add the shape");
+    }
+
+    const RANGE: &str = "That shape reaches too far from the middle of the board";
+
+    #[test]
+    fn a_resize_refused_for_range_says_why() {
+        let mut doc = doc_with_a(0);
+        let resize = Edit::Resize {
+            id: ElementId::new("a").unwrap(),
+            geometry: Geometry::Box {
+                at: Point::new(0, 0),
+                size: Size::new(1 << 25, 100),
+            },
+        };
+        let kind = says(&resize);
+        let err = doc.apply(resize, &MEASURE).unwrap_err();
+        assert_eq!(banner(kind, &err), Some(RANGE));
+    }
+
+    #[test]
+    fn an_insert_keeps_its_words_and_other_edits_stay_silent() {
+        let range = Board::new()
+            .insert(boxed("wide", "a1", 1 << 25))
+            .unwrap_err();
+        let limit = EditError::Limit(range);
+        let insert = says(&Edit::Insert {
+            elements: Vec::new(),
+        });
+        let resize = says(&Edit::Resize {
+            id: ElementId::new("a").unwrap(),
+            geometry: Geometry::Box {
+                at: Point::new(0, 0),
+                size: Size::new(1, 1),
+            },
+        });
+        let shift = says(&Edit::Translate {
+            ids: Vec::new(),
+            dx: 1,
+            dy: 0,
+        });
+        assert_eq!(banner(insert, &limit), Some(RANGE));
+        assert_eq!(
+            banner(insert, &EditError::ReadOnly),
+            Some("Could not add the shape")
+        );
+        assert_eq!(banner(resize, &EditError::ReadOnly), None);
+        assert_eq!(banner(shift, &limit), None);
+    }
+
+    /// A document over the 200 x 100 box `a` at the origin, selected; `version` 1 makes the
+    /// board read-only.
+    fn doc_with_a(version: u32) -> Document {
+        let mut board = Board::new();
+        board.insert(boxed("a", "a1", 200)).unwrap();
+        let text = write(&board)
+            .unwrap()
+            .replacen("version=0", &format!("version={version}"), 1);
+        let loaded = load(text.as_bytes()).unwrap();
+        let scene = Scene::build(&loaded.board, &MEASURE);
+        let mut doc = Document::new(loaded, scene);
+        doc.select([ElementId::new("a").unwrap()].into_iter().collect());
+        doc
+    }
+
+    #[test]
+    fn a_resize_in_progress_is_the_painted_draft() {
+        let doc = doc_with_a(0);
+        let mut tools = Tools::new(Rng::seeded(7));
+        assert!(painted_draft(&tools).is_none());
+        // The south-east handle sits 4 px outside (200, 100) at zoom 1.
+        let down = Pointer::Down {
+            at: (204.0, 104.0),
+            button: Button::Left,
+            shift: false,
+        };
+        tools.pointer(&doc, down, 1.0);
+        let drag = Pointer::Move {
+            at: (234.0, 124.0),
+            held: true,
+            shift: false,
+        };
+        tools.pointer(&doc, drag, 1.0);
+        let draft = painted_draft(&tools).expect("the resize draft");
+        assert_eq!(draft.id.as_str(), "a");
+        let Kind::Rect(b) = &draft.kind else {
+            panic!("not a box: {draft:?}")
+        };
+        assert_eq!((b.size.w, b.size.h), (230, 120));
+    }
+
+    #[test]
+    fn the_hovered_handle_follows_the_press_hit_rule() {
+        let doc = doc_with_a(0);
+        let tools = Tools::new(Rng::seeded(7));
+        assert_eq!(hovered(&tools, &doc, (204.0, 104.0), 1.0), Some(Handle::Se));
+        assert_eq!(hovered(&tools, &doc, (208.5, 104.0), 1.0), Some(Handle::Se));
+        assert_eq!(hovered(&tools, &doc, (208.6, 104.0), 1.0), None);
+        assert_eq!(
+            hovered(&tools, &doc, (100.0, 50.0), 1.0),
+            None,
+            "the body is not a handle"
+        );
+        let read_only = doc_with_a(1);
+        assert_eq!(hovered(&tools, &read_only, (204.0, 104.0), 1.0), None);
+    }
+
+    #[test]
+    fn the_hovered_handle_latches_through_a_gesture_and_drops_when_it_ends() {
+        let doc = doc_with_a(0);
+        let mut tools = Tools::new(Rng::seeded(7));
+        let se = (204.0, 104.0);
+        let mut hover = hovered(&tools, &doc, se, 1.0);
+        assert_eq!(hover, Some(Handle::Se));
+        let feed = |tools: &mut Tools, ev, hover: Option<Handle>| {
+            let effect = tools.pointer(&doc, ev, 1.0);
+            hover_after(tools, &effect, hover)
+        };
+        let down = Pointer::Down {
+            at: se,
+            button: Button::Left,
+            shift: false,
+        };
+        hover = feed(&mut tools, down, hover);
+        let drag = Pointer::Move {
+            at: (234.0, 124.0),
+            held: true,
+            shift: false,
+        };
+        hover = feed(&mut tools, drag, hover);
+        assert_eq!(hover, Some(Handle::Se), "latched while dragging");
+        let up = Pointer::Up {
+            at: (234.0, 124.0),
+            button: Button::Left,
+        };
+        hover = feed(&mut tools, up, hover);
+        assert_eq!(hover, None, "the commit drops it");
+
+        hover = feed(&mut tools, down, Some(Handle::Se));
+        hover = feed(&mut tools, drag, hover);
+        let effect = tools.escape(&doc);
+        assert_eq!(hover_after(&tools, &effect, hover), None, "Escape drops it");
+
+        let ids = [ElementId::new("a").unwrap()].into_iter().collect();
+        let delete = Effect::Commit(Edit::Delete { ids });
+        let kept = hover_after(&tools, &delete, Some(Handle::Se));
+        assert_eq!(kept, None, "a keyboard delete drops it");
+    }
+
+    #[test]
+    fn a_creation_tool_shows_no_resize_cursor_over_a_selected_handle() {
+        let doc = doc_with_a(0);
+        let mut tools = Tools::new(Rng::seeded(7));
+        tools.set(ToolKind::Rect, &doc);
+        assert_eq!(doc.selection().len(), 1, "a stays selected");
+        assert_eq!(hovered(&tools, &doc, (204.0, 104.0), 1.0), None);
     }
 }

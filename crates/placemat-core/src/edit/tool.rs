@@ -1,7 +1,7 @@
 //! The select tool: world-space pointer events in, [`Effect`]s out. A drag never touches the
 //! board while it runs; it holds a preview offset and commits one translate on release.
 
-use super::handle::Handle;
+use super::handle::{Handle, handle_at};
 use super::{Document, Edit, Selection, resize};
 use crate::board::{Element, ElementId, LimitReached};
 use crate::scene::Rect;
@@ -200,7 +200,7 @@ impl SelectTool {
         }
         // A handle of the selected element wins over everything under it, Shift or not.
         if let Some(e) = resize::target(doc)
-            && let Some(handle) = resize::hit(e, at, zoom)
+            && let Some(handle) = handle_at(e, at, zoom)
         {
             self.state = State::PointingHandle {
                 id: e.id.clone(),

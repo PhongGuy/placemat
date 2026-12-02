@@ -6,11 +6,11 @@ use std::rc::Rc;
 use gpui_kit::accesskit::{self, Role};
 use gpui_kit::component::{ActiveTheme as _, ThemeMode};
 use gpui_kit::{
-    A11ySubtreeBuilder, App, BorderStyle, Bounds, ContentMask, DispatchPhase, Element, ElementId,
-    Entity, GlobalElementId, Hsla, InspectorElementId, LayoutId, LineJoin, MouseMoveEvent,
-    MouseUpEvent, Path, PathBuilder, PathStyle, Pixels, Point, Rgba, ShapedLine, SharedString,
-    StrokeOptions, Style, TextAlign, TextRun, Window, fill, font, outline, point, px, relative,
-    size,
+    A11ySubtreeBuilder, App, BorderStyle, Bounds, ContentMask, CursorStyle, DispatchPhase, Element,
+    ElementId, Entity, GlobalElementId, Hitbox, HitboxBehavior, Hsla, InspectorElementId, LayoutId,
+    LineJoin, MouseMoveEvent, MouseUpEvent, Path, PathBuilder, PathStyle, Pixels, Point, Rgba,
+    ShapedLine, SharedString, StrokeOptions, Style, TextAlign, TextRun, Window, fill, font,
+    outline, point, px, relative, size,
 };
 use placemat_core::board::{Align, Appearance, Board, Element as BoardItem, Fill, Kind, Stroke};
 use placemat_core::edit::{OUTLINE_GAP_PX, Selection};
@@ -24,6 +24,7 @@ use crate::viewer::budget::{
 };
 use crate::viewer::editor::{BoardEditor, ViewState};
 use crate::viewer::frame::{self, Item, Leaf};
+use crate::viewer::handles::{self, Focus};
 use crate::viewer::measure::LINE_HEIGHT_EM;
 use crate::viewer::paint;
 
@@ -83,8 +84,18 @@ pub struct Frame {
     outlines: Vec<Bounds<Pixels>>,
     /// The marquee being dragged, in window pixels.
     marquee: Option<Bounds<Pixels>>,
+    /// The handle target's resize handle squares, in window pixels.
+    squares: Vec<Bounds<Pixels>>,
     /// The theme colour outlines and the marquee paint in.
     accent: Hsla,
+    /// The theme colour handle squares fill with.
+    handle_fill: Hsla,
+    /// The canvas hitbox the hovered handle's cursor is set on.
+    hitbox: Hitbox,
+    /// The cursor for the hovered handle, if any.
+    cursor: Option<CursorStyle>,
+    /// Whether a resize runs, so its cursor holds past the canvas edge.
+    resizing: bool,
 }
 
 impl Element for BoardElement {
@@ -152,7 +163,9 @@ impl Element for BoardElement {
             .preview()
             .filter(|_| !doc.is_read_only())
             .map(|(dx, dy)| ((f64::from(dx), f64::from(dy)), doc.selection()));
-        let planned = plan(doc.scene(), board, view, drag);
+        // A resized element's draft paints over the board, so the original steps aside.
+        let hidden = tool.resizing().map(|e| &e.id);
+        let planned = plan(doc.scene(), board, view, drag, hidden);
         let hit = planned.iter().any(|p| !whole(&p.cost, &p.grant));
         if hit != self.view.budget_hit.replace(hit) && cfg!(debug_assertions) {
             let state = if hit { "cuts" } else { "no longer cuts" };
@@ -170,13 +183,44 @@ impl Element for BoardElement {
         if let Some((e, d)) = &self.draft {
             draws.extend(draft_draws(e, d, view, corner));
         }
-        let (outlines, marquee) = overlay(&items, doc.selection(), tool.marquee(), camera, corner);
+        // While a resize runs, its draft's bounds stand in for a line's or arrow's outline.
+        let draft = tool
+            .resizing()
+            .and(self.draft.as_ref().map(|(_, d)| d.bounds));
+        let focus = tool
+            .handle_target(doc)
+            .map(|e| handles::focus(e, draft, camera));
+        let (outlines, marquee) = overlay(
+            &items,
+            doc.selection(),
+            focus.as_ref(),
+            tool.marquee(),
+            camera,
+            corner,
+        );
+        let squares = focus
+            .iter()
+            .flat_map(|f| &f.squares)
+            .map(|(_, r)| on_canvas(*r, corner))
+            .collect();
+        // Handle leaves come from the same focus the squares paint from, after the shapes'.
+        let mut leaves = frame::leaves(&items, board, doc.selection(), rect_of(bounds), scale);
+        if let Some(f) = &focus {
+            leaves.extend(frame::handle_leaves(f, rect_of(bounds), scale));
+        }
+        let cursor = editor.hover().map(handles::cursor);
+        let resizing = tool.resizing().is_some();
         Frame {
-            leaves: frame::leaves(&items, board, doc.selection(), rect_of(bounds), scale),
+            leaves,
             draws,
             outlines,
             marquee,
+            squares,
             accent: cx.theme().primary,
+            handle_fill: cx.theme().background,
+            hitbox: window.insert_hitbox(bounds, HitboxBehavior::Normal),
+            cursor,
+            resizing,
         }
     }
 
@@ -205,6 +249,13 @@ impl Element for BoardElement {
                 editor.update(cx, |ed, cx| ed.release(e, cx));
             }
         });
+        // The hovered handle's cursor shows over the canvas; a running resize keeps it
+        // window-wide, latched to the pressed handle.
+        match frame.cursor {
+            Some(style) if frame.resizing => window.set_window_cursor_style(style),
+            Some(style) => window.set_cursor_style(style, &frame.hitbox),
+            None => {}
+        }
         let draws = std::mem::take(&mut frame.draws);
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
             for draw in draws {
@@ -228,9 +279,13 @@ impl Element for BoardElement {
                     }
                 }
             }
-            // Outlines and the marquee sit over every element, the marquee topmost.
+            // Outlines, handle squares and the marquee sit over every element, the marquee topmost.
             for at in &frame.outlines {
                 window.paint_quad(outline(*at, frame.accent, BorderStyle::Solid));
+            }
+            for at in &frame.squares {
+                let square = outline(*at, frame.accent, BorderStyle::Solid);
+                window.paint_quad(square.background(frame.handle_fill));
             }
             if let Some(at) = frame.marquee {
                 let wash = frame.accent.opacity(MARQUEE_ALPHA);
@@ -326,12 +381,14 @@ struct TagColours {
 
 /// Culls the scene through the camera, prices each visible element and grants it what the
 /// frame budget allows, in paint order. `drag` is a move preview: the offset in world units
-/// and the selection it shifts.
+/// and the selection it shifts. `hidden` is an element left out, as the original of a resize
+/// whose draft paints in its place.
 fn plan<'a>(
     scene: &'a Scene,
     board: &Board,
     view: View,
     drag: Option<((f64, f64), &'a Selection)>,
+    hidden: Option<&placemat_core::board::ElementId>,
 ) -> Vec<Planned<'a>> {
     // One cull for both cases: a zero offset culls exactly as `visible` does.
     let offset = drag.map_or((0.0, 0.0), |(offset, _)| offset);
@@ -339,6 +396,7 @@ fn plan<'a>(
         move |id: &placemat_core::board::ElementId| drag.is_some_and(|(_, s)| s.contains(id));
     let culled = frame::cull_moved(scene, view.camera, view.viewport, offset, moved);
     let mut seen: Vec<Planned<'a>> = culled
+        .filter(|(v, _)| hidden != Some(v.id))
         .map(|(v, item)| {
             let natural = item.detail;
             let (rough, outline) = match board.get(v.id) {
@@ -535,39 +593,47 @@ fn dot(p: &Planned<'_>, stroke: &Stroke, view: View, corner: (f32, f32)) -> Draw
     Draw::Dot(at, paint::rgba(stroke.colour.shown(view.appearance)))
 }
 
+/// The canvas-relative rectangle `r` in window pixels, with `corner` the canvas origin.
+fn on_canvas(r: Rect, corner: (f32, f32)) -> Bounds<Pixels> {
+    Bounds::new(
+        point(px(corner.0 + r.x0 as f32), px(corner.1 + r.y0 as f32)),
+        size(px(r.width() as f32), px(r.height() as f32)),
+    )
+}
+
 /// The selection outlines and the marquee in window pixels: each selected item's screen box
-/// grown by `OUTLINE_GAP_PX`, and `marquee` (world units) mapped through `camera`; `corner`
-/// is the canvas origin in the window.
+/// grown by `OUTLINE_GAP_PX`, except that `focus`'s own outline replaces its item's when it
+/// has one, and `marquee` (world units) mapped through `camera`; `corner` is the canvas
+/// origin in the window.
 fn overlay(
     items: &[Item],
     selection: &Selection,
+    focus: Option<&Focus>,
     marquee: Option<Rect>,
     camera: Camera,
     corner: (f32, f32),
 ) -> (Vec<Bounds<Pixels>>, Option<Bounds<Pixels>>) {
-    let on_canvas = |r: Rect| {
-        Bounds::new(
-            point(px(corner.0 + r.x0 as f32), px(corner.1 + r.y0 as f32)),
-            size(px(r.width() as f32), px(r.height() as f32)),
-        )
-    };
+    let replaced = focus.and_then(|f| f.outline.map(|o| (&f.id, o)));
     let g = OUTLINE_GAP_PX;
     let outlines = items
         .iter()
         .filter(|i| selection.contains(&i.id))
+        .filter(|i| replaced.is_none_or(|(id, _)| *id != i.id))
         .map(|i| {
-            on_canvas(Rect::new(
+            Rect::new(
                 i.screen.x0 - g,
                 i.screen.y0 - g,
                 i.screen.x1 + g,
                 i.screen.y1 + g,
-            ))
+            )
         })
+        .chain(replaced.map(|(_, o)| o))
+        .map(|r| on_canvas(r, corner))
         .collect();
     let marquee = marquee.map(|m| {
         let (x0, y0) = camera.to_screen((m.x0, m.y0));
         let (x1, y1) = camera.to_screen((m.x1, m.y1));
-        on_canvas(Rect::new(x0, y0, x1, y1))
+        on_canvas(Rect::new(x0, y0, x1, y1), corner)
     });
     (outlines, marquee)
 }
@@ -999,7 +1065,7 @@ mod tests {
     fn the_limits_board_at_fit_fills_the_glyph_pool_and_keeps_every_leaf() {
         let board = limits_board();
         let scene = Scene::build(&board, &MEASURE);
-        let planned = plan(&scene, &board, fitted(&scene), None);
+        let planned = plan(&scene, &board, fitted(&scene), None, None);
         let glyphs: usize = planned
             .iter()
             .filter(|p| p.grant.label)
@@ -1027,7 +1093,7 @@ mod tests {
         for name in ["grid-1000.board", "grid-10000.board"] {
             let board = grid(name);
             let scene = Scene::build(&board, &MEASURE);
-            for p in plan(&scene, &board, fitted(&scene), None) {
+            for p in plan(&scene, &board, fitted(&scene), None, None) {
                 assert!(
                     whole(&p.cost, &p.grant),
                     "{name} {}: {:?} for {:?}",
@@ -1043,7 +1109,7 @@ mod tests {
     fn a_hachured_box_keeps_its_fill_at_full_zoom() {
         let board = hachured_box(1000);
         let scene = Scene::build(&board, &MEASURE);
-        let planned = plan(&scene, &board, at_max_zoom(&scene), None);
+        let planned = plan(&scene, &board, at_max_zoom(&scene), None, None);
         let p = &planned[0];
         assert_eq!(p.grant.detail, Detail::Full, "{:?}", p.cost);
         assert!(
@@ -1057,7 +1123,7 @@ mod tests {
     fn the_largest_box_at_fit_drops_to_its_outline_when_full_overflows_the_pool() {
         let board = hachured_box(1 << 24);
         let scene = Scene::build(&board, &MEASURE);
-        let planned = plan(&scene, &board, fitted(&scene), None);
+        let planned = plan(&scene, &board, fitted(&scene), None, None);
         let p = &planned[0];
         assert_eq!(p.grant.detail, Detail::Simple, "{:?}", p.cost);
         assert!(
@@ -1101,7 +1167,7 @@ mod tests {
     fn the_limits_board_at_full_zoom_degrades_only_what_the_pool_cannot_hold() {
         let board = limits_board();
         let scene = Scene::build(&board, &MEASURE);
-        let planned = plan(&scene, &board, at_max_zoom(&scene), None);
+        let planned = plan(&scene, &board, at_max_zoom(&scene), None, None);
         let top = planned.last().unwrap();
         assert_eq!(
             top.grant.detail, top.cost.natural,
@@ -1116,7 +1182,7 @@ mod tests {
         let scene = Scene::build(&board, &MEASURE);
         assert_the_rule(
             "stacked at fit",
-            &plan(&scene, &board, fitted(&scene), None),
+            &plan(&scene, &board, fitted(&scene), None, None),
         );
     }
 
@@ -1124,7 +1190,7 @@ mod tests {
     fn a_hundred_stacked_small_boxes_at_full_zoom_nearly_fill_the_pool() {
         let board = stacked_hachure_boxes(1000);
         let scene = Scene::build(&board, &MEASURE);
-        let planned = plan(&scene, &board, at_max_zoom(&scene), None);
+        let planned = plan(&scene, &board, at_max_zoom(&scene), None, None);
         assert_the_rule("small stacked at zoom 30", &planned);
         let full = planned
             .iter()
@@ -1144,7 +1210,7 @@ mod tests {
     fn curve_counts(name: &str, board: &Board, view: View) -> (Vec<String>, [f64; 2]) {
         let scene = Scene::build(board, &MEASURE);
         let (mut breaches, mut worst) = (Vec::new(), [0.0_f64; 2]);
-        for p in plan(&scene, board, view, None) {
+        for p in plan(&scene, board, view, None, None) {
             let Some(e) = board.get(&p.item.id) else {
                 continue;
             };
@@ -1234,7 +1300,7 @@ mod tests {
         view: View,
     ) -> (Vec<String>, f64, usize) {
         let (mut overruns, mut worst, mut binned) = (Vec::new(), 0.0_f64, 0);
-        for p in plan(scene, board, view, None) {
+        for p in plan(scene, board, view, None, None) {
             let Some(e) = board.get(&p.item.id) else {
                 continue;
             };
@@ -1415,7 +1481,7 @@ mod tests {
             appearance: Appearance::Dark,
             ..fitted(&scene)
         };
-        let planned = plan(&scene, &board, view, None);
+        let planned = plan(&scene, &board, view, None, None);
         let (p, stroke) = planned
             .iter()
             .filter(|p| p.grant.detail == Detail::Dot)
@@ -1462,18 +1528,43 @@ mod tests {
         ];
         let selection: Selection = [items[1].id.clone()].into_iter().collect();
         let camera = Camera::new((0.0, 0.0), 1.0);
-        let (outlines, marquee) = overlay(&items, &selection, None, camera, (5.0, 7.0));
+        let (outlines, marquee) = overlay(&items, &selection, None, None, camera, (5.0, 7.0));
         let want = Bounds::new(point(px(201.0), px(23.0)), size(px(108.0), px(58.0)));
         assert_eq!(outlines, [want]);
         assert_eq!(marquee, None);
     }
 
     #[test]
+    fn a_focus_outline_replaces_its_items_scene_outline() {
+        use crate::viewer::handles::Focus;
+        let items = [
+            placed("a", Rect::new(10.0, 20.0, 110.0, 70.0)),
+            placed("b", Rect::new(200.0, 20.0, 300.0, 70.0)),
+        ];
+        let selection: Selection = [items[0].id.clone()].into_iter().collect();
+        let focus = Focus {
+            id: items[0].id.clone(),
+            outline: Some(Rect::new(12.0, 22.0, 108.0, 68.0)),
+            squares: Vec::new(),
+        };
+        let camera = Camera::new((0.0, 0.0), 1.0);
+        let (outlines, _) = overlay(&items, &selection, Some(&focus), None, camera, (5.0, 7.0));
+        let want = Bounds::new(point(px(17.0), px(29.0)), size(px(96.0), px(46.0)));
+        assert_eq!(outlines, [want]);
+    }
+
+    #[test]
     fn the_marquee_maps_through_the_camera_onto_the_canvas() {
         let camera = Camera::new((100.0, 50.0), 2.0);
         let area = Rect::new(110.0, 60.0, 160.0, 90.0);
-        let (outlines, marquee) =
-            overlay(&[], &Selection::default(), Some(area), camera, (5.0, 7.0));
+        let (outlines, marquee) = overlay(
+            &[],
+            &Selection::default(),
+            None,
+            Some(area),
+            camera,
+            (5.0, 7.0),
+        );
         assert!(outlines.is_empty());
         let want = Bounds::new(point(px(25.0), px(27.0)), size(px(100.0), px(60.0)));
         assert_eq!(marquee, Some(want));
@@ -1498,5 +1589,33 @@ mod tests {
         assert!(!draws.is_empty());
         assert!(draws.len() <= draft.geometry.rough.len());
         assert!(draws.iter().all(|d| matches!(d, Draw::Path(..))));
+    }
+
+    #[test]
+    fn the_hidden_element_is_culled_out_of_the_frame() {
+        use placemat_core::board::{
+            Board, Boxed, Element, ElementId, Kind, Point, Seed, Size, ZKey,
+        };
+        let boxed = |id: &str, z: &str, x: i32| {
+            Element::new(
+                ElementId::new(id).unwrap(),
+                Seed::new(1).unwrap(),
+                ZKey::new(z).unwrap(),
+                Kind::Rect(Boxed::new(Point::new(x, 0), Size::new(100, 50))),
+            )
+        };
+        let mut board = Board::new();
+        board.insert(boxed("a", "a1", 0)).unwrap();
+        board.insert(boxed("b", "a2", 200)).unwrap();
+        let scene = Scene::build(&board, &MEASURE);
+        let view = fitted(&scene);
+        let ids = |hidden: Option<&ElementId>| -> Vec<String> {
+            plan(&scene, &board, view, None, hidden)
+                .iter()
+                .map(|p| p.item.id.as_str().to_owned())
+                .collect()
+        };
+        assert_eq!(ids(None), ["a", "b"]);
+        assert_eq!(ids(Some(&ElementId::new("a").unwrap())), ["b"]);
     }
 }

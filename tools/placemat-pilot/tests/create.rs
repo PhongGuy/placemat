@@ -397,7 +397,7 @@ async fn keys_reach_the_board(pilot: &Pilot) {
         "tool-rect",
         "the shown board has focus"
     );
-    draw(pilot, (150.0, 200.0), (350.0, 320.0), false).await;
+    draw(pilot, (640.0, 300.0), (840.0, 420.0), false).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -427,7 +427,7 @@ async fn keys_reach_the_new_board_that_replaced_a_dirty_one() {
     let (pilot, _dir, _path) = open(&Board::new()).await;
     focus(&pilot).await;
     pilot.ok("key", json!({"keys": "r"})).await;
-    draw(&pilot, (150.0, 200.0), (350.0, 320.0), false).await;
+    draw(&pilot, (640.0, 300.0), (840.0, 420.0), false).await;
     pilot.ok("key", json!({"keys": "ctrl-n"})).await;
     pilot.ok("dialog", json!({"button": "Don't Save"})).await;
     let mut left = now(&pilot).await;
@@ -502,7 +502,7 @@ async fn a_drawing_released_over_the_title_bar_is_kept_and_the_tools_still_work(
     // 100 px wide, released over the title bar: the height/width ratio tells the real release
     // point from one frozen at the canvas edge, whatever the zoom.
     pilot.ok("key", json!({"keys": "r"})).await;
-    let from = (area.0 + 100.0, area.1 + 200.0);
+    let from = (area.0 + 900.0, area.1 + 200.0);
     let to = (from.0 + 100.0, title_y);
     pilot
         .ok(
@@ -541,8 +541,8 @@ async fn a_drawing_released_over_the_title_bar_is_kept_and_the_tools_still_work(
     );
     draw(
         &pilot,
-        (area.0 + 300.0, area.1 + 250.0),
-        (area.0 + 420.0, area.1 + 330.0),
+        (area.0 + 700.0, area.1 + 250.0),
+        (area.0 + 820.0, area.1 + 330.0),
         false,
     )
     .await;

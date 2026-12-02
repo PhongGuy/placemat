@@ -6,7 +6,7 @@ use placemat_core::edit::{
 };
 
 use crate::board_util::ALL_KINDS;
-use crate::create::{feed, left, mv, tools, up};
+use crate::create::{feed, left, mv, mv_unbound, tools, up};
 use crate::util::{
     STUB, arrow, board_of, bound, doc, doc_from_text, el, free, id, rect, sel, text,
 };
@@ -483,8 +483,12 @@ fn a_line_end_changes_only_the_points_line() {
 
 #[test]
 fn an_arrow_free_end_changes_only_its_own_line() {
+    // No-bind held: (10, 3) is within bind reach of the code text.
     let (mut t, mut d) = (tools(), selected(&[ARROW]));
-    let effect = drag(&mut t, &mut d, Handle::End, (50.4, 10.2), false);
+    let (x, y) = spot(&d, &t, Handle::End, 1.0);
+    feed(&mut t, &mut d, left(x, y), 1.0);
+    feed(&mut t, &mut d, mv_unbound(x + 50.4, y + 10.2), 1.0);
+    let effect = feed(&mut t, &mut d, up(x + 50.4, y + 10.2), 1.0);
     assert_eq!(effect, resize_end(ARROW, LineEnd::End, 100, 30));
     assert_eq!(text(&d), ALL_KINDS.replacen("to -40 -7", "to 10 3", 1));
     assert!(d.undo(&STUB));

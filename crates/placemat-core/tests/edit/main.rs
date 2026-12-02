@@ -8,6 +8,7 @@ mod binding;
 #[allow(dead_code)]
 #[path = "../board/util.rs"]
 mod board_util;
+mod bound_handles;
 mod create;
 mod defaults;
 mod delete;

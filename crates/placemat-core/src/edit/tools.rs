@@ -225,10 +225,13 @@ impl Tools {
         }
     }
 
-    /// The shape an arrow end would bind to now, while the Arrow tool hovers or draws;
-    /// None otherwise.
+    /// The shape an arrow end would bind to now, while the Arrow tool hovers or draws or a
+    /// dragged arrow end is bound; None otherwise.
     pub fn bind_hint(&self) -> Option<ElementId> {
-        self.create.hint().cloned()
+        self.create
+            .hint()
+            .or_else(|| self.select.bind_hint())
+            .cloned()
     }
 
     /// Whether no gesture is in progress.

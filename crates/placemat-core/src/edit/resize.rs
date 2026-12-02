@@ -5,7 +5,8 @@ use super::create::end;
 use super::handle::{Geometry, Handle, LineEnd};
 use super::tool::offset;
 use super::{Document, snapped};
-use crate::board::{ArrowEnd, COORD_MAX, Element, Kind, POINT_MAX, Point, Size};
+use crate::board::{ArrowEnd, Board, COORD_MAX, Element, Kind, POINT_MAX, Point, Size};
+use crate::scene::{TextMeasure, resolve};
 
 /// The element whose handles show: the only one selected, on a writable board.
 pub(crate) fn target(doc: &Document) -> Option<&Element> {
@@ -17,13 +18,16 @@ pub(crate) fn target(doc: &Document) -> Option<&Element> {
 }
 
 /// `base` with `handle` dragged from `start` to `at`, derived afresh from `base` so the draft
-/// never drifts; None when the handle does not suit the element.
+/// never drifts; None when the handle does not suit the element. An arrow end, bound or not,
+/// is drafted free at its point on `board` (text measured with `m`) plus the pointer's travel.
 pub(crate) fn resized(
     base: &Element,
     handle: Handle,
     start: (f64, f64),
     at: (f64, f64),
     shift: bool,
+    board: &Board,
+    m: &dyn TextMeasure,
 ) -> Option<Element> {
     let mut draft = base.clone();
     match &mut draft.kind {
@@ -68,14 +72,9 @@ pub(crate) fn resized(
                 LineEnd::Start => (&mut a.from, &a.to),
                 LineEnd::End => (&mut a.to, &a.from),
             };
-            let ArrowEnd::Free(p) = own else {
-                return None;
-            };
+            let (x, y) = resolve(own, board, m);
             let (dx, dy) = offset(start, at);
-            let moved = (
-                f64::from(p.x) + f64::from(dx),
-                f64::from(p.y) + f64::from(dy),
-            );
+            let moved = (x + f64::from(dx), y + f64::from(dy));
             // Shift snaps only about a free other end; a bound one has no fixed point here.
             let moved = match other {
                 ArrowEnd::Free(o) if shift => {
@@ -88,7 +87,7 @@ pub(crate) fn resized(
                 }
                 ArrowEnd::Free(_) | ArrowEnd::Bound { .. } => moved,
             };
-            *p = snapped(moved);
+            *own = ArrowEnd::Free(snapped(moved));
         }
         Kind::Text(_) | Kind::Freedraw(_) => return None,
     }
@@ -121,7 +120,11 @@ pub(crate) fn geometry_of(draft: &Element, handle: Handle) -> Option<Geometry> {
                     end,
                     to: Point::new(q.x.checked_mul(10)?, q.y.checked_mul(10)?),
                 }),
-                ArrowEnd::Bound { .. } => None,
+                ArrowEnd::Bound { target, anchor } => Some(Geometry::Bind {
+                    end,
+                    target: target.clone(),
+                    anchor: *anchor,
+                }),
             }
         }
         Kind::Text(_) | Kind::Freedraw(_) => None,
@@ -129,7 +132,7 @@ pub(crate) fn geometry_of(draft: &Element, handle: Handle) -> Option<Geometry> {
 }
 
 /// The line end a handle grabs; None for a box handle.
-fn line_end(h: Handle) -> Option<LineEnd> {
+pub(super) fn line_end(h: Handle) -> Option<LineEnd> {
     match h {
         Handle::Start => Some(LineEnd::Start),
         Handle::End => Some(LineEnd::End),

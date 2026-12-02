@@ -370,6 +370,10 @@ async fn the_board_keeps_focus_after_a_pick_once_the_card_is_gone() {
     click_shape(&pilot, "a", false).await;
     click_shape(&pilot, "c", true).await;
     press(&pilot, "style-stroke-red").await;
+    assert!(
+        has(&checked(&tree(&pilot).await), "style-stroke-red"),
+        "the pick took effect"
+    );
     // Escape empties the selection and so removes the card and its clicked toggle; undo then
     // reaches the board only if the pick handed focus back to it.
     pilot.ok("key", json!({"keys": "escape"})).await;
@@ -405,7 +409,13 @@ async fn the_tallest_card_fits_an_800_by_600_window() {
         );
     }
     let card = rect(node(&t, "style-card"));
+    let bar = rect(node(&t, "toolbar"));
     let board = rect(node(&t, "board"));
+    assert!(
+        card.1 >= bar.1 + bar.3,
+        "below the toolbar: {card:?} {bar:?} {board:?}"
+    );
+    assert!(card.0 >= board.0, "{card:?} {bar:?} {board:?}");
     assert!(
         card.1 + card.3 <= board.1 + board.3,
         "the card ends inside the canvas: {card:?} {board:?}"
@@ -431,17 +441,15 @@ async fn a_dark_swatch_shows_the_colour_the_dark_canvas_paints() {
     pilot.ok("screenshot", json!({"save_to": shot_path})).await;
     let shot = decode(&shot_path);
     let red = rect(node(&t, "style-stroke-red"));
+    let [sr, sg, sb, _] = RED.channels();
+    let stored = [sr, sg, sb];
     let [r, g, b, _] = RED.shown(Appearance::Dark).channels();
-    assert_ne!([r, g, b], [0xe0, 0x31, 0x31], "the dark canvas maps red");
+    assert_ne!([r, g, b], stored, "the dark canvas maps red");
     let dark = near(&shot, red, [r, g, b], 2);
     assert!(
         dark * 5 > area(&shot, red),
         "the swatch paints the dark-mapped red: {dark} of {}",
         area(&shot, red)
     );
-    assert_eq!(
-        near(&shot, red, [0xe0, 0x31, 0x31], 2),
-        0,
-        "not the stored red"
-    );
+    assert_eq!(near(&shot, red, stored, 2), 0, "not the stored red");
 }

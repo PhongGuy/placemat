@@ -707,6 +707,12 @@ mod tests {
         let a = doc.board().get(&ElementId::new("a").unwrap()).unwrap();
         assert_eq!(a.stroke.colour, Colour::rgb(0xe0, 0x31, 0x31));
         assert!(doc.undo(&MEASURE), "one undo step");
+        let a = doc.board().get(&ElementId::new("a").unwrap()).unwrap();
+        assert_eq!(
+            a.stroke.colour,
+            Colour::rgb(0x1e, 0x1e, 0x1e),
+            "undo restores the old stroke"
+        );
         doc.select(Selection::default());
         assert!(
             style_edit(&doc, red_stroke()).is_none(),

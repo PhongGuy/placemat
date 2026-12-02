@@ -29,7 +29,7 @@ pub use view::{
 
 /// The most arrows [`Scene::dependents`] drafts; past it, none follow until release.
 // Sized to an 8 ms per-move budget; see docs/research/2026-12-02-dependents-cost.md.
-pub const FOLLOW_MAX: usize = 3550;
+pub const FOLLOW_MAX: usize = 3500;
 
 /// Measures text for layout, so the core stays free of any font engine.
 ///

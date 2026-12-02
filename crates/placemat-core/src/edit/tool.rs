@@ -1,8 +1,9 @@
 //! The select tool: world-space pointer events in, [`Effect`]s out. A drag never touches the
 //! board while it runs; it holds a preview offset and commits one translate on release.
 
-use super::{Document, Edit, Selection};
-use crate::board::{ElementId, LimitReached};
+use super::handle::Handle;
+use super::{Document, Edit, Selection, resize};
+use crate::board::{Element, ElementId, LimitReached};
 use crate::scene::Rect;
 
 /// How far, in screen pixels, the pointer must travel from the press before a drag starts.
@@ -88,6 +89,12 @@ enum State {
         hit: Option<ElementId>,
         shift: bool,
     },
+    /// Pressed on a handle of the one selected element; a drag resizes it.
+    PointingHandle {
+        id: ElementId,
+        handle: Handle,
+        start: (f64, f64),
+    },
     /// Pressed on empty canvas; a drag draws a marquee, a click clears unless Shift.
     PointingCanvas { start: (f64, f64), shift: bool },
     /// A Shift press deselected a shape, or a drag began on a read-only board; the rest of
@@ -101,6 +108,16 @@ enum State {
         start: (f64, f64),
         end: (f64, f64),
         shift: bool,
+    },
+    /// Dragging a handle; `draft` is `base` reshaped for the latest pointer, and the board
+    /// keeps `base` until the release commits.
+    Resizing {
+        id: ElementId,
+        handle: Handle,
+        start: (f64, f64),
+        shift: bool,
+        base: Box<Element>,
+        draft: Box<Element>,
     },
     /// Middle drag; `grabbed` is the world point pressed, which the caller keeps under the
     /// pointer by panning.
@@ -118,7 +135,7 @@ impl SelectTool {
     pub fn pointer(&mut self, doc: &Document, ev: Pointer, zoom: f64) -> Effect {
         match ev {
             Pointer::Down { at, button, shift } => self.down(doc, at, button, shift, zoom),
-            Pointer::Move { at, held, .. } => self.moved(doc, at, held, zoom),
+            Pointer::Move { at, held, shift } => self.moved(doc, at, held, shift, zoom),
             Pointer::Up { at, button } => self.up(doc, at, button),
         }
     }
@@ -154,6 +171,15 @@ impl SelectTool {
         }
     }
 
+    /// The element as it will look after the resize in progress, once past the threshold.
+    pub fn resizing(&self) -> Option<&Element> {
+        if let State::Resizing { draft, .. } = &self.state {
+            Some(draft.as_ref())
+        } else {
+            None
+        }
+    }
+
     fn down(
         &mut self,
         doc: &Document,
@@ -171,6 +197,17 @@ impl SelectTool {
                 self.state = State::Panning { grabbed: at };
                 return Effect::None;
             }
+        }
+        // A handle of the selected element wins over everything under it, Shift or not.
+        if let Some(e) = resize::target(doc)
+            && let Some(handle) = resize::hit(e, at, zoom)
+        {
+            self.state = State::PointingHandle {
+                id: e.id.clone(),
+                handle,
+                start: at,
+            };
+            return Effect::None;
         }
         // A shape under the pointer decides first; otherwise a press inside any selected
         // element's bounds grabs the selection, and anything else is canvas.
@@ -212,7 +249,14 @@ impl SelectTool {
         }
     }
 
-    fn moved(&mut self, doc: &Document, at: (f64, f64), held: bool, zoom: f64) -> Effect {
+    fn moved(
+        &mut self,
+        doc: &Document,
+        at: (f64, f64),
+        held: bool,
+        shift: bool,
+        zoom: f64,
+    ) -> Effect {
         // A move with nothing held means the release went elsewhere: cancel, never commit.
         if !held {
             return self.escape_gesture();
@@ -247,6 +291,43 @@ impl SelectTool {
                 };
                 Effect::Redraw
             }
+            State::PointingHandle { id, handle, start } => {
+                let (handle, start) = (*handle, *start);
+                if !past_threshold(start, at, zoom) {
+                    return Effect::None;
+                }
+                let base = doc.board().get(id).cloned();
+                let Some((base, draft)) = base.and_then(|b| {
+                    let d = resize::resized(&b, handle, start, at, shift)?;
+                    Some((b, d))
+                }) else {
+                    self.state = State::Ignoring;
+                    return Effect::None;
+                };
+                self.state = State::Resizing {
+                    id: id.clone(),
+                    handle,
+                    start,
+                    shift,
+                    base: Box::new(base),
+                    draft: Box::new(draft),
+                };
+                Effect::Redraw
+            }
+            State::Resizing {
+                handle,
+                start,
+                shift: held_shift,
+                base,
+                draft,
+                ..
+            } => {
+                if let Some(d) = resize::resized(base, *handle, *start, at, shift) {
+                    **draft = d;
+                }
+                *held_shift = shift;
+                Effect::Redraw
+            }
             State::Translating { start, offset: o } => {
                 *o = offset(*start, at);
                 Effect::Redraw
@@ -273,9 +354,11 @@ impl SelectTool {
         }
         let selected = doc.selection();
         match std::mem::take(&mut self.state) {
-            State::Idle | State::Ignoring | State::Panning { .. } | State::PointingShape { .. } => {
-                Effect::None
-            }
+            State::Idle
+            | State::Ignoring
+            | State::Panning { .. }
+            | State::PointingShape { .. }
+            | State::PointingHandle { .. } => Effect::None,
             // A click inside the selection narrows it to what is under the pointer.
             State::PointingSelection { hit, shift, .. } => {
                 let only: Selection = hit.into_iter().collect();
@@ -301,6 +384,24 @@ impl SelectTool {
                     dy,
                 }),
             },
+            // The release point decides the result, with the Shift of the last move.
+            State::Resizing {
+                id,
+                handle,
+                start,
+                shift,
+                base,
+                draft,
+                ..
+            } => {
+                let draft = resize::resized(&base, handle, start, at, shift).unwrap_or(*draft);
+                match resize::geometry_of(&draft, handle) {
+                    Some(geometry) if draft != *base => {
+                        Effect::Commit(Edit::Resize { id, geometry })
+                    }
+                    Some(_) | None => Effect::Redraw,
+                }
+            }
             State::Brushing { start, shift, .. } => {
                 let inside = doc.scene().contained(spanned(start, at)).cloned();
                 let kept = selected.iter().filter(|_| shift).cloned();
@@ -314,10 +415,13 @@ impl SelectTool {
         }
     }
 
-    /// Drops the gesture in progress; a visible preview or marquee needs a repaint.
+    /// Drops the gesture in progress; a visible preview, marquee or resize draft needs a repaint.
     pub(crate) fn escape_gesture(&mut self) -> Effect {
         let was = std::mem::take(&mut self.state);
-        if matches!(was, State::Translating { .. } | State::Brushing { .. }) {
+        if matches!(
+            was,
+            State::Translating { .. } | State::Brushing { .. } | State::Resizing { .. }
+        ) {
             Effect::Redraw
         } else {
             Effect::None
@@ -340,7 +444,7 @@ pub(crate) fn past_threshold(start: (f64, f64), at: (f64, f64), zoom: f64) -> bo
 }
 
 /// The whole-unit offset from the gesture's start, never summed per move so it cannot drift.
-fn offset(start: (f64, f64), at: (f64, f64)) -> (i32, i32) {
+pub(crate) fn offset(start: (f64, f64), at: (f64, f64)) -> (i32, i32) {
     (
         (at.0 - start.0).round() as i32,
         (at.1 - start.1).round() as i32,

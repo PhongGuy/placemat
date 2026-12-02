@@ -2,12 +2,15 @@
 //! [`Edit`]s as single undo steps, and tracks whether the board differs from its saved state.
 
 mod create;
+mod handle;
 mod history;
+mod resize;
 mod tool;
 mod tools;
 
 use std::collections::{BTreeMap, BTreeSet};
 
+pub use handle::{EDGE_HANDLE_MIN_PX, Geometry, Handle, LineEnd, OUTLINE_GAP_PX, handles};
 use history::{Change, Entry, History};
 pub use tool::*;
 pub use tools::{ToolKind, Tools};
@@ -56,6 +59,13 @@ pub enum Edit {
     Insert {
         /// The new elements, each with an id not yet on the board.
         elements: Vec<Element>,
+    },
+    /// Writes new geometry into one element; a geometry that does not fit it changes nothing.
+    Resize {
+        /// The element to reshape; an id not on the board is skipped.
+        id: ElementId,
+        /// Its new box, or the new position of one line or free arrow end.
+        geometry: Geometry,
     },
 }
 
@@ -192,6 +202,7 @@ impl Document {
                 selected = Some(Selection(changes.keys().cloned().collect()));
                 changes
             }
+            Edit::Resize { id, geometry } => self.resized(&id, &geometry),
         };
         if changes.is_empty() {
             return Ok(false);
@@ -310,6 +321,23 @@ impl Document {
             }
         }
         Ok(changes)
+    }
+
+    /// The element `id` with `g` written into it, or nothing when the id is missing, `g` does
+    /// not fit, or the element would stay as it is. Range checks happen when the change is put.
+    fn resized(&self, id: &ElementId, g: &Geometry) -> BTreeMap<ElementId, Change> {
+        let mut changes = BTreeMap::new();
+        if let Some(e) = self.board.get(id)
+            && let Some(after) = handle::reshaped(e, g)
+            && after != *e
+        {
+            let change = Change {
+                before: Some(e.clone()),
+                after: Some(after),
+            };
+            changes.insert(id.clone(), change);
+        }
+        changes
     }
 
     /// Each new element as a change from nothing. Ids are checked here because the board's own

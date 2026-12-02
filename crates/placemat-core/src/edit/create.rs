@@ -193,7 +193,7 @@ fn click_box(draft: &mut Element, start: (f64, f64)) -> bool {
 /// Where the drawing ends for a pointer at `at`: with Shift, a box squares to its larger side
 /// from the press corner, a line keeps its length at the nearest fifteen degrees, and a text
 /// or freehand end stays at the pointer.
-fn end(draft: &Element, start: (f64, f64), at: (f64, f64), shift: bool) -> (f64, f64) {
+pub(crate) fn end(draft: &Element, start: (f64, f64), at: (f64, f64), shift: bool) -> (f64, f64) {
     let (dx, dy) = (at.0 - start.0, at.1 - start.1);
     if !shift {
         return at;

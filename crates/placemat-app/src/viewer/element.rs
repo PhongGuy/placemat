@@ -13,7 +13,7 @@ use gpui_kit::{
     size,
 };
 use placemat_core::board::{Align, Appearance, Board, Element as BoardItem, Fill, Kind, Stroke};
-use placemat_core::edit::Selection;
+use placemat_core::edit::{OUTLINE_GAP_PX, Selection};
 use placemat_core::scene::{
     Camera, Detail, Draft, Label, LabelLine, Op, OpSet, Rect, Scene, SetKind, Visible, dash_array,
     label_px,
@@ -29,9 +29,6 @@ use crate::viewer::paint;
 
 /// The side of the square a `Dot`-detail element paints, in logical pixels.
 const DOT_PX: f32 = 2.0;
-
-/// How far a selection outline sits outside its element's screen box, in logical pixels.
-const OUTLINE_GAP_PX: f64 = 4.0;
 
 /// The marquee's fill opacity over the theme's primary colour.
 const MARQUEE_ALPHA: f32 = 0.1;

@@ -24,7 +24,7 @@ pub use tools::{ToolKind, Tools};
 use crate::board::{
     Access, ArrowEnd, Board, COORD_MAX, Element, ElementId, Kind, LimitReached, Loaded, Point,
 };
-use crate::scene::{Scene, TextMeasure, resolve};
+use crate::scene::{Scene, TextMeasure, anchor, resolve};
 
 /// The most undo steps a document keeps.
 pub const HISTORY_ENTRIES: usize = 100;
@@ -346,6 +346,18 @@ impl Document {
             && let Some(after) = handle::reshaped(e, g)
             && after != *e
         {
+            // Normalising a stored negative side flips the frame anchors live in, so the
+            // arrows bound here mirror on that axis to stay where they were drawn.
+            let axes = anchor::flips(&e.kind, &after.kind);
+            if axes != (false, false) {
+                for arrow in self.scene.bound_to(id).filter_map(|a| self.board.get(a)) {
+                    let change = Change {
+                        before: Some(arrow.clone()),
+                        after: Some(anchor::flipped(arrow, id, axes)),
+                    };
+                    changes.insert(arrow.id.clone(), change);
+                }
+            }
             let change = Change {
                 before: Some(e.clone()),
                 after: Some(after),

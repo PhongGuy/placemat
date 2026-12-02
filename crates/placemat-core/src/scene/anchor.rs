@@ -2,7 +2,7 @@
 
 use super::TextMeasure;
 use super::rough::nominal;
-use crate::board::{Anchor, Kind};
+use crate::board::{Anchor, ArrowEnd, Element, ElementId, Kind};
 
 /// Where a pointer lands on a shape's outline, and how far it was from it in world units.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -82,6 +82,34 @@ fn radial(f: (f64, f64), ellipse: bool) -> ((f64, f64), bool) {
     }
     let on = (0.5 + u / norm / 2.0, 0.5 + v / norm / 2.0);
     (on, norm <= 1.0)
+}
+
+/// Per axis, whether writing `after` over `before` normalises a stored negative side.
+pub(crate) fn flips(before: &Kind, after: &Kind) -> (bool, bool) {
+    let size = |k: &Kind| match k {
+        Kind::Rect(b) | Kind::Ellipse(b) | Kind::Diamond(b) => Some(b.size),
+        Kind::Line(_) | Kind::Arrow(_) | Kind::Text(_) | Kind::Freedraw(_) => None,
+    };
+    match (size(before), size(after)) {
+        (Some(b), Some(a)) => (b.w < 0 && a.w > 0, b.h < 0 && a.h > 0),
+        _ => (false, false),
+    }
+}
+
+/// `arrow` with every end bound to `target` mirrored (`10000 - f`) on the flipped axes.
+pub(crate) fn flipped(arrow: &Element, target: &ElementId, axes: (bool, bool)) -> Element {
+    let mut copy = arrow.clone();
+    if let Kind::Arrow(a) = &mut copy.kind {
+        for end in [&mut a.from, &mut a.to] {
+            if let ArrowEnd::Bound { target: t, anchor } = end
+                && t == target
+            {
+                let mirror = |f: u16, on: bool| if on { 10_000u16.saturating_sub(f) } else { f };
+                *anchor = Anchor::new(mirror(anchor.x, axes.0), mirror(anchor.y, axes.1));
+            }
+        }
+    }
+    copy
 }
 
 #[cfg(test)]

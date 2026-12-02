@@ -292,13 +292,36 @@ impl Scene {
                 return Vec::new();
             }
         }
+        // Mirror anchors on any override that normalises its board version's negative side,
+        // as the committed resize will.
+        let flips: Vec<_> = overrides
+            .iter()
+            .filter_map(|o| {
+                let axes = anchor::flips(&board.get(&o.id)?.kind, &o.kind);
+                (axes != (false, false)).then_some((&o.id, axes))
+            })
+            .collect();
         followers
             .into_values()
             .filter_map(|id| {
-                let built = rough::build(board.get(id)?, &overlay, measure);
+                let stored = board.get(id)?;
+                let built = if flips.is_empty() {
+                    rough::build(stored, &overlay, measure)
+                } else {
+                    let mut arrow = stored.clone();
+                    for &(target, axes) in &flips {
+                        arrow = anchor::flipped(&arrow, target, axes);
+                    }
+                    rough::build(&arrow, &overlay, measure)
+                };
                 Some((id.clone(), Draft::from(built)))
             })
             .collect()
+    }
+
+    /// The arrows with an end bound to `id`.
+    pub(crate) fn bound_to(&self, id: &ElementId) -> impl Iterator<Item = &ElementId> {
+        self.arrows.get(id).into_iter().flatten()
     }
 
     /// Generates every element of `board` in paint order, laying out text with `m`.

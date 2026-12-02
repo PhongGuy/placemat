@@ -1,11 +1,25 @@
-# Daily RustSec scan of both lockfiles: a new advisory against a crate we already lock is
-# published without any change on our side, so the push and PR gate alone would miss it.
+# RustSec scan of both lockfiles: daily, because a new advisory against a crate we already lock
+# is published without any change on our side, and on any change to the dependencies. It is
+# advisory, not a required check, which is what makes the path filter safe.
 name: Advisories
 
 on:
   schedule:
     - cron: "41 5 * * *"
   workflow_dispatch:
+  push:
+    branches: [master]
+    paths:
+      - "**/Cargo.toml"
+      - "**/Cargo.lock"
+      - deny.toml
+      - .github/workflows/advisories.yml
+  pull_request:
+    paths:
+      - "**/Cargo.toml"
+      - "**/Cargo.lock"
+      - deny.toml
+      - .github/workflows/advisories.yml
 
 permissions:
   contents: read

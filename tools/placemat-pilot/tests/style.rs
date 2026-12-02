@@ -2,7 +2,7 @@
 
 mod common;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use common::{Pilot, find_node, launch_args, leaves, node, rect, segment};
 use placemat_core::board::{
@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 
 const BLACK: Colour = Colour::rgb(0x1e, 0x1e, 0x1e);
+const RED: Colour = Colour::rgb(0xe0, 0x31, 0x31);
 const DEFAULT: (u32, u32) = (1280, 800);
 
 fn id(s: &str) -> ElementId {
@@ -221,5 +222,143 @@ async fn a_press_on_the_card_never_reaches_the_canvas() {
         leaves(&tree(&pilot).await).len(),
         before,
         "a drag from the card draws nothing"
+    );
+}
+
+/// The (before, after) pairs of lines that differ between two saves of equal length.
+fn changed(before: &str, after: &str) -> Vec<(String, String)> {
+    assert_eq!(before.lines().count(), after.lines().count(), "{after}");
+    before
+        .lines()
+        .zip(after.lines())
+        .filter(|(o, n)| o != n)
+        .map(|(o, n)| (o.to_owned(), n.to_owned()))
+        .collect()
+}
+
+async fn save(pilot: &Pilot, path: &Path) -> String {
+    pilot.ok("key", json!({"keys": "ctrl-s"})).await;
+    std::fs::read_to_string(path).unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_boxes_restyled_red_change_exactly_two_stroke_lines_and_undo_restores_them() {
+    let original = write(&style_board(BLACK)).unwrap();
+    let (pilot, _dir, path) = open(&original, DEFAULT, "light").await;
+    click_shape(&pilot, "a", false).await;
+    click_shape(&pilot, "c", true).await;
+    press(&pilot, "style-stroke-red").await;
+    let on = checked(&tree(&pilot).await);
+    assert!(
+        has(&on, "style-stroke-red"),
+        "the pick shows checked: {on:?}"
+    );
+
+    let diff = changed(&original, &save(&pilot, &path).await);
+    assert_eq!(diff.len(), 2, "{diff:?}");
+    for (before, after) in &diff {
+        assert_eq!(
+            before.trim(),
+            r##"stroke "#1e1e1e" width=2 roughness=1 dash=solid"##
+        );
+        assert_eq!(
+            after.trim(),
+            r##"stroke "#e03131" width=2 roughness=1 dash=solid"##
+        );
+    }
+
+    // The card handed focus back to the board, so its keys still work.
+    pilot.ok("key", json!({"keys": "ctrl-z"})).await;
+    assert_eq!(
+        save(&pilot, &path).await,
+        original,
+        "undo restores the bytes"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pick_already_checked_on_the_selection_records_no_history() {
+    let original = write(&style_board(BLACK)).unwrap();
+    let (pilot, _dir, path) = open(&original, DEFAULT, "light").await;
+    click_shape(&pilot, "a", false).await;
+    click_shape(&pilot, "c", true).await;
+    press(&pilot, "style-stroke-red").await;
+    let red = save(&pilot, &path).await;
+    assert_ne!(red, original, "the first pick restyles");
+
+    press(&pilot, "style-stroke-red").await;
+    assert_eq!(
+        save(&pilot, &path).await,
+        red,
+        "a second press changes nothing"
+    );
+    // Had the repeat been recorded, one undo would land back on the red bytes.
+    pilot.ok("key", json!({"keys": "ctrl-z"})).await;
+    assert_eq!(
+        save(&pilot, &path).await,
+        original,
+        "one undo undoes the only step"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_mixed_row_shows_no_choice_checked() {
+    let (pilot, _dir, _path) = open(&write(&style_board(RED)).unwrap(), DEFAULT, "light").await;
+    click_shape(&pilot, "a", false).await;
+    click_shape(&pilot, "c", true).await;
+    let t = tree(&pilot).await;
+    let on = checked(&t);
+    assert!(
+        on.iter().all(|id| !id.starts_with("style-stroke-")),
+        "black and red check nothing: {on:?}"
+    );
+    assert!(
+        find_node(&t, "style-stroke-black").is_some(),
+        "the mixed row still shows"
+    );
+    for id in ["style-width-2", "style-fill-blue", "style-fill-style-solid"] {
+        assert!(has(&on, id), "{id} agrees across both boxes: {on:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pick_with_the_rect_tool_styles_the_next_box_only() {
+    let (pilot, _dir, path) = open(&write(&style_board(BLACK)).unwrap(), DEFAULT, "light").await;
+    press(&pilot, "tool-rect").await;
+    press(&pilot, "style-stroke-red").await;
+    // Right of the centred stack and clear of the card.
+    let (from, to) = (
+        json!({"x": 900.0, "y": 300.0}),
+        json!({"x": 1060.0, "y": 420.0}),
+    );
+    pilot.ok("drag", json!({"from": from, "to": to})).await;
+    let saved = save(&pilot, &path).await;
+    assert_eq!(
+        saved.matches(r##"stroke "#e03131""##).count(),
+        1,
+        "the new box: {saved}"
+    );
+    assert_eq!(
+        saved.matches(r##"stroke "#1e1e1e""##).count(),
+        3,
+        "a, c and x keep black, since nothing was selected: {saved}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_wheel_over_the_card_leaves_the_canvas_still() {
+    let (pilot, _dir, _path) = open(&write(&style_board(BLACK)).unwrap(), DEFAULT, "light").await;
+    press(&pilot, "tool-rect").await;
+    let t = tree(&pilot).await;
+    let (x, y, w, h) = rect(node(&t, "style-card"));
+    let before = rect(node(&t, "shape-a"));
+    let at = json!({"x": x + w / 2.0, "y": y + h / 2.0});
+    pilot
+        .ok("scroll", json!({"target": at, "notches": 2}))
+        .await;
+    assert_eq!(
+        rect(node(&tree(&pilot).await, "shape-a")),
+        before,
+        "no pan or zoom"
     );
 }

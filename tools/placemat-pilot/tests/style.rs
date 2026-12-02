@@ -4,10 +4,10 @@ mod common;
 
 use std::path::{Path, PathBuf};
 
-use common::{Pilot, find_node, launch_args, leaves, node, rect, segment};
+use common::{Pilot, area, decode, find_node, launch_args, leaves, near, node, rect, segment};
 use placemat_core::board::{
-    Arrow, ArrowEnd, Board, Boxed, Colour, Element, ElementId, Fill, FillStyle, Kind, Point, Seed,
-    Size, ZKey, write,
+    Appearance, Arrow, ArrowEnd, Board, Boxed, Colour, Element, ElementId, Fill, FillStyle, Kind,
+    Point, Seed, Size, ZKey, write,
 };
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -379,5 +379,69 @@ async fn the_board_keeps_focus_after_a_pick_once_the_card_is_gone() {
         save(&pilot, &path).await,
         original,
         "undo reached the board"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_tallest_card_fits_an_800_by_600_window() {
+    let (pilot, _dir, _path) =
+        open(&write(&style_board(BLACK)).unwrap(), (800, 600), "light").await;
+    click_shape(&pilot, "a", false).await;
+    click_shape(&pilot, "x", true).await;
+    let t = tree(&pilot).await;
+    for id in [
+        "style-stroke-black",
+        "style-fill-blue",
+        "style-fill-style-solid",
+        "style-width-2",
+        "style-roughness-1",
+        "style-dash-solid",
+        "style-head-start-none",
+        "style-head-end-arrow",
+    ] {
+        assert!(
+            find_node(&t, id).is_some(),
+            "a box and an arrow show every row: {id}"
+        );
+    }
+    let card = rect(node(&t, "style-card"));
+    let board = rect(node(&t, "board"));
+    assert!(
+        card.1 + card.3 <= board.1 + board.3,
+        "the card ends inside the canvas: {card:?} {board:?}"
+    );
+    assert!(card.0 + card.2 <= board.0 + board.2, "{card:?} {board:?}");
+    let covered = card.2 * card.3 / (board.2 * board.3);
+    eprintln!(
+        "style card {card:?} covers {:.1}% of the {board:?} canvas at 800x600",
+        covered * 100.0
+    );
+    assert!(
+        covered < 0.4,
+        "the card leaves most of the canvas free: {covered:.3}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dark_swatch_shows_the_colour_the_dark_canvas_paints() {
+    let (pilot, dir, _path) = open(&write(&style_board(BLACK)).unwrap(), DEFAULT, "dark").await;
+    click_shape(&pilot, "a", false).await;
+    let t = tree(&pilot).await;
+    let shot_path = dir.path().join("card-dark.png");
+    pilot.ok("screenshot", json!({"save_to": shot_path})).await;
+    let shot = decode(&shot_path);
+    let red = rect(node(&t, "style-stroke-red"));
+    let [r, g, b, _] = RED.shown(Appearance::Dark).channels();
+    assert_ne!([r, g, b], [0xe0, 0x31, 0x31], "the dark canvas maps red");
+    let dark = near(&shot, red, [r, g, b], 2);
+    assert!(
+        dark * 5 > area(&shot, red),
+        "the swatch paints the dark-mapped red: {dark} of {}",
+        area(&shot, red)
+    );
+    assert_eq!(
+        near(&shot, red, [0xe0, 0x31, 0x31], 2),
+        0,
+        "not the stored red"
     );
 }

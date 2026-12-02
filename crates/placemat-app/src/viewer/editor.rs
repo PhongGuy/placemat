@@ -11,9 +11,7 @@ use gpui_kit::{
     SharedString, Styled as _, TestSupportExt as _, Window, div,
 };
 use placemat_core::board::{Board, Element, Limit, LimitReached, Rng, SaveError, Saved, save};
-use placemat_core::edit::{
-    Document, Edit, EditError, Effect, Handle, Pointer, ToolKind, Tools, handle_at,
-};
+use placemat_core::edit::{Document, Edit, EditError, Effect, Handle, Pointer, ToolKind, Tools};
 use placemat_core::scene::{Camera, Framing, Scene, TextMeasure};
 
 use crate::viewer::element::BoardElement;
@@ -354,9 +352,9 @@ impl BoardEditor {
     }
 }
 
-/// The handle of the handle target under world point `at`, by the same rule a press uses.
+/// The handle under world point `at` that a left press there would grab.
 pub(crate) fn hovered(tools: &Tools, doc: &Document, at: (f64, f64), zoom: f64) -> Option<Handle> {
-    handle_at(tools.handle_target(doc)?, at, zoom)
+    tools.press_handle(doc, at, zoom)
 }
 
 /// The hovered handle once `effect` has run: a gesture keeps it latched, and any effect that
@@ -429,7 +427,7 @@ mod tests {
         load, write,
     };
     use placemat_core::edit::{
-        Button, Document, Edit, EditError, Geometry, Handle, Pointer, Tools,
+        Button, Document, Edit, EditError, Effect, Geometry, Handle, Pointer, ToolKind, Tools,
     };
     use placemat_core::scene::{FixedAdvance, Scene};
 
@@ -627,5 +625,19 @@ mod tests {
         hover = feed(&mut tools, drag, hover);
         let effect = tools.escape(&doc);
         assert_eq!(hover_after(&tools, &effect, hover), None, "Escape drops it");
+
+        let ids = [ElementId::new("a").unwrap()].into_iter().collect();
+        let delete = Effect::Commit(Edit::Delete { ids });
+        let kept = hover_after(&tools, &delete, Some(Handle::Se));
+        assert_eq!(kept, None, "a keyboard delete drops it");
+    }
+
+    #[test]
+    fn a_creation_tool_shows_no_resize_cursor_over_a_selected_handle() {
+        let doc = doc_with_a(0);
+        let mut tools = Tools::new(Rng::seeded(7));
+        tools.set(ToolKind::Rect, &doc);
+        assert_eq!(doc.selection().len(), 1, "a stays selected");
+        assert_eq!(hovered(&tools, &doc, (204.0, 104.0), 1.0), None);
     }
 }

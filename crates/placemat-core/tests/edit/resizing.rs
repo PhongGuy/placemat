@@ -2,7 +2,7 @@
 
 use placemat_core::board::{ArrowEnd, Boxed, Element, Kind, Path, Point, Size};
 use placemat_core::edit::{
-    Button, Document, Edit, Effect, Geometry, Handle, LineEnd, Pointer, Tools, handles,
+    Button, Document, Edit, Effect, Geometry, Handle, LineEnd, Pointer, ToolKind, Tools, handles,
 };
 
 use crate::board_util::ALL_KINDS;
@@ -594,4 +594,29 @@ fn an_arrow_end_draft_is_what_commits() {
     feed(&mut t, &mut d, up(x + 30.4, y + 20.6), 1.0);
     assert_eq!(d.board().get(&id("a")), Some(&draft));
     assert_eq!(to_of(&d), free(130, 21));
+}
+
+#[test]
+fn the_press_handle_is_the_one_a_left_press_would_grab() {
+    let (mut t, mut d) = (tools(), selected(&[RECT]));
+    let (x, y) = spot(&d, &t, Handle::Se, 1.0);
+    assert_eq!(t.press_handle(&d, (x, y), 1.0), Some(Handle::Se));
+    assert_eq!(t.press_handle(&d, (x + 20.0, y), 1.0), None);
+    // A creation tool draws where the handle sits, so it offers no handle.
+    t.set(ToolKind::Rect, &d);
+    assert_eq!(t.press_handle(&d, (x, y), 1.0), None);
+    feed(&mut t, &mut d, left(x, y), 1.0);
+    feed(&mut t, &mut d, mv(x + 60.0, y + 40.0, true), 1.0);
+    assert!(
+        t.resizing().is_none() && t.draft().is_some(),
+        "the press drew"
+    );
+}
+
+#[test]
+fn a_gesture_in_progress_offers_no_press_handle() {
+    let (mut t, mut d) = (tools(), selected(&[RECT]));
+    let (x, y) = spot(&d, &t, Handle::Se, 1.0);
+    feed(&mut t, &mut d, left(x, y), 1.0);
+    assert_eq!(t.press_handle(&d, (x, y), 1.0), None);
 }

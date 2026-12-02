@@ -175,7 +175,12 @@ impl BoardEditor {
     /// Applies a style pick: restyles the selection as one undo step and makes it the next
     /// shape's style; does nothing mid-gesture or on a read-only board. Refocuses the board,
     /// since the clicked toggle took the focus.
-    pub fn restyle(&mut self, patch: StylePatch, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn restyle(
+        &mut self,
+        patch: StylePatch,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         window.focus(&self.focus, cx);
         if !may_restyle(&self.tools, &self.doc) {
             return;

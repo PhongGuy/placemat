@@ -232,7 +232,8 @@ const fn choice(slug: &'static str, pick: Pick) -> Choice {
     Choice { slug, pick }
 }
 
-// Excalidraw's quick picks, which are open-color shades: index 4 for strokes, index 1 for fills.
+// Excalidraw's quick picks: its black, then open-color shades, index 4 for the stroke hues and
+// index 1 for the fills.
 const STROKES: [Choice; 5] = [
     choice("black", Pick::Stroke(Colour::rgb(0x1e, 0x1e, 0x1e))),
     choice("red", Pick::Stroke(Colour::rgb(0xe0, 0x31, 0x31))),

@@ -135,12 +135,12 @@ fn colour_swatch(colour: Option<Colour>, theme: &Theme, shown: Appearance) -> An
 
 /// A 16 px wide sample of `dash`: one bar, three short bars, or four 2 px dots.
 fn dash(dash: Dash, ink: Hsla) -> AnyElement {
-    let (count, width) = if dash == Dash::Solid {
-        (1, 16.)
-    } else if dash == Dash::Dashed {
-        (3, 4.)
-    } else {
-        (4, 2.)
+    let (count, width) = match dash {
+        Dash::Solid => (1, 16.),
+        Dash::Dashed => (3, 4.),
+        Dash::Dotted => (4, 2.),
+        // A pattern newer than this card draws as a plain line.
+        _ => (1, 16.),
     };
     div()
         .w_4()

@@ -104,7 +104,7 @@ pub struct Frame {
     squares: Vec<Bounds<Pixels>>,
     /// The box around the shape an arrow end would bind to, in window pixels.
     hint: Option<Bounds<Pixels>>,
-    /// The theme colour outlines and the marquee paint in.
+    /// The theme colour outlines, the marquee and the bind hint paint in.
     accent: Hsla,
     /// The theme colour handle squares fill with.
     handle_fill: Hsla,
@@ -1648,7 +1648,6 @@ mod tests {
         use placemat_core::board::{
             Board, Boxed, Element, ElementId, Kind, Point, Seed, Size, ZKey,
         };
-        use std::collections::BTreeSet;
         let boxed = |id: &str, z: &str, x: i32| {
             Element::new(
                 ElementId::new(id).unwrap(),

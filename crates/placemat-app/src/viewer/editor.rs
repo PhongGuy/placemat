@@ -11,7 +11,9 @@ use gpui_kit::{
     SharedString, Styled as _, TestSupportExt as _, Window, div,
 };
 use placemat_core::board::{Board, Element, Limit, LimitReached, Rng, SaveError, Saved, save};
-use placemat_core::edit::{Document, Edit, EditError, Effect, Handle, Pointer, ToolKind, Tools};
+use placemat_core::edit::{
+    Document, Edit, EditError, Effect, Handle, Pointer, StylePatch, ToolKind, Tools,
+};
 use placemat_core::scene::{Camera, Framing, Scene, TextMeasure};
 
 use crate::viewer::element::BoardElement;
@@ -47,6 +49,7 @@ fn refusal(r: &LimitReached) -> &'static str {
 enum Says {
     Insert,
     Resize,
+    Style,
     Silent,
 }
 
@@ -55,19 +58,34 @@ fn says(e: &Edit) -> Says {
     match e {
         Edit::Insert { .. } => Says::Insert,
         Edit::Resize { .. } => Says::Resize,
+        Edit::Style { .. } => Says::Style,
         Edit::Translate { .. } | Edit::Delete { .. } | _ => Says::Silent,
     }
 }
 
 /// The banner text for an edit of kind `says` refused with `err`, or None to stay silent:
-/// an insert or a resize refused by a limit names it, any other refused insert says it could
-/// not add the shape, and everything else is silent.
+/// an insert, a resize or a restyle refused by a limit names it, any other refused insert says
+/// it could not add the shape, and everything else is silent.
 fn banner(says: Says, err: &EditError) -> Option<&'static str> {
     match (says, err) {
-        (Says::Insert | Says::Resize, EditError::Limit(r)) => Some(refusal(r)),
+        (Says::Insert | Says::Resize | Says::Style, EditError::Limit(r)) => Some(refusal(r)),
         (Says::Insert, _) => Some(NOT_ADDED),
-        (Says::Resize | Says::Silent, _) => None,
+        (Says::Resize | Says::Style | Says::Silent, _) => None,
     }
+}
+
+/// The restyle of the selection, or None when nothing is selected.
+fn style_edit(doc: &Document, patch: StylePatch) -> Option<Edit> {
+    if doc.selection().is_empty() {
+        return None;
+    }
+    let ids = doc.selection().iter().cloned().collect();
+    Some(Edit::Style { ids, patch })
+}
+
+/// Whether a pick may act now: no gesture runs and the board is writable.
+fn may_restyle(tools: &Tools, doc: &Document) -> bool {
+    tools.is_idle() && !doc.is_read_only()
 }
 
 /// The view state the editor shares with the canvas element, which fits the camera to the
@@ -149,6 +167,21 @@ impl BoardEditor {
         let effect = self.tools.set(kind, &self.doc);
         self.effect(effect, cx);
         window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    /// Applies a style pick: restyles the selection as one undo step and makes it the next
+    /// shape's style; does nothing mid-gesture or on a read-only board. Refocuses the board,
+    /// since the clicked toggle took the focus.
+    pub fn restyle(&mut self, patch: StylePatch, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
+        if !may_restyle(&self.tools, &self.doc) {
+            return;
+        }
+        if let Some(edit) = style_edit(&self.doc, patch) {
+            self.effect(Effect::Commit(edit), cx);
+        }
+        self.tools.restyle(&patch);
         cx.notify();
     }
 
@@ -423,15 +456,18 @@ impl Render for BoardEditor {
 #[cfg(test)]
 mod tests {
     use placemat_core::board::{
-        Board, Boxed, Element, ElementId, Kind, LIMITS, Limit, Path, Point, Rng, Seed, Size, ZKey,
-        load, write,
+        Board, Boxed, Colour, Element, ElementId, Kind, LIMITS, Limit, Path, Point, Rng, Seed,
+        Size, ZKey, load, write,
     };
     use placemat_core::edit::{
-        Button, Document, Edit, EditError, Effect, Geometry, Handle, Pointer, ToolKind, Tools,
+        Button, Document, Edit, EditError, Effect, Geometry, Handle, Pointer, Selection,
+        StylePatch, ToolKind, Tools,
     };
     use placemat_core::scene::{FixedAdvance, Scene};
 
-    use super::{banner, hover_after, hovered, painted_draft, refusal, says};
+    use super::{
+        Says, banner, hover_after, hovered, may_restyle, painted_draft, refusal, says, style_edit,
+    };
 
     const MEASURE: FixedAdvance = FixedAdvance::new(0.6, 1.25);
 
@@ -639,5 +675,63 @@ mod tests {
         tools.set(ToolKind::Rect, &doc);
         assert_eq!(doc.selection().len(), 1, "a stays selected");
         assert_eq!(hovered(&tools, &doc, (204.0, 104.0), 1.0), None);
+    }
+
+    fn red_stroke() -> StylePatch {
+        let mut p = StylePatch::default();
+        p.stroke_colour = Some(Colour::rgb(0xe0, 0x31, 0x31));
+        p
+    }
+
+    #[test]
+    fn a_style_pick_restyles_the_selection_as_one_edit() {
+        let mut doc = doc_with_a(0);
+        let edit = style_edit(&doc, red_stroke()).expect("a selection gets an edit");
+        assert_eq!(says(&edit), Says::Style);
+        assert!(doc.apply(edit, &MEASURE).unwrap(), "the stroke changed");
+        let a = doc.board().get(&ElementId::new("a").unwrap()).unwrap();
+        assert_eq!(a.stroke.colour, Colour::rgb(0xe0, 0x31, 0x31));
+        assert!(doc.undo(&MEASURE), "one undo step");
+        doc.select(Selection::default());
+        assert!(
+            style_edit(&doc, red_stroke()).is_none(),
+            "nothing selected, nothing to edit"
+        );
+    }
+
+    #[test]
+    fn a_restyle_waits_for_the_gesture_and_needs_a_writable_board() {
+        let doc = doc_with_a(0);
+        let mut tools = Tools::new(Rng::seeded(7));
+        assert!(may_restyle(&tools, &doc));
+        let down = Pointer::Down {
+            at: (204.0, 104.0),
+            button: Button::Left,
+            shift: false,
+        };
+        tools.pointer(&doc, down, 1.0);
+        let drag = Pointer::Move {
+            at: (234.0, 124.0),
+            held: true,
+            shift: false,
+        };
+        tools.pointer(&doc, drag, 1.0);
+        assert!(!may_restyle(&tools, &doc), "a resize is running");
+        assert!(
+            !may_restyle(&Tools::new(Rng::seeded(7)), &doc_with_a(1)),
+            "read-only"
+        );
+    }
+
+    #[test]
+    fn a_style_refused_by_a_limit_says_why_and_read_only_stays_silent() {
+        let mut doc = doc_with_a(0);
+        let mut wide = StylePatch::default();
+        wide.width = Some(1001);
+        let edit = style_edit(&doc, wide).unwrap();
+        let kind = says(&edit);
+        let err = doc.apply(edit, &MEASURE).unwrap_err();
+        assert_eq!(banner(kind, &err), Some(RANGE));
+        assert_eq!(banner(Says::Style, &EditError::ReadOnly), None);
     }
 }

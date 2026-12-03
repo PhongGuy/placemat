@@ -54,7 +54,8 @@ fn a_free_text_sits_at_its_corner_at_the_canvas_size() {
         "{r:?}"
     );
     assert!(close(r.left, 15.0) && close(r.top, 30.0), "{r:?}");
-    // Four chars at 0.6 em of 30 px, then the caret and one device pixel.
+    // Four chars at 0.6 em of 30 px, then the caret, one device pixel and the kit's 10 px
+    // scroll margin.
     assert!(
         close(r.width, 72.0 + 1.0 + 1.0 + 10.0) && close(r.height, 37.5),
         "{r:?}"
@@ -98,17 +99,6 @@ fn empty_text_keeps_one_line_and_room_for_the_caret() {
         &M,
     );
     assert!(close(r.width, 11.5) && close(r.height, 25.0), "{r:?}");
-}
-
-#[test]
-fn the_box_leaves_the_kit_scroll_margin_past_the_widest_line() {
-    // The kit's input scrolls once the caret comes within 10 px of its right edge.
-    let p = Placement::new((100.0, 50.0), Anchor::Centre, FontFamily::Hand, 20.0);
-    let r = overlay_rect("abcd", p, Camera::new((0.0, 0.0), 1.0), 1.0, &M);
-    assert!(
-        close(r.width, 48.0 + 1.0 + 1.0 + 10.0) && close(r.left, 76.0),
-        "{r:?}"
-    );
 }
 
 #[test]

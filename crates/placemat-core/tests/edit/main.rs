@@ -22,6 +22,7 @@ mod memory;
 mod refused;
 mod resize;
 mod resizing;
+mod set_text;
 mod shapes;
 mod style;
 mod summary;

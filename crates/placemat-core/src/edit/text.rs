@@ -1,0 +1,62 @@
+//! Committing an in-place text session: the text an editor opens with, and the one change a
+//! `SetText` makes to a free text's content or a box's or arrow's label.
+
+use std::collections::BTreeMap;
+
+use super::history::Change;
+use super::{Document, EditError};
+use crate::board::{Element, ElementId, Kind, check_text};
+use crate::scene::TextMeasure;
+
+/// The text an editor opens with: a free text's content, a box's or arrow's label ("" when it
+/// has none); None for a line or freehand stroke, which hold no text.
+pub fn editable_text(e: &Element) -> Option<&str> {
+    match &e.kind {
+        Kind::Text(t) => Some(&t.content),
+        Kind::Rect(b) | Kind::Ellipse(b) | Kind::Diamond(b) => {
+            Some(b.label.as_deref().unwrap_or(""))
+        }
+        Kind::Arrow(a) => Some(a.label.as_deref().unwrap_or("")),
+        Kind::Line(_) | Kind::Freedraw(_) => None,
+    }
+}
+
+impl Document {
+    /// The change `SetText { id, text }` makes, or none; checked before anything is written.
+    pub(super) fn texted(
+        &self,
+        id: &ElementId,
+        text: &str,
+        _m: &dyn TextMeasure,
+    ) -> Result<BTreeMap<ElementId, Change>, EditError> {
+        let mut changes = BTreeMap::new();
+        let Some(e) = self.board.get(id) else {
+            return Ok(changes);
+        };
+        let Some(old) = editable_text(e) else {
+            return Ok(changes);
+        };
+        // Compare after normalising both sides, so text loaded with a lone '\r' or already past
+        // the caps commits back as a no-op instead of being rewritten or refused.
+        let text = crate::text::normalise_newlines(text);
+        if crate::text::normalise_newlines(old) == text {
+            return Ok(changes);
+        }
+        check_text(&text)?;
+        let mut after = e.clone();
+        match &mut after.kind {
+            Kind::Text(t) => t.content = text.into_owned(),
+            Kind::Rect(b) | Kind::Ellipse(b) | Kind::Diamond(b) => {
+                b.label = Some(text.into_owned());
+            }
+            Kind::Arrow(a) => a.label = Some(text.into_owned()),
+            Kind::Line(_) | Kind::Freedraw(_) => return Ok(changes),
+        }
+        let change = Change {
+            before: Some(e.clone()),
+            after: Some(after),
+        };
+        changes.insert(id.clone(), change);
+        Ok(changes)
+    }
+}

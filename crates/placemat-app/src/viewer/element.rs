@@ -207,10 +207,14 @@ impl Element for BoardElement {
             .chain(self.followers.iter().map(|(id, _)| id.clone()))
             .chain(match &self.editing {
                 Some(Hidden::Element(id)) => Some(id.clone()),
-                // A label hides with its own pass; until then it paints as usual.
                 Some(Hidden::Label(_)) | None => None,
             })
             .collect();
+        // An edited label steps aside while its shape still paints.
+        let no_label = match &self.editing {
+            Some(Hidden::Label(id)) => Some(id),
+            Some(Hidden::Element(_)) | None => None,
+        };
         let planned = plan(doc.scene(), board, view, drag, &hidden);
         let hit = planned.iter().any(|p| !whole(&p.cost, &p.grant));
         if hit != self.view.budget_hit.replace(hit) && cfg!(debug_assertions) {
@@ -221,7 +225,8 @@ impl Element for BoardElement {
         let mut draws = Vec::new();
         for p in planned {
             if let Some(e) = board.get(&p.item.id) {
-                build(&mut draws, &p, e, view, corner, window);
+                let label = no_label != Some(&e.id);
+                build(&mut draws, &p, e, label, view, corner, window);
             }
             items.push(p.item);
         }
@@ -606,12 +611,13 @@ fn price(set: &OpSet, stroke: &Stroke, origin: (f64, f64), view: View) -> Priced
     }
 }
 
-/// Appends what `e` paints at its granted detail: its op sets and, if granted, its label, or
-/// a dot.
+/// Appends what `e` paints at its granted detail: its op sets and, if granted and `label`
+/// allows, its label, or a dot.
 fn build(
     draws: &mut Vec<Draw>,
     p: &Planned<'_>,
     e: &BoardItem,
+    label: bool,
     view: View,
     corner: (f32, f32),
     window: &mut Window,
@@ -631,7 +637,7 @@ fn build(
             draws.push(Draw::Path(path, colour));
         }
     }
-    if let Some(label) = v.geometry.label.as_ref().filter(|_| p.grant.label) {
+    if let Some(label) = v.geometry.label.as_ref().filter(|_| label && p.grant.label) {
         let align = match &e.kind {
             Kind::Text(t) => text_align(t.font.align),
             Kind::Rect(_)

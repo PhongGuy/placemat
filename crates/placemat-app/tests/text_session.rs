@@ -5,8 +5,8 @@ use placemat_app::viewer::text_edit::{
     Anchor, Ending, Hidden, Placement, ending, land, overlay_rect, session_start, text_banner,
 };
 use placemat_core::board::{
-    Board, Element, ElementId, FontFamily, Kind, Point, Seed, TEXT_LINE_CHARS_MAX, Text, ZKey,
-    check_text, load, write,
+    Arrow, ArrowEnd, Board, Boxed, Element, ElementId, FontFamily, Kind, LABEL_FONT, Path, Point,
+    Seed, Size, TEXT_LINE_CHARS_MAX, Text, ZKey, check_text, load, write,
 };
 use placemat_core::edit::{Document, Edit, EditError, TextTarget};
 use placemat_core::scene::{Camera, FixedAdvance, Scene};
@@ -227,4 +227,83 @@ fn an_element_past_the_caps_is_refused_when_it_lands() {
         text: "bye".to_owned(),
     };
     assert_eq!(land(&mut d, edit, &M), Ok(true));
+}
+
+fn near(a: (f64, f64), b: (f64, f64)) -> bool {
+    (a.0 - b.0).abs() < 1e-3 && (a.1 - b.1).abs() < 1e-3
+}
+
+fn labelled_board() -> Board {
+    let mut b = Boxed::new(Point::new(0, 100), Size::new(200, 100));
+    b.label = Some("Hi".to_owned());
+    let a = Arrow::new(
+        ArrowEnd::Free(Point::new(0, 0)),
+        ArrowEnd::Free(Point::new(300, 100)),
+    );
+    let mut board = Board::new();
+    board.insert(el("r1", "a1", Kind::Rect(b))).unwrap();
+    board
+        .insert(el(
+            "e1",
+            "a2",
+            Kind::Ellipse(Boxed::new(Point::new(400, 0), Size::new(100, 60))),
+        ))
+        .unwrap();
+    board.insert(el("x1", "a3", Kind::Arrow(a))).unwrap();
+    board
+        .insert(el(
+            "l1",
+            "a4",
+            Kind::Line(Path::new(
+                Point::new(0, 0),
+                vec![Point::new(0, 0), Point::new(10, 10)],
+            )),
+        ))
+        .unwrap();
+    board
+}
+
+#[test]
+fn a_box_label_opens_centred_on_the_box_and_hides_only_the_label() {
+    let id = ElementId::new("r1").unwrap();
+    let s = session_start(&labelled_board(), &TextTarget::Element(id.clone()), &M).unwrap();
+    assert_eq!(s.text, "Hi");
+    assert!(near(s.placement.at, (100.0, 150.0)), "{:?}", s.placement);
+    assert_eq!(s.placement.anchor, Anchor::Centre);
+    assert_eq!(s.placement.family, LABEL_FONT.family);
+    assert!(close(
+        s.placement.world_size,
+        f32::from(LABEL_FONT.size) / 10.0
+    ));
+    assert_eq!(s.hidden, Some(Hidden::Label(id)));
+    assert_eq!(s.name, "Label of rectangle");
+}
+
+#[test]
+fn an_unlabelled_shape_opens_empty_and_an_arrow_centres_on_its_shaft() {
+    let board = labelled_board();
+    let e1 = session_start(
+        &board,
+        &TextTarget::Element(ElementId::new("e1").unwrap()),
+        &M,
+    )
+    .unwrap();
+    assert_eq!((e1.text.as_str(), e1.name), ("", "Label of ellipse"));
+    assert!(near(e1.placement.at, (450.0, 30.0)), "{:?}", e1.placement);
+    let x1 = session_start(
+        &board,
+        &TextTarget::Element(ElementId::new("x1").unwrap()),
+        &M,
+    )
+    .unwrap();
+    assert_eq!(x1.name, "Label of arrow");
+    assert!(near(x1.placement.at, (150.0, 50.0)), "{:?}", x1.placement);
+    assert!(
+        session_start(
+            &board,
+            &TextTarget::Element(ElementId::new("l1").unwrap()),
+            &M
+        )
+        .is_none()
+    );
 }

@@ -19,7 +19,7 @@ use gpui_kit::{
 };
 use placemat_core::board::{
     ArrowEnd, Board, Element, ElementId, Kind, Limit, LimitReached, Point, Rng, SaveError, Saved,
-    save,
+    TEXT_LINES_MAX, save,
 };
 use placemat_core::edit::{
     Button, Document, Edit, EditError, Effect, Handle, Pointer, StylePatch, TextTarget, ToolKind,
@@ -127,6 +127,8 @@ struct TextSession {
     target: TextTarget,
     start: Start,
     input: Entity<TextareaState>,
+    /// The fit the session pinned, handed back at the end while the camera is untouched.
+    unpin: Option<Framing>,
 }
 
 /// A board opened in the window, viewed through a pan-and-zoom camera.
@@ -401,7 +403,7 @@ impl BoardEditor {
             selection: cx.theme().selection,
             ..InputEditorStyle::default()
         };
-        let input = cx.new(|cx| TextareaState::new(window, cx));
+        let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, TEXT_LINES_MAX));
         input.update(cx, |state, cx| {
             state.set_soft_wrap(false, window, cx);
             state.set_value(start.text.clone(), window, cx);
@@ -412,10 +414,21 @@ impl BoardEditor {
             );
             state.focus(window, cx);
         });
+        // The overlay sits on world coordinates, so a resize must not refit under it. `place`
+        // would keep an equal Fitted framing, so the pin is set as Placed directly.
+        let framing = self.view.framing.get();
+        let unpin = match framing {
+            Framing::Fitted { camera, .. } => {
+                self.view.framing.set(Framing::Placed(camera));
+                Some(framing)
+            }
+            Framing::Unfitted | Framing::Placed(_) | _ => None,
+        };
         self.text = Some(TextSession {
             target,
             start,
             input,
+            unpin,
         });
         cx.notify();
     }
@@ -460,10 +473,21 @@ impl BoardEditor {
             }
             Ok(banner) => self.edit_error = banner,
         }
-        self.text = None;
+        if let Some(session) = self.text.take() {
+            self.release_pin(session.unpin);
+        }
         let effect = self.tools.text_ended();
         self.effect(effect, cx);
         true
+    }
+
+    /// Hands the camera back to the fit `unpin` saved, unless the user moved it since the pin.
+    fn release_pin(&self, unpin: Option<Framing>) {
+        if let Some(fitted @ Framing::Fitted { camera, .. }) = unpin
+            && self.view.framing.get() == Framing::Placed(camera)
+        {
+            self.view.framing.set(fitted);
+        }
     }
 
     /// Escape on the overlay: while composing, the input ends the composition itself;

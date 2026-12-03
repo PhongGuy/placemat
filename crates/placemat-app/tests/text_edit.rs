@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
-    AnyWindowHandle, AppContext as _, Entity, EntityInputHandler as _, TestAppContext,
-    WindowOptions,
+    AnyWindowHandle, AppContext as _, Bounds, Entity, EntityInputHandler as _, Pixels, Point as Px,
+    TestAppContext, WindowOptions, point, px, size,
 };
 use placemat_app::viewer::editor::BoardEditor;
 use placemat_app::viewer::open::open_board;
@@ -14,6 +14,7 @@ use placemat_core::board::{
     TEXT_LINE_CHARS_MAX, Text, ZKey, write,
 };
 use placemat_core::edit::{TextTarget, editable_text};
+use placemat_core::scene::Camera;
 use placemat_core::scene::{FixedAdvance, TextMeasure};
 
 const CAPS: &str = "Text can hold at most 16 lines of 256 characters";
@@ -185,4 +186,135 @@ fn a_commit_past_the_caps_keeps_the_editor_and_says_why(cx: &mut TestAppContext)
     assert_eq!(value(cx, &rig), Some(long));
     assert_eq!(text_of(cx, &rig, "t1").as_deref(), Some("hello"));
     assert_eq!(banner(cx, &rig).as_deref(), Some(CAPS));
+}
+
+fn overlay_bounds(cx: &mut TestAppContext, rig: &Rig) -> Bounds<Pixels> {
+    cx.update_window(rig.win, |_, w, cx| {
+        w.render_frame(cx);
+        w.find("text-editor").bounds()
+    })
+    .unwrap()
+}
+
+fn editor_label(cx: &mut TestAppContext, rig: &Rig) -> Option<String> {
+    cx.update_window(rig.win, |_, w, cx| {
+        w.render_frame(cx);
+        w.try_find("text-editor")
+            .and_then(|e| e.label().map(str::to_owned))
+    })
+    .unwrap()
+}
+
+fn camera(cx: &mut TestAppContext, rig: &Rig) -> Camera {
+    cx.read(|cx| rig.editor.read(cx).camera())
+}
+
+fn board_origin(cx: &mut TestAppContext, rig: &Rig) -> Px<Pixels> {
+    cx.update_window(rig.win, |_, w, _| w.find("board").bounds().origin)
+        .unwrap()
+}
+
+/// World point `at` as an offset into the board element, which the canvas fills.
+fn offset_of(cx: &mut TestAppContext, rig: &Rig, at: (f64, f64)) -> Px<Pixels> {
+    let (x, y) = camera(cx, rig).to_screen(at);
+    point(px(x as f32), px(y as f32))
+}
+
+#[gpui_kit::test]
+fn the_editor_grows_with_each_character_and_line(cx: &mut TestAppContext) {
+    let rig = rig(cx);
+    open(cx, &rig, TextTarget::Element(id("t1")));
+    let one = overlay_bounds(cx, &rig);
+    cx.simulate_input(rig.win, "bcefghij");
+    let wider = overlay_bounds(cx, &rig);
+    // "hello" was selected, so eight chars replace five: three more at 0.6 em.
+    let font_px = 20.0 * camera(cx, &rig).zoom as f32;
+    let grew = f32::from(wider.size.width - one.size.width);
+    assert!(
+        (grew - 3.0 * 0.6 * font_px).abs() < 0.5,
+        "grew {grew} at {font_px} px"
+    );
+    cx.simulate_keystrokes(rig.win, "enter");
+    cx.simulate_input(rig.win, "x");
+    let two = overlay_bounds(cx, &rig);
+    // gpui rounds a text style's line height to whole px (gpui-pre style.rs:555) and the kit
+    // grows a row of it per line; LINE_HEIGHT_EM is 1.25, so 124.195 px at the fit zoom is 124.
+    let line = (1.25 * font_px).round();
+    for (n, b) in [(1.0, wider), (2.0, two)] {
+        let h = f32::from(b.size.height);
+        assert!(
+            (h - n * line).abs() < 0.5,
+            "{n} lines: {h} vs {line} a line"
+        );
+    }
+}
+
+#[gpui_kit::test]
+fn opening_the_editor_pins_the_camera_through_a_resize(cx: &mut TestAppContext) {
+    let rig = rig(cx);
+    let fitted = camera(cx, &rig);
+    cx.simulate_window_resize(rig.win, size(px(1500.), px(900.)));
+    frame(cx, rig.win);
+    let refitted = camera(cx, &rig);
+    assert_ne!(
+        refitted, fitted,
+        "without an editor the fit follows the window"
+    );
+    open(cx, &rig, TextTarget::Element(id("t1")));
+    cx.simulate_window_resize(rig.win, size(px(1100.), px(700.)));
+    frame(cx, rig.win);
+    assert_eq!(camera(cx, &rig), refitted);
+}
+
+#[gpui_kit::test]
+fn an_untouched_pin_hands_the_camera_back_to_the_fit(cx: &mut TestAppContext) {
+    let rig = rig(cx);
+    open(cx, &rig, TextTarget::Element(id("t1")));
+    let pinned = camera(cx, &rig);
+    cx.simulate_window_resize(rig.win, size(px(1100.), px(700.)));
+    frame(cx, rig.win);
+    assert_eq!(camera(cx, &rig), pinned);
+    cx.simulate_keystrokes(rig.win, "escape");
+    frame(cx, rig.win);
+    assert_ne!(
+        camera(cx, &rig),
+        pinned,
+        "the fit follows the new window again"
+    );
+}
+
+#[gpui_kit::test]
+fn a_camera_moved_during_the_session_stays_placed(cx: &mut TestAppContext) {
+    let rig = rig(cx);
+    open(cx, &rig, TextTarget::Element(id("t1")));
+    let moved = Camera::new((40.0, 30.0), 2.0);
+    cx.update(|cx| rig.editor.update(cx, |e, cx| e.set_camera(moved, cx)));
+    cx.simulate_keystrokes(rig.win, "escape");
+    cx.simulate_window_resize(rig.win, size(px(1100.), px(700.)));
+    frame(cx, rig.win);
+    assert_eq!(camera(cx, &rig), moved);
+}
+
+#[gpui_kit::test]
+fn a_label_editor_centres_on_its_box_and_is_named_for_it(cx: &mut TestAppContext) {
+    let rig = rig(cx);
+    assert_eq!(editor_label(cx, &rig), None);
+    open(cx, &rig, TextTarget::Element(id("t1")));
+    assert_eq!(editor_label(cx, &rig).as_deref(), Some("Edit text"));
+    cx.simulate_keystrokes(rig.win, "escape");
+    open(cx, &rig, TextTarget::Element(id("r1")));
+    assert_eq!(
+        editor_label(cx, &rig).as_deref(),
+        Some("Label of rectangle")
+    );
+    cx.simulate_input(rig.win, "bcef");
+    let b = overlay_bounds(cx, &rig);
+    let centre = board_origin(cx, &rig) + offset_of(cx, &rig, (100.0, 150.0));
+    // The caret and a device pixel past the text put the middle one pixel right of centre.
+    let dx = f32::from(b.origin.x + b.size.width / 2.0 - centre.x);
+    let dy = f32::from(b.origin.y + b.size.height / 2.0 - centre.y);
+    assert!(
+        (dx - 1.0).abs() <= 1.0 && dy.abs() <= 1.0,
+        "{b:?} vs {centre:?}"
+    );
 }

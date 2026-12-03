@@ -3,10 +3,11 @@
 
 use gpui_kit::SharedString;
 use placemat_core::board::{
-    Board, ElementId, FontFamily, Kind, Limit, Stroke, TEXT_LINE_CHARS_MAX, TEXT_LINES_MAX,
+    Board, Element, ElementId, FontFamily, Kind, LABEL_FONT, Limit, Stroke, TEXT_LINE_CHARS_MAX,
+    TEXT_LINES_MAX,
 };
 use placemat_core::edit::{Document, Edit, EditError, TextTarget};
-use placemat_core::scene::{Camera, LABEL_MIN_PX, TextMeasure, label_px};
+use placemat_core::scene::{Camera, LABEL_MIN_PX, Scene, TextMeasure, label_px};
 
 use crate::viewer::editor::refusal;
 
@@ -129,26 +130,70 @@ pub struct Start {
 }
 
 /// What a session on `target` opens with; None for a missing element or one with no text.
-/// Only free texts open here: at their corner, in their family, hiding the element when it is
-/// already on the board.
-pub fn session_start(board: &Board, target: &TextTarget, _m: &dyn TextMeasure) -> Option<Start> {
-    let (element, hidden) = match target {
-        TextTarget::New(draft) => (&**draft, None),
-        TextTarget::Element(id) => (board.get(id)?, Some(Hidden::Element(id.clone()))),
+/// A free text opens at its corner in its family, hiding the element when it is already on
+/// the board; a box or arrow opens its label centred where the canvas centres it, hiding only
+/// the label. Lines and freehand carry no text.
+pub fn session_start(board: &Board, target: &TextTarget, m: &dyn TextMeasure) -> Option<Start> {
+    let (element, on_board) = match target {
+        TextTarget::New(draft) => (&**draft, false),
+        TextTarget::Element(id) => (board.get(id)?, true),
         _ => return None,
     };
-    let Kind::Text(t) = &element.kind else {
-        return None;
+    let (name, label) = match &element.kind {
+        Kind::Text(t) => {
+            let at = (f64::from(t.at.x), f64::from(t.at.y));
+            let world_size = f32::from(t.font.size) / 10.0;
+            return Some(Start {
+                text: t.content.clone(),
+                placement: Placement::new(at, Anchor::TopLeft, t.font.family, world_size),
+                hidden: on_board.then(|| Hidden::Element(element.id.clone())),
+                name: "Edit text",
+                stroke: element.stroke,
+            });
+        }
+        Kind::Rect(b) => ("Label of rectangle", &b.label),
+        Kind::Ellipse(b) => ("Label of ellipse", &b.label),
+        Kind::Diamond(b) => ("Label of diamond", &b.label),
+        Kind::Arrow(a) => ("Label of arrow", &a.label),
+        Kind::Line(_) | Kind::Freedraw(_) | _ => return None,
     };
-    let at = (f64::from(t.at.x), f64::from(t.at.y));
-    let world_size = f32::from(t.font.size) / 10.0;
+    let world_size = f32::from(LABEL_FONT.size) / 10.0;
     Some(Start {
-        text: t.content.clone(),
-        placement: Placement::new(at, Anchor::TopLeft, t.font.family, world_size),
-        hidden,
-        name: "Edit text",
+        text: label.clone().unwrap_or_default(),
+        placement: Placement::new(
+            label_centre(element, board, world_size, m)?,
+            Anchor::Centre,
+            LABEL_FONT.family,
+            world_size,
+        ),
+        hidden: on_board.then(|| Hidden::Label(element.id.clone())),
+        name,
         stroke: element.stroke,
     })
+}
+
+/// The world point the canvas centres `element`'s label on, read back from the scene: a
+/// one-character probe label is drafted, and its block's middle is the centre.
+fn label_centre(
+    element: &Element,
+    board: &Board,
+    world_size: f32,
+    m: &dyn TextMeasure,
+) -> Option<(f64, f64)> {
+    let mut probe = element.clone();
+    match &mut probe.kind {
+        Kind::Rect(b) | Kind::Ellipse(b) | Kind::Diamond(b) => b.label = Some("x".to_owned()),
+        Kind::Arrow(a) => a.label = Some("x".to_owned()),
+        Kind::Line(_) | Kind::Text(_) | Kind::Freedraw(_) | _ => return None,
+    }
+    let draft = Scene::draft(&probe, board, m);
+    let label = draft.geometry.label?;
+    let half_w = m.line_width("x", world_size, LABEL_FONT.family) / 2.0;
+    let half_h = m.line_height(world_size, LABEL_FONT.family) / 2.0;
+    Some((
+        draft.origin.0 + f64::from(label.at.0 + half_w),
+        draft.origin.1 + f64::from(label.at.1 + half_h),
+    ))
 }
 
 /// The banner for a refused text commit: the line caps and the board's text budget get their

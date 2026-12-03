@@ -3,7 +3,7 @@
 
 use gpui_kit::Rgba;
 use placemat_core::board::Colour;
-use placemat_core::scene::{Camera, Detail, Geometry, Op, OpSet, Rect, SetKind};
+use placemat_core::scene::{Camera, Detail, Geometry, INK_SIZE_FACTOR, Op, OpSet, Rect, SetKind};
 
 use crate::viewer::budget::cubic_curves;
 
@@ -16,6 +16,15 @@ pub fn rgba(c: Colour) -> Rgba {
 /// A stroke `width_tenths` tenths of a world unit wide, in canvas pixels at `zoom`; never under 1.
 pub fn stroke_px(width_tenths: u16, zoom: f64) -> f32 {
     (f64::from(width_tenths) / 10.0 * zoom).max(1.0) as f32
+}
+
+/// The width thin ink paints at: its spine stroked this many logical px wide.
+pub const HAIRLINE_PX: f32 = 1.0;
+
+/// Whether ink `width_tenths` wide, as the core sizes it, is under 1 logical px across at
+/// `zoom`, where a fill would fade and its spine stroke paints instead.
+pub fn ink_thin(width_tenths: u16, zoom: f64) -> bool {
+    (f64::from(width_tenths) / 10.0).max(0.1) * f64::from(INK_SIZE_FACTOR) * zoom < 1.0
 }
 
 /// A sketch (hachure) line, half the stroke width as roughr draws it; never under 0.5 px.
@@ -127,20 +136,21 @@ pub fn cubic_segments(p: [(f32, f32); 4], scale: f64) -> u32 {
     }
 }
 
-/// The sets painted at `detail`: Full all `rough`, Simple the `outline`'s Stroke sets, Dot none.
+/// The sets painted at `detail`: Full all `rough`, Simple the `outline`'s Stroke and Ink sets,
+/// Dot none.
 pub fn painted(g: &Geometry, detail: Detail) -> impl Iterator<Item = &OpSet> {
     let sets: Box<dyn Iterator<Item = &OpSet>> = match detail {
         Detail::Full => Box::new(g.rough.iter()),
-        Detail::Simple => Box::new(g.outline.iter().filter(|s| is_stroke(s.kind))),
+        Detail::Simple => Box::new(g.outline.iter().filter(|s| simple_paints(s.kind))),
         Detail::Dot | _ => Box::new(std::iter::empty()),
     };
     sets
 }
 
-/// Whether a set of `kind` is drawn at Simple detail: only the outline's Stroke sets are.
-pub(crate) fn is_stroke(kind: SetKind) -> bool {
+/// Whether a set of `kind` is drawn at Simple detail: the outline's Stroke and Ink sets are.
+pub(crate) fn simple_paints(kind: SetKind) -> bool {
     match kind {
-        SetKind::Stroke => true,
+        SetKind::Stroke | SetKind::Ink => true,
         SetKind::Fill | SetKind::Sketch | SetKind::Solid | _ => false,
     }
 }

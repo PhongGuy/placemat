@@ -2,9 +2,12 @@
 
 mod common;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use common::{Pilot, fixture, launch_with, node, rect};
+use placemat_core::board::{
+    Board, Element, ElementId, Kind, Path as BoardPath, Point, Seed, ZKey, read_file, write,
+};
 use rmcp::model::CallToolRequestParams;
 use serde_json::{Value, json};
 
@@ -28,12 +31,18 @@ async fn try_ok(pilot: &Pilot, tool: &str, args: Value) -> Result<Value, String>
 
 /// A pan recorded in session mode: frames are damage stamps there, so only the p95 interval
 /// means anything. The tree is read only before the motion, since accesskit lags behind a
-/// moving tree; the pan itself uses point targets. Every step reports failure instead of
-/// panicking.
-async fn session_pan(pilot: &Pilot, board: &Path) -> Result<Value, String> {
+/// moving tree; the pan itself uses point targets. A refused launch is retried once at a
+/// 60 Hz refresh. Every step reports failure instead of panicking.
+async fn session_pan(pilot: &Pilot, board: &Path, scale: f64) -> Result<Value, String> {
     let mut args = launch_with("session", &[board]);
     args["replace"] = json!(true);
-    try_ok(pilot, "launch", args).await?;
+    args["scale"] = json!(scale);
+    if let Err(first) = try_ok(pilot, "launch", args.clone()).await {
+        args["refresh_hz"] = json!(60);
+        try_ok(pilot, "launch", args)
+            .await
+            .map_err(|again| format!("{first}; at 60 Hz: {again}"))?;
+    }
     let tree = try_ok(
         pilot,
         "tree",
@@ -226,7 +235,7 @@ async fn board_render_perf() {
     println!("PERF pan-10000 {}", pan(&pilot, at, None).await);
     println!("PERF zoom-out-10000 {}", zoom_out(&pilot, at).await);
 
-    match session_pan(&pilot, &small).await {
+    match session_pan(&pilot, &small, 1.0).await {
         Ok(report) => println!("PERF pan-1000-session {report}"),
         Err(why) => println!("PERF pan-1000-session failed {why}"),
     }
@@ -236,6 +245,92 @@ async fn board_render_perf() {
         "median work {} ms over the {GATE_MS} ms gate: {gate}",
         median(&gate)
     );
+}
+
+/// A Lissajous scribble of `n` points in tenths, `amp` tenths across each way.
+fn lissajous(n: usize, amp: f64) -> Vec<Point> {
+    (0..n)
+        .map(|k| {
+            let t = std::f64::consts::TAU * k as f64 / n as f64;
+            Point::new(
+                (amp * (3.0 * t).sin()).round() as i32,
+                (amp * (4.0 * t).sin()).round() as i32,
+            )
+        })
+        .collect()
+}
+
+fn ink(i: &str, z: &str, at: (i32, i32), points: Vec<Point>) -> Element {
+    Element::new(
+        ElementId::new(i).unwrap(),
+        Seed::new(1).unwrap(),
+        ZKey::new(z).unwrap(),
+        Kind::Freedraw(BoardPath::new(Point::new(at.0, at.1), points)),
+    )
+}
+
+/// `base` (or an empty board) plus `strokes`, written to `dir/name`.
+fn board_with(dir: &Path, name: &str, base: Option<&Path>, strokes: Vec<Element>) -> PathBuf {
+    let mut board = base.map_or_else(Board::new, |p| read_file(p).unwrap().board);
+    for e in strokes {
+        board.insert(e).unwrap();
+    }
+    let path = dir.join(name);
+    std::fs::write(&path, write(&board).unwrap()).unwrap();
+    path
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the dev GPU; run with heavy make pilot-perf"]
+async fn ink_render_perf() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let grid = fixture("perf/grid-1000.board");
+    // The draft stand-in: 10,000 points across the fitted grid, its ink painted every frame.
+    let draft = ink("inkDraft", "a2", (1920, 1920), lissajous(10_000, 18_000.0));
+    let grid_ink = board_with(dir.path(), "grid-ink.board", Some(&grid), vec![draft]);
+    // 200 committed strokes of 100 points, each about 45 px wide at fit, so Full detail.
+    let strokes = (0..200)
+        .map(|i: i32| {
+            let points = (0..100)
+                .map(|k: i32| {
+                    Point::new(
+                        k * 30,
+                        (400.0 * (f64::from(k) * 0.2 + f64::from(i)).sin()).round() as i32,
+                    )
+                })
+                .collect();
+            ink(
+                &format!("k{i:03}"),
+                "a1",
+                ((i % 20) * 400, (i / 20) * 300),
+                points,
+            )
+        })
+        .collect();
+    let ink_200 = board_with(dir.path(), "ink-200.board", None, strokes);
+    let pilot = Pilot::start().await;
+    println!(
+        "PERF ink gpu {:?}",
+        nvidia_smi(&["--query-gpu=name,driver_version", "--format=csv,noheader"])
+    );
+    for (name, board) in [
+        ("grid-1000", &grid),
+        ("grid-ink", &grid_ink),
+        ("ink-200", &ink_200),
+    ] {
+        let (_, at) = open(&pilot, "headless", board, 2.0).await;
+        let report = pan(&pilot, at, None).await;
+        assert!(
+            median(&report).is_finite(),
+            "{name}: no work median in {report}"
+        );
+        println!("PERF ink pan-{name}-scale-2 {report}");
+        match session_pan(&pilot, board, 2.0).await {
+            Ok(r) => println!("PERF ink pan-{name}-session-scale-2 {r}"),
+            Err(why) => println!("PERF ink pan-{name}-session-scale-2 failed {why}"),
+        }
+    }
+    pilot.ok("close", json!({})).await;
 }
 
 /// GPU and resident memory after a realistic session on the hand board: fit to 8x and back

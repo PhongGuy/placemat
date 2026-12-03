@@ -284,3 +284,23 @@ fn the_template_carries_the_forked_kdlite_notice() {
         assert!(template.contains(needle), "about.hbs lacks {needle:?}");
     }
 }
+
+#[test]
+fn the_template_carries_the_ported_perfect_freehand_notice() {
+    let template = std::fs::read_to_string(xtask::workspace_root().join("about.hbs")).unwrap();
+    for needle in [
+        "crates/placemat-core/src/scene/freehand.rs",
+        "perfect-freehand 1.2.3",
+        "176e00f",
+        "Copyright (c) 2021 Stephen Ruiz Ltd",
+    ] {
+        assert!(template.contains(needle), "about.hbs lacks {needle:?}");
+    }
+    let grants = template
+        .matches("Permission is hereby granted, free of charge")
+        .count();
+    assert_eq!(
+        grants, 2,
+        "one MIT grant each for kdlite and perfect-freehand"
+    );
+}

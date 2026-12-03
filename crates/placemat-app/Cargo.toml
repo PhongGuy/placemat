@@ -26,6 +26,7 @@ rust-embed = { version = "=8.14.0", features = ["debug-embed"] }
 image = { version = "=0.25.10", default-features = false, features = ["png", "gif", "jpeg", "webp", "bmp"] }
 
 [dev-dependencies]
+gpui-kit = { workspace = true, features = ["test-support"] }
 tempfile.workspace = true
 object = { version = "=0.41.0", default-features = false, features = ["read_core", "pe", "std"] }
 

@@ -1,0 +1,554 @@
+//! The in-place text editor in a test window: Escape, composition, keys and commits.
+
+use std::sync::Arc;
+
+use gpui_kit::test::ClickOptions;
+use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::{
+    AnyWindowHandle, AppContext as _, Bounds, Entity, EntityInputHandler as _, Focusable as _,
+    Pixels, Point as Px, TestAppContext, WindowOptions, point, px, size,
+};
+use placemat_app::viewer::editor::BoardEditor;
+use placemat_app::viewer::open::open_board;
+use placemat_core::board::{
+    Board, Boxed, Colour, Element, ElementId, Fill, FillStyle, FontFamily, Kind, Point, Seed, Size,
+    TEXT_LINE_CHARS_MAX, Text, ZKey, write,
+};
+use placemat_core::edit::{TextTarget, ToolKind, editable_text};
+use placemat_core::scene::Camera;
+use placemat_core::scene::{FixedAdvance, TextMeasure};
+
+const CAPS: &str = "Text can hold at most 16 lines of 256 characters";
+
+struct Rig {
+    _dir: tempfile::TempDir,
+    win: AnyWindowHandle,
+    editor: Entity<BoardEditor>,
+}
+
+fn id(s: &str) -> ElementId {
+    ElementId::new(s).unwrap()
+}
+
+fn el(i: &str, z: &str, kind: Kind) -> Element {
+    Element::new(id(i), Seed::new(1).unwrap(), ZKey::new(z).unwrap(), kind)
+}
+
+/// t1: "hello" in Normal at (0, 0); r1: a filled, unlabelled 200 x 100 box at (0, 100).
+fn board() -> Board {
+    let mut t = Text::new(Point::new(0, 0), "hello".to_owned());
+    t.font.family = FontFamily::Normal;
+    let mut b = Boxed::new(Point::new(0, 100), Size::new(200, 100));
+    b.fill = Fill::Colour {
+        colour: Colour::rgb(0xa5, 0xd8, 0xff),
+        style: FillStyle::Solid,
+    };
+    let mut board = Board::new();
+    board.insert(el("t1", "a1", Kind::Text(t))).unwrap();
+    board.insert(el("r1", "a2", Kind::Rect(b))).unwrap();
+    board
+}
+
+fn frame(cx: &mut TestAppContext, win: AnyWindowHandle) {
+    cx.run_until_parked();
+    cx.update_window(win, |_, w, cx| w.render_frame(cx))
+        .unwrap();
+}
+
+/// The board in a test window with the board focused, measured at a fixed advance.
+fn rig(cx: &mut TestAppContext) -> Rig {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        placemat_app::theme::install(cx);
+        placemat_app::viewer::init(cx);
+    });
+    let dir = tempfile::TempDir::new().unwrap();
+    let path = dir.path().join("t.board");
+    std::fs::write(&path, write(&board()).unwrap()).unwrap();
+    let measure: Arc<dyn TextMeasure> = Arc::new(FixedAdvance::new(0.6, 1.25));
+    let opened = open_board(path, Arc::clone(&measure)).unwrap();
+    let (win, editor) = cx
+        .update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| {
+                cx.new(|cx| BoardEditor::new(opened, measure, cx))
+            })
+        })
+        .unwrap();
+    // A test window starts inactive, and gpui reports no focus path, so no blur, until it is not.
+    cx.update_window(win, |_, w, _| w.activate_window())
+        .unwrap();
+    frame(cx, win);
+    cx.update_window(win, |_, w, cx| editor.update(cx, |e, cx| e.focus(w, cx)))
+        .unwrap();
+    frame(cx, win);
+    Rig {
+        _dir: dir,
+        win,
+        editor,
+    }
+}
+
+fn open(cx: &mut TestAppContext, rig: &Rig, target: TextTarget) {
+    cx.update_window(rig.win, |_, w, cx| {
+        rig.editor.update(cx, |e, cx| e.edit_text(target, w, cx))
+    })
+    .unwrap();
+    frame(cx, rig.win);
+}
+
+fn editing(cx: &mut TestAppContext, rig: &Rig) -> bool {
+    cx.read(|cx| rig.editor.read(cx).is_editing_text())
+}
+
+fn value(cx: &mut TestAppContext, rig: &Rig) -> Option<String> {
+    cx.read(|cx| rig.editor.read(cx).text_value(cx).map(|v| v.to_string()))
+}
+
+fn text_of(cx: &mut TestAppContext, rig: &Rig, i: &str) -> Option<String> {
+    cx.read(|cx| {
+        rig.editor
+            .read(cx)
+            .board()
+            .get(&id(i))
+            .and_then(editable_text)
+            .map(str::to_owned)
+    })
+}
+
+fn banner(cx: &mut TestAppContext, rig: &Rig) -> Option<String> {
+    cx.read(|cx| rig.editor.read(cx).edit_error().map(|s| s.to_string()))
+}
+
+fn composing(cx: &mut TestAppContext, rig: &Rig) -> bool {
+    cx.read(|cx| {
+        rig.editor
+            .read(cx)
+            .text_input()
+            .is_some_and(|i| i.read(cx).is_composing())
+    })
+}
+
+/// Sets `preedit` as the input method's marked text over the selection.
+fn compose(cx: &mut TestAppContext, rig: &Rig, preedit: &str) {
+    let input = cx.read(|cx| rig.editor.read(cx).text_input()).unwrap();
+    cx.update_window(rig.win, |_, w, cx| {
+        input.update(cx, |s, cx| {
+            s.replace_and_mark_text_in_range(None, preedit, None, w, cx)
+        })
+    })
+    .unwrap();
+    frame(cx, rig.win);
+}
+
+/// Replaces the selection with `text` in one edit, as a paste does.
+fn replace(cx: &mut TestAppContext, rig: &Rig, text: &str) {
+    let input = cx.read(|cx| rig.editor.read(cx).text_input()).unwrap();
+    cx.update_window(rig.win, |_, w, cx| {
+        input.update(cx, |s, cx| s.replace_text_in_range(None, text, w, cx))
+    })
+    .unwrap();
+    frame(cx, rig.win);
+}
+
+#[gpui_kit::test]
+fn escape_commits_the_session_as_one_edit(cx: &mut TestAppContext) {
+    let rig = rig(cx);
+    open(cx, &rig, TextTarget::Element(id("t1")));
+    cx.simulate_input(rig.win, "bye");
+    cx.simulate_keystrokes(rig.win, "escape");
+    frame(cx, rig.win);
+    assert!(!editing(cx, &rig));
+    assert_eq!(text_of(cx, &rig, "t1").as_deref(), Some("bye"));
+    assert_eq!(
+        cx.read(|cx| rig.editor.read(cx).document().history_len()),
+        1
+    );
+}
+
+#[gpui_kit::test]
+fn escape_while_composing_ends_the_composition_and_keeps_the_editor(cx: &mut TestAppContext) {
+    let rig = rig(cx);
+    open(cx, &rig, TextTarget::Element(id("t1")));
+    compose(cx, &rig, "かな");
+    assert!(composing(cx, &rig));
+    cx.simulate_keystrokes(rig.win, "escape");
+    assert!(editing(cx, &rig));
+    assert!(!composing(cx, &rig));
+    cx.simulate_keystrokes(rig.win, "escape");
+    frame(cx, rig.win);
+    assert_eq!(text_of(cx, &rig, "t1").as_deref(), Some("かな"));
+}
+
+#[gpui_kit::test]
+fn a_commit_past_the_caps_keeps_the_editor_and_says_why(cx: &mut TestAppContext) {
+    let rig = rig(cx);
+    open(cx, &rig, TextTarget::Element(id("t1")));
+    let long = "x".repeat(TEXT_LINE_CHARS_MAX + 1);
+    replace(cx, &rig, &long);
+    cx.simulate_keystrokes(rig.win, "escape");
+    assert!(editing(cx, &rig));
+    assert_eq!(value(cx, &rig), Some(long));
+    assert_eq!(text_of(cx, &rig, "t1").as_deref(), Some("hello"));
+    assert_eq!(banner(cx, &rig).as_deref(), Some(CAPS));
+}
+
+fn overlay_bounds(cx: &mut TestAppContext, rig: &Rig) -> Bounds<Pixels> {
+    cx.update_window(rig.win, |_, w, cx| {
+        w.render_frame(cx);
+        w.find("text-editor").bounds()
+    })
+    .unwrap()
+}
+
+fn editor_label(cx: &mut TestAppContext, rig: &Rig) -> Option<String> {
+    cx.update_window(rig.win, |_, w, cx| {
+        w.render_frame(cx);
+        w.try_find("text-editor")
+            .and_then(|e| e.label().map(str::to_owned))
+    })
+    .unwrap()
+}
+
+fn camera(cx: &mut TestAppContext, rig: &Rig) -> Camera {
+    cx.read(|cx| rig.editor.read(cx).camera())
+}
+
+fn board_origin(cx: &mut TestAppContext, rig: &Rig) -> Px<Pixels> {
+    cx.update_window(rig.win, |_, w, _| w.find("board").bounds().origin)
+        .unwrap()
+}
+
+/// World point `at` as an offset into the board element, which the canvas fills.
+fn offset_of(cx: &mut TestAppContext, rig: &Rig, at: (f64, f64)) -> Px<Pixels> {
+    let (x, y) = camera(cx, rig).to_screen(at);
+    point(px(x as f32), px(y as f32))
+}
+
+#[gpui_kit::test]
+fn the_editor_grows_with_each_character_and_line(cx: &mut TestAppContext) {
+    let rig = rig(cx);
+    open(cx, &rig, TextTarget::Element(id("t1")));
+    let one = overlay_bounds(cx, &rig);
+    cx.simulate_input(rig.win, "bcefghij");
+    let wider = overlay_bounds(cx, &rig);
+    // "hello" was selected, so eight chars replace five: three more at 0.6 em.
+    let font_px = 20.0 * camera(cx, &rig).zoom as f32;
+    let grew = f32::from(wider.size.width - one.size.width);
+    assert!(
+        (grew - 3.0 * 0.6 * font_px).abs() < 0.5,
+        "grew {grew} at {font_px} px"
+    );
+    cx.simulate_keystrokes(rig.win, "enter");
+    cx.simulate_input(rig.win, "x");
+    let two = overlay_bounds(cx, &rig);
+    // gpui rounds a text style's line height to whole px (gpui-pre style.rs:555) and the kit
+    // grows a row of it per line; LINE_HEIGHT_EM is 1.25, so 124.195 px at the fit zoom is 124.
+    let line = (1.25 * font_px).round();
+    for (n, b) in [(1.0, wider), (2.0, two)] {
+        let h = f32::from(b.size.height);
+        assert!(
+            (h - n * line).abs() < 0.5,
+            "{n} lines: {h} vs {line} a line"
+        );
+    }
+}
+
+#[gpui_kit::test]
+fn opening_the_editor_pins_the_camera_through_a_resize(cx: &mut TestAppContext) {
+    let rig = rig(cx);
+    let fitted = camera(cx, &rig);
+    cx.simulate_window_resize(rig.win, size(px(1500.), px(900.)));
+    frame(cx, rig.win);
+    let refitted = camera(cx, &rig);
+    assert_ne!(
+        refitted, fitted,
+        "without an editor the fit follows the window"
+    );
+    open(cx, &rig, TextTarget::Element(id("t1")));
+    cx.simulate_window_resize(rig.win, size(px(1100.), px(700.)));
+    frame(cx, rig.win);
+    assert_eq!(camera(cx, &rig), refitted);
+}
+
+#[gpui_kit::test]
+fn an_untouched_pin_hands_the_camera_back_to_the_fit(cx: &mut TestAppContext) {
+    let rig = rig(cx);
+    open(cx, &rig, TextTarget::Element(id("t1")));
+    let pinned = camera(cx, &rig);
+    cx.simulate_window_resize(rig.win, size(px(1100.), px(700.)));
+    frame(cx, rig.win);
+    assert_eq!(camera(cx, &rig), pinned);
+    cx.simulate_keystrokes(rig.win, "escape");
+    frame(cx, rig.win);
+    assert_ne!(
+        camera(cx, &rig),
+        pinned,
+        "the fit follows the new window again"
+    );
+}
+
+#[gpui_kit::test]
+fn a_camera_moved_during_the_session_stays_placed(cx: &mut TestAppContext) {
+    let rig = rig(cx);
+    open(cx, &rig, TextTarget::Element(id("t1")));
+    let moved = Camera::new((40.0, 30.0), 2.0);
+    cx.update(|cx| rig.editor.update(cx, |e, cx| e.set_camera(moved, cx)));
+    cx.simulate_keystrokes(rig.win, "escape");
+    cx.simulate_window_resize(rig.win, size(px(1100.), px(700.)));
+    frame(cx, rig.win);
+    assert_eq!(camera(cx, &rig), moved);
+}
+
+#[gpui_kit::test]
+fn a_label_editor_centres_on_its_box_and_is_named_for_it(cx: &mut TestAppContext) {
+    let rig = rig(cx);
+    assert_eq!(editor_label(cx, &rig), None);
+    open(cx, &rig, TextTarget::Element(id("t1")));
+    assert_eq!(editor_label(cx, &rig).as_deref(), Some("Edit text"));
+    cx.simulate_keystrokes(rig.win, "escape");
+    open(cx, &rig, TextTarget::Element(id("r1")));
+    assert_eq!(
+        editor_label(cx, &rig).as_deref(),
+        Some("Label of rectangle")
+    );
+    cx.simulate_input(rig.win, "bcef");
+    let b = overlay_bounds(cx, &rig);
+    let centre = board_origin(cx, &rig) + offset_of(cx, &rig, (100.0, 150.0));
+    // The caret, a device pixel and the kit's 10 px scroll margin past the text put the
+    // middle six pixels right of centre.
+    let dx = f32::from(b.origin.x + b.size.width / 2.0 - centre.x);
+    let dy = f32::from(b.origin.y + b.size.height / 2.0 - centre.y);
+    assert!(
+        (dx - 6.0).abs() <= 1.0 && dy.abs() <= 1.0,
+        "{b:?} vs {centre:?}"
+    );
+}
+
+const UNDO: &str = if cfg!(target_os = "macos") {
+    "cmd-z"
+} else {
+    "ctrl-z"
+};
+const REDO: &str = if cfg!(target_os = "macos") {
+    "cmd-shift-z"
+} else {
+    "ctrl-shift-z"
+};
+
+fn tool(cx: &mut TestAppContext, rig: &Rig) -> ToolKind {
+    cx.read(|cx| rig.editor.read(cx).tool())
+}
+
+#[gpui_kit::test]
+fn tool_keys_type_into_the_editor_and_pick_no_tool(cx: &mut TestAppContext) {
+    let rig = rig(cx);
+    open(cx, &rig, TextTarget::Element(id("t1")));
+    cx.simulate_input(rig.win, "rt7v");
+    assert_eq!(value(cx, &rig).as_deref(), Some("rt7v"));
+    assert_eq!(tool(cx, &rig), ToolKind::Select);
+}
+
+#[gpui_kit::test]
+fn the_arrow_diamond_and_line_keys_type_into_the_editor(cx: &mut TestAppContext) {
+    let rig = rig(cx);
+    open(cx, &rig, TextTarget::Element(id("t1")));
+    cx.simulate_input(rig.win, "ad l5");
+    assert_eq!(value(cx, &rig).as_deref(), Some("ad l5"));
+    assert_eq!(tool(cx, &rig), ToolKind::Select);
+}
+
+#[gpui_kit::test]
+fn board_undo_and_redo_keys_wait_while_the_editor_has_focus(cx: &mut TestAppContext) {
+    let rig = rig(cx);
+    open(cx, &rig, TextTarget::Element(id("t1")));
+    cx.simulate_input(rig.win, "one");
+    cx.simulate_keystrokes(rig.win, "escape");
+    cx.simulate_keystrokes(rig.win, UNDO);
+    assert_eq!(text_of(cx, &rig, "t1").as_deref(), Some("hello"));
+    open(cx, &rig, TextTarget::Element(id("t1")));
+    cx.simulate_keystrokes(rig.win, REDO);
+    assert!(editing(cx, &rig));
+    assert_eq!(
+        text_of(cx, &rig, "t1").as_deref(),
+        Some("hello"),
+        "redo reached the board"
+    );
+}
+
+fn click_board(cx: &mut TestAppContext, rig: &Rig, at: Px<Pixels>, count: usize) {
+    cx.update_window(rig.win, |_, w, cx| {
+        w.click_with_options(
+            "board",
+            ClickOptions::new().with_offset(at).with_count(count),
+            cx,
+        )
+    })
+    .unwrap();
+    frame(cx, rig.win);
+}
+
+/// Near the board's bottom-right corner, which the fitted content never reaches.
+fn empty_spot(cx: &mut TestAppContext, rig: &Rig) -> Px<Pixels> {
+    let s = cx
+        .update_window(rig.win, |_, w, _| w.find("board").bounds().size)
+        .unwrap();
+    point(s.width - px(10.), s.height - px(10.))
+}
+
+#[gpui_kit::test]
+fn t_and_7_pick_the_text_tool(cx: &mut TestAppContext) {
+    let rig = rig(cx);
+    cx.simulate_keystrokes(rig.win, "t");
+    assert_eq!(tool(cx, &rig), ToolKind::Text);
+    cx.simulate_keystrokes(rig.win, "v 7");
+    assert_eq!(tool(cx, &rig), ToolKind::Text);
+}
+
+#[gpui_kit::test]
+fn a_text_tool_click_opens_a_new_text_then_returns_to_select(cx: &mut TestAppContext) {
+    let rig = rig(cx);
+    cx.simulate_keystrokes(rig.win, "t");
+    let spot = empty_spot(cx, &rig);
+    click_board(cx, &rig, spot, 1);
+    assert!(editing(cx, &rig));
+    assert_eq!(editor_label(cx, &rig).as_deref(), Some("Edit text"));
+    cx.simulate_input(rig.win, "new");
+    cx.simulate_keystrokes(rig.win, "escape");
+    frame(cx, rig.win);
+    let texts: Vec<String> = cx.read(|cx| {
+        let board = rig.editor.read(cx).board();
+        board
+            .paint_order()
+            .filter_map(|e| {
+                let Kind::Text(t) = &e.kind else { return None };
+                Some(t.content.clone())
+            })
+            .collect()
+    });
+    assert_eq!(texts, ["hello", "new"]);
+    assert_eq!(tool(cx, &rig), ToolKind::Select);
+}
+
+#[gpui_kit::test]
+fn a_double_click_on_empty_canvas_opens_a_new_text(cx: &mut TestAppContext) {
+    let rig = rig(cx);
+    let spot = empty_spot(cx, &rig);
+    click_board(cx, &rig, spot, 2);
+    assert!(editing(cx, &rig));
+    assert_eq!(value(cx, &rig).as_deref(), Some(""));
+}
+
+#[gpui_kit::test]
+fn enter_edits_the_selected_box(cx: &mut TestAppContext) {
+    let rig = rig(cx);
+    let at = offset_of(cx, &rig, (100.0, 150.0));
+    click_board(cx, &rig, at, 1);
+    cx.simulate_keystrokes(rig.win, "enter");
+    assert_eq!(
+        editor_label(cx, &rig).as_deref(),
+        Some("Label of rectangle")
+    );
+    cx.simulate_input(rig.win, "Go");
+    cx.simulate_keystrokes(rig.win, "escape");
+    frame(cx, rig.win);
+    assert_eq!(text_of(cx, &rig, "r1").as_deref(), Some("Go"));
+}
+
+fn input_focused(cx: &mut TestAppContext, rig: &Rig) -> bool {
+    cx.update_window(rig.win, |_, w, cx| {
+        let input = rig.editor.read(cx).text_input();
+        input.is_some_and(|i| i.read(cx).focus_handle(cx).is_focused(w))
+    })
+    .unwrap()
+}
+
+fn focus_board(cx: &mut TestAppContext, rig: &Rig) {
+    cx.update_window(rig.win, |_, w, cx| {
+        rig.editor.update(cx, |e, cx| e.focus(w, cx))
+    })
+    .unwrap();
+    frame(cx, rig.win);
+}
+
+#[gpui_kit::test]
+fn a_click_on_the_canvas_commits_and_starts_nothing(cx: &mut TestAppContext) {
+    let rig = rig(cx);
+    open(cx, &rig, TextTarget::Element(id("t1")));
+    cx.simulate_input(rig.win, "bye");
+    let spot = empty_spot(cx, &rig);
+    click_board(cx, &rig, spot, 1);
+    assert!(!editing(cx, &rig));
+    assert_eq!(text_of(cx, &rig, "t1").as_deref(), Some("bye"));
+    assert_eq!(cx.read(|cx| rig.editor.read(cx).board().len()), 2);
+}
+
+#[gpui_kit::test]
+fn a_refused_click_keeps_the_editor_focused(cx: &mut TestAppContext) {
+    let rig = rig(cx);
+    open(cx, &rig, TextTarget::Element(id("t1")));
+    replace(cx, &rig, &"x".repeat(TEXT_LINE_CHARS_MAX + 1));
+    let spot = empty_spot(cx, &rig);
+    click_board(cx, &rig, spot, 1);
+    assert!(editing(cx, &rig));
+    assert!(input_focused(cx, &rig));
+    assert_eq!(banner(cx, &rig).as_deref(), Some(CAPS));
+}
+
+#[gpui_kit::test]
+fn losing_focus_commits_the_marked_text(cx: &mut TestAppContext) {
+    let rig = rig(cx);
+    open(cx, &rig, TextTarget::Element(id("t1")));
+    compose(cx, &rig, "日本");
+    focus_board(cx, &rig);
+    assert!(!editing(cx, &rig));
+    assert_eq!(text_of(cx, &rig, "t1").as_deref(), Some("日本"));
+}
+
+#[gpui_kit::test]
+fn a_refused_blur_leaves_the_overlay_waiting(cx: &mut TestAppContext) {
+    let rig = rig(cx);
+    open(cx, &rig, TextTarget::Element(id("t1")));
+    cx.simulate_input(rig.win, "one");
+    cx.simulate_keystrokes(rig.win, "escape");
+    open(cx, &rig, TextTarget::Element(id("t1")));
+    let long = "x".repeat(TEXT_LINE_CHARS_MAX + 1);
+    replace(cx, &rig, &long);
+    focus_board(cx, &rig);
+    assert!(editing(cx, &rig) && !input_focused(cx, &rig));
+    cx.simulate_keystrokes(rig.win, "escape");
+    cx.simulate_keystrokes(rig.win, UNDO);
+    assert_eq!(value(cx, &rig), Some(long.clone()));
+    assert_eq!(
+        text_of(cx, &rig, "t1").as_deref(),
+        Some("one"),
+        "undo waited"
+    );
+    // The long line runs far past the window, so click near its visible start, not its centre.
+    cx.update_window(rig.win, |_, w, cx| {
+        let near_start = ClickOptions::new().with_offset(point(px(10.), px(10.)));
+        w.click_with_options("text-editor", near_start, cx)
+    })
+    .unwrap();
+    frame(cx, rig.win);
+    assert!(input_focused(cx, &rig));
+    // The click placed the caret; select everything again so "two" replaces it all.
+    let input = cx.read(|cx| rig.editor.read(cx).text_input()).unwrap();
+    cx.update(|cx| input.update(cx, |s, cx| s.set_selected_range(0..long.len(), cx)));
+    replace(cx, &rig, "two");
+    cx.simulate_keystrokes(rig.win, "escape");
+    frame(cx, rig.win);
+    assert_eq!(text_of(cx, &rig, "t1").as_deref(), Some("two"));
+}
+
+#[gpui_kit::test]
+fn picking_a_tool_ends_the_session_first(cx: &mut TestAppContext) {
+    let rig = rig(cx);
+    open(cx, &rig, TextTarget::Element(id("t1")));
+    cx.simulate_input(rig.win, "bye");
+    cx.update_window(rig.win, |_, w, cx| w.click("tool-rect", cx))
+        .unwrap();
+    frame(cx, rig.win);
+    assert!(!editing(cx, &rig));
+    assert_eq!(text_of(cx, &rig, "t1").as_deref(), Some("bye"));
+    assert_eq!(tool(cx, &rig), ToolKind::Rect);
+}

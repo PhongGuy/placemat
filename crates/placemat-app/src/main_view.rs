@@ -195,7 +195,7 @@ impl MainView {
     /// the guard asks instead, closing it once the answer lets the board go. While another
     /// prompt or dialog is up the request is refused and nothing new is asked.
     fn should_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.pending.is_some() {
+        if self.pending.is_some() || !self.end_text(window, cx) {
             return false;
         }
         if !self.is_dirty(cx) {
@@ -242,7 +242,8 @@ impl MainView {
                     (Err(e), None) => view.error = Some(error_text(&path, &e).into()),
                     (opened, Some((checked, from))) => {
                         let edited = view.state(cx) != Some(from);
-                        let idle = view.is_idle(cx);
+                        // A session opened during the load must commit first, so the reload waits.
+                        let idle = view.is_idle(cx) && !view.is_editing_text(cx);
                         match (
                             lifecycle::reload_landing(opened.is_ok(), edited, idle),
                             opened,
@@ -322,7 +323,7 @@ impl MainView {
     /// Don't Save runs it, Cancel drops it. While another prompt or dialog is up it is dropped,
     /// so nothing replaces the board a dialog is about.
     fn guard(&mut self, then: Then, window: &mut Window, cx: &mut Context<Self>) {
-        if self.pending.is_some() {
+        if self.pending.is_some() || !self.end_text(window, cx) {
             return;
         }
         if !self.is_dirty(cx) {
@@ -373,7 +374,7 @@ impl MainView {
     /// reply does nothing; a dialog the platform cannot show is reported in the error banner,
     /// and an open still in flight from before it no longer lands.
     fn prompt_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.pending.is_some() {
+        if self.pending.is_some() || !self.end_text(window, cx) {
             return;
         }
         self.pending = Some(Pending::Dialog);
@@ -408,13 +409,16 @@ impl MainView {
     /// A path that cannot be resolved is written anyway, so the save reports the error; a file
     /// that cannot be compared is asked about as one that could not be checked.
     fn save(&mut self, then: Then, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(file) = &self.file else {
+        if self.file.is_none() {
             self.save_as(then, window, cx);
             return;
-        };
-        if self.pending.is_some() {
+        }
+        if self.pending.is_some() || !self.end_text(window, cx) {
             return;
         }
+        let Some(file) = &self.file else {
+            return;
+        };
         let path = file.path.clone();
         let now = write_target(&path);
         let step = match &now {
@@ -462,7 +466,7 @@ impl MainView {
     /// never saw it. `then` runs once the write succeeds; a cancel or a dropped reply does
     /// nothing. The dialog holds `pending` until the write, so no other board lands meanwhile.
     fn save_as(&mut self, then: Then, window: &mut Window, cx: &mut Context<Self>) {
-        if self.board.is_none() || self.pending.is_some() {
+        if self.board.is_none() || self.pending.is_some() || !self.end_text(window, cx) {
             return;
         }
         self.pending = Some(Pending::Dialog);
@@ -608,6 +612,17 @@ impl MainView {
     fn react(&mut self, reaction: Reaction, window: &mut Window, cx: &mut Context<Self>) {
         match reaction {
             Reaction::Adopt(stamp) => self.adopt(stamp),
+            // The typed text lands before the file is looked at again; refused, or while an
+            // input method is composing, the reaction is dropped and a later tick sees it again.
+            Reaction::Reload(stamp) | Reaction::AskReload(stamp) if self.is_editing_text(cx) => {
+                if !self.is_composing(cx) && self.end_text(window, cx) {
+                    if self.is_dirty(cx) {
+                        self.ask_reload(stamp, window, cx);
+                    } else {
+                        self.reload(stamp, window, cx);
+                    }
+                }
+            }
             Reaction::Reload(stamp) => self.reload(stamp, window, cx),
             Reaction::AskReload(stamp) => self.ask_reload(stamp, window, cx),
             // A disappearance is reported once, not again on every tick while it lasts.
@@ -709,6 +724,28 @@ impl MainView {
         self.board
             .as_ref()
             .map(|editor| editor.read(cx).document().state())
+    }
+
+    /// Commits the shown board's text session; true when none remains, so the caller may go on.
+    fn end_text(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.board
+            .clone()
+            .is_none_or(|editor| editor.update(cx, |editor, cx| editor.end_text(window, cx)))
+    }
+
+    /// Whether a text session is open on the shown board.
+    fn is_editing_text(&self, cx: &Context<Self>) -> bool {
+        self.board
+            .as_ref()
+            .is_some_and(|editor| editor.read(cx).is_editing_text())
+    }
+
+    /// Whether the shown board's text session holds an unfinished input-method composition.
+    fn is_composing(&self, cx: &Context<Self>) -> bool {
+        self.board
+            .as_ref()
+            .and_then(|editor| editor.read(cx).text_input())
+            .is_some_and(|input| input.read(cx).is_composing())
     }
 
     /// Whether no gesture is running on the shown board; true while there is none.

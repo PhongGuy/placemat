@@ -1,0 +1,310 @@
+//! The text editor's pure parts: where the overlay sits, what a session opens with and what
+//! ending it does.
+
+use placemat_app::viewer::text_edit::{
+    Anchor, Ending, Hidden, Placement, ending, land, overlay_rect, session_start, text_banner,
+};
+use placemat_core::board::{
+    Arrow, ArrowEnd, Board, Boxed, Element, ElementId, FontFamily, Kind, LABEL_FONT, Path, Point,
+    Seed, Size, TEXT_LINE_CHARS_MAX, Text, ZKey, check_text, load, write,
+};
+use placemat_core::edit::{Document, Edit, EditError, TextTarget};
+use placemat_core::scene::{Camera, FixedAdvance, Scene};
+
+const M: FixedAdvance = FixedAdvance::new(0.6, 1.25);
+
+fn close(a: f32, b: f32) -> bool {
+    (a - b).abs() < 1e-3
+}
+
+fn el(id: &str, z: &str, kind: Kind) -> Element {
+    Element::new(
+        ElementId::new(id).unwrap(),
+        Seed::new(1).unwrap(),
+        ZKey::new(z).unwrap(),
+        kind,
+    )
+}
+
+fn at_corner(x: f64, y: f64, size: f32) -> Placement {
+    Placement::new((x, y), Anchor::TopLeft, FontFamily::Normal, size)
+}
+
+/// t1: "hello" in Normal at size 30, at (10, 20).
+fn text_board() -> Board {
+    let mut t = Text::new(Point::new(10, 20), "hello".to_owned());
+    t.font.family = FontFamily::Normal;
+    t.font.size = 300;
+    let mut board = Board::new();
+    board.insert(el("t1", "a1", Kind::Text(t))).unwrap();
+    board
+}
+
+#[test]
+fn a_free_text_sits_at_its_corner_at_the_canvas_size() {
+    let r = overlay_rect(
+        "abcd",
+        at_corner(10.0, 20.0, 20.0),
+        Camera::new((0.0, 0.0), 1.5),
+        1.0,
+        &M,
+    );
+    assert!(
+        close(r.font_px, 30.0) && close(r.line_height, 37.5),
+        "{r:?}"
+    );
+    assert!(close(r.left, 15.0) && close(r.top, 30.0), "{r:?}");
+    // Four chars at 0.6 em of 30 px, then the caret, one device pixel and the kit's 10 px
+    // scroll margin.
+    assert!(
+        close(r.width, 72.0 + 1.0 + 1.0 + 10.0) && close(r.height, 37.5),
+        "{r:?}"
+    );
+}
+
+#[test]
+fn the_overlay_follows_the_camera_origin() {
+    let r = overlay_rect(
+        "a",
+        at_corner(10.0, 20.0, 20.0),
+        Camera::new((-100.0, 50.0), 1.5),
+        1.0,
+        &M,
+    );
+    assert!(close(r.left, 165.0) && close(r.top, -45.0), "{r:?}");
+}
+
+#[test]
+fn width_follows_the_widest_line_and_height_the_line_count() {
+    let r = overlay_rect(
+        "ab\nabcdef",
+        at_corner(0.0, 0.0, 20.0),
+        Camera::new((0.0, 0.0), 1.5),
+        1.0,
+        &M,
+    );
+    assert!(
+        close(r.width, 108.0 + 2.0 + 10.0) && close(r.height, 75.0),
+        "{r:?}"
+    );
+}
+
+#[test]
+fn empty_text_keeps_one_line_and_room_for_the_caret() {
+    let r = overlay_rect(
+        "",
+        at_corner(0.0, 0.0, 20.0),
+        Camera::new((0.0, 0.0), 1.0),
+        2.0,
+        &M,
+    );
+    assert!(close(r.width, 11.5) && close(r.height, 25.0), "{r:?}");
+}
+
+#[test]
+fn a_centred_block_puts_its_middle_on_the_anchor() {
+    let p = Placement::new((100.0, 50.0), Anchor::Centre, FontFamily::Hand, 20.0);
+    let r = overlay_rect("abcd", p, Camera::new((0.0, 0.0), 1.0), 1.0, &M);
+    assert!(
+        close(r.left, 76.0) && close(r.top, 37.5) && close(r.width, 60.0),
+        "{r:?}"
+    );
+}
+
+#[test]
+fn text_too_small_to_paint_shows_at_four_pixels_and_huge_text_clamps() {
+    let small = overlay_rect(
+        "a",
+        at_corner(0.0, 0.0, 20.0),
+        Camera::new((0.0, 0.0), 0.1),
+        1.0,
+        &M,
+    );
+    assert!(
+        close(small.font_px, 4.0) && close(small.line_height, 5.0),
+        "{small:?}"
+    );
+    let big = overlay_rect(
+        "a",
+        at_corner(0.0, 0.0, 100.0),
+        Camera::new((0.0, 0.0), 30.0),
+        1.0,
+        &M,
+    );
+    assert!(close(big.font_px, 256.0), "{big:?}");
+}
+
+#[test]
+fn a_free_text_opens_with_its_content_at_its_corner_and_hides_itself() {
+    let id = ElementId::new("t1").unwrap();
+    let s = session_start(&text_board(), &TextTarget::Element(id.clone()), &M).unwrap();
+    assert_eq!(s.text, "hello");
+    assert_eq!(s.placement, at_corner(10.0, 20.0, 30.0));
+    assert_eq!(s.hidden, Some(Hidden::Element(id)));
+    assert_eq!(s.name, "Edit text");
+}
+
+#[test]
+fn a_new_text_opens_empty_at_its_draft_corner_and_hides_nothing() {
+    let draft = el(
+        "n1",
+        "a2",
+        Kind::Text(Text::new(Point::new(-5, 7), String::new())),
+    );
+    let s = session_start(&Board::new(), &TextTarget::New(Box::new(draft)), &M).unwrap();
+    assert_eq!(s.text, "");
+    assert_eq!(
+        s.placement,
+        Placement::new((-5.0, 7.0), Anchor::TopLeft, FontFamily::Hand, 20.0)
+    );
+    assert_eq!(s.hidden, None);
+}
+
+#[test]
+fn a_missing_element_opens_nothing() {
+    let gone = TextTarget::Element(ElementId::new("gone").unwrap());
+    assert!(session_start(&Board::new(), &gone, &M).is_none());
+}
+
+const CAPS: &str = "Text can hold at most 16 lines of 256 characters";
+
+fn doc(board: &Board) -> Document {
+    let loaded = load(write(board).unwrap().as_bytes()).unwrap();
+    let scene = Scene::build(&loaded.board, &M);
+    Document::new(loaded, scene)
+}
+
+#[test]
+fn a_cap_refusal_names_the_caps() {
+    let long = "x".repeat(TEXT_LINE_CHARS_MAX + 1);
+    assert_eq!(
+        text_banner(&EditError::Limit(check_text(&long).unwrap_err())),
+        CAPS
+    );
+    assert_eq!(
+        text_banner(&EditError::ReadOnly),
+        "Could not change the text"
+    );
+}
+
+#[test]
+fn ending_a_session_applies_skips_refuses_or_finds_it_gone() {
+    let d = doc(&text_board());
+    let t1 = ElementId::new("t1").unwrap();
+    let edit = Edit::SetText {
+        id: t1.clone(),
+        text: "bye".to_owned(),
+    };
+    assert_eq!(
+        ending(&d, &TextTarget::Element(t1), "bye"),
+        Ending::Apply(edit)
+    );
+    let gone = TextTarget::Element(ElementId::new("nope").unwrap());
+    assert_eq!(ending(&d, &gone, "bye"), Ending::Gone);
+    let draft = el(
+        "n1",
+        "a2",
+        Kind::Text(Text::new(Point::new(0, 0), String::new())),
+    );
+    let new = TextTarget::New(Box::new(draft));
+    assert_eq!(ending(&d, &new, " \n "), Ending::Nothing);
+    let long = "x".repeat(TEXT_LINE_CHARS_MAX + 1);
+    assert_eq!(ending(&d, &new, &long), Ending::Refused(CAPS.into()));
+}
+
+#[test]
+fn an_element_past_the_caps_is_refused_when_it_lands() {
+    let mut d = doc(&text_board());
+    let before = write(d.board()).unwrap();
+    let t1 = ElementId::new("t1").unwrap();
+    let long = "x".repeat(TEXT_LINE_CHARS_MAX + 1);
+    let Ending::Apply(edit) = ending(&d, &TextTarget::Element(t1.clone()), &long) else {
+        panic!("an element's SetText is checked only when it lands");
+    };
+    assert_eq!(land(&mut d, edit, &M), Err(CAPS.into()));
+    assert_eq!(write(d.board()).unwrap(), before);
+    let edit = Edit::SetText {
+        id: t1,
+        text: "bye".to_owned(),
+    };
+    assert_eq!(land(&mut d, edit, &M), Ok(true));
+}
+
+fn near(a: (f64, f64), b: (f64, f64)) -> bool {
+    (a.0 - b.0).abs() < 1e-3 && (a.1 - b.1).abs() < 1e-3
+}
+
+fn labelled_board() -> Board {
+    let mut b = Boxed::new(Point::new(0, 100), Size::new(200, 100));
+    b.label = Some("Hi".to_owned());
+    let a = Arrow::new(
+        ArrowEnd::Free(Point::new(0, 0)),
+        ArrowEnd::Free(Point::new(300, 100)),
+    );
+    let mut board = Board::new();
+    board.insert(el("r1", "a1", Kind::Rect(b))).unwrap();
+    board
+        .insert(el(
+            "e1",
+            "a2",
+            Kind::Ellipse(Boxed::new(Point::new(400, 0), Size::new(100, 60))),
+        ))
+        .unwrap();
+    board.insert(el("x1", "a3", Kind::Arrow(a))).unwrap();
+    board
+        .insert(el(
+            "l1",
+            "a4",
+            Kind::Line(Path::new(
+                Point::new(0, 0),
+                vec![Point::new(0, 0), Point::new(10, 10)],
+            )),
+        ))
+        .unwrap();
+    board
+}
+
+#[test]
+fn a_box_label_opens_centred_on_the_box_and_hides_only_the_label() {
+    let id = ElementId::new("r1").unwrap();
+    let s = session_start(&labelled_board(), &TextTarget::Element(id.clone()), &M).unwrap();
+    assert_eq!(s.text, "Hi");
+    assert!(near(s.placement.at, (100.0, 150.0)), "{:?}", s.placement);
+    assert_eq!(s.placement.anchor, Anchor::Centre);
+    assert_eq!(s.placement.family, LABEL_FONT.family);
+    assert!(close(
+        s.placement.world_size,
+        f32::from(LABEL_FONT.size) / 10.0
+    ));
+    assert_eq!(s.hidden, Some(Hidden::Label(id)));
+    assert_eq!(s.name, "Label of rectangle");
+}
+
+#[test]
+fn an_unlabelled_shape_opens_empty_and_an_arrow_centres_on_its_shaft() {
+    let board = labelled_board();
+    let e1 = session_start(
+        &board,
+        &TextTarget::Element(ElementId::new("e1").unwrap()),
+        &M,
+    )
+    .unwrap();
+    assert_eq!((e1.text.as_str(), e1.name), ("", "Label of ellipse"));
+    assert!(near(e1.placement.at, (450.0, 30.0)), "{:?}", e1.placement);
+    let x1 = session_start(
+        &board,
+        &TextTarget::Element(ElementId::new("x1").unwrap()),
+        &M,
+    )
+    .unwrap();
+    assert_eq!(x1.name, "Label of arrow");
+    assert!(near(x1.placement.at, (150.0, 50.0)), "{:?}", x1.placement);
+    assert!(
+        session_start(
+            &board,
+            &TextTarget::Element(ElementId::new("l1").unwrap()),
+            &M
+        )
+        .is_none()
+    );
+}

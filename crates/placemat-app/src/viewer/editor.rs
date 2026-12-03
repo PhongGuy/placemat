@@ -6,37 +6,51 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
 
+use gpui_kit::base::input::{
+    Escape, InputAccessibility, InputEditorStyle, Textarea, TextareaState,
+};
+use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{
-    App, Bounds, Context, FocusHandle, InteractiveElement as _, IntoElement, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Render, ScrollEvent,
-    SharedString, Styled as _, Task, TestSupportExt as _, Window, div,
+    AnyElement, App, AppContext as _, Bounds, Context, Entity, EntityInputHandler as _,
+    FocusHandle, Focusable as _, HitboxBehavior, Hsla, InteractiveElement as _, IntoElement,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Render,
+    ScrollEvent, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
+    TestSupportExt as _, TextRun, WeakEntity, Window, canvas, div, font, px,
 };
 use placemat_core::board::{
     ArrowEnd, Board, Element, ElementId, Kind, Limit, LimitReached, Point, Rng, SaveError, Saved,
-    save,
+    TEXT_LINES_MAX, save,
 };
 use placemat_core::edit::{
-    Button, Document, Edit, EditError, Effect, Handle, Pointer, StylePatch, ToolKind, Tools,
+    Button, Document, Edit, EditError, Effect, Handle, Pointer, StylePatch, TextTarget, ToolKind,
+    Tools,
 };
 use placemat_core::scene::{Camera, Draft, Framing, SETTLE, Scene, Settle, TextMeasure};
 
-use crate::viewer::element::BoardElement;
+use crate::viewer::element::{BoardElement, appearance};
 use crate::viewer::input::{Wheel, move_pointer, no_bind, tool_button, wheel, window_px, world_at};
+use crate::viewer::measure::Faces;
 use crate::viewer::open::OpenedBoard;
+use crate::viewer::paint;
 use crate::viewer::palette::card_rows;
 use crate::viewer::style_card::style_card;
+use crate::viewer::text_edit::{
+    Ending, Start, ending, land, overlay_rect, overlay_slack, session_start,
+};
 use crate::viewer::toolbar::toolbar;
 use crate::viewer::{
-    Cancel, DeleteSelection, EDITOR_CONTEXT, PickArrow, PickDiamond, PickEllipse, PickLine,
-    PickRect, PickSelect, Redo, Undo,
+    Cancel, DeleteSelection, EDITOR_CONTEXT, EditSelection, PickArrow, PickDiamond, PickEllipse,
+    PickLine, PickRect, PickSelect, PickText, Redo, Undo,
 };
 
 /// The edit error for an insert refused for any other reason.
 const NOT_ADDED: &str = "Could not add the shape";
+/// The edit error when the element being edited left the board before its session ended.
+const GONE: &str = "The shape being edited is gone, so its text was not kept";
 
 /// The banner text for a refused shape: the limits a drawing can reach get their own words,
 /// and any other falls back to the plain refusal.
-fn refusal(r: &LimitReached) -> &'static str {
+pub(crate) fn refusal(r: &LimitReached) -> &'static str {
     match r.limit {
         Limit::Elements => "This board holds as many shapes as it can",
         Limit::Order => "There is no room to stack another shape on top",
@@ -108,6 +122,17 @@ pub(crate) struct ViewState {
     pub(crate) budget_hit: Cell<bool>,
 }
 
+/// An open text editor: the text it edits, what it opened with, and the kit input it types in.
+struct TextSession {
+    target: TextTarget,
+    start: Start,
+    input: Entity<TextareaState>,
+    /// The fit the session pinned, handed back at the end while the camera is untouched.
+    unpin: Option<Framing>,
+    /// Commits the session when the input loses the focus; dropped with the session.
+    _blur: Subscription,
+}
+
 /// A board opened in the window, viewed through a pan-and-zoom camera.
 pub struct BoardEditor {
     view: Rc<ViewState>,
@@ -124,6 +149,8 @@ pub struct BoardEditor {
     hover: Option<Handle>,
     /// The pending repaint once the camera rests; replacing it cancels the previous wait.
     settle_task: Option<Task<()>>,
+    /// The text editor open over the canvas, if any.
+    text: Option<TextSession>,
 }
 
 impl BoardEditor {
@@ -139,6 +166,7 @@ impl BoardEditor {
             edit_error: None,
             hover: None,
             settle_task: None,
+            text: None,
         }
     }
 
@@ -173,13 +201,20 @@ impl BoardEditor {
         &self.tools
     }
 
+    /// The tool picked.
+    pub fn tool(&self) -> ToolKind {
+        self.tools.active()
+    }
+
     /// Gives the board the window's focus, so its tool keys work before any click.
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
         window.focus(&self.focus, cx);
     }
 
-    /// Switches to `kind` when the tools allow it, applies the effect and refocuses the board.
+    /// Ends an open text session, then switches to `kind` when the tools allow it, applies the
+    /// effect and refocuses the board.
     pub(crate) fn pick(&mut self, kind: ToolKind, window: &mut Window, cx: &mut Context<Self>) {
+        self.end_text(window, cx);
         let effect = self.tools.set(kind, &self.doc);
         self.effect(effect, cx);
         window.focus(&self.focus, cx);
@@ -287,14 +322,29 @@ impl BoardEditor {
         Some((window_px(canvas.origin), self.view.framing.get().camera()?))
     }
 
-    /// A press focuses the board, so its keys reach it, and starts the button's gesture.
+    /// A press focuses the board, so its keys reach it, and starts the button's gesture. With
+    /// the editor open it only ends the session; a refusal keeps the focus in the input.
     fn press(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.text.is_some() {
+            if !self.end_text(window, cx) {
+                window.prevent_default();
+            }
+            return;
+        }
         window.focus(&self.focus, cx);
         let (Some(button), Some((origin, camera))) = (tool_button(event.button), self.placed())
         else {
             return;
         };
         let at = world_at(window_px(event.position), origin, camera);
+        if button == Button::Left && event.click_count >= 2 {
+            let effect = self.tools.double_click(&self.doc, at, camera.zoom);
+            if effect != Effect::None {
+                self.act(effect, window, cx);
+                self.keep_focus(window);
+                return;
+            }
+        }
         let shift = event.modifiers.shift;
         let readied = before_press(&mut self.tools, &self.doc, button);
         self.effect(readied, cx);
@@ -304,14 +354,25 @@ impl BoardEditor {
             shift,
             no_bind: no_bind(event.modifiers),
         };
-        self.pointer(down, cx);
+        let effect = self.pointer(down);
+        self.act(effect, window, cx);
+        self.keep_focus(window);
+    }
+
+    /// After a press opened the editor, stops gpui's later focus-on-press from handing the
+    /// focus back to the board.
+    fn keep_focus(&self, window: &mut Window) {
+        if self.text.is_some() {
+            window.prevent_default();
+        }
     }
 
     /// Every pointer move reaches the tool here, built by `move_pointer`, never clamped to
     /// the canvas.
     pub(crate) fn pointer_moved(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
         if let Some((origin, camera)) = self.placed() {
-            self.pointer(move_pointer(event, origin, camera), cx);
+            let effect = self.pointer(move_pointer(event, origin, camera));
+            self.effect(effect, cx);
         }
     }
 
@@ -322,14 +383,226 @@ impl BoardEditor {
             return;
         };
         let at = world_at(window_px(event.position), origin, camera);
-        self.pointer(Pointer::Up { at, button }, cx);
+        let effect = self.pointer(Pointer::Up { at, button });
+        self.effect(effect, cx);
     }
 
-    /// Feeds one pointer event to the tool at the current zoom and carries out its effect.
-    fn pointer(&mut self, ev: Pointer, cx: &mut Context<Self>) {
+    /// Feeds one pointer event to the tool at the current zoom and returns its effect.
+    fn pointer(&mut self, ev: Pointer) -> Effect {
         let zoom = self.camera().zoom;
-        let effect = self.tools.pointer(&self.doc, ev, zoom, &*self.measure);
+        self.tools.pointer(&self.doc, ev, zoom, &*self.measure)
+    }
+
+    /// Enter on the board: opens the editor on the one selected text, box or arrow.
+    fn enter_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let effect = self.tools.enter(&self.doc);
+        self.act(effect, window, cx);
+    }
+
+    /// Carries out an effect where the window is at hand: opening the editor needs it, so
+    /// this is the one place a session opens; every other effect goes through `effect`.
+    fn act(&mut self, effect: Effect, window: &mut Window, cx: &mut Context<Self>) {
+        if let Effect::EditText(target) = effect {
+            self.edit_text(target, window, cx);
+        } else {
+            self.effect(effect, cx);
+        }
+    }
+
+    /// Opens an editor session on `target` from `session_start`: a kit textarea holding the
+    /// text, all of it selected, inked like the canvas text and focused. Nothing when the
+    /// target has no text to edit. An open session ends first; if it refuses, nothing opens.
+    pub fn edit_text(&mut self, target: TextTarget, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.end_text(window, cx) {
+            return;
+        }
+        let Some(start) = session_start(self.doc.board(), &target, &*self.measure) else {
+            return;
+        };
+        let ink = Hsla::from(paint::rgba(
+            start.stroke.colour.shown(appearance(cx.theme().mode)),
+        ));
+        let style = InputEditorStyle {
+            foreground: ink,
+            caret: ink,
+            selection: cx.theme().selection,
+            ..InputEditorStyle::default()
+        };
+        let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, TEXT_LINES_MAX));
+        input.update(cx, |state, cx| {
+            state.set_soft_wrap(false, window, cx);
+            state.set_value(start.text.clone(), window, cx);
+            state.set_selected_range(0..start.text.len(), cx);
+            state.set_editor_style(style);
+            state.set_accessibility(
+                InputAccessibility::new(None).with_label(Some(start.name.into())),
+            );
+            state.focus(window, cx);
+        });
+        // The overlay sits on world coordinates, so a resize must not refit under it. `place`
+        // would keep an equal Fitted framing, so the pin is set as Placed directly.
+        let framing = self.view.framing.get();
+        let unpin = match framing {
+            Framing::Fitted { camera, .. } => {
+                self.view.framing.set(Framing::Placed(camera));
+                Some(framing)
+            }
+            Framing::Unfitted | Framing::Placed(_) | _ => None,
+        };
+        // Losing the focus commits; a refusal leaves the overlay showing, unfocused. Leaving the
+        // window blurs too, and a commit then hands the board the focus it returns to.
+        let blur = cx.on_blur(&input.focus_handle(cx), window, |this, window, cx| {
+            if this.end_text(window, cx) && !window.is_window_active() {
+                window.focus(&this.focus, cx);
+            }
+        });
+        self.text = Some(TextSession {
+            target,
+            start,
+            input,
+            unpin,
+            _blur: blur,
+        });
+        cx.notify();
+    }
+
+    /// Whether a text editor session is open.
+    pub fn is_editing_text(&self) -> bool {
+        self.text.is_some()
+    }
+
+    /// The open session's text as typed so far, marked text included.
+    pub fn text_value(&self, cx: &App) -> Option<SharedString> {
+        self.text.as_ref().map(|s| s.input.read(cx).value())
+    }
+
+    /// The open session's kit input.
+    pub fn text_input(&self) -> Option<Entity<TextareaState>> {
+        self.text.as_ref().map(|s| s.input.clone())
+    }
+
+    /// Commits the session; true when none remains. A refusal keeps it with the banner set.
+    pub fn end_text(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(session) = self.text.as_ref() else {
+            return true;
+        };
+        // The value already holds any marked text, so unmarking only settles the input.
+        let input = session.input.clone();
+        let value = input.read(cx).value();
+        input.update(cx, |state, cx| state.unmark_text(window, cx));
+        // The banner after the end: a landed edit clears it, nothing done keeps it, and a gone
+        // target says the text was dropped; a refusal keeps the session open with its reason.
+        let after = match ending(&self.doc, &session.target, &value) {
+            Ending::Refused(why) => Err(why),
+            Ending::Apply(edit) => land(&mut self.doc, edit, &*self.measure).map(|_| None),
+            Ending::Nothing => Ok(self.edit_error.take()),
+            Ending::Gone => Ok(Some(GONE.into())),
+        };
+        cx.notify();
+        match after {
+            Err(why) => {
+                self.edit_error = Some(why);
+                return false;
+            }
+            Ok(banner) => self.edit_error = banner,
+        }
+        if let Some(session) = self.text.take() {
+            self.release_pin(session.unpin);
+        }
+        let effect = self.tools.text_ended();
         self.effect(effect, cx);
+        true
+    }
+
+    /// Hands the camera back to the fit `unpin` saved, unless the user moved it since the pin.
+    fn release_pin(&self, unpin: Option<Framing>) {
+        if let Some(fitted @ Framing::Fitted { camera, .. }) = unpin
+            && self.view.framing.get() == Framing::Placed(camera)
+        {
+            self.view.framing.set(fitted);
+        }
+    }
+
+    /// Escape on the overlay: while composing, the input ends the composition itself;
+    /// otherwise the session commits, and the board takes the focus back once it closes.
+    fn escape_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self
+            .text
+            .as_ref()
+            .is_some_and(|s| s.input.read(cx).is_composing())
+        {
+            return;
+        }
+        if self.end_text(window, cx) {
+            window.focus(&self.focus, cx);
+        }
+        cx.stop_propagation();
+    }
+
+    /// The open session's overlay: the input placed on the canvas text under the current
+    /// camera, set in the text's face, size and ink; None with no session or no camera yet.
+    fn overlay(&self, window: &Window, cx: &Context<Self>) -> Option<AnyElement> {
+        let session = self.text.as_ref()?;
+        let camera = self.view.framing.get().camera()?;
+        let p = session.start.placement;
+        let value = session.input.read(cx).value();
+        let scale = f64::from(window.scale_factor());
+        let r = overlay_rect(&value, p, camera, scale, &*self.measure);
+        let face = cx
+            .try_global::<Faces>()
+            .copied()
+            .unwrap_or_default()
+            .face(p.family);
+        let ink = paint::rgba(
+            session
+                .start
+                .stroke
+                .colour
+                .shown(appearance(cx.theme().mode)),
+        );
+        // The platform can shape a line wider than the measure (it composes decomposed
+        // accents), and the input clips what overflows, so the box takes the wider of the two.
+        let shaped = value
+            .split('\n')
+            .map(|line| {
+                let run = TextRun {
+                    len: line.len(),
+                    font: font(face),
+                    color: ink.into(),
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                };
+                let line = SharedString::from(line.to_owned());
+                let shaped = window
+                    .text_system()
+                    .shape_line(line, px(r.font_px), &[run], None);
+                f32::from(shaped.width)
+            })
+            .fold(0.0_f32, f32::max);
+        let width = r.width.max(shaped + overlay_slack(scale));
+        Some(
+            div()
+                .id("text-editor")
+                .aria_label(session.start.name)
+                .test_support()
+                .absolute()
+                .left(px(r.left))
+                .top(px(r.top))
+                .w(px(width))
+                .font_family(face)
+                .text_size(px(r.font_px))
+                .line_height(px(r.line_height))
+                .text_color(ink)
+                .capture_action(cx.listener(|this, _: &Escape, window, cx| {
+                    this.escape_text(window, cx);
+                }))
+                // A press inside the overlay belongs to the input, never to the board under it.
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(wheel_catcher(cx.entity().downgrade()))
+                .child(Textarea::new(&session.input))
+                .into_any_element(),
+        )
     }
 
     /// Carries out one effect of the tool. A refused shape, or a resize past a limit, sets the
@@ -363,14 +636,16 @@ impl BoardEditor {
                 screen_dx,
                 screen_dy,
             } => self.change_camera(cx, |c| c.pan(screen_dx, screen_dy)),
+            // Opening the editor needs the window, so only `act` opens one.
+            Effect::EditText(_) => {}
             Effect::Redraw | _ => cx.notify(),
         }
     }
 
     /// Deletes the selection as one undo step. Like undo and redo, it waits for the gesture in
-    /// progress to end, so a key never edits under a drag.
+    /// progress to end, so a key never edits under a drag, and for an open text session.
     fn delete_selection(&mut self, cx: &mut Context<Self>) {
-        if !self.tools.is_idle() || self.doc.selection().is_empty() {
+        if self.text.is_some() || !self.tools.is_idle() || self.doc.selection().is_empty() {
             return;
         }
         let ids = self.doc.selection().iter().cloned().collect();
@@ -378,9 +653,10 @@ impl BoardEditor {
     }
 
     /// Takes back the newest edit, or reapplies the newest undone one, while no gesture runs.
-    /// A step that changes the board clears the refusal banner, which no longer applies.
+    /// A step that changes the board clears the refusal banner, which no longer applies. An
+    /// open text session holds it off, so the edited text cannot change under the overlay.
     fn history(&mut self, redo: bool, cx: &mut Context<Self>) {
-        if !self.tools.is_idle() {
+        if self.text.is_some() || !self.tools.is_idle() {
             return;
         }
         let m = &*self.measure;
@@ -402,8 +678,12 @@ impl BoardEditor {
         self.effect(effect, cx);
     }
 
-    /// Cancels the gesture in progress, or clears the selection when idle.
+    /// Cancels the gesture in progress, or clears the selection when idle; nothing while a
+    /// text session waits.
     fn cancel(&mut self, cx: &mut Context<Self>) {
+        if self.text.is_some() {
+            return;
+        }
         let effect = self.tools.escape(&self.doc);
         self.effect(effect, cx);
     }
@@ -440,6 +720,26 @@ impl BoardEditor {
             Wheel::Pan(dx, dy) => self.change_camera(cx, |c| c.pan(dx, dy)),
         }
     }
+}
+
+/// A layer over the whole overlay that takes every wheel event over it in the capture phase
+/// and hands it to the board's `scroll`, so the kit input, which claims the wheel once its
+/// text overflows, never scrolls itself.
+fn wheel_catcher(editor: WeakEntity<BoardEditor>) -> impl IntoElement {
+    canvas(
+        |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+        move |_, hitbox, window, _| {
+            window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
+                if phase.capture() && hitbox.should_handle_scroll(window) {
+                    // A dropped editor has no board left to move; the wheel just stops here.
+                    let _ = editor.update(cx, |editor, cx| editor.scroll(event, cx));
+                    cx.stop_propagation();
+                }
+            });
+        },
+    )
+    .absolute()
+    .size_full()
 }
 
 /// The handle under world point `at` that a left press there would grab, measuring text
@@ -535,7 +835,8 @@ fn shifted(e: &Element, dx: i32, dy: i32) -> Element {
 }
 
 impl Render for BoardEditor {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let overlay = self.overlay(window, cx);
         div()
             .id("board")
             .test_support()
@@ -557,6 +858,8 @@ impl Render for BoardEditor {
             }))
             .on_action(cx.listener(|this, _: &PickArrow, w, cx| this.pick(ToolKind::Arrow, w, cx)))
             .on_action(cx.listener(|this, _: &PickLine, w, cx| this.pick(ToolKind::Line, w, cx)))
+            .on_action(cx.listener(|this, _: &PickText, w, cx| this.pick(ToolKind::Text, w, cx)))
+            .on_action(cx.listener(|this, _: &EditSelection, w, cx| this.enter_text(w, cx)))
             .relative()
             .size_full()
             .on_mouse_down(MouseButton::Left, cx.listener(Self::press))
@@ -577,8 +880,10 @@ impl Render for BoardEditor {
                             (e.clone(), Scene::draft(e, self.doc.board(), &*self.measure))
                         }),
                     )
-                    .with_followers(following(&self.tools, &self.doc, &*self.measure)),
+                    .with_followers(following(&self.tools, &self.doc, &*self.measure))
+                    .with_editing(self.text.as_ref().and_then(|s| s.start.hidden.clone())),
             )
+            .children(overlay)
             .child(toolbar(
                 self.tools.active(),
                 self.doc.is_read_only(),

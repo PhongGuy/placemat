@@ -28,6 +28,7 @@ mod shapes;
 mod style;
 mod summary;
 mod text_target;
+mod text_tool;
 mod tool;
 mod translate_free;
 #[allow(dead_code)]

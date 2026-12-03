@@ -2,7 +2,8 @@
 
 use super::{FixedAdvance, Geometry, Rect, Scene, TextMeasure};
 use crate::board::{
-    Anchor, Arrow, ArrowEnd, Board, Boxed, Element, ElementId, Kind, Point, Seed, Size, ZKey,
+    Align, Anchor, Arrow, ArrowEnd, Board, Boxed, Element, ElementId, Font, FontFamily, Kind,
+    LABEL_FONT, Point, Seed, Size, Text, ZKey,
 };
 
 const STUB: FixedAdvance = FixedAdvance::new(0.5, 1.25);
@@ -103,8 +104,111 @@ fn rects_that_touch_intersect_and_union_covers_both() {
 }
 
 #[test]
-fn fixed_advance_counts_characters_not_bytes() {
+fn fixed_advance_counts_characters_not_bytes_in_every_family() {
     let m = FixedAdvance::new(0.5, 1.25);
-    assert_eq!(m.line_width("é€a", 20.0), 3.0 * 0.5 * 20.0);
-    assert_eq!(m.line_height(20.0), 1.25 * 20.0);
+    for family in [FontFamily::Hand, FontFamily::Normal, FontFamily::Code] {
+        assert_eq!(m.line_width("é€a", 20.0, family), 3.0 * 0.5 * 20.0);
+        assert_eq!(m.line_height(20.0, family), 1.25 * 20.0);
+    }
+}
+
+/// One em per char in the hand face, half in the plain face, a quarter in the code face, so a
+/// width names the family it was measured in.
+struct ByFamily;
+
+impl TextMeasure for ByFamily {
+    fn line_width(&self, line: &str, size: f32, family: FontFamily) -> f32 {
+        let em = match family {
+            FontFamily::Hand => 1.0,
+            FontFamily::Normal => 0.5,
+            FontFamily::Code => 0.25,
+        };
+        line.chars().count() as f32 * em * size
+    }
+    fn line_height(&self, size: f32, _: FontFamily) -> f32 {
+        1.25 * size
+    }
+}
+
+fn text(i: &str, family: FontFamily, content: &str) -> Element {
+    let mut t = Text::new(Point::new(0, 300), content.to_owned());
+    t.font = Font {
+        family,
+        size: 200,
+        align: Align::Left,
+    };
+    Element::new(
+        id(i),
+        Seed::new(3).unwrap(),
+        ZKey::new("a3").unwrap(),
+        Kind::Text(t),
+    )
+}
+
+#[test]
+fn the_label_default_is_hand_at_20_centred() {
+    assert_eq!(
+        (LABEL_FONT.family, LABEL_FONT.size, LABEL_FONT.align),
+        (FontFamily::Hand, 200, Align::Center)
+    );
+}
+
+#[test]
+fn free_text_measures_in_its_own_family() {
+    for (family, em) in [
+        (FontFamily::Hand, 1.0f32),
+        (FontFamily::Normal, 0.5),
+        (FontFamily::Code, 0.25),
+    ] {
+        let mut board = Board::new();
+        board.insert(text("t", family, "abcd")).unwrap();
+        let [(_, _, bounds, _, g)] =
+            <[Row; 1]>::try_from(rows(&Scene::build(&board, &ByFamily))).unwrap();
+        assert_eq!(
+            bounds.x1 - bounds.x0,
+            f64::from(4.0 * em * 20.0),
+            "{family:?}"
+        );
+        let label = g.label.unwrap();
+        assert_eq!((label.family, label.world_size), (family, 20.0));
+    }
+}
+
+#[test]
+fn box_and_arrow_labels_measure_in_the_label_font() {
+    let mut board = Board::new();
+    let mut r = rect("r", 0);
+    if let Kind::Rect(b) = &mut r.kind {
+        b.label = Some("abcd".to_owned());
+    }
+    board.insert(r).unwrap();
+    let mut a = Arrow::new(
+        ArrowEnd::Free(Point::new(0, 400)),
+        ArrowEnd::Free(Point::new(400, 400)),
+    );
+    a.label = Some("ab".to_owned());
+    let a = Element::new(
+        id("x"),
+        Seed::new(2).unwrap(),
+        ZKey::new("a2").unwrap(),
+        Kind::Arrow(a),
+    );
+    board.insert(a).unwrap();
+    let rows = rows(&Scene::build(&board, &ByFamily));
+    let label = |i: &str| {
+        rows.iter()
+            .find(|r| r.0 == i)
+            .and_then(|r| r.4.label.clone())
+            .unwrap()
+    };
+    let boxed = label("r");
+    assert_eq!((boxed.family, boxed.world_size), (FontFamily::Hand, 20.0));
+    // A 200 x 100 box: the 80-wide, 25-high block is centred on (100, 50).
+    assert_eq!(boxed.at, (60.0, 37.5));
+    let arrowed = label("x");
+    assert_eq!(
+        (arrowed.family, arrowed.world_size),
+        (FontFamily::Hand, 20.0)
+    );
+    assert_eq!(arrowed.lines.len(), 1);
 }

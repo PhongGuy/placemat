@@ -4,6 +4,7 @@
 use std::sync::Arc;
 
 use gpui_kit::{FontId, TextSystem, font, px};
+use placemat_core::board::FontFamily;
 use placemat_core::scene::TextMeasure;
 
 /// Line height as a multiple of the font size, for layout and for painting labels.
@@ -27,7 +28,8 @@ impl GpuiMeasure {
 }
 
 impl TextMeasure for GpuiMeasure {
-    fn line_width(&self, line: &str, size: f32) -> f32 {
+    // Every family measures in Inter for now; the per-family face comes with the hand font.
+    fn line_width(&self, line: &str, size: f32, _: FontFamily) -> f32 {
         // Advances scale linearly with size, so world units in give world units out.
         advance_sum(line, size, |c| {
             self.text
@@ -37,7 +39,7 @@ impl TextMeasure for GpuiMeasure {
         })
     }
 
-    fn line_height(&self, size: f32) -> f32 {
+    fn line_height(&self, size: f32, _: FontFamily) -> f32 {
         LINE_HEIGHT_EM * size
     }
 }

@@ -334,6 +334,14 @@ impl Default for Font {
     }
 }
 
+/// How a box or arrow label is set: hand, size 20, centred. Labels write no font line, so this
+/// default is part of the format.
+pub const LABEL_FONT: Font = Font {
+    family: FontFamily::Hand,
+    size: 200,
+    align: Align::Center,
+};
+
 /// The mark at one end of a line or arrow.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]

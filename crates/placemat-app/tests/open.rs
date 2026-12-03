@@ -6,7 +6,7 @@ use std::sync::Arc;
 use gpui_kit::{NoopTextSystem, TextSystem};
 use placemat_app::viewer::measure::{GpuiMeasure, LINE_HEIGHT_EM, advance_sum};
 use placemat_app::viewer::open::{OpenedBoard, open_board};
-use placemat_core::board::OpenError;
+use placemat_core::board::{FontFamily, OpenError};
 use placemat_core::scene::TextMeasure;
 use placemat_core::scene::{FixedAdvance, Rect};
 
@@ -55,13 +55,16 @@ fn the_gpui_measurer_sums_advances_and_uses_the_line_height() {
     // NoopTextSystem: a BMP char advances 0.6 em, a char outside it 1.2 em.
     let m = GpuiMeasure::new(Arc::new(TextSystem::new(Arc::new(NoopTextSystem::new()))));
     assert!(
-        (m.line_width("ab", 10.0) - 12.0).abs() < 1e-4,
+        (m.line_width("ab", 10.0, FontFamily::Normal) - 12.0).abs() < 1e-4,
         "{}",
-        m.line_width("ab", 10.0)
+        m.line_width("ab", 10.0, FontFamily::Normal)
     );
-    assert!((m.line_width("\u{1F600}", 10.0) - 12.0).abs() < 1e-4);
-    assert_eq!(m.line_width("", 10.0), 0.0);
-    assert_eq!(m.line_height(20.0), LINE_HEIGHT_EM * 20.0);
+    assert!((m.line_width("\u{1F600}", 10.0, FontFamily::Normal) - 12.0).abs() < 1e-4);
+    assert_eq!(m.line_width("", 10.0, FontFamily::Normal), 0.0);
+    assert_eq!(
+        m.line_height(20.0, FontFamily::Normal),
+        LINE_HEIGHT_EM * 20.0
+    );
 }
 
 #[test]

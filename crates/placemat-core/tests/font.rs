@@ -4,7 +4,7 @@
 
 use std::collections::BTreeSet;
 
-use placemat_core::font::{HAND_FAMILY, HAND_TTF};
+use placemat_core::font::{Coverage, HAND_FAMILY, HAND_TTF};
 use sha2::{Digest, Sha256};
 use ttf_parser::Face;
 use ttf_parser::opentype_layout::LayoutTable;
@@ -122,4 +122,20 @@ fn every_subset_is_merged_in() {
     for c in ['A', 'z', '0', 'é', 'ß', 'λ', 'Ж', 'я', '€'] {
         assert!(f.glyph_index(c).is_some(), "no glyph for {c:?}");
     }
+}
+
+#[test]
+fn the_cmap_says_which_chars_the_hand_font_has_a_glyph_for() {
+    let hand = Coverage::new(HAND_TTF);
+    assert!(hand.covers('a'));
+    assert!(hand.covers('\u{416}'), "Cyrillic Zhe");
+    assert!(!hand.covers('\u{3A9}'), "Greek Omega");
+    assert!(!hand.covers('\u{6F22}'), "a CJK ideograph");
+}
+
+#[test]
+fn a_font_that_does_not_parse_leaves_every_char_to_the_platform() {
+    let broken = Coverage::new(b"not a font");
+    assert!(broken.covers('a'));
+    assert!(broken.covers('\u{3A9}'));
 }

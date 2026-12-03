@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use gpui_kit::{NoopTextSystem, TextSystem};
-use placemat_app::viewer::measure::{Faces, GpuiMeasure, LINE_HEIGHT_EM, advance_sum};
+use placemat_app::viewer::measure::{Faces, GpuiMeasure, HAND_FACE, LINE_HEIGHT_EM, advance_sum};
 use placemat_app::viewer::open::{OpenedBoard, open_board};
 use placemat_core::board::{FontFamily, OpenError};
 use placemat_core::scene::TextMeasure;
@@ -62,12 +62,23 @@ fn the_gpui_measurer_sums_advances_and_uses_the_line_height() {
         "{}",
         m.line_width("ab", 10.0, FontFamily::Normal)
     );
-    assert!((m.line_width("\u{1F600}", 10.0, FontFamily::Normal) - 12.0).abs() < 1e-4);
+    // Inter has no glyph for the emoji, so it counts 1 em whatever the platform reports.
+    assert_eq!(m.line_width("\u{1F600}", 10.0, FontFamily::Normal), 10.0);
     assert_eq!(m.line_width("", 10.0, FontFamily::Normal), 0.0);
     assert_eq!(
         m.line_height(20.0, FontFamily::Normal),
         LINE_HEIGHT_EM * 20.0
     );
+}
+
+#[test]
+fn a_char_the_face_lacks_counts_one_em_though_the_platform_gives_it_an_advance() {
+    // NoopTextSystem advances every char, as DirectWrite does with a placeholder glyph.
+    let text = Arc::new(TextSystem::new(Arc::new(NoopTextSystem::new())));
+    let m = GpuiMeasure::new(text, Faces::from_names(&[HAND_FACE.to_owned()]));
+    assert_eq!(m.line_width("\u{3A9}", 10.0, FontFamily::Hand), 10.0);
+    assert!((m.line_width("\u{3A9}", 10.0, FontFamily::Normal) - 6.0).abs() < 1e-4);
+    assert!((m.line_width("a", 10.0, FontFamily::Hand) - 6.0).abs() < 1e-4);
 }
 
 #[test]

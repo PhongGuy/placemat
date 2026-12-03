@@ -14,9 +14,11 @@ pub const THEME_JSON: &str = include_str!("../assets/theme/placemat.json");
 pub const DARK: &str = "Placemat Dark";
 /// The name of the shipped light theme.
 pub const LIGHT: &str = "Placemat Light";
+/// Inter Regular, the face plain text measures and paints in.
+pub const INTER_REGULAR: &[u8] = include_bytes!("../assets/fonts/Inter-Regular.ttf");
 /// The bundled TrueType fonts: Inter Regular, Medium, SemiBold and Italic.
 pub const FONTS: [&[u8]; 4] = [
-    include_bytes!("../assets/fonts/Inter-Regular.ttf"),
+    INTER_REGULAR,
     include_bytes!("../assets/fonts/Inter-Medium.ttf"),
     include_bytes!("../assets/fonts/Inter-SemiBold.ttf"),
     include_bytes!("../assets/fonts/Inter-Italic.ttf"),

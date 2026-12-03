@@ -59,6 +59,12 @@ desktopTemplate = "packaging/placemat.desktop"
 name = "integration"
 path = "tests/main.rs"
 
+# Checks on the platform's real text system, which must be built on the main thread.
+[[test]]
+name = "platform_text"
+path = "tests/platform_text.rs"
+harness = false
+
 [[test]]
 name = "windows_resources"
 path = "tests/windows_resources.rs"

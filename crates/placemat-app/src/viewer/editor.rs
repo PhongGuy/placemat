@@ -36,7 +36,7 @@ const NOT_ADDED: &str = "Could not add the shape";
 
 /// The banner text for a refused shape: the limits a drawing can reach get their own words,
 /// and any other falls back to the plain refusal.
-fn refusal(r: &LimitReached) -> &'static str {
+pub(crate) fn refusal(r: &LimitReached) -> &'static str {
     match r.limit {
         Limit::Elements => "This board holds as many shapes as it can",
         Limit::Order => "There is no room to stack another shape on top",

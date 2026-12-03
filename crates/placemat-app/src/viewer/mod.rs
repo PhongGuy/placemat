@@ -20,6 +20,7 @@ pub mod open;
 pub mod paint;
 pub mod palette;
 mod style_card;
+pub mod text_edit;
 mod toolbar;
 
 actions!(

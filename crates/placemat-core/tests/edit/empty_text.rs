@@ -79,6 +79,21 @@ fn an_empty_label_line_is_removed_once() {
 }
 
 #[test]
+fn a_whitespace_label_on_disk_is_removed_once() {
+    let board = in_block(
+        &canonical("rect"),
+        WEB,
+        r#"label "Web client""#,
+        r#"label " ""#,
+    );
+    for typed in [" ", ""] {
+        let got = committed(&board, WEB, typed);
+        assert_eq!(got, in_block(&board, WEB, "\n    label \" \"", ""));
+        unchanged(&got, WEB, typed);
+    }
+}
+
+#[test]
 fn empty_text_on_an_unlabelled_box_or_arrow_records_nothing() {
     unchanged(&canonical("rect"), "7hWc4nRd", "");
     unchanged(&canonical("arrow"), LOOSE, "");
@@ -134,4 +149,11 @@ fn hidden_characters_alone_are_kept() {
     assert!(d.apply(set(NOTE, "\u{200B}"), &STUB).unwrap());
     let kept = d.board().get(&id(NOTE)).and_then(editable_text);
     assert_eq!(kept, Some("\u{200B}"));
+}
+
+#[test]
+fn a_unicode_blank_deletes_a_free_text() {
+    let mut d = doc_from_text(&canonical("text"));
+    assert!(d.apply(set(NOTE, "\u{A0}"), &STUB).unwrap());
+    assert!(d.board().get(&id(NOTE)).is_none());
 }

@@ -281,7 +281,7 @@ fn board_with(dir: &Path, name: &str, base: Option<&Path>, strokes: Vec<Element>
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "needs the dev GPU; see the ink gate in the pen render plan"]
+#[ignore = "needs the dev GPU; run with heavy make pilot-perf"]
 async fn ink_render_perf() {
     let dir = tempfile::TempDir::new().unwrap();
     let grid = fixture("perf/grid-1000.board");

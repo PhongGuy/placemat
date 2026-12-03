@@ -606,7 +606,7 @@ fn polyline(vertices: &[(f32, f32)], style: &Style) -> Geometry {
     }
 }
 
-/// `vertices` as one open subpath: a move to the first, then lines through the rest.
+/// `vertices` as one subpath: a move to the first, then lines through the rest.
 fn traced(vertices: &[(f32, f32)]) -> Vec<Op> {
     let mut ops = Vec::with_capacity(vertices.len());
     for (i, &(x, y)) in vertices.iter().enumerate() {

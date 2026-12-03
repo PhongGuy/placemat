@@ -52,6 +52,28 @@ fn leftmost_ink(shot: &Shot, b: (f64, f64, f64, f64), ink: [u8; 3], tol: u8) -> 
         .map(|x| f64::from(x) / s)
 }
 
+/// Pixels in the middle half of the logical box `b` that stand out from its background,
+/// sampled just inside its top-left corner: the marks an icon paints on a button.
+fn marks(shot: &Shot, b: (f64, f64, f64, f64)) -> usize {
+    let s = f64::from(shot.width) / WINDOW_W;
+    let at = |x: f64, y: f64| {
+        let i = (y * s) as usize * shot.line + (x * s) as usize * shot.samples;
+        &shot.data[i..i + 3]
+    };
+    let bg = at(b.0 + 3.0, b.1 + 3.0);
+    let (x0, y0) = (b.0 + b.2 / 4.0, b.1 + b.3 / 4.0);
+    let mut n = 0;
+    for dy in 0..(b.3 / 2.0 * s) as usize {
+        for dx in 0..(b.2 / 2.0 * s) as usize {
+            let px = at(x0 + dx as f64 / s, y0 + dy as f64 / s);
+            if px.iter().zip(bg).any(|(&a, &b)| a.abs_diff(b) > 64) {
+                n += 1;
+            }
+        }
+    }
+    n
+}
+
 /// Where a scenario's screenshots go: `PLACEMAT_QA_DIR` when set, so a run can keep them,
 /// else the scenario's own temporary directory.
 fn shots(dir: &Path) -> PathBuf {
@@ -74,6 +96,22 @@ async fn the_text_tool_types_any_script_byte_for_byte() {
     pilot.ok("key", json!({"keys": "escape"})).await;
     pilot.ok("key", json!({"keys": "ctrl-s"})).await;
     assert_eq!(texts(&path), ["rd日本"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_text_tool_button_shows_its_icon_and_turns_on_with_t() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let (pilot, _) = launched(dir.path(), &boxes(None), None).await;
+    pilot.ok("key", json!({"keys": "t"})).await;
+    let tree = pilot.ok("tree", json!({})).await;
+    let button = node(&tree, "tool-text");
+    assert_eq!(button["checked"], json!(true), "{button}");
+    let shot = dir.path().join("toolbar.png");
+    pilot.ok("screenshot", json!({"save_to": shot})).await;
+    assert!(
+        marks(&decode(&shot), rect(button)) >= 10,
+        "the text tool's icon paints nothing"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

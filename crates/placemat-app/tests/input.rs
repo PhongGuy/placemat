@@ -1,8 +1,9 @@
 //! The wheel (zoom by notches, Shift to pan) and the pointer mapping into the select tool.
 
-use gpui_kit::{Modifiers, MouseButton, MouseMoveEvent, ScrollDelta, point, px};
+use gpui_kit::{AssetSource, Modifiers, MouseButton, MouseMoveEvent, ScrollDelta, point, px};
+use placemat_app::ui::AppAssets;
 use placemat_app::viewer::input::{Wheel, move_pointer, no_bind, tool_button, wheel, world_at};
-use placemat_app::viewer::{board_bindings, main_bindings, tool_bindings, tool_label};
+use placemat_app::viewer::{TOOLS, board_bindings, main_bindings, tool_bindings, tool_label};
 use placemat_core::edit::{Button, Pointer, ToolKind};
 use placemat_core::scene::Camera;
 
@@ -215,4 +216,16 @@ fn a_move_carries_the_no_bind_key() {
     };
     assert!(flag(&at(secondary())));
     assert!(!flag(&at(Modifiers::default())));
+}
+
+#[test]
+fn every_tool_icon_loads_from_the_app_assets() {
+    for tool in TOOLS {
+        let path = tool.icon.path();
+        assert!(
+            matches!(AppAssets.load(&path), Ok(Some(_))),
+            "{} has no icon at {path}",
+            tool.id
+        );
+    }
 }

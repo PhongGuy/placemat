@@ -6,7 +6,7 @@ use gpui_kit::assets::{Assets, icon_assets};
 use gpui_kit::{AssetSource, SharedString};
 
 // The toolbar's icons that the kit's default bundle leaves out; square and minus are in it.
-icon_assets!(ToolIcons, [MousePointer2, Diamond, Circle, MoveUpRight]);
+icon_assets!(ToolIcons, [MousePointer2, Diamond, Circle, MoveUpRight, Type]);
 
 /// The assets the app draws with. A path neither source has is absent rather than an error,
 /// so GPUI falls back instead of failing the frame.

@@ -12,10 +12,10 @@ use gpui_kit::base::input::{
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Bounds, Context, Entity, EntityInputHandler as _,
-    FocusHandle, HitboxBehavior, Hsla, InteractiveElement as _, IntoElement, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Render, ScrollEvent,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Task, TestSupportExt as _, TextRun,
-    WeakEntity, Window, canvas, div, font, px,
+    FocusHandle, Focusable as _, HitboxBehavior, Hsla, InteractiveElement as _, IntoElement,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Render,
+    ScrollEvent, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
+    TestSupportExt as _, TextRun, WeakEntity, Window, canvas, div, font, px,
 };
 use placemat_core::board::{
     ArrowEnd, Board, Element, ElementId, Kind, Limit, LimitReached, Point, Rng, SaveError, Saved,
@@ -129,6 +129,8 @@ struct TextSession {
     input: Entity<TextareaState>,
     /// The fit the session pinned, handed back at the end while the camera is untouched.
     unpin: Option<Framing>,
+    /// Commits the session when the input loses the focus; dropped with the session.
+    _blur: Subscription,
 }
 
 /// A board opened in the window, viewed through a pan-and-zoom camera.
@@ -209,8 +211,10 @@ impl BoardEditor {
         window.focus(&self.focus, cx);
     }
 
-    /// Switches to `kind` when the tools allow it, applies the effect and refocuses the board.
+    /// Ends an open text session, then switches to `kind` when the tools allow it, applies the
+    /// effect and refocuses the board.
     pub(crate) fn pick(&mut self, kind: ToolKind, window: &mut Window, cx: &mut Context<Self>) {
+        self.end_text(window, cx);
         let effect = self.tools.set(kind, &self.doc);
         self.effect(effect, cx);
         window.focus(&self.focus, cx);
@@ -318,8 +322,15 @@ impl BoardEditor {
         Some((window_px(canvas.origin), self.view.framing.get().camera()?))
     }
 
-    /// A press focuses the board, so its keys reach it, and starts the button's gesture.
+    /// A press focuses the board, so its keys reach it, and starts the button's gesture. With
+    /// the editor open it only ends the session; a refusal keeps the focus in the input.
     fn press(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.text.is_some() {
+            if !self.end_text(window, cx) {
+                window.prevent_default();
+            }
+            return;
+        }
         window.focus(&self.focus, cx);
         let (Some(button), Some((origin, camera))) = (tool_button(event.button), self.placed())
         else {
@@ -400,8 +411,11 @@ impl BoardEditor {
 
     /// Opens an editor session on `target` from `session_start`: a kit textarea holding the
     /// text, all of it selected, inked like the canvas text and focused. Nothing when the
-    /// target has no text to edit.
+    /// target has no text to edit. An open session ends first; if it refuses, nothing opens.
     pub fn edit_text(&mut self, target: TextTarget, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.end_text(window, cx) {
+            return;
+        }
         let Some(start) = session_start(self.doc.board(), &target, &*self.measure) else {
             return;
         };
@@ -435,11 +449,16 @@ impl BoardEditor {
             }
             Framing::Unfitted | Framing::Placed(_) | _ => None,
         };
+        // Losing the focus commits; a refusal leaves the overlay showing, unfocused.
+        let blur = cx.on_blur(&input.focus_handle(cx), window, |this, window, cx| {
+            this.end_text(window, cx);
+        });
         self.text = Some(TextSession {
             target,
             start,
             input,
             unpin,
+            _blur: blur,
         });
         cx.notify();
     }
@@ -621,9 +640,9 @@ impl BoardEditor {
     }
 
     /// Deletes the selection as one undo step. Like undo and redo, it waits for the gesture in
-    /// progress to end, so a key never edits under a drag.
+    /// progress to end, so a key never edits under a drag, and for an open text session.
     fn delete_selection(&mut self, cx: &mut Context<Self>) {
-        if !self.tools.is_idle() || self.doc.selection().is_empty() {
+        if self.text.is_some() || !self.tools.is_idle() || self.doc.selection().is_empty() {
             return;
         }
         let ids = self.doc.selection().iter().cloned().collect();
@@ -631,9 +650,10 @@ impl BoardEditor {
     }
 
     /// Takes back the newest edit, or reapplies the newest undone one, while no gesture runs.
-    /// A step that changes the board clears the refusal banner, which no longer applies.
+    /// A step that changes the board clears the refusal banner, which no longer applies. An
+    /// open text session holds it off, so the edited text cannot change under the overlay.
     fn history(&mut self, redo: bool, cx: &mut Context<Self>) {
-        if !self.tools.is_idle() {
+        if self.text.is_some() || !self.tools.is_idle() {
             return;
         }
         let m = &*self.measure;
@@ -655,8 +675,12 @@ impl BoardEditor {
         self.effect(effect, cx);
     }
 
-    /// Cancels the gesture in progress, or clears the selection when idle.
+    /// Cancels the gesture in progress, or clears the selection when idle; nothing while a
+    /// text session waits.
     fn cancel(&mut self, cx: &mut Context<Self>) {
+        if self.text.is_some() {
+            return;
+        }
         let effect = self.tools.escape(&self.doc);
         self.effect(effect, cx);
     }

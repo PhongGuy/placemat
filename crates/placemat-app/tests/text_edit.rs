@@ -5,8 +5,8 @@ use std::sync::Arc;
 use gpui_kit::test::ClickOptions;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
-    AnyWindowHandle, AppContext as _, Bounds, Entity, EntityInputHandler as _, Pixels, Point as Px,
-    TestAppContext, WindowOptions, point, px, size,
+    AnyWindowHandle, AppContext as _, Bounds, Entity, EntityInputHandler as _, Focusable as _,
+    Pixels, Point as Px, TestAppContext, WindowOptions, point, px, size,
 };
 use placemat_app::viewer::editor::BoardEditor;
 use placemat_app::viewer::open::open_board;
@@ -73,6 +73,9 @@ fn rig(cx: &mut TestAppContext) -> Rig {
                 cx.new(|cx| BoardEditor::new(opened, measure, cx))
             })
         })
+        .unwrap();
+    // A test window starts inactive, and gpui reports no focus path, so no blur, until it is not.
+    cx.update_window(win, |_, w, _| w.activate_window())
         .unwrap();
     frame(cx, win);
     cx.update_window(win, |_, w, cx| editor.update(cx, |e, cx| e.focus(w, cx)))
@@ -448,4 +451,103 @@ fn enter_edits_the_selected_box(cx: &mut TestAppContext) {
     cx.simulate_keystrokes(rig.win, "escape");
     frame(cx, rig.win);
     assert_eq!(text_of(cx, &rig, "r1").as_deref(), Some("Go"));
+}
+
+fn input_focused(cx: &mut TestAppContext, rig: &Rig) -> bool {
+    cx.update_window(rig.win, |_, w, cx| {
+        let input = rig.editor.read(cx).text_input();
+        input.is_some_and(|i| i.read(cx).focus_handle(cx).is_focused(w))
+    })
+    .unwrap()
+}
+
+fn focus_board(cx: &mut TestAppContext, rig: &Rig) {
+    cx.update_window(rig.win, |_, w, cx| {
+        rig.editor.update(cx, |e, cx| e.focus(w, cx))
+    })
+    .unwrap();
+    frame(cx, rig.win);
+}
+
+#[gpui_kit::test]
+fn a_click_on_the_canvas_commits_and_starts_nothing(cx: &mut TestAppContext) {
+    let rig = rig(cx);
+    open(cx, &rig, TextTarget::Element(id("t1")));
+    cx.simulate_input(rig.win, "bye");
+    let spot = empty_spot(cx, &rig);
+    click_board(cx, &rig, spot, 1);
+    assert!(!editing(cx, &rig));
+    assert_eq!(text_of(cx, &rig, "t1").as_deref(), Some("bye"));
+    assert_eq!(cx.read(|cx| rig.editor.read(cx).board().len()), 2);
+}
+
+#[gpui_kit::test]
+fn a_refused_click_keeps_the_editor_focused(cx: &mut TestAppContext) {
+    let rig = rig(cx);
+    open(cx, &rig, TextTarget::Element(id("t1")));
+    replace(cx, &rig, &"x".repeat(TEXT_LINE_CHARS_MAX + 1));
+    let spot = empty_spot(cx, &rig);
+    click_board(cx, &rig, spot, 1);
+    assert!(editing(cx, &rig));
+    assert!(input_focused(cx, &rig));
+    assert_eq!(banner(cx, &rig).as_deref(), Some(CAPS));
+}
+
+#[gpui_kit::test]
+fn losing_focus_commits_the_marked_text(cx: &mut TestAppContext) {
+    let rig = rig(cx);
+    open(cx, &rig, TextTarget::Element(id("t1")));
+    compose(cx, &rig, "日本");
+    focus_board(cx, &rig);
+    assert!(!editing(cx, &rig));
+    assert_eq!(text_of(cx, &rig, "t1").as_deref(), Some("日本"));
+}
+
+#[gpui_kit::test]
+fn a_refused_blur_leaves_the_overlay_waiting(cx: &mut TestAppContext) {
+    let rig = rig(cx);
+    open(cx, &rig, TextTarget::Element(id("t1")));
+    cx.simulate_input(rig.win, "one");
+    cx.simulate_keystrokes(rig.win, "escape");
+    open(cx, &rig, TextTarget::Element(id("t1")));
+    let long = "x".repeat(TEXT_LINE_CHARS_MAX + 1);
+    replace(cx, &rig, &long);
+    focus_board(cx, &rig);
+    assert!(editing(cx, &rig) && !input_focused(cx, &rig));
+    cx.simulate_keystrokes(rig.win, "escape");
+    cx.simulate_keystrokes(rig.win, UNDO);
+    assert_eq!(value(cx, &rig), Some(long.clone()));
+    assert_eq!(
+        text_of(cx, &rig, "t1").as_deref(),
+        Some("one"),
+        "undo waited"
+    );
+    // The long line runs far past the window, so click near its visible start, not its centre.
+    cx.update_window(rig.win, |_, w, cx| {
+        let near_start = ClickOptions::new().with_offset(point(px(10.), px(10.)));
+        w.click_with_options("text-editor", near_start, cx)
+    })
+    .unwrap();
+    frame(cx, rig.win);
+    assert!(input_focused(cx, &rig));
+    // The click placed the caret; select everything again so "two" replaces it all.
+    let input = cx.read(|cx| rig.editor.read(cx).text_input()).unwrap();
+    cx.update(|cx| input.update(cx, |s, cx| s.set_selected_range(0..long.len(), cx)));
+    replace(cx, &rig, "two");
+    cx.simulate_keystrokes(rig.win, "escape");
+    frame(cx, rig.win);
+    assert_eq!(text_of(cx, &rig, "t1").as_deref(), Some("two"));
+}
+
+#[gpui_kit::test]
+fn picking_a_tool_ends_the_session_first(cx: &mut TestAppContext) {
+    let rig = rig(cx);
+    open(cx, &rig, TextTarget::Element(id("t1")));
+    cx.simulate_input(rig.win, "bye");
+    cx.update_window(rig.win, |_, w, cx| w.click("tool-rect", cx))
+        .unwrap();
+    frame(cx, rig.win);
+    assert!(!editing(cx, &rig));
+    assert_eq!(text_of(cx, &rig, "t1").as_deref(), Some("bye"));
+    assert_eq!(tool(cx, &rig), ToolKind::Rect);
 }

@@ -6,14 +6,16 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
 
-use gpui_kit::base::input::{InputAccessibility, InputEditorStyle, Textarea, TextareaState};
+use gpui_kit::base::input::{
+    Escape, InputAccessibility, InputEditorStyle, Textarea, TextareaState,
+};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Bounds, Context, Entity, FocusHandle, HitboxBehavior, Hsla,
-    InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, ParentElement as _, Pixels, Render, ScrollEvent, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Task, TestSupportExt as _, WeakEntity, Window,
-    canvas, div, px,
+    AnyElement, App, AppContext as _, Bounds, Context, Entity, EntityInputHandler as _,
+    FocusHandle, HitboxBehavior, Hsla, InteractiveElement as _, IntoElement, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Render, ScrollEvent,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Task, TestSupportExt as _, TextRun,
+    WeakEntity, Window, canvas, div, font, px,
 };
 use placemat_core::board::{
     ArrowEnd, Board, Element, ElementId, Kind, Limit, LimitReached, Point, Rng, SaveError, Saved,
@@ -32,7 +34,9 @@ use crate::viewer::open::OpenedBoard;
 use crate::viewer::paint;
 use crate::viewer::palette::card_rows;
 use crate::viewer::style_card::style_card;
-use crate::viewer::text_edit::{Start, overlay_rect, session_start};
+use crate::viewer::text_edit::{
+    CARET_PX, Ending, Start, ending, land, overlay_rect, session_start,
+};
 use crate::viewer::toolbar::toolbar;
 use crate::viewer::{
     Cancel, DeleteSelection, EDITOR_CONTEXT, PickArrow, PickDiamond, PickEllipse, PickLine,
@@ -41,6 +45,8 @@ use crate::viewer::{
 
 /// The edit error for an insert refused for any other reason.
 const NOT_ADDED: &str = "Could not add the shape";
+/// The edit error when the element being edited left the board before its session ended.
+const GONE: &str = "The shape being edited is gone, so its text was not kept";
 
 /// The banner text for a refused shape: the limits a drawing can reach get their own words,
 /// and any other falls back to the plain refusal.
@@ -118,7 +124,6 @@ pub(crate) struct ViewState {
 
 /// An open text editor: the text it edits, what it opened with, and the kit input it types in.
 struct TextSession {
-    #[expect(dead_code, reason = "read when the session ends")]
     target: TextTarget,
     start: Start,
     input: Entity<TextareaState>,
@@ -415,6 +420,68 @@ impl BoardEditor {
         cx.notify();
     }
 
+    /// Whether a text editor session is open.
+    pub fn is_editing_text(&self) -> bool {
+        self.text.is_some()
+    }
+
+    /// The open session's text as typed so far, marked text included.
+    pub fn text_value(&self, cx: &App) -> Option<SharedString> {
+        self.text.as_ref().map(|s| s.input.read(cx).value())
+    }
+
+    /// The open session's kit input.
+    pub fn text_input(&self) -> Option<Entity<TextareaState>> {
+        self.text.as_ref().map(|s| s.input.clone())
+    }
+
+    /// Commits the session; true when none remains. A refusal keeps it with the banner set.
+    pub fn end_text(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(session) = self.text.as_ref() else {
+            return true;
+        };
+        // The value already holds any marked text, so unmarking only settles the input.
+        let input = session.input.clone();
+        let value = input.read(cx).value();
+        input.update(cx, |state, cx| state.unmark_text(window, cx));
+        // The banner after the end: a landed edit clears it, nothing done keeps it, and a gone
+        // target says the text was dropped; a refusal keeps the session open with its reason.
+        let after = match ending(&self.doc, &session.target, &value) {
+            Ending::Refused(why) => Err(why),
+            Ending::Apply(edit) => land(&mut self.doc, edit, &*self.measure).map(|_| None),
+            Ending::Nothing => Ok(self.edit_error.take()),
+            Ending::Gone => Ok(Some(GONE.into())),
+        };
+        cx.notify();
+        match after {
+            Err(why) => {
+                self.edit_error = Some(why);
+                return false;
+            }
+            Ok(banner) => self.edit_error = banner,
+        }
+        self.text = None;
+        let effect = self.tools.text_ended();
+        self.effect(effect, cx);
+        true
+    }
+
+    /// Escape on the overlay: while composing, the input ends the composition itself;
+    /// otherwise the session commits, and the board takes the focus back once it closes.
+    fn escape_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self
+            .text
+            .as_ref()
+            .is_some_and(|s| s.input.read(cx).is_composing())
+        {
+            return;
+        }
+        if self.end_text(window, cx) {
+            window.focus(&self.focus, cx);
+        }
+        cx.stop_propagation();
+    }
+
     /// The open session's overlay: the input placed on the canvas text under the current
     /// camera, set in the text's face, size and ink; None with no session or no camera yet.
     fn overlay(&self, window: &Window, cx: &Context<Self>) -> Option<AnyElement> {
@@ -436,6 +503,27 @@ impl BoardEditor {
                 .colour
                 .shown(appearance(cx.theme().mode)),
         );
+        // The platform can shape a line wider than the measure (it composes decomposed
+        // accents), and the input clips what overflows, so the box takes the wider of the two.
+        let shaped = value
+            .split('\n')
+            .map(|line| {
+                let run = TextRun {
+                    len: line.len(),
+                    font: font(face),
+                    color: ink.into(),
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                };
+                let line = SharedString::from(line.to_owned());
+                let shaped = window
+                    .text_system()
+                    .shape_line(line, px(r.font_px), &[run], None);
+                f32::from(shaped.width)
+            })
+            .fold(0.0_f32, f32::max);
+        let width = r.width.max(shaped + CARET_PX + (1.0 / scale) as f32);
         Some(
             div()
                 .id("text-editor")
@@ -444,11 +532,14 @@ impl BoardEditor {
                 .absolute()
                 .left(px(r.left))
                 .top(px(r.top))
-                .w(px(r.width))
+                .w(px(width))
                 .font_family(face)
                 .text_size(px(r.font_px))
                 .line_height(px(r.line_height))
                 .text_color(ink)
+                .capture_action(cx.listener(|this, _: &Escape, window, cx| {
+                    this.escape_text(window, cx);
+                }))
                 // A press inside the overlay belongs to the input, never to the board under it.
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(wheel_catcher(cx.entity().downgrade()))

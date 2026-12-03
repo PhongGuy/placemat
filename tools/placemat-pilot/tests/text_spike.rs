@@ -208,3 +208,31 @@ async fn the_overlay_sits_on_the_canvas_text_in_inter() {
 async fn the_overlay_sits_on_the_canvas_text_in_the_hand_face() {
     spike("shape-handTxt1").await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_decomposed_accent_string_never_touches_its_box_edge() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let pilot = Pilot::start().await;
+    let (_, zoom, at) = start(&pilot, "shape-handTxt1").await;
+    // At the fit zoom the typed run outgrows the window, whose edge would clip the ink instead.
+    let notches = (zoom.recip().ln() / 1.1f64.ln()).round() as i32;
+    pilot
+        .ok("scroll", json!({"target": at, "notches": -notches}))
+        .await;
+    settle(&pilot).await;
+    pilot.ok("click", json!({"target": at, "count": 2})).await;
+    pilot
+        .ok("type", json!({"text": "e\u{301}".repeat(24)}))
+        .await;
+    pilot.ok("key", json!({"keys": "home"})).await;
+    settle(&pilot).await;
+    let b = rect(node(&tree(&pilot).await, "text-editor"));
+    let s = shot(&pilot, &dir, "accents").await;
+    let scale = f64::from(s.width) / WINDOW_W;
+    let right = ink(&s, b, 1.0).expect("accent ink").1;
+    // A box sized from the measure alone clips the shaped run, so ink reaches its right edge.
+    assert!(
+        f64::from(right) + 1.0 < (b.0 + b.2) * scale,
+        "ink to {right} in {b:?} at {scale}"
+    );
+}

@@ -57,7 +57,11 @@ actions!(
         /// Picks the arrow tool.
         PickArrow,
         /// Picks the line tool.
-        PickLine
+        PickLine,
+        /// Picks the text tool.
+        PickText,
+        /// Opens the text editor on the one selected text, box or arrow.
+        EditSelection
     ]
 );
 
@@ -78,7 +82,7 @@ pub struct ToolEntry {
 }
 
 /// Every tool in toolbar order; the key bindings and the tooltips are both built from it.
-pub const TOOLS: [ToolEntry; 6] = [
+pub const TOOLS: [ToolEntry; 7] = [
     ToolEntry {
         kind: ToolKind::Select,
         id: "tool-select",
@@ -121,6 +125,13 @@ pub const TOOLS: [ToolEntry; 6] = [
         keys: ["l", "6"],
         icon: IconName::Minus,
     },
+    ToolEntry {
+        kind: ToolKind::Text,
+        id: "tool-text",
+        name: "Text",
+        keys: ["t", "7"],
+        icon: IconName::Type,
+    },
 ];
 
 /// The action that picks `kind`.
@@ -131,6 +142,7 @@ fn pick_action(kind: ToolKind) -> Box<dyn Action> {
         ToolKind::Ellipse => Box::new(PickEllipse),
         ToolKind::Arrow => Box::new(PickArrow),
         ToolKind::Line => Box::new(PickLine),
+        ToolKind::Text => Box::new(PickText),
         // Select, and any tool the core adds before the window offers it.
         ToolKind::Select | _ => Box::new(PickSelect),
     }
@@ -142,14 +154,18 @@ pub const KEY_CONTEXT: &str = "MainView";
 /// The key context the board editor declares; its edit keys work only while it has focus.
 pub(crate) const EDITOR_CONTEXT: &str = "BoardEditor";
 
+/// Where the board's edit and tool keys bind: inside the board editor, but never while a text
+/// input inside it has the focus, so those keys type there instead.
+pub const EDITOR_KEYS: &str = "BoardEditor && !Input";
+
 /// The key that fits the board to the canvas.
 const FIT_KEY: &str = "secondary-0";
 
 /// The key that opens a board file.
 const OPEN_KEY: &str = "secondary-o";
 
-/// The board editor's keystrokes and the actions they dispatch, bound by `init` in the
-/// `BoardEditor` context.
+/// The board editor's keystrokes and the actions they dispatch, bound by `init` under
+/// `EDITOR_KEYS`.
 pub fn board_bindings() -> Vec<(&'static str, Box<dyn Action>)> {
     vec![
         ("delete", Box::new(DeleteSelection)),
@@ -158,10 +174,11 @@ pub fn board_bindings() -> Vec<(&'static str, Box<dyn Action>)> {
         ("secondary-shift-z", Box::new(Redo)),
         ("ctrl-y", Box::new(Redo)),
         ("escape", Box::new(Cancel)),
+        ("enter", Box::new(EditSelection)),
     ]
 }
 
-/// Each tool's keys and the action they dispatch, bound by `init` in the `BoardEditor` context.
+/// Each tool's keys and the action they dispatch, bound by `init` under `EDITOR_KEYS`.
 pub fn tool_bindings() -> Vec<(&'static str, Box<dyn Action>)> {
     TOOLS
         .iter()
@@ -195,12 +212,12 @@ pub fn main_bindings() -> Vec<(&'static str, Box<dyn Action>)> {
 
 /// Binds the viewer's keys: fit, open, new, the saves and quit to the main view, so they work
 /// from anywhere inside it whether or not a click has focused the board, and the edit and tool
-/// keys to the board editor. A key that fails to load is reported and skipped; the rest still
-/// bind.
+/// keys to the board editor while no text input in it has the focus. A key that fails to load
+/// is reported and skipped; the rest still bind.
 pub fn init(cx: &mut App) {
     bind(KEY_CONTEXT, main_bindings(), cx);
-    bind(EDITOR_CONTEXT, board_bindings(), cx);
-    bind(EDITOR_CONTEXT, tool_bindings(), cx);
+    bind(EDITOR_KEYS, board_bindings(), cx);
+    bind(EDITOR_KEYS, tool_bindings(), cx);
 }
 
 /// Binds each pair inside `context`, or app-wide if the context fails to parse.
@@ -224,9 +241,21 @@ fn bind(context: &str, actions: Vec<(&str, Box<dyn Action>)>, cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
-    use gpui_kit::{KeyBindingContextPredicate, Keystroke, OperatingSystem};
+    use gpui_kit::{KeyBindingContextPredicate, KeyContext, Keystroke, OperatingSystem};
 
-    use super::{EDITOR_CONTEXT, KEY_CONTEXT, board_bindings, main_bindings, tool_bindings};
+    use super::{
+        EDITOR_CONTEXT, EDITOR_KEYS, KEY_CONTEXT, board_bindings, main_bindings, tool_bindings,
+    };
+
+    #[test]
+    fn board_keys_stand_down_while_an_input_has_focus() {
+        let keys = KeyBindingContextPredicate::parse(EDITOR_KEYS).unwrap();
+        let ctx = |s: &str| KeyContext::parse(s).unwrap();
+        assert!(keys.eval(&[ctx("MainView"), ctx("BoardEditor")]));
+        let typing = [ctx("MainView"), ctx("BoardEditor"), ctx("Input")];
+        assert!(!keys.eval(&typing));
+        assert_eq!(keys.depth_of(&typing), None);
+    }
 
     #[test]
     fn key_context_parses() {

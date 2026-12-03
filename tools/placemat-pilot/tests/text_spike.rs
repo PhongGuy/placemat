@@ -209,6 +209,32 @@ async fn the_overlay_sits_on_the_canvas_text_in_the_hand_face() {
     spike("shape-handTxt1").await;
 }
 
+/// Typing needs the board keys fenced off: unfenced, "l" picks Line and "d" picks Diamond.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_wheel_pans_and_zooms_over_typed_hello_world_in_inter() {
+    let pilot = Pilot::start().await;
+    let (original, _, at) = start(&pilot, "shape-normTxt1").await;
+    pilot.ok("click", json!({"target": at, "count": 2})).await;
+    pilot.ok("type", json!({"text": "hello world"})).await;
+    settle(&pilot).await;
+    // The tree carries no input value, so the width stands in: eleven characters typed span
+    // well over half the twelve of "AVATAR Tower", while a stop at the first "l" leaves two.
+    let before = rect(node(&tree(&pilot).await, "text-editor"));
+    assert!(
+        before.2 > original.2 / 2.0,
+        "every key typed: {before:?} vs the original {original:?}"
+    );
+    pilot
+        .ok("scroll", json!({"target": at, "notches": -2}))
+        .await;
+    let after = rect(node(&tree(&pilot).await, "text-editor"));
+    assert!(
+        after.2 > before.2 + 10.0,
+        "the wheel zoomed the board: {before:?} -> {after:?}"
+    );
+    pans(&pilot, &at, "hello world").await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_decomposed_accent_string_never_touches_its_box_edge() {
     let dir = tempfile::TempDir::new().unwrap();

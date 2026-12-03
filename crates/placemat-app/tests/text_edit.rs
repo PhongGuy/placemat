@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use gpui_kit::test::ClickOptions;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
     AnyWindowHandle, AppContext as _, Bounds, Entity, EntityInputHandler as _, Pixels, Point as Px,
@@ -13,7 +14,7 @@ use placemat_core::board::{
     Board, Boxed, Colour, Element, ElementId, Fill, FillStyle, FontFamily, Kind, Point, Seed, Size,
     TEXT_LINE_CHARS_MAX, Text, ZKey, write,
 };
-use placemat_core::edit::{TextTarget, editable_text};
+use placemat_core::edit::{TextTarget, ToolKind, editable_text};
 use placemat_core::scene::Camera;
 use placemat_core::scene::{FixedAdvance, TextMeasure};
 
@@ -317,4 +318,134 @@ fn a_label_editor_centres_on_its_box_and_is_named_for_it(cx: &mut TestAppContext
         (dx - 1.0).abs() <= 1.0 && dy.abs() <= 1.0,
         "{b:?} vs {centre:?}"
     );
+}
+
+const UNDO: &str = if cfg!(target_os = "macos") {
+    "cmd-z"
+} else {
+    "ctrl-z"
+};
+const REDO: &str = if cfg!(target_os = "macos") {
+    "cmd-shift-z"
+} else {
+    "ctrl-shift-z"
+};
+
+fn tool(cx: &mut TestAppContext, rig: &Rig) -> ToolKind {
+    cx.read(|cx| rig.editor.read(cx).tool())
+}
+
+#[gpui_kit::test]
+fn tool_keys_type_into_the_editor_and_pick_no_tool(cx: &mut TestAppContext) {
+    let rig = rig(cx);
+    open(cx, &rig, TextTarget::Element(id("t1")));
+    cx.simulate_input(rig.win, "rt7v");
+    assert_eq!(value(cx, &rig).as_deref(), Some("rt7v"));
+    assert_eq!(tool(cx, &rig), ToolKind::Select);
+}
+
+#[gpui_kit::test]
+fn the_arrow_diamond_and_line_keys_type_into_the_editor(cx: &mut TestAppContext) {
+    let rig = rig(cx);
+    open(cx, &rig, TextTarget::Element(id("t1")));
+    cx.simulate_input(rig.win, "ad l5");
+    assert_eq!(value(cx, &rig).as_deref(), Some("ad l5"));
+    assert_eq!(tool(cx, &rig), ToolKind::Select);
+}
+
+#[gpui_kit::test]
+fn board_undo_and_redo_keys_wait_while_the_editor_has_focus(cx: &mut TestAppContext) {
+    let rig = rig(cx);
+    open(cx, &rig, TextTarget::Element(id("t1")));
+    cx.simulate_input(rig.win, "one");
+    cx.simulate_keystrokes(rig.win, "escape");
+    cx.simulate_keystrokes(rig.win, UNDO);
+    assert_eq!(text_of(cx, &rig, "t1").as_deref(), Some("hello"));
+    open(cx, &rig, TextTarget::Element(id("t1")));
+    cx.simulate_keystrokes(rig.win, REDO);
+    assert!(editing(cx, &rig));
+    assert_eq!(
+        text_of(cx, &rig, "t1").as_deref(),
+        Some("hello"),
+        "redo reached the board"
+    );
+}
+
+fn click_board(cx: &mut TestAppContext, rig: &Rig, at: Px<Pixels>, count: usize) {
+    cx.update_window(rig.win, |_, w, cx| {
+        w.click_with_options(
+            "board",
+            ClickOptions::new().with_offset(at).with_count(count),
+            cx,
+        )
+    })
+    .unwrap();
+    frame(cx, rig.win);
+}
+
+/// Near the board's bottom-right corner, which the fitted content never reaches.
+fn empty_spot(cx: &mut TestAppContext, rig: &Rig) -> Px<Pixels> {
+    let s = cx
+        .update_window(rig.win, |_, w, _| w.find("board").bounds().size)
+        .unwrap();
+    point(s.width - px(10.), s.height - px(10.))
+}
+
+#[gpui_kit::test]
+fn t_and_7_pick_the_text_tool(cx: &mut TestAppContext) {
+    let rig = rig(cx);
+    cx.simulate_keystrokes(rig.win, "t");
+    assert_eq!(tool(cx, &rig), ToolKind::Text);
+    cx.simulate_keystrokes(rig.win, "v 7");
+    assert_eq!(tool(cx, &rig), ToolKind::Text);
+}
+
+#[gpui_kit::test]
+fn a_text_tool_click_opens_a_new_text_then_returns_to_select(cx: &mut TestAppContext) {
+    let rig = rig(cx);
+    cx.simulate_keystrokes(rig.win, "t");
+    let spot = empty_spot(cx, &rig);
+    click_board(cx, &rig, spot, 1);
+    assert!(editing(cx, &rig));
+    assert_eq!(editor_label(cx, &rig).as_deref(), Some("Edit text"));
+    cx.simulate_input(rig.win, "new");
+    cx.simulate_keystrokes(rig.win, "escape");
+    frame(cx, rig.win);
+    let texts: Vec<String> = cx.read(|cx| {
+        let board = rig.editor.read(cx).board();
+        board
+            .paint_order()
+            .filter_map(|e| {
+                let Kind::Text(t) = &e.kind else { return None };
+                Some(t.content.clone())
+            })
+            .collect()
+    });
+    assert_eq!(texts, ["hello", "new"]);
+    assert_eq!(tool(cx, &rig), ToolKind::Select);
+}
+
+#[gpui_kit::test]
+fn a_double_click_on_empty_canvas_opens_a_new_text(cx: &mut TestAppContext) {
+    let rig = rig(cx);
+    let spot = empty_spot(cx, &rig);
+    click_board(cx, &rig, spot, 2);
+    assert!(editing(cx, &rig));
+    assert_eq!(value(cx, &rig).as_deref(), Some(""));
+}
+
+#[gpui_kit::test]
+fn enter_edits_the_selected_box(cx: &mut TestAppContext) {
+    let rig = rig(cx);
+    let at = offset_of(cx, &rig, (100.0, 150.0));
+    click_board(cx, &rig, at, 1);
+    cx.simulate_keystrokes(rig.win, "enter");
+    assert_eq!(
+        editor_label(cx, &rig).as_deref(),
+        Some("Label of rectangle")
+    );
+    cx.simulate_input(rig.win, "Go");
+    cx.simulate_keystrokes(rig.win, "escape");
+    frame(cx, rig.win);
+    assert_eq!(text_of(cx, &rig, "r1").as_deref(), Some("Go"));
 }

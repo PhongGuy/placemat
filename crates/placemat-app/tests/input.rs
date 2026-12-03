@@ -89,6 +89,7 @@ fn the_board_keys_dispatch_the_edit_actions() {
             ("secondary-shift-z", "placemat::Redo"),
             ("ctrl-y", "placemat::Redo"),
             ("escape", "placemat::Cancel"),
+            ("enter", "placemat::EditSelection"),
         ]
     );
 }
@@ -133,6 +134,8 @@ fn each_tool_is_bound_to_its_letter_and_digit() {
             ("5", "placemat::PickArrow"),
             ("l", "placemat::PickLine"),
             ("6", "placemat::PickLine"),
+            ("t", "placemat::PickText"),
+            ("7", "placemat::PickText"),
         ]
     );
 }
@@ -145,6 +148,7 @@ fn each_tooltip_names_the_keys_that_are_bound() {
     assert_eq!(tool_label(ToolKind::Ellipse), "Ellipse (O or 4)");
     assert_eq!(tool_label(ToolKind::Arrow), "Arrow (A or 5)");
     assert_eq!(tool_label(ToolKind::Line), "Line (L or 6)");
+    assert_eq!(tool_label(ToolKind::Text), "Text (T or 7)");
 }
 
 #[test]

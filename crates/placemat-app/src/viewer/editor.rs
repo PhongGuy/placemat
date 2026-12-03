@@ -39,8 +39,8 @@ use crate::viewer::text_edit::{
 };
 use crate::viewer::toolbar::toolbar;
 use crate::viewer::{
-    Cancel, DeleteSelection, EDITOR_CONTEXT, PickArrow, PickDiamond, PickEllipse, PickLine,
-    PickRect, PickSelect, Redo, Undo,
+    Cancel, DeleteSelection, EDITOR_CONTEXT, EditSelection, PickArrow, PickDiamond, PickEllipse,
+    PickLine, PickRect, PickSelect, PickText, Redo, Undo,
 };
 
 /// The edit error for an insert refused for any other reason.
@@ -197,6 +197,11 @@ impl BoardEditor {
     /// The tools, for painting the drag preview, the marquee and the shape being drawn.
     pub(crate) fn tools(&self) -> &Tools {
         &self.tools
+    }
+
+    /// The tool picked.
+    pub fn tool(&self) -> ToolKind {
+        self.tools.active()
     }
 
     /// Gives the board the window's focus, so its tool keys work before any click.
@@ -375,6 +380,12 @@ impl BoardEditor {
     fn pointer(&mut self, ev: Pointer) -> Effect {
         let zoom = self.camera().zoom;
         self.tools.pointer(&self.doc, ev, zoom, &*self.measure)
+    }
+
+    /// Enter on the board: opens the editor on the one selected text, box or arrow.
+    fn enter_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let effect = self.tools.enter(&self.doc);
+        self.act(effect, window, cx);
     }
 
     /// Carries out an effect where the window is at hand: opening the editor needs it, so
@@ -820,6 +831,8 @@ impl Render for BoardEditor {
             }))
             .on_action(cx.listener(|this, _: &PickArrow, w, cx| this.pick(ToolKind::Arrow, w, cx)))
             .on_action(cx.listener(|this, _: &PickLine, w, cx| this.pick(ToolKind::Line, w, cx)))
+            .on_action(cx.listener(|this, _: &PickText, w, cx| this.pick(ToolKind::Text, w, cx)))
+            .on_action(cx.listener(|this, _: &EditSelection, w, cx| this.enter_text(w, cx)))
             .relative()
             .size_full()
             .on_mouse_down(MouseButton::Left, cx.listener(Self::press))

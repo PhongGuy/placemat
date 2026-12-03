@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use super::history::Change;
-use super::{Document, EditError};
+use super::{Document, Edit, EditError};
 use crate::board::{Element, ElementId, Kind, check_text};
 use crate::scene::TextMeasure;
 
@@ -18,6 +18,51 @@ pub fn editable_text(e: &Element) -> Option<&str> {
         }
         Kind::Arrow(a) => Some(a.label.as_deref().unwrap_or("")),
         Kind::Line(_) | Kind::Freedraw(_) => None,
+    }
+}
+
+/// Whether normalised `text` counts as empty: blank by `char::is_whitespace`, so a
+/// no-break space is blank and a zero-width space is not.
+fn is_blank(text: &str) -> bool {
+    text.trim().is_empty()
+}
+
+/// What an editor session edits.
+#[non_exhaustive]
+#[derive(Clone, Debug, PartialEq)]
+pub enum TextTarget {
+    /// A free text not yet on the board: a draft with its id, seed, paint key, position and
+    /// font, and empty content.
+    New(Box<Element>),
+    /// A text, box or arrow on the board.
+    Element(ElementId),
+}
+
+impl TextTarget {
+    /// The edit a session ending with `text` commits. A new text: None when `text` is blank,
+    /// a cap refusal as `EditError::Limit`, else one `Insert` of the draft with the normalised
+    /// text as content. An element: `SetText` with `text` as typed, which `apply` checks.
+    pub fn commit(&self, text: &str) -> Result<Option<Edit>, EditError> {
+        let draft = match self {
+            Self::New(draft) => draft,
+            Self::Element(id) => {
+                let (id, text) = (id.clone(), text.to_owned());
+                return Ok(Some(Edit::SetText { id, text }));
+            }
+        };
+        // `Insert` does not check the caps, so a new text is checked here, after normalising.
+        let text = crate::text::normalise_newlines(text);
+        if is_blank(&text) {
+            return Ok(None);
+        }
+        check_text(&text)?;
+        let mut e = (**draft).clone();
+        // A draft that is not a text is a caller bug; it commits nothing rather than panic.
+        let Kind::Text(t) = &mut e.kind else {
+            return Ok(None);
+        };
+        t.content = text.into_owned();
+        Ok(Some(Edit::Insert { elements: vec![e] }))
     }
 }
 
@@ -41,7 +86,7 @@ impl Document {
         let text = crate::text::normalise_newlines(text);
         // Blank text removes rather than stores: a free text goes as a delete would, and a
         // label line goes even when it reads `label ""`, which `old` cannot tell from no label.
-        if text.trim().is_empty() {
+        if is_blank(&text) {
             let mut after = e.clone();
             let label = match &mut after.kind {
                 Kind::Text(_) => return Ok(self.deleted(std::slice::from_ref(id), m)),

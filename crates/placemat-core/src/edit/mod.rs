@@ -19,7 +19,7 @@ pub use handle::{
 };
 use history::{Change, Entry, History};
 pub use style::{FillSet, Mixed, StylePatch, StyleSummary, style_summary};
-pub use text::editable_text;
+pub use text::{TextTarget, editable_text};
 pub use tool::*;
 pub use tools::{ToolKind, Tools};
 

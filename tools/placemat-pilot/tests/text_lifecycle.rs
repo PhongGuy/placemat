@@ -147,3 +147,21 @@ async fn a_file_change_while_editing_commits_then_asks() {
         json!("Mine")
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_change_leaves_a_composition_alone() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let (pilot, path) = launched(dir.path(), &boxes(None), None).await;
+    edit(&pilot, "shape-r1").await;
+    pilot.ok("type", json!({"text": "x".repeat(257)})).await;
+    let composing = pilot.ok("compose", json!({"text": "日本"})).await;
+    assert_eq!(composing["composing"], json!(true), "{composing}");
+    std::fs::write(&path, write(&boxes(Some("Theirs"))).unwrap()).unwrap();
+    tokio::time::sleep(PAST_TWO_POLLS).await;
+    // Cancelling removes the marked text only if no poll tick unmarked it; then one backspace
+    // brings the label within the cap and Escape commits it.
+    pilot.ok("compose", json!({"end": "cancel"})).await;
+    pilot.ok("key", json!({"keys": "backspace"})).await;
+    pilot.ok("key", json!({"keys": "escape"})).await;
+    assert!(!editing(&pilot).await, "the composition was cut off");
+}

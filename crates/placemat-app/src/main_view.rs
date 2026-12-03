@@ -612,10 +612,10 @@ impl MainView {
     fn react(&mut self, reaction: Reaction, window: &mut Window, cx: &mut Context<Self>) {
         match reaction {
             Reaction::Adopt(stamp) => self.adopt(stamp),
-            // The typed text lands before the file is looked at again; refused, the reaction is
-            // dropped and the next tick sees the change again.
+            // The typed text lands before the file is looked at again; refused, or while an
+            // input method is composing, the reaction is dropped and a later tick sees it again.
             Reaction::Reload(stamp) | Reaction::AskReload(stamp) if self.is_editing_text(cx) => {
-                if self.end_text(window, cx) {
+                if !self.is_composing(cx) && self.end_text(window, cx) {
                     if self.is_dirty(cx) {
                         self.ask_reload(stamp, window, cx);
                     } else {
@@ -738,6 +738,14 @@ impl MainView {
         self.board
             .as_ref()
             .is_some_and(|editor| editor.read(cx).is_editing_text())
+    }
+
+    /// Whether the shown board's text session holds an unfinished input-method composition.
+    fn is_composing(&self, cx: &Context<Self>) -> bool {
+        self.board
+            .as_ref()
+            .and_then(|editor| editor.read(cx).text_input())
+            .is_some_and(|input| input.read(cx).is_composing())
     }
 
     /// Whether no gesture is running on the shown board; true while there is none.

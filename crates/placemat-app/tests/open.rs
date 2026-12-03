@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use gpui_kit::{NoopTextSystem, TextSystem};
-use placemat_app::viewer::measure::{GpuiMeasure, LINE_HEIGHT_EM, advance_sum};
+use placemat_app::viewer::measure::{Faces, GpuiMeasure, LINE_HEIGHT_EM, advance_sum};
 use placemat_app::viewer::open::{OpenedBoard, open_board};
 use placemat_core::board::{FontFamily, OpenError};
 use placemat_core::scene::TextMeasure;
@@ -53,7 +53,10 @@ fn text_that_is_not_a_board_is_a_load_error() {
 #[test]
 fn the_gpui_measurer_sums_advances_and_uses_the_line_height() {
     // NoopTextSystem: a BMP char advances 0.6 em, a char outside it 1.2 em.
-    let m = GpuiMeasure::new(Arc::new(TextSystem::new(Arc::new(NoopTextSystem::new()))));
+    let m = GpuiMeasure::new(
+        Arc::new(TextSystem::new(Arc::new(NoopTextSystem::new()))),
+        Faces::default(),
+    );
     assert!(
         (m.line_width("ab", 10.0, FontFamily::Normal) - 12.0).abs() < 1e-4,
         "{}",
@@ -68,9 +71,9 @@ fn the_gpui_measurer_sums_advances_and_uses_the_line_height() {
 }
 
 #[test]
-fn a_char_with_no_advance_counts_half_an_em() {
+fn a_char_with_no_advance_counts_one_em() {
     let advance = |c: char| (c != '?').then_some(3.0);
-    assert_eq!(advance_sum("a?b", 10.0, advance), 3.0 + 5.0 + 3.0);
+    assert_eq!(advance_sum("a?b", 10.0, advance), 3.0 + 10.0 + 3.0);
 }
 
 #[test]

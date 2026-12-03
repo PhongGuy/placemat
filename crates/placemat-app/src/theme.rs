@@ -6,6 +6,8 @@ use std::borrow::Cow;
 use gpui_kit::component::{Theme, ThemeMode, ThemeRegistry};
 use gpui_kit::{App, Window, WindowAppearance};
 
+use crate::viewer::measure::Faces;
+
 /// The shipped theme set: one dark and one light theme.
 pub const THEME_JSON: &str = include_str!("../assets/theme/placemat.json");
 /// The name of the shipped dark theme.
@@ -20,15 +22,27 @@ pub const FONTS: [&[u8]; 4] = [
     include_bytes!("../assets/fonts/Inter-Italic.ttf"),
 ];
 
-/// Registers the bundled fonts and themes and makes the themes the kit's light and dark
-/// themes. Fonts or a theme that fail to load leave the system fonts or the kit default and
-/// log to stderr; calling it again changes nothing.
+/// Registers the bundled fonts (Inter and the hand face) and themes, sets the `Faces` global
+/// to the faces that loaded, and makes the themes the kit's light and dark themes. Fonts or a
+/// theme that fail to load leave the system fonts or the kit default and log to stderr; calling
+/// it again changes nothing.
 pub fn install(cx: &mut App) {
     // Fonts go first so the theme reload below already resolves "Inter" on the first frame.
-    let fonts = FONTS.iter().map(|f| Cow::Borrowed(*f)).collect();
+    let fonts = FONTS
+        .iter()
+        .copied()
+        .chain([placemat_core::font::HAND_TTF])
+        .map(Cow::Borrowed)
+        .collect();
     if let Err(err) = cx.text_system().add_fonts(fonts) {
         eprintln!("placemat: bundled fonts failed to register ({err}); using system fonts");
     }
+    // Record which faces the text system now knows, so measure and paint fall back alike.
+    let faces = Faces::from_names(&cx.text_system().all_font_names());
+    if !faces.hand_loaded() {
+        eprintln!("placemat: the bundled hand font did not register; hand text uses Inter");
+    }
+    cx.set_global(faces);
     if let Err(err) = ThemeRegistry::global_mut(cx).load_themes_from_str(THEME_JSON) {
         eprintln!("placemat: the bundled theme failed to load: {err}");
         return;

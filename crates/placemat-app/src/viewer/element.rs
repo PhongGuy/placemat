@@ -13,7 +13,9 @@ use gpui_kit::{
     ShapedLine, SharedString, StrokeOptions, Style, TextAlign, TextRun, Window, fill, font,
     outline, point, px, relative, size,
 };
-use placemat_core::board::{Align, Appearance, Board, Element as BoardItem, Fill, Kind, Stroke};
+use placemat_core::board::{
+    Align, Appearance, Board, Element as BoardItem, Fill, Kind, LABEL_FONT, Stroke,
+};
 use placemat_core::edit::{OUTLINE_GAP_PX, Selection};
 use placemat_core::scene::{
     Camera, Detail, Draft, Label, LabelLine, Op, OpSet, Rect, Scene, SetKind, Visible, dash_array,
@@ -26,7 +28,7 @@ use crate::viewer::budget::{
 use crate::viewer::editor::{BoardEditor, ViewState};
 use crate::viewer::frame::{self, Item, Leaf};
 use crate::viewer::handles::{self, Focus};
-use crate::viewer::measure::LINE_HEIGHT_EM;
+use crate::viewer::measure::{Faces, LINE_HEIGHT_EM};
 use crate::viewer::paint;
 
 /// The side of the square a `Dot`-detail element paints, in logical pixels.
@@ -175,6 +177,7 @@ impl Element for BoardElement {
                 bg: cx.theme().muted,
             },
             appearance: appearance(cx.theme().mode),
+            faces: cx.try_global::<Faces>().copied().unwrap_or_default(),
         };
         // The tool never starts a drag on a read-only board; the guard keeps that true here.
         let drag = tool
@@ -406,6 +409,8 @@ struct View {
     tags: TagColours,
     /// Which canvas the board colours are shown on.
     appearance: Appearance,
+    /// The faces that registered, which pick the face each label paints in.
+    faces: Faces,
 }
 
 /// The board appearance for the kit's theme mode.
@@ -602,7 +607,7 @@ fn build(
             | Kind::Line(_)
             | Kind::Arrow(_)
             | Kind::Freedraw(_)
-            | _ => TextAlign::Center,
+            | _ => text_align(LABEL_FONT.align),
         };
         label_lines(draws, label, align, &stroke, v.origin, view, corner, window);
     }
@@ -779,7 +784,7 @@ fn cubic_at(p: [(f32, f32); 4], t: f64) -> (f32, f32) {
     (axis(|q| q.0), axis(|q| q.1))
 }
 
-/// Shapes each label line in Inter at the label's screen size, aligned within the widest line;
+/// Shapes each label line in the label's face at its screen size, aligned within the widest line;
 /// a label too small to read adds nothing.
 #[expect(
     clippy::too_many_arguments,
@@ -809,7 +814,7 @@ fn label_lines(
             window.text_system().shape_line(
                 SharedString::from(line.text.clone()),
                 px(size_px),
-                &label_runs(line, colour, view.tags),
+                &label_runs(line, colour, view.tags, view.faces.face(label.family)),
                 None,
             )
         })
@@ -830,13 +835,13 @@ fn label_lines(
     }
 }
 
-/// One run per stretch of `line.text`: shown text in `ink` with no background, each tag in
-/// `tags.fg` on `tags.bg`; lengths are bytes and sum to `line.text.len()`; an empty line is one
-/// zero-length run.
-fn label_runs(line: &LabelLine, ink: Hsla, tags: TagColours) -> Vec<TextRun> {
+/// One run per stretch of `line.text`, all in `face`: shown text in `ink` with no background,
+/// each tag in `tags.fg` on `tags.bg`; lengths are bytes and sum to `line.text.len()`; an empty
+/// line is one zero-length run.
+fn label_runs(line: &LabelLine, ink: Hsla, tags: TagColours, face: &'static str) -> Vec<TextRun> {
     let run = |len, color, background_color| TextRun {
         len,
-        font: font("Inter"),
+        font: font(face),
         color,
         background_color,
         underline: None,
@@ -908,6 +913,7 @@ mod tests {
     };
     use super::*;
     use crate::viewer::budget::{GLYPHS_MAX, PATH_BYTES_MAX};
+    use crate::viewer::measure::{HAND_FACE, PLAIN_FACE};
 
     const VIEWPORT: (f64, f64) = (1280.0, 800.0);
     const SCALE: f64 = 2.0;
@@ -921,6 +927,7 @@ mod tests {
             scale: SCALE,
             tags: TagColours::default(),
             appearance: Appearance::Light,
+            faces: Faces::default(),
         }
     }
 
@@ -1497,7 +1504,7 @@ mod tests {
     fn a_label_line_shapes_each_tag_as_a_muted_run_on_a_background() {
         let (ink, tags) = colours();
         let line = LabelLine::new("ab\u{202E}\u{202E}c");
-        let runs = label_runs(&line, ink, tags);
+        let runs = label_runs(&line, ink, tags, PLAIN_FACE);
         assert_eq!(
             spans(&runs),
             [
@@ -1514,15 +1521,23 @@ mod tests {
     fn an_empty_or_plain_line_is_one_run() {
         let (ink, tags) = colours();
         assert_eq!(
-            spans(&label_runs(&LabelLine::new(""), ink, tags)),
+            spans(&label_runs(&LabelLine::new(""), ink, tags, PLAIN_FACE)),
             [(0, ink, None)]
         );
         assert_eq!(
-            spans(&label_runs(&LabelLine::new("abc"), ink, tags)),
+            spans(&label_runs(&LabelLine::new("abc"), ink, tags, PLAIN_FACE)),
             [(3, ink, None)]
         );
-        let only = label_runs(&LabelLine::new("\u{7}"), ink, tags);
+        let only = label_runs(&LabelLine::new("\u{7}"), ink, tags, PLAIN_FACE);
         assert_eq!(spans(&only), [(8, tags.fg, Some(tags.bg))]);
+    }
+
+    #[test]
+    fn a_label_line_runs_in_the_face_it_is_given() {
+        let (ink, tags) = colours();
+        let runs = label_runs(&LabelLine::new("ab\u{202E}c"), ink, tags, HAND_FACE);
+        let hand = gpui_kit::font(HAND_FACE).family;
+        assert!(runs.iter().all(|r| r.font.family == hand), "{runs:?}");
     }
 
     #[test]

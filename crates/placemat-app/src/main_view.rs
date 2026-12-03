@@ -21,7 +21,7 @@ use crate::lifecycle::{self, Landing, Reaction, SaveStep};
 use crate::theme;
 use crate::updates::{self, Notice, Updater, notice_text};
 use crate::viewer::editor::BoardEditor;
-use crate::viewer::measure::GpuiMeasure;
+use crate::viewer::measure::{Faces, GpuiMeasure};
 use crate::viewer::notice::{self, Tickets, WarningList, error_text, readonly_text, warning_list};
 use crate::viewer::open::{OpenedBoard, open_board};
 use crate::viewer::{FitBoard, KEY_CONTEXT, NewBoard, OpenBoard, Quit, SaveBoard, SaveBoardAs};
@@ -1113,7 +1113,8 @@ impl Render for MainView {
 
 /// A text measure on the window's text system, as a board's layout is measured.
 fn measure(cx: &App) -> Arc<dyn TextMeasure> {
-    Arc::new(GpuiMeasure::new(Arc::clone(cx.text_system())))
+    let faces = cx.try_global::<Faces>().copied().unwrap_or_default();
+    Arc::new(GpuiMeasure::new(Arc::clone(cx.text_system()), faces))
 }
 
 /// A full-width banner row named `id` whose accessible name is `text`, shown one line per row

@@ -132,6 +132,7 @@ pub(crate) fn checked(g: Geometry, w: f32, h: f32) -> Geometry {
         .rough
         .iter()
         .chain(&g.outline)
+        .chain(&g.spine)
         .flat_map(|s| &s.ops)
         .all(|op| {
             points(op)
@@ -561,7 +562,8 @@ fn path(
 }
 
 /// A freedraw as perfect-freehand ink: one closed polygon, painted and outlined alike, as wide
-/// as the stroke times [`SIZE_FACTOR`]. No points inks a dot at the origin.
+/// as the stroke times [`SIZE_FACTOR`], plus its spine over two or more distinct points. No
+/// points inks a dot at the origin.
 fn ink(p: &Path, style: &Style) -> ((f64, f64), Geometry) {
     let (origin, mut vertices) = vertices(p);
     if vertices.is_empty() {
@@ -579,9 +581,12 @@ fn ink(p: &Path, style: &Style) -> ((f64, f64), Geometry) {
             kind: SetKind::Ink,
             ops: traced(&freehand::outline(v, &options)),
         };
+        // Thin ink strokes its centreline instead, so keep it beside the polygon.
+        let spine = (v.len() >= 2).then(|| stroke(traced(v)));
         Geometry {
             rough: vec![set.clone()],
             outline: vec![set],
+            spine,
             ..Geometry::default()
         }
     });
@@ -712,6 +717,7 @@ fn plain_box(w: f32, h: f32, label: Option<super::Label>) -> Geometry {
         outline: vec![set],
         label,
         fallback: true,
+        spine: None,
     }
 }
 

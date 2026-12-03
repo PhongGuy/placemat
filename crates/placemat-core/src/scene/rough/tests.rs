@@ -221,6 +221,43 @@ fn a_freedraw_is_one_ink_polygon_painted_and_outlined_alike() {
 }
 
 #[test]
+fn a_freedraw_keeps_its_deduped_points_as_a_spine_stroke() {
+    let at = Point::new(5, 5);
+    let pts = [(0, 0), (0, 0), (200, 0), (200, 100), (200, 100), (0, 100)];
+    let points = pts.iter().map(|&(x, y)| Point::new(x, y)).collect();
+    let g = built(&el(7, Kind::Freedraw(Path::new(at, points)))).geometry;
+    let Some(spine) = g.spine.as_ref() else {
+        panic!("a spine: {g:?}");
+    };
+    assert_eq!(spine.kind, SetKind::Stroke);
+    assert_eq!(
+        spine.ops,
+        [
+            Op::Move(0.0, 0.0),
+            Op::Line(20.0, 0.0),
+            Op::Line(20.0, 10.0),
+            Op::Line(0.0, 10.0)
+        ],
+        "a move, then n - 1 lines over the deduped points"
+    );
+    for few in [
+        vec![],
+        vec![Point::new(10, 10)],
+        vec![Point::new(10, 10); 3],
+    ] {
+        let g = built(&el(7, Kind::Freedraw(Path::new(at, few)))).geometry;
+        assert_eq!(g.spine, None, "under two distinct points: {g:?}");
+        assert_eq!(g.rough.len(), 1, "still inks its dot");
+    }
+    let line = Kind::Line(Path::new(at, vec![Point::new(0, 0), Point::new(10, 0)]));
+    assert_eq!(
+        built(&el(7, line)).geometry.spine,
+        None,
+        "only ink has a spine"
+    );
+}
+
+#[test]
 fn ink_is_as_wide_as_the_stroke_width_times_the_size_factor() {
     let flat = Kind::Freedraw(Path::new(
         Point::new(0, 0),
@@ -257,6 +294,8 @@ fn the_longest_freedraw_inks_within_its_outline_bound() {
     );
     // Deliberately above OPS_MAX: ink's bound is the outline cap, `4n + 128`, for rough and outline.
     assert!(op_count(&g) <= 2 * (4 * n + 128), "{} ops", op_count(&g));
+    let spine = g.spine.as_ref().map_or(0, |s| s.ops.len());
+    assert!(spine <= n, "the spine is one op per point: {spine}");
 }
 
 #[test]

@@ -212,6 +212,9 @@ pub struct Geometry {
     pub label: Option<Label>,
     /// True when generation failed or produced bad values and a plain box stands in.
     pub fallback: bool,
+    /// A freedraw's centreline as one open Stroke set, which thin ink paints in place of its
+    /// polygon; None for every other kind and for ink under two distinct points.
+    pub spine: Option<OpSet>,
 }
 
 /// One element's cached geometry with the paint key it sorts by and the ids its ends follow.

@@ -29,6 +29,7 @@ static PLAIN_COVERAGE: LazyLock<Coverage> = LazyLock::new(|| Coverage::new(INTER
 
 /// Which faces registered. The default has no hand face, so every family maps to Inter.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Faces {
     hand: bool,
 }

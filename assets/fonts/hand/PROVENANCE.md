@@ -57,6 +57,7 @@ V=$HOME/.cache/placemat-scratch-hand-font-venv
 T=$HOME/.cache/placemat-scratch-hand-font-tools
 O=$HOME/.cache/placemat-scratch-hand-font-out
 mkdir "$D" "$V" "$T" "$O" && mkdir "$O/ttf"
+R=$(git rev-parse --show-toplevel)
 cd "$T"
 python3 -m venv "$V/venv"
 "$V/venv/bin/python" -m pip install --disable-pip-version-check 'fonttools==4.69.1' 'brotli==1.1.0'
@@ -78,9 +79,9 @@ done <"$O/names.txt"
 # Step 4: merge, check, install.
 "$V/venv/bin/python" -I "$T/merge.py" "$O/PlacematHand-Regular.ttf" "$O/ttf" "$D"/*.woff2 | tee "$O/merge.log"
 "$V/venv/bin/python" -I "$T/check.py" "$O/PlacematHand-Regular.ttf" | tee "$O/check.txt"
-mkdir -p assets/fonts/hand
-cp -f "$O/PlacematHand-Regular.ttf" assets/fonts/hand/
-sha256sum assets/fonts/hand/PlacematHand-Regular.ttf
+mkdir -p "$R/assets/fonts/hand"
+cp -f "$O/PlacematHand-Regular.ttf" "$R/assets/fonts/hand/"
+sha256sum "$R/assets/fonts/hand/PlacematHand-Regular.ttf"
 
 # Step 5: confirm the Virgil credit merge.py writes.
 curl -fsS -A "$UA" https://raw.githubusercontent.com/excalidraw/virgil/main/README.md

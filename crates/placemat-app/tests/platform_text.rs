@@ -86,8 +86,8 @@ fn a_char_the_hand_face_lacks_counts_one_em(t: &Text) {
     );
 }
 
-/// Not a check: the measure-versus-paint gap for scripts the hand face lacks and for a
-/// decomposed accent, for the research note. Runs only under `--ignored`.
+/// Not a check: prints the measured against the shaped width for scripts the hand face
+/// lacks and for a decomposed accent. Runs only under `--ignored`.
 fn fallback_gap(t: &Text) {
     let m = t.measure();
     for line in ["漢字のラベル", "مرحبا بالعالم", "e\u{301}te\u{301}", "été"] {

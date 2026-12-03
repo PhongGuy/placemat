@@ -1,10 +1,11 @@
 //! roughr behind Placemat's op type: determinism, local coordinates, degenerate shapes, the caps.
 
-use super::{Built, Style, arrow, build, checked, guarded, hachure_gap, path, resolve};
+use super::{Built, Style, arrow, build, checked, guarded, hachure_gap, path, points, resolve};
 use crate::board::{
     Anchor, Arrow, ArrowEnd, Board, Boxed, COORD_MAX, Colour, Dash, Element, ElementId, Fill,
     FillStyle, Head, Kind, Path, Point, Seed, Size, Text, ZKey,
 };
+use crate::scene::freehand::SIZE_FACTOR;
 use crate::scene::{FixedAdvance, Geometry, Op, OpSet, Rect, SetKind};
 
 const M: i32 = 1 << 24;
@@ -121,7 +122,6 @@ fn a_zero_box_and_a_path_under_two_distinct_points_draw_dots() {
         Kind::Rect(boxed((5, 5), (0, 0), Some(FillStyle::Hachure))),
         Kind::Line(Path::new(at, vec![])),
         Kind::Line(Path::new(at, vec![Point::new(10, 10); 3])),
-        Kind::Freedraw(Path::new(at, vec![Point::new(10, 10)])),
     ];
     for kind in kinds {
         let g = built(&el(7, kind)).geometry;
@@ -184,16 +184,79 @@ fn the_longest_paths_stay_under_the_op_cap() {
     let points: Vec<Point> = (0..10_000)
         .map(|_| Point::new(rng.i32(-t..=t), rng.i32(-t..=t)))
         .collect();
-    let kinds = [
-        Kind::Line(Path::new(Point::new(M, -M), points.clone())),
-        Kind::Freedraw(Path::new(Point::new(-M, M), points)),
-    ];
+    let kinds = [Kind::Line(Path::new(Point::new(M, -M), points))];
     for kind in kinds {
         let mut e = el(7, kind);
         (e.stroke.width, e.stroke.roughness) = (1000, 100);
         let g = built(&e).geometry;
         assert!(within_caps(&g), "{} ops", op_count(&g));
     }
+}
+
+#[test]
+fn a_freedraw_is_one_ink_polygon_painted_and_outlined_alike() {
+    let at = Point::new(5, 5);
+    let kinds = [
+        Kind::Freedraw(Path::new(at, vec![])),
+        Kind::Freedraw(Path::new(at, vec![Point::new(10, 10)])),
+        Kind::Freedraw(Path::new(
+            at,
+            vec![Point::new(0, 0), Point::new(200, 0), Point::new(200, 100)],
+        )),
+    ];
+    for kind in kinds {
+        let g = built(&el(7, kind)).geometry;
+        let [set] = g.rough.as_slice() else {
+            panic!("one set: {g:?}");
+        };
+        assert_eq!(set.kind, SetKind::Ink);
+        assert_eq!(g.rough, g.outline, "Simple and hit see the painted ink");
+        assert!(matches!(set.ops.first(), Some(Op::Move(..))), "{set:?}");
+        assert!(
+            set.ops.iter().skip(1).all(|op| matches!(op, Op::Line(..))),
+            "{set:?}"
+        );
+        assert!(within_caps(&g), "{g:?}");
+    }
+}
+
+#[test]
+fn ink_is_as_wide_as_the_stroke_width_times_the_size_factor() {
+    let flat = Kind::Freedraw(Path::new(
+        Point::new(0, 0),
+        vec![Point::new(0, 0), Point::new(1000, 0)],
+    ));
+    for width in [10_u16, 40] {
+        let mut e = el(7, flat.clone());
+        e.stroke.width = width;
+        let g = built(&e).geometry;
+        let reach = g.outline.iter().flat_map(|s| &s.ops).flat_map(points);
+        let reach = reach.map(|(_, y)| y.abs()).fold(0.0_f32, f32::max);
+        let half = f32::from(width) / 10.0 * SIZE_FACTOR / 2.0;
+        assert!(
+            (reach - half).abs() < 1e-3,
+            "width {width}: reach {reach}, want {half}"
+        );
+    }
+}
+
+#[test]
+fn the_longest_freedraw_inks_within_its_outline_bound() {
+    let t = 10 * M;
+    let mut rng = fastrand::Rng::with_seed(1);
+    let points: Vec<Point> = (0..10_000)
+        .map(|_| Point::new(rng.i32(-t..=t), rng.i32(-t..=t)))
+        .collect();
+    let n = points.len();
+    let mut e = el(7, Kind::Freedraw(Path::new(Point::new(-M, M), points)));
+    (e.stroke.width, e.stroke.roughness) = (1000, 100);
+    let g = built(&e).geometry;
+    assert!(
+        !g.fallback && values(&g).iter().all(|v| v.is_finite()),
+        "fell back or not finite"
+    );
+    // Deliberately above OPS_MAX: ink's bound is the outline cap, `4n + 128`, for rough and outline.
+    assert!(op_count(&g) <= 2 * (4 * n + 128), "{} ops", op_count(&g));
 }
 
 #[test]

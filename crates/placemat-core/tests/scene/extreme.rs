@@ -1,6 +1,6 @@
 //! Hostile but valid boards: no panic, ops under the caps, and the box fallback never taken.
 
-use placemat_core::board::Board;
+use placemat_core::board::{Board, Kind};
 use placemat_core::scene::Scene;
 
 use crate::board_util::{extremes_board, limits_board};
@@ -21,7 +21,12 @@ fn check(name: &str, board: &Board) {
         let g = v.geometry;
         let ops: usize = g.rough.iter().chain(&g.outline).map(|s| s.ops.len()).sum();
         assert!(!g.fallback, "{name} {}: the box fallback was taken", v.id);
-        assert!(ops <= OPS_MAX, "{name} {}: {ops} ops", v.id);
+        // Ink is bounded by the outline cap, `4n + 128` per pass, deliberately above OPS_MAX.
+        let cap = match board.get(v.id).map(|e| &e.kind) {
+            Some(Kind::Freedraw(p)) => 2 * (4 * p.points.len().max(1) + 128),
+            _ => OPS_MAX,
+        };
+        assert!(ops <= cap, "{name} {}: {ops} ops", v.id);
         let b = v.bounds;
         let all = [b.x0, b.y0, b.x1, b.y1, v.origin.0, v.origin.1];
         assert!(all.iter().all(|x| x.is_finite()), "{name} {}: {b:?}", v.id);

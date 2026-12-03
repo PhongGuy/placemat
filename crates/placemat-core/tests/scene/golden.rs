@@ -32,6 +32,7 @@ fn hash(g: &Geometry) -> u64 {
                 SetKind::Sketch => b'k',
                 SetKind::Solid => b'd',
                 SetKind::Undashed => b'u',
+                SetKind::Ink => b'i',
                 _ => panic!("a set kind the golden hash does not know"),
             };
             h = fnv(h, &[kind]);

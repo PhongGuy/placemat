@@ -15,6 +15,7 @@ use roughr::generator::Generator;
 use roughr::renderer;
 use roughr::{Point2D, Srgba};
 
+use super::freehand::{self, SIZE_FACTOR, StrokeOptions};
 use super::label::layout;
 use super::{Geometry, Label, Op, OpSet, Rect, SetKind, TextMeasure};
 use crate::board::{
@@ -101,8 +102,8 @@ pub(crate) fn build(e: &Element, board: &dyn Lookup, measure: &dyn TextMeasure) 
         Kind::Rect(b) => boxed(b, Shape::Rect, &style, measure),
         Kind::Ellipse(b) => boxed(b, Shape::Ellipse, &style, measure),
         Kind::Diamond(b) => boxed(b, Shape::Diamond, &style, measure),
-        Kind::Line(p) => with_no_label(path(p, &style, |v| polyline(v, false, &style))),
-        Kind::Freedraw(p) => with_no_label(path(p, &style, |v| polyline(v, true, &style))),
+        Kind::Line(p) => with_no_label(path(p, &style, |v| polyline(v, &style))),
+        Kind::Freedraw(p) => with_no_label(ink(p, &style)),
         Kind::Text(t) => return text(t, measure),
         Kind::Arrow(a) => arrow(a, e.stroke.width, board, &style, measure, |dx, dy| {
             shaft(dx, dy, a.heads.start, a.heads.end, &style)
@@ -508,6 +509,41 @@ fn line_filled(
     op_sets(std::iter::once(fill).chain(stroked))
 }
 
+/// A path's world origin and its vertices in world units local to it, consecutive repeats
+/// dropped.
+fn vertices(p: &Path) -> ((f64, f64), Vec<(f32, f32)>) {
+    let origin = (f64::from(p.at.x), f64::from(p.at.y));
+    let mut points = p.points.clone();
+    points.dedup();
+    let tenth = |v: i32| (f64::from(v) / 10.0) as f32;
+    let vertices = points.iter().map(|q| (tenth(q.x), tenth(q.y))).collect();
+    (origin, vertices)
+}
+
+/// The box around `vertices` as `(x0, y0, x1, y1)`, inverted (infinite) when there are none.
+fn vertex_box(vertices: &[(f32, f32)]) -> (f32, f32, f32, f32) {
+    vertices.iter().fold(
+        (
+            f32::INFINITY,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            f32::NEG_INFINITY,
+        ),
+        |(a, b, c, d), &(x, y)| (a.min(x), b.min(y), c.max(x), d.max(y)),
+    )
+}
+
+/// `generate` over `vertices` under [`guarded`]; the fallback box is the vertex AABB, so it is
+/// built at (0, 0) and moved there.
+fn guarded_over(
+    vertices: &[(f32, f32)],
+    generate: impl FnOnce(&[(f32, f32)]) -> Geometry,
+) -> Geometry {
+    let (x0, y0, x1, y1) = vertex_box(vertices);
+    let g = guarded(|| generate(vertices), x1 - x0, y1 - y0);
+    if g.fallback { shifted(g, x0, y0) } else { g }
+}
+
 /// A path from its origin: tenths become world units and consecutive repeats are dropped.
 /// Under two vertices it is a dot; otherwise `generate` draws the vertices (see [`polyline`]).
 fn path(
@@ -515,65 +551,67 @@ fn path(
     style: &Style,
     generate: impl FnOnce(&[(f32, f32)]) -> Geometry,
 ) -> ((f64, f64), Geometry) {
-    let origin = (f64::from(p.at.x), f64::from(p.at.y));
-    let mut points = p.points.clone();
-    points.dedup();
-    let vertices: Vec<(f32, f32)> = points
-        .iter()
-        .map(|q| {
-            let tenth = |v: i32| (f64::from(v) / 10.0) as f32;
-            (tenth(q.x), tenth(q.y))
-        })
-        .collect();
+    let (origin, vertices) = vertices(p);
     let geometry = match vertices.as_slice() {
         [] => dot((0.0, 0.0), style.width),
         [only] => dot(*only, style.width),
-        _ => {
-            // The fallback box is the vertex AABB, so it is built at (0, 0) and moved there.
-            let (x0, y0, x1, y1) = vertices.iter().fold(
-                (
-                    f32::INFINITY,
-                    f32::INFINITY,
-                    f32::NEG_INFINITY,
-                    f32::NEG_INFINITY,
-                ),
-                |(a, b, c, d), &(x, y)| (a.min(x), b.min(y), c.max(x), d.max(y)),
-            );
-            let g = guarded(|| generate(&vertices), x1 - x0, y1 - y0);
-            if g.fallback { shifted(g, x0, y0) } else { g }
-        }
+        _ => guarded_over(&vertices, generate),
     };
     (origin, geometry)
 }
 
-/// A line as roughr's linear path, a freedraw as one smooth pass; the outline is the vertices.
-fn polyline(vertices: &[(f32, f32)], smooth: bool, style: &Style) -> Geometry {
+/// A freedraw as perfect-freehand ink: one closed polygon, painted and outlined alike, as wide
+/// as the stroke times [`SIZE_FACTOR`]. No points inks a dot at the origin.
+fn ink(p: &Path, style: &Style) -> ((f64, f64), Geometry) {
+    let (origin, mut vertices) = vertices(p);
+    if vertices.is_empty() {
+        vertices.push((0.0, 0.0));
+    }
+    let options = StrokeOptions {
+        size: style.width.max(0.1) * SIZE_FACTOR,
+        thinning: 0.0,
+        smoothing: 0.5,
+        streamline: 0.0,
+        last: true,
+    };
+    let geometry = guarded_over(&vertices, |v| {
+        let set = OpSet {
+            kind: SetKind::Ink,
+            ops: traced(&freehand::outline(v, &options)),
+        };
+        Geometry {
+            rough: vec![set.clone()],
+            outline: vec![set],
+            ..Geometry::default()
+        }
+    });
+    (origin, geometry)
+}
+
+/// A line as roughr's linear path; the outline is the vertices.
+fn polyline(vertices: &[(f32, f32)], style: &Style) -> Geometry {
     let generator = Generator::default();
     let points: Vec<Point2D<f32>> = vertices.iter().map(|&(x, y)| Point2D::new(x, y)).collect();
-    let mut options = options(style, None, 0.0);
-    let rough = if smooth {
-        options.roughness = Some(0.0);
-        options.disable_multi_stroke = Some(true);
-        generator.curve(&points, &Some(options))
-    } else {
-        generator.linear_path(&points, false, &Some(options))
-    };
-    let outline: Vec<Op> = vertices
-        .iter()
-        .enumerate()
-        .map(|(i, &(x, y))| {
-            if i == 0 {
-                Op::Move(x, y)
-            } else {
-                Op::Line(x, y)
-            }
-        })
-        .collect();
+    let options = options(style, None, 0.0);
+    let rough = generator.linear_path(&points, false, &Some(options));
     Geometry {
         rough: sets(rough),
-        outline: vec![stroke(outline)],
+        outline: vec![stroke(traced(vertices))],
         ..Geometry::default()
     }
+}
+
+/// `vertices` as one open subpath: a move to the first, then lines through the rest.
+fn traced(vertices: &[(f32, f32)]) -> Vec<Op> {
+    let mut ops = Vec::with_capacity(vertices.len());
+    for (i, &(x, y)) in vertices.iter().enumerate() {
+        ops.push(if i == 0 {
+            Op::Move(x, y)
+        } else {
+            Op::Line(x, y)
+        });
+    }
+    ops
 }
 
 /// roughr options for one call: the element's jitter, a dummy colour (paint applies the

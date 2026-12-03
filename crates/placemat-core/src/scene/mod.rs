@@ -17,7 +17,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::board::{ArrowEnd, Board, Element, ElementId, Fill, FontFamily, Kind, ZKey};
 
 pub(crate) mod anchor;
-#[cfg_attr(not(test), expect(dead_code, reason = "not wired into the scene yet"))]
 mod freehand;
 mod hit;
 mod label;
@@ -25,6 +24,7 @@ mod rough;
 mod settle;
 mod view;
 
+pub use freehand::SIZE_FACTOR as INK_SIZE_FACTOR;
 pub(crate) use rough::{resolve, tips};
 pub use settle::{SETTLE, Settle};
 pub use view::{
@@ -132,7 +132,7 @@ impl Rect {
 }
 
 /// What an [`OpSet`] paints: the stroke, a solid fill, a hachure-style sketch fill, a region
-/// filled in the stroke colour, or a stroke that ignores the dash style.
+/// filled in the stroke colour, a stroke that ignores the dash style, or freehand ink.
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SetKind {
@@ -147,6 +147,9 @@ pub enum SetKind {
     /// Outline strokes in the element's stroke colour, always drawn solid whatever the
     /// element's dash style (arrowheads).
     Undashed,
+    /// A closed polygon filled in the element's stroke colour by the nonzero rule, so where a
+    /// stroke crosses itself stays filled (freehand ink).
+    Ink,
 }
 
 /// One path command, in world units local to the element's origin.

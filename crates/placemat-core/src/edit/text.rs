@@ -27,7 +27,7 @@ impl Document {
         &self,
         id: &ElementId,
         text: &str,
-        _m: &dyn TextMeasure,
+        m: &dyn TextMeasure,
     ) -> Result<BTreeMap<ElementId, Change>, EditError> {
         let mut changes = BTreeMap::new();
         let Some(e) = self.board.get(id) else {
@@ -39,6 +39,25 @@ impl Document {
         // Compare after normalising both sides, so text loaded with a lone '\r' or already past
         // the caps commits back as a no-op instead of being rewritten or refused.
         let text = crate::text::normalise_newlines(text);
+        // Empty text removes rather than stores "": a free text goes as a delete would, and a
+        // label line goes even when it reads `label ""`, which `old` cannot tell from no label.
+        if text.is_empty() {
+            let mut after = e.clone();
+            let label = match &mut after.kind {
+                Kind::Text(_) => return Ok(self.deleted(std::slice::from_ref(id), m)),
+                Kind::Rect(b) | Kind::Ellipse(b) | Kind::Diamond(b) => &mut b.label,
+                Kind::Arrow(a) => &mut a.label,
+                Kind::Line(_) | Kind::Freedraw(_) => return Ok(changes),
+            };
+            if label.take().is_some() {
+                let change = Change {
+                    before: Some(e.clone()),
+                    after: Some(after),
+                };
+                changes.insert(id.clone(), change);
+            }
+            return Ok(changes);
+        }
         if crate::text::normalise_newlines(old) == text {
             return Ok(changes);
         }

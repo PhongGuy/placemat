@@ -13,6 +13,7 @@ mod create;
 mod defaults;
 mod delete;
 mod document;
+mod empty_text;
 mod fill;
 mod flip;
 mod handles;

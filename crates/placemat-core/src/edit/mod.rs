@@ -87,8 +87,9 @@ pub enum Edit {
     },
     /// Sets the content of a free text or the label of a box or arrow to `text`, with "\r\n" and
     /// '\r' stored as '\n'. Text equal to the current one after that normalisation records
-    /// nothing; text past the caps of `board::check_text` is refused. Ids not on the board and
-    /// kinds without text change nothing.
+    /// nothing; text past the caps of `board::check_text` is refused. Empty text deletes a free
+    /// text as `Delete` would, freeing arrows bound to it, and removes a box's or arrow's label
+    /// line, `label ""` included. Ids not on the board and kinds without text change nothing.
     SetText {
         /// The text, box or arrow being edited.
         id: ElementId,

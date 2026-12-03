@@ -91,6 +91,16 @@ pub fn display(s: &str) -> String {
     out
 }
 
+/// `s` with every "\r\n" and every lone '\r' turned into '\n'; borrowed when `s` has no '\r'.
+pub fn normalise_newlines(s: &str) -> std::borrow::Cow<'_, str> {
+    if s.contains('\r') {
+        // CRLF first, so its CR does not become a second break.
+        s.replace("\r\n", "\n").replace('\r', "\n").into()
+    } else {
+        s.into()
+    }
+}
+
 /// The black flag that opens a subdivision flag such as England's.
 const BLACK_FLAG: char = '\u{1F3F4}';
 /// The cancel tag that closes a subdivision flag.

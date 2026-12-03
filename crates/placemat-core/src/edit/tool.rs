@@ -3,7 +3,7 @@
 
 use super::bind::bind_target;
 use super::handle::{Handle, LineEnd, handle_at};
-use super::{Document, Edit, Selection, resize};
+use super::{Document, Edit, Selection, TextTarget, resize};
 use crate::board::{ArrowEnd, Element, ElementId, Kind, LimitReached};
 use crate::scene::{Rect, TextMeasure};
 
@@ -79,6 +79,8 @@ pub enum Effect {
     Commit(Edit),
     /// The gesture could not start because the board is at a limit; tell the user.
     Refused(LimitReached),
+    /// Open the text editor on this target; the edit comes from `TextTarget::commit` when it ends.
+    EditText(TextTarget),
 }
 
 /// Where a gesture stands. Every non-idle state ends on its button's release.

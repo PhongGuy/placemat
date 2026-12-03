@@ -39,9 +39,9 @@ impl Document {
         // Compare after normalising both sides, so text loaded with a lone '\r' or already past
         // the caps commits back as a no-op instead of being rewritten or refused.
         let text = crate::text::normalise_newlines(text);
-        // Empty text removes rather than stores "": a free text goes as a delete would, and a
+        // Blank text removes rather than stores: a free text goes as a delete would, and a
         // label line goes even when it reads `label ""`, which `old` cannot tell from no label.
-        if text.is_empty() {
+        if text.trim().is_empty() {
             let mut after = e.clone();
             let label = match &mut after.kind {
                 Kind::Text(_) => return Ok(self.deleted(std::slice::from_ref(id), m)),

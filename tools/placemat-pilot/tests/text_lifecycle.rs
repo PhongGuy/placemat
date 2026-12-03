@@ -11,6 +11,8 @@ use placemat_core::board::write;
 use serde_json::json;
 
 const CAPS: &str = "Text can hold at most 16 lines of 256 characters";
+/// Past two of the app's 2 s file polls, so a change on disk has been seen.
+const PAST_TWO_POLLS: Duration = Duration::from_millis(4500);
 
 #[tokio::test(flavor = "multi_thread")]
 async fn saving_while_editing_saves_the_typed_label() {
@@ -24,7 +26,7 @@ async fn saving_while_editing_saves_the_typed_label() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_refused_commit_stops_save_new_and_close() {
+async fn a_refused_commit_stops_saving_replacing_and_closing() {
     let dir = tempfile::TempDir::new().unwrap();
     let (pilot, path) = launched(dir.path(), &boxes(Some("Old")), None).await;
     let before = std::fs::read(&path).unwrap();
@@ -46,9 +48,29 @@ async fn a_refused_commit_stops_save_new_and_close() {
         "the board stays: {tree}"
     );
     assert!(find_node(&tree, "text-editor").is_some());
+    // Neither Save As nor Open gets as far as its file dialog.
+    for keys in ["ctrl-shift-s", "ctrl-o"] {
+        pilot.ok("key", json!({"keys": keys})).await;
+        let tree = pilot.ok("tree", json!({})).await;
+        assert!(
+            tree["prompt"].is_null(),
+            "{keys} opened a file dialog: {tree}"
+        );
+        assert!(find_node(&tree, "text-editor").is_some());
+    }
     let refused = pilot.ok("close", json!({"mode": "window"})).await;
     assert_eq!(refused["closed"], json!(false), "{refused}");
     assert!(pilot.ok("dialog", json!({})).await.get("dialog").is_none());
+    // On a board with edits a file change would ask to reload; a refused commit holds it off.
+    pilot.ok("key", json!({"keys": "backspace"})).await;
+    pilot.ok("key", json!({"keys": "escape"})).await;
+    edit(&pilot, "shape-r1").await;
+    pilot.ok("type", json!({"text": "x".repeat(257)})).await;
+    std::fs::write(&path, write(&boxes(Some("Theirs"))).unwrap()).unwrap();
+    tokio::time::sleep(PAST_TWO_POLLS).await;
+    assert!(pilot.ok("dialog", json!({})).await.get("dialog").is_none());
+    // A reload would replace the board's editor and with it the session.
+    assert!(editing(&pilot).await, "the board was reloaded");
 }
 
 #[tokio::test(flavor = "multi_thread")]

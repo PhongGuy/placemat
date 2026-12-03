@@ -32,6 +32,7 @@ use crate::viewer::glyphs;
 use crate::viewer::handles::{self, Focus};
 use crate::viewer::measure::{Faces, LINE_HEIGHT_EM};
 use crate::viewer::paint;
+use crate::viewer::text_edit::Hidden;
 
 /// The side of the square a `Dot`-detail element paints, in logical pixels.
 const DOT_PX: f32 = 2.0;
@@ -50,6 +51,7 @@ pub struct BoardElement {
     view: Rc<ViewState>,
     draft: Option<(BoardItem, Draft)>,
     followers: Vec<(placemat_core::board::ElementId, Draft)>,
+    editing: Option<Hidden>,
 }
 
 impl BoardElement {
@@ -60,6 +62,7 @@ impl BoardElement {
             view,
             draft: None,
             followers: Vec::new(),
+            editing: None,
         }
     }
 
@@ -75,6 +78,11 @@ impl BoardElement {
         followers: Vec<(placemat_core::board::ElementId, Draft)>,
     ) -> Self {
         Self { followers, ..self }
+    }
+
+    /// Leaves out what an open text editor covers, so only the overlay shows that text.
+    pub(crate) fn with_editing(self, editing: Option<Hidden>) -> Self {
+        Self { editing, ..self }
     }
 }
 
@@ -197,6 +205,11 @@ impl Element for BoardElement {
             .map(|e| e.id.clone())
             .into_iter()
             .chain(self.followers.iter().map(|(id, _)| id.clone()))
+            .chain(match &self.editing {
+                Some(Hidden::Element(id)) => Some(id.clone()),
+                // A label hides with its own pass; until then it paints as usual.
+                Some(Hidden::Label(_)) | None => None,
+            })
             .collect();
         let planned = plan(doc.scene(), board, view, drag, &hidden);
         let hit = planned.iter().any(|p| !whole(&p.cost, &p.grant));

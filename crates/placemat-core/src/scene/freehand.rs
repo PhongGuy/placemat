@@ -10,8 +10,9 @@
 //! pressure, identity easing, round caps at both ends and no taper. The one departure from
 //! upstream is the cap on sharp-corner joins, which bounds the outline's length.
 
-/// Ink diameter as a multiple of the stroke width; set by screenshot (see the research note).
-pub const SIZE_FACTOR: f32 = 1.0;
+/// Ink diameter as a multiple of the stroke width: the smallest step at which straight ink paints
+/// at least as thick as a roughr line of the same width, sized from screenshots against one.
+pub const SIZE_FACTOR: f32 = 1.5;
 
 /// A point or vector in the port's f64 working space.
 type Vec2 = (f64, f64);

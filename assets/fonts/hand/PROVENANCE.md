@@ -3,8 +3,9 @@
 `PlacematHand-Regular.ttf` is Excalifont, Excalidraw's hand-drawn font, with its seven web
 subsets merged into one TrueType file, the `kern` and `liga` features removed, and the family
 renamed to "Placemat Hand". It is a Modified Version of Excalifont under the SIL Open Font
-License 1.1, renamed because the licence reserves the original font name for the original
-font. The copyright notice (name ID 0) is kept verbatim:
+License 1.1, renamed because the upstream name table says "Excalifont is a trademark of
+Excalidraw" (the copyright line declares no Reserved Font Name), so the family stays clear of
+that trademark. The copyright notice (name ID 0) is kept verbatim:
 
     Copyright (c) 2024 by Excalidraw. All rights reserved.
 

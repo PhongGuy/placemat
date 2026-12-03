@@ -25,7 +25,7 @@ mod view;
 pub(crate) use rough::{resolve, tips};
 pub use view::{
     Camera, DASHES_MAX, DOT_BELOW_PX, Detail, Framing, LABEL_MAX_PX, LABEL_MIN_PX, SIMPLE_BELOW_PX,
-    dash_array, detail, label_px,
+    dash_array, detail, glyph_px, label_px,
 };
 
 /// The most arrows [`Scene::dependents`] drafts; past it, none follow until release.

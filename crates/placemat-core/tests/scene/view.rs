@@ -1,7 +1,7 @@
 //! The camera transform and clamps, and the detail, label and dash rules at their thresholds.
 
 use placemat_core::board::Dash;
-use placemat_core::scene::{Camera, Detail, Rect, dash_array, detail, label_px};
+use placemat_core::scene::{Camera, Detail, Rect, dash_array, detail, glyph_px, label_px};
 
 fn close(a: (f64, f64), b: (f64, f64)) -> bool {
     (a.0 - b.0).abs() < 1e-9 && (a.1 - b.1).abs() < 1e-9
@@ -129,20 +129,80 @@ fn detail_switches_at_its_thresholds() {
 }
 
 #[test]
-fn label_sizes_snap_to_quarter_octaves_between_4_and_256() {
+fn label_px_is_the_exact_size_between_4_and_256() {
     assert_eq!(label_px(3.99, 1.0), None);
     assert_eq!(label_px(f32::NAN, 1.0), None);
     assert_eq!(label_px(4.0, 1.0), Some(4.0));
-    assert_eq!(label_px(16.0, 1.0), Some(16.0));
     assert_eq!(label_px(16.0, 0.25), Some(4.0));
-    assert_eq!(label_px(20.0, 1.0), Some(2f32.powf(17.0 / 4.0)));
+    assert_eq!(label_px(20.0, 4.374), Some((20.0_f64 * 4.374) as f32));
     assert_eq!(label_px(1000.0, 1.0), Some(256.0));
-    let mut sizes: Vec<u32> = (0..3000)
-        .filter_map(|i| label_px(20.0, 0.1 + f64::from(i) * 0.01))
-        .map(f32::to_bits)
+}
+
+const SCALES: [f32; 2] = [1.0, 2.0];
+
+/// Exact label sizes from 4 to 256 px in tenths, with both ends exact.
+fn label_sizes() -> impl Iterator<Item = f32> {
+    (0..2520).map(|i| 4.0 + i as f32 * 0.1).chain([256.0])
+}
+
+#[test]
+fn glyph_px_never_exceeds_the_exact_size() {
+    for px in label_sizes().chain([64.0, 2f32.powf(17.0 / 8.0)]) {
+        for scale in SCALES {
+            for settled in [false, true] {
+                let g = glyph_px(px, scale, settled);
+                assert!(
+                    g <= px && g > 0.0,
+                    "{px} at {scale}, settled {settled}: {g}"
+                );
+            }
+        }
+    }
+    // A fractional scale can floor to a whole device pixel that divides back a hair above px.
+    let g = glyph_px(31.199_999, 1.25, true);
+    assert!(g <= 31.199_999, "31.199999 at 1.25, settled: {g}");
+}
+
+#[test]
+fn moving_lands_on_an_eighth_octave_step_within_one_step() {
+    for px in label_sizes() {
+        for scale in SCALES {
+            let g = glyph_px(px, scale, false);
+            let k = 8.0 * g.log2();
+            assert!((k - k.round()).abs() < 1e-3, "{px}: {g} is off-step");
+            assert!(
+                g >= px * 2f32.powf(-1.0 / 8.0) * (1.0 - 1e-6),
+                "{px}: {g} is over a step low"
+            );
+        }
+    }
+    let mut steps: Vec<u32> = label_sizes()
+        .map(|px| glyph_px(px, 1.0, false).to_bits())
         .collect();
-    sizes.dedup();
-    assert!(sizes.len() <= 25, "{} label sizes", sizes.len());
+    steps.dedup();
+    assert_eq!(steps.len(), 49, "eighth-octave steps from 4 to 256");
+}
+
+#[test]
+fn settled_is_a_whole_device_pixel_up_to_64_device_px_and_the_moving_size_above() {
+    for scale in SCALES {
+        for px in label_sizes() {
+            let g = glyph_px(px, scale, true);
+            if px * scale <= 64.0 {
+                assert!(
+                    (px - g) * scale < 1.0,
+                    "{px} at {scale}: {g} is a device px short or more"
+                );
+                assert_eq!(
+                    (g * scale).fract(),
+                    0.0,
+                    "{px} at {scale}: {g} is not whole"
+                );
+            } else {
+                assert_eq!(g, glyph_px(px, scale, false), "{px} at {scale}");
+            }
+        }
+    }
 }
 
 #[test]

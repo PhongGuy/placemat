@@ -9,10 +9,10 @@ use gpui_kit::accesskit::{self, Role};
 use gpui_kit::component::{ActiveTheme as _, ThemeMode};
 use gpui_kit::{
     A11ySubtreeBuilder, App, BorderStyle, Bounds, ContentMask, CursorStyle, DecorationRun,
-    DispatchPhase, Element, ElementId, Entity, GlobalElementId, Hitbox, HitboxBehavior, Hsla,
-    InspectorElementId, LayoutId, LineJoin, LineLayout, MouseMoveEvent, MouseUpEvent, Path,
-    PathBuilder, PathStyle, Pixels, Point, Rgba, SharedString, StrokeOptions, Style, TextAlign,
-    TextRun, Window, fill, font, outline, point, px, relative, size,
+    DispatchPhase, Element, ElementId, Entity, FillOptions, FillRule, GlobalElementId, Hitbox,
+    HitboxBehavior, Hsla, InspectorElementId, LayoutId, LineJoin, LineLayout, MouseMoveEvent,
+    MouseUpEvent, Path, PathBuilder, PathStyle, Pixels, Point, Rgba, SharedString, StrokeOptions,
+    Style, TextAlign, TextRun, Window, fill, font, outline, point, px, relative, size,
 };
 use placemat_core::board::{
     Align, Appearance, Board, Element as BoardItem, Fill, Kind, LABEL_FONT, Stroke,
@@ -406,8 +406,8 @@ struct Planned<'a> {
     grant: Grant,
     /// Each of `v.geometry.rough`'s sets priced, empty when the item cannot paint at Full.
     rough: Vec<Priced>,
-    /// Each of `v.geometry.outline`'s Stroke sets priced in outline order, empty when the
-    /// item paints as a dot.
+    /// Each of `v.geometry.outline`'s Stroke and Ink sets priced in outline order, empty when
+    /// the item paints as a dot.
     simple: Vec<Priced>,
 }
 
@@ -415,7 +415,7 @@ impl Planned<'_> {
     /// The sets `paint::painted` chooses at the granted detail, with their dash patterns.
     fn sets(&self) -> Vec<(&OpSet, Option<[f32; 2]>)> {
         let detail = self.grant.detail;
-        // `painted` yields Simple's sets in outline order through the same `is_stroke` filter
+        // `painted` yields Simple's sets in outline order through the same `simple_paints` filter
         // that built `simple`, so the two zip set for set.
         let priced: &[Priced] = match detail {
             Detail::Full => &self.rough,
@@ -496,7 +496,7 @@ fn plan<'a>(
                 .outline
                 .iter()
                 .zip(&outline)
-                .filter(|(s, _)| paint::is_stroke(s.kind))
+                .filter(|(s, _)| paint::simple_paints(s.kind))
                 .map(|(_, p)| *p)
                 .collect();
             let glyphs = v
@@ -531,7 +531,7 @@ fn price_sets(
     stroke: &Stroke,
     view: View,
 ) -> (Vec<Priced>, Vec<Priced>) {
-    let price = |set: &OpSet| price(set, stroke, v.origin, view);
+    let price = |set: &OpSet| price(set, v.geometry.spine.as_ref(), stroke, v.origin, view);
     match natural {
         Detail::Full => (
             v.geometry.rough.iter().map(price).collect(),
@@ -550,12 +550,43 @@ struct Shape {
     dash: Option<[f32; 2]>,
 }
 
-fn shape(set: &OpSet, stroke: &Stroke, origin: (f64, f64), view: View) -> Shape {
+/// What `set` paints as: thin ink strokes its `spine` (or its polygon when it has none)
+/// `HAIRLINE_PX` wide; wide ink and every other set paint their own ops.
+fn painted_ops<'a>(
+    set: &'a OpSet,
+    spine: Option<&'a OpSet>,
+    stroke: &Stroke,
+    zoom: f64,
+) -> (&'a [Op], bool) {
+    match set.kind {
+        SetKind::Ink if paint::ink_thin(stroke.width, zoom) => {
+            (spine.map_or(&set.ops, |s| &s.ops), true)
+        }
+        SetKind::Ink
+        | SetKind::Fill
+        | SetKind::Solid
+        | SetKind::Sketch
+        | SetKind::Stroke
+        | SetKind::Undashed
+        | _ => (&set.ops, false),
+    }
+}
+
+/// Prices `set` as `path_of` builds it; `spine` is its geometry's, which thin ink paints.
+fn shape(
+    set: &OpSet,
+    spine: Option<&OpSet>,
+    stroke: &Stroke,
+    origin: (f64, f64),
+    view: View,
+) -> Shape {
     let zoom = view.camera.zoom;
-    let w = paint::walk(&set.ops, origin, view.camera, view.scale);
+    let (ops, thin) = painted_ops(set, spine, stroke, zoom);
+    let w = paint::walk(ops, origin, view.camera, view.scale);
     let len = w.len as f32;
     let (width, dash) = match set.kind {
         SetKind::Fill | SetKind::Solid => (0.0, None),
+        SetKind::Ink => (if thin { paint::HAIRLINE_PX } else { 0.0 }, None),
         SetKind::Sketch => (paint::sketch_px(stroke.width, zoom), None),
         SetKind::Undashed => (paint::stroke_px(stroke.width, zoom), None),
         SetKind::Stroke | _ => {
@@ -565,11 +596,16 @@ fn shape(set: &OpSet, stroke: &Stroke, origin: (f64, f64), view: View) -> Shape 
     };
     let dashes = dash.map_or(0.0, |[on, off]| len / (on + off));
     let s = view.scale;
-    let curves = match set.kind {
-        SetKind::Fill | SetKind::Solid => w.fill_curves,
-        SetKind::Sketch | SetKind::Undashed | SetKind::Stroke | _ => {
-            stroke_curves(w.segments, w.subpaths, dashes)
-        }
+    // Fills list their own curves; strokes, thin ink included, their flattened outline.
+    let filled = match set.kind {
+        SetKind::Fill | SetKind::Solid => true,
+        SetKind::Ink => !thin,
+        SetKind::Sketch | SetKind::Undashed | SetKind::Stroke | _ => false,
+    };
+    let curves = if filled {
+        w.fill_curves
+    } else {
+        stroke_curves(w.segments, w.subpaths, dashes)
     };
     // A stroke reaches half its width past the control points.
     let half = f64::from(width) / 2.0;
@@ -580,25 +616,33 @@ fn shape(set: &OpSet, stroke: &Stroke, origin: (f64, f64), view: View) -> Shape 
         (b.x1 + half) * s,
         (b.y1 + half) * s,
     );
+    let l1 = if filled {
+        w.l1 * s
+    } else {
+        stroke_l1(
+            w.l1 * s,
+            f64::from(width) * s,
+            w.segments,
+            w.subpaths,
+            dashes,
+        )
+    };
     Shape {
         curves,
         bounds,
-        l1: match set.kind {
-            SetKind::Fill | SetKind::Solid => w.l1 * s,
-            SetKind::Sketch | SetKind::Undashed | SetKind::Stroke | _ => stroke_l1(
-                w.l1 * s,
-                f64::from(width) * s,
-                w.segments,
-                w.subpaths,
-                dashes,
-            ),
-        },
+        l1,
         dash,
     }
 }
 
-fn price(set: &OpSet, stroke: &Stroke, origin: (f64, f64), view: View) -> Priced {
-    let sh = shape(set, stroke, origin, view);
+fn price(
+    set: &OpSet,
+    spine: Option<&OpSet>,
+    stroke: &Stroke,
+    origin: (f64, f64),
+    view: View,
+) -> Priced {
+    let sh = shape(set, spine, stroke, origin, view);
     let clip = Rect::new(
         0.0,
         0.0,
@@ -633,7 +677,8 @@ fn build(
         let Some(colour) = ink(set.kind, &stroke, fill, view.appearance) else {
             continue;
         };
-        if let Some(path) = path_of(set, &stroke, dash, v.origin, camera, corner, scale) {
+        let spine = v.geometry.spine.as_ref();
+        if let Some(path) = path_of(set, spine, &stroke, dash, v.origin, camera, corner, scale) {
             draws.push(Draw::Path(path, colour));
         }
     }
@@ -656,11 +701,12 @@ fn build(
 /// committed element of the same stroke and fill would be.
 fn draft_draws(e: &BoardItem, d: &Draft, view: View, corner: (f32, f32)) -> Vec<Draw> {
     let (stroke, fill, origin) = (e.stroke, fill_of(e), d.origin);
+    let (camera, scale, spine) = (view.camera, view.scale, d.geometry.spine.as_ref());
     paint::painted(&d.geometry, Detail::Full)
         .filter_map(|set| {
             let colour = ink(set.kind, &stroke, fill, view.appearance)?;
-            let dash = shape(set, &stroke, origin, view).dash;
-            let path = path_of(set, &stroke, dash, origin, view.camera, corner, view.scale)?;
+            let dash = shape(set, spine, &stroke, origin, view).dash;
+            let path = path_of(set, spine, &stroke, dash, origin, camera, corner, scale)?;
             Some(Draw::Path(path, colour))
         })
         .collect()
@@ -743,15 +789,21 @@ fn ink(kind: SetKind, stroke: &Stroke, fill: Fill, appearance: Appearance) -> Op
     };
     match kind {
         SetKind::Fill | SetKind::Sketch => fill_colour,
-        SetKind::Stroke | SetKind::Undashed | SetKind::Solid | _ => {
+        SetKind::Stroke | SetKind::Undashed | SetKind::Solid | SetKind::Ink | _ => {
             Some(paint::rgba(stroke.colour.shown(appearance)))
         }
     }
 }
 
-/// Builds one op set as a canvas path in window pixels; None when the builder rejects it.
+/// Builds one op set as a canvas path in window pixels, thin ink as its `spine` stroke;
+/// None when the builder rejects it.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the set, its spine and the frame's camera, threaded from each paint site"
+)]
 fn path_of(
     set: &OpSet,
+    spine: Option<&OpSet>,
     stroke: &Stroke,
     dash: Option<[f32; 2]>,
     origin: (f64, f64),
@@ -760,28 +812,55 @@ fn path_of(
     scale: f64,
 ) -> Option<Path> {
     let zoom = camera.zoom;
-    // Strokes join with bevels and arrive as lines: tiny-skia's curve offsetting has no
-    // bound on the curves it makes, while a line's offset and bevel are always five.
-    let stroked = |width: f32| {
-        PathBuilder::fill().with_style(PathStyle::Stroke(StrokeOptions {
-            line_width: width,
-            line_join: LineJoin::Bevel,
-            ..StrokeOptions::default()
-        }))
-    };
+    let (ops, thin) = painted_ops(set, spine, stroke, zoom);
     let mut b = match set.kind {
         SetKind::Fill | SetKind::Solid => PathBuilder::fill(),
+        SetKind::Ink if thin => stroked(paint::HAIRLINE_PX),
+        // Ink is one self-crossing outline, so a loop in the stroke stays solid only by winding.
+        SetKind::Ink => PathBuilder::fill().with_style(PathStyle::Fill(FillOptions {
+            fill_rule: FillRule::NonZero,
+        })),
         SetKind::Sketch => stroked(paint::sketch_px(stroke.width, zoom)),
         SetKind::Stroke | SetKind::Undashed | _ => stroked(paint::stroke_px(stroke.width, zoom)),
     };
     if let Some([on, off]) = dash {
         b = b.dash_array(&[px(on), px(off)]);
     }
+    let filled = match set.kind {
+        SetKind::Fill | SetKind::Solid => true,
+        SetKind::Ink => !thin,
+        SetKind::Sketch | SetKind::Stroke | SetKind::Undashed | _ => false,
+    };
+    trace(b, ops, filled, origin, camera, corner, scale)
+}
+
+/// A stroke builder `width` px wide. Strokes join with bevels and arrive as lines: tiny-skia's
+/// curve offsetting has no bound on the curves it makes, while a line's offset and bevel are
+/// always five.
+fn stroked(width: f32) -> PathBuilder {
+    PathBuilder::fill().with_style(PathStyle::Stroke(StrokeOptions {
+        line_width: width,
+        line_join: LineJoin::Bevel,
+        ..StrokeOptions::default()
+    }))
+}
+
+/// Feeds `ops` into `b` in window pixels and builds it. A fill keeps its cubics; a stroke
+/// gets each cubic flattened into lines.
+fn trace(
+    mut b: PathBuilder,
+    ops: &[Op],
+    filled: bool,
+    origin: (f64, f64),
+    camera: Camera,
+    corner: (f32, f32),
+    scale: f64,
+) -> Option<Path> {
     // paint_path ignores the element's offset, so every point carries the canvas corner.
     let local = |x: f32, y: f32| paint::to_px((x, y), origin, camera);
     let at = |(x, y): (f32, f32)| point(px(corner.0 + x), px(corner.1 + y));
     let mut current = (0.0_f32, 0.0_f32);
-    for op in &set.ops {
+    for op in ops {
         match *op {
             Op::Move(x, y) => {
                 current = local(x, y);
@@ -793,7 +872,7 @@ fn path_of(
             }
             Op::Cubic([ax, ay, bx, by, x, y]) => {
                 let p = [current, local(ax, ay), local(bx, by), local(x, y)];
-                if matches!(set.kind, SetKind::Fill | SetKind::Solid) {
+                if filled {
                     b.cubic_bezier_to(at(p[3]), at(p[1]), at(p[2]));
                 } else {
                     let n = paint::cubic_segments(p, scale);
@@ -1063,6 +1142,135 @@ mod tests {
         }
     }
 
+    fn freedraw_board() -> Board {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../placemat-core/tests/fixtures/boards/canonical/freedraw.board");
+        read_file(&path).unwrap().board
+    }
+
+    #[test]
+    fn thin_ink_paints_only_its_spine_and_wide_ink_only_its_fill() {
+        let board = freedraw_board();
+        let scene = Scene::build(&board, &MEASURE);
+        let v = scene.visible(scene.bounds().unwrap()).next().unwrap();
+        let e = board.get(v.id).unwrap();
+        let set = v.geometry.rough.first().unwrap();
+        let spine = v.geometry.spine.as_ref().unwrap();
+        let draft = Scene::draft(e, &Board::new(), &MEASURE);
+        for (zoom, thin) in [(0.1, true), (1.0, false)] {
+            let mut view = fitted(&scene);
+            view.camera = Camera::new((0.0, 0.0), zoom);
+            assert_eq!(paint::ink_thin(e.stroke.width, zoom), thin, "zoom {zoom}");
+            let want = if thin {
+                let w = paint::walk(&spine.ops, v.origin, view.camera, view.scale);
+                stroke_curves(w.segments, w.subpaths, 0.0)
+            } else {
+                paint::walk(&set.ops, v.origin, view.camera, view.scale).fill_curves
+            };
+            let priced = shape(set, Some(spine), &e.stroke, v.origin, view).curves;
+            assert_eq!(
+                priced, want,
+                "zoom {zoom}: the spine stroke when thin, else the fill"
+            );
+            let draws = draft_draws(e, &draft, view, (0.0, 0.0));
+            let [Draw::Path(path, _)] = draws.as_slice() else {
+                panic!("zoom {zoom}: one path, not {}", draws.len());
+            };
+            let polygon = |thin_ok: bool| {
+                let b = if thin_ok {
+                    stroked(paint::HAIRLINE_PX)
+                } else {
+                    PathBuilder::fill()
+                };
+                let ops = if thin_ok { &spine.ops } else { &set.ops };
+                let (camera, scale) = (view.camera, view.scale);
+                let built = trace(b, ops, !thin_ok, v.origin, camera, (0.0, 0.0), scale).unwrap();
+                format!("{built:?}").replace("even_odd: true", "even_odd: false")
+            };
+            assert_eq!(
+                format!("{path:?}"),
+                polygon(thin),
+                "zoom {zoom}: what is painted"
+            );
+        }
+    }
+
+    #[test]
+    fn ink_fills_nonzero_in_the_stroke_colour_and_never_dashes() {
+        // A short dashed stroke, so a stroke of its outline would fit under the dash cap.
+        let text = "placemat-board version=0\n\nfreedraw \"f7Hj2kLm\" {\n    at 0 0\n    seed 1\n    \
+                    points 0 0 100 0 100 60\n    stroke \"#1e1e1e\" width=2 roughness=1 dash=dashed\n    \
+                    z \"a8\"\n}\n";
+        let board = placemat_core::board::load(text.as_bytes()).unwrap().board;
+        let scene = Scene::build(&board, &MEASURE);
+        let view = fitted(&scene);
+        let v = scene.visible(scene.bounds().unwrap()).next().unwrap();
+        let stroke = board.get(v.id).unwrap().stroke;
+        let set = v.geometry.rough.first().unwrap();
+        assert_eq!(set.kind, SetKind::Ink);
+        let len = paint::walk(&set.ops, v.origin, view.camera, view.scale).len as f32;
+        let width = paint::stroke_px(stroke.width, view.camera.zoom);
+        assert!(
+            dash_array(stroke.dash, width, len).is_some(),
+            "a stroke here would dash"
+        );
+        let sh = shape(set, None, &stroke, v.origin, view);
+        assert_eq!(sh.dash, None, "ink ignores the dash style");
+        let built = path_of(
+            set,
+            None,
+            &stroke,
+            sh.dash,
+            v.origin,
+            view.camera,
+            (0.0, 0.0),
+            view.scale,
+        );
+        let built = format!("{:?}", built.unwrap());
+        assert!(built.contains("even_odd: false"), "ink fills nonzero");
+        // The same polygon as a fill, not a stroke of it: only the fill rule differs.
+        let mut as_fill = set.clone();
+        as_fill.kind = SetKind::Fill;
+        let filled = path_of(
+            &as_fill,
+            None,
+            &stroke,
+            None,
+            v.origin,
+            view.camera,
+            (0.0, 0.0),
+            view.scale,
+        );
+        let filled = format!("{:?}", filled.unwrap()).replace("even_odd: true", "even_odd: false");
+        assert_eq!(built, filled, "ink builds its polygon as a fill");
+        for a in [Appearance::Light, Appearance::Dark] {
+            let want = Some(paint::rgba(stroke.colour.shown(a)));
+            assert_eq!(ink(SetKind::Ink, &stroke, Fill::None, a), want, "{a:?}");
+        }
+        // Solid heads keep even-odd.
+        let Solids {
+            pairs,
+            stroke,
+            origin,
+            view,
+        } = dashed_solids();
+        let (solid, _) = pairs.first().unwrap();
+        let head = path_of(
+            solid,
+            None,
+            &stroke,
+            None,
+            origin,
+            view.camera,
+            (0.0, 0.0),
+            view.scale,
+        );
+        assert!(
+            format!("{:?}", head.unwrap()).contains("even_odd: true"),
+            "Solid stays even-odd"
+        );
+    }
+
     #[test]
     fn a_dashed_arrows_solid_heads_price_as_undashed_fills() {
         let Solids {
@@ -1073,8 +1281,8 @@ mod tests {
         } = dashed_solids();
         for (solid, fill) in &pairs {
             let (s, f) = (
-                shape(solid, &stroke, origin, view),
-                shape(fill, &stroke, origin, view),
+                shape(solid, None, &stroke, origin, view),
+                shape(fill, None, &stroke, origin, view),
             );
             assert_eq!(s.dash, None);
             assert_eq!((s.curves, s.bounds, s.l1), (f.curves, f.bounds, f.l1));
@@ -1090,9 +1298,10 @@ mod tests {
             view,
         } = dashed_solids();
         let build = |set: &OpSet| {
-            let dash = shape(set, &stroke, origin, view).dash;
+            let dash = shape(set, None, &stroke, origin, view).dash;
             let path = path_of(
                 set,
+                None,
                 &stroke,
                 dash,
                 origin,
@@ -1121,7 +1330,7 @@ mod tests {
             .geometry
             .rough
             .iter()
-            .map(|s| shape(s, &stroke, v.origin, view).dash)
+            .map(|s| shape(s, None, &stroke, v.origin, view).dash)
             .collect();
         let (shaft, heads) = dashes.split_first().unwrap();
         assert!(shaft.is_some(), "{dashes:?}");
@@ -1320,9 +1529,16 @@ mod tests {
                 continue;
             };
             for set in paint::painted(p.v.geometry, p.cost.natural) {
-                let sh = shape(set, &e.stroke, p.v.origin, view);
+                let sh = shape(
+                    set,
+                    p.v.geometry.spine.as_ref(),
+                    &e.stroke,
+                    p.v.origin,
+                    view,
+                );
                 let built = path_of(
                     set,
+                    p.v.geometry.spine.as_ref(),
                     &e.stroke,
                     sh.dash,
                     p.v.origin,
@@ -1410,9 +1626,16 @@ mod tests {
                 continue;
             };
             for set in paint::painted(p.v.geometry, p.cost.natural) {
-                let estimate = price(set, &e.stroke, p.v.origin, view);
+                let estimate = price(
+                    set,
+                    p.v.geometry.spine.as_ref(),
+                    &e.stroke,
+                    p.v.origin,
+                    view,
+                );
                 let built = path_of(
                     set,
+                    p.v.geometry.spine.as_ref(),
                     &e.stroke,
                     estimate.dash,
                     p.v.origin,

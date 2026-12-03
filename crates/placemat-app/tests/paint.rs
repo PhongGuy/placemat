@@ -4,10 +4,12 @@ use std::path::Path;
 
 use gpui_kit::Rgba;
 use placemat_app::viewer::paint::{
-    cubic_segments, painted, rgba, sketch_px, stroke_px, to_px, walk,
+    cubic_segments, ink_thin, painted, rgba, sketch_px, stroke_px, to_px, walk,
 };
 use placemat_core::board::{Colour, read_file};
-use placemat_core::scene::{Camera, Detail, FixedAdvance, Op, OpSet, Rect, Scene, SetKind};
+use placemat_core::scene::{
+    Camera, Detail, FixedAdvance, INK_SIZE_FACTOR, Op, OpSet, Rect, Scene, SetKind,
+};
 
 #[test]
 fn colours_scale_each_channel_to_one() {
@@ -131,4 +133,46 @@ fn a_bent_cubic_flattens_by_the_root_of_its_curvature() {
     assert_eq!(cubic_segments(p, 4.0), 5, "scale 4: ceil(sqrt(45.3 / 2))");
     let huge = [(0.0, 0.0), (0.0, 1e6), (1e6, 1e6), (1e6, 0.0)];
     assert_eq!(cubic_segments(huge, 2.0), 32, "capped");
+}
+
+#[test]
+fn ink_paints_at_full_and_simple_and_simple_still_skips_arrowhead_solids() {
+    let scene_of = |name: &str| {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../placemat-core/tests/fixtures/boards/canonical")
+            .join(name);
+        Scene::build(
+            &read_file(&path).unwrap().board,
+            &FixedAdvance::new(0.5, 1.25),
+        )
+    };
+    let all = Rect::new(-1e9, -1e9, 1e9, 1e9);
+    let freedraw = scene_of("freedraw.board");
+    let g = freedraw.visible(all).next().unwrap().geometry;
+    for detail in [Detail::Full, Detail::Simple] {
+        let kinds: Vec<SetKind> = painted(g, detail).map(|s| s.kind).collect();
+        assert_eq!(kinds, [SetKind::Ink], "{detail:?}");
+    }
+    let heads = scene_of("heads.board");
+    let mut solids = 0;
+    for v in heads.visible(all) {
+        solids += painted(v.geometry, Detail::Full)
+            .filter(|s| s.kind == SetKind::Solid)
+            .count();
+        assert!(
+            painted(v.geometry, Detail::Simple).all(|s| s.kind == SetKind::Stroke),
+            "{}",
+            v.id
+        );
+    }
+    assert!(solids > 0, "heads.board paints Solid heads at Full");
+}
+
+#[test]
+fn ink_under_a_pixel_across_is_thin() {
+    // Width 2 units; pick the zoom that makes the ink `d` logical px across.
+    let zoom = |d: f64| d / (2.0 * f64::from(INK_SIZE_FACTOR));
+    assert!(ink_thin(20, zoom(0.2)), "d 0.2");
+    assert!(ink_thin(20, zoom(0.99)), "d 0.99");
+    assert!(!ink_thin(20, zoom(1.0)), "d 1.0 is not thin");
 }

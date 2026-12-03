@@ -28,8 +28,9 @@ fn texts(path: &std::path::Path) -> Vec<String> {
         .collect()
 }
 
-/// The leftmost logical x in the logical box `b` holding a pixel within `tol` of `ink`.
-fn leftmost_ink(shot: &Shot, b: (f64, f64, f64, f64), ink: [u8; 3], tol: u8) -> Option<f64> {
+/// The leftmost and rightmost logical x in the logical box `b` holding a pixel within `tol`
+/// of `ink`.
+fn ink_span(shot: &Shot, b: (f64, f64, f64, f64), ink: [u8; 3], tol: u8) -> Option<(f64, f64)> {
     let s = f64::from(shot.width) / WINDOW_W;
     let (x0, x1) = (
         (b.0 * s).max(0.0) as u32,
@@ -39,17 +40,18 @@ fn leftmost_ink(shot: &Shot, b: (f64, f64, f64, f64), ink: [u8; 3], tol: u8) -> 
         (b.1 * s).max(0.0) as u32,
         (((b.1 + b.3) * s) as u32).min(shot.height),
     );
-    (x0..x1)
-        .find(|&x| {
-            (y0..y1).any(|y| {
-                let i = y as usize * shot.line + x as usize * shot.samples;
-                shot.data[i..i + 3]
-                    .iter()
-                    .zip(ink)
-                    .all(|(&a, b)| a.abs_diff(b) <= tol)
-            })
+    let inked = |x: u32| {
+        (y0..y1).any(|y| {
+            let i = y as usize * shot.line + x as usize * shot.samples;
+            shot.data[i..i + 3]
+                .iter()
+                .zip(ink)
+                .all(|(&a, b)| a.abs_diff(b) <= tol)
         })
-        .map(|x| f64::from(x) / s)
+    };
+    let left = (x0..x1).find(|&x| inked(x))?;
+    let right = (x0..x1).rev().find(|&x| inked(x))?;
+    Some((f64::from(left) / s, f64::from(right) / s))
 }
 
 /// Pixels in the middle half of the logical box `b` that stand out from its background,
@@ -298,8 +300,9 @@ async fn a_multi_line_label_is_shot_on_the_canvas_and_under_the_editor() {
     eprintln!("SHOT {}", shot.display());
     let img = decode(&shot);
     assert!(near(&img, ed, INK, INK_TOL) >= 10, "the overlay paints");
-    // The widest line, the last, must start where the canvas drew it: a box that scrolls to
-    // keep the caret in view clips its first glyph.
+    // The widest line, the last, must sit where the canvas drew it: a box that scrolls to keep
+    // the caret in view clips its first glyph and shifts its end left by the whole scroll. The
+    // editor's band stops a pixel past the canvas's ink so the caret is not counted.
     let line = ed.3 / 12.0;
     let band = (
         ed.0 - 30.0,
@@ -307,10 +310,12 @@ async fn a_multi_line_label_is_shot_on_the_canvas_and_under_the_editor() {
         ed.2 + 30.0,
         0.6 * line,
     );
-    let canvas_left = leftmost_ink(&decode(&canvas), band, INK, INK_TOL).unwrap();
-    let editor_left = leftmost_ink(&img, band, INK, INK_TOL).unwrap();
+    let (canvas_left, canvas_right) = ink_span(&decode(&canvas), band, INK, INK_TOL).unwrap();
+    let band = (band.0, band.1, canvas_right + 1.0 - band.0, band.3);
+    let (editor_left, editor_right) = ink_span(&img, band, INK, INK_TOL).unwrap();
     assert!(
-        (editor_left - canvas_left).abs() <= 1.0,
-        "the widest line's first glyph is clipped or shifted under the editor: {editor_left} vs {canvas_left}"
+        (editor_left - canvas_left).abs() <= 1.0 && (editor_right - canvas_right).abs() <= 1.0,
+        "the widest line is clipped or scrolled under the editor: \
+         {editor_left}..{editor_right} vs {canvas_left}..{canvas_right}"
     );
 }

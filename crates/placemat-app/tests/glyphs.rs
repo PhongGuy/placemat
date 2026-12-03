@@ -3,7 +3,8 @@
 use gpui_kit::{
     FontId, GlyphId, Hsla, LineLayout, ShapedGlyph, ShapedRun, TextRun, font, point, px,
 };
-use placemat_app::viewer::glyphs::{decorations, scaled};
+use placemat_app::viewer::glyphs::{decorations, raster_px, scaled};
+use placemat_core::scene::{glyph_px, label_px};
 
 /// A line shaped at 80 px: two glyphs in one font, an emoji raised 4 px in another.
 fn layout() -> LineLayout {
@@ -146,4 +147,63 @@ fn decorations_carry_each_runs_colours_and_length() {
             (0, ink, None, true, true)
         ]
     );
+}
+
+#[test]
+fn the_raster_size_is_glyph_px_settled_unless_moving() {
+    for scale in [1.0_f64, 2.0] {
+        for px in [4.0_f32, 30.5, 59.7, 87.48, 200.0] {
+            let sf = scale as f32;
+            assert_eq!(
+                raster_px(px, scale, true),
+                glyph_px(px, sf, false),
+                "{px} moving at {scale}"
+            );
+            assert_eq!(
+                raster_px(px, scale, false),
+                glyph_px(px, sf, true),
+                "{px} settled at {scale}"
+            );
+        }
+    }
+    assert_ne!(
+        raster_px(30.5, 1.0, true),
+        raster_px(30.5, 1.0, false),
+        "the regimes differ at 30.5 px"
+    );
+}
+
+/// The raster sizes one family reaches over a session at `scale`: the hand fixture's three
+/// world sizes, zoomed from fit to 8x and back in 1.1x wheel notches and in 1.01x trackpad
+/// steps, resting (settled) after every fourth step.
+fn session_sizes(scale: f64) -> std::collections::BTreeSet<u32> {
+    let fit = 2.18692_f64;
+    let mut sizes = std::collections::BTreeSet::new();
+    for step in [1.1_f64, 1.01] {
+        let n = (8.0_f64.ln() / step.ln()).ceil() as i32;
+        let path = (0..=n).chain((0..n).rev());
+        for (i, k) in path.enumerate() {
+            let zoom = fit * step.powi(k);
+            let moving = i % 4 != 3;
+            for world in [40.0_f32, 20.0, 200.0] {
+                if let Some(px) = label_px(world, zoom) {
+                    sizes.insert(raster_px(px, scale, moving).to_bits());
+                }
+            }
+        }
+    }
+    sizes
+}
+
+#[test]
+fn a_zoom_session_rasters_a_bounded_set_of_sizes() {
+    for scale in [1.0_f64, 2.0] {
+        let distinct = session_sizes(scale).len();
+        let bound = 49 + 64 * scale as usize;
+        println!("raster sizes per family at scale {scale}: {distinct} (bound {bound})");
+        assert!(
+            distinct <= bound,
+            "{distinct} raster sizes at scale {scale}, over {bound}"
+        );
+    }
 }

@@ -3,6 +3,7 @@
 //! GPUI's own `LineLayout::paint` then draws the raster glyphs at those positions.
 
 use gpui_kit::{DecorationRun, LineLayout, ShapedGlyph, ShapedRun, TextRun, point};
+use placemat_core::scene::glyph_px;
 
 /// `layout` shaped at its raster size, laid out at the exact size `px`: width, ascent,
 /// descent and every glyph position scaled by `px / layout.font_size`; font size, runs'
@@ -48,4 +49,10 @@ pub fn decorations(runs: &[TextRun]) -> Vec<DecorationRun> {
             strikethrough: None,
         })
         .collect()
+}
+
+/// The size `label_lines` shapes a label of exact size `px` at: `glyph_px` at the window's
+/// scale factor, settled unless the canvas is moving.
+pub fn raster_px(px: f32, scale_factor: f64, moving: bool) -> f32 {
+    glyph_px(px, scale_factor as f32, !moving)
 }

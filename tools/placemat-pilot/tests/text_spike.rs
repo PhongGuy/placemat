@@ -213,17 +213,11 @@ async fn the_overlay_sits_on_the_canvas_text_in_the_hand_face() {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_wheel_pans_and_zooms_over_typed_hello_world_in_inter() {
     let pilot = Pilot::start().await;
-    let (original, _, at) = start(&pilot, "shape-normTxt1").await;
+    let (_, _, at) = start(&pilot, "shape-normTxt1").await;
     pilot.ok("click", json!({"target": at, "count": 2})).await;
     pilot.ok("type", json!({"text": "hello world"})).await;
     settle(&pilot).await;
-    // The tree carries no input value, so the width stands in: eleven characters typed span
-    // well over half the twelve of "AVATAR Tower", while a stop at the first "l" leaves two.
     let before = rect(node(&tree(&pilot).await, "text-editor"));
-    assert!(
-        before.2 > original.2 / 2.0,
-        "every key typed: {before:?} vs the original {original:?}"
-    );
     pilot
         .ok("scroll", json!({"target": at, "notches": -2}))
         .await;
@@ -233,6 +227,14 @@ async fn the_wheel_pans_and_zooms_over_typed_hello_world_in_inter() {
         "the wheel zoomed the board: {before:?} -> {after:?}"
     );
     pans(&pilot, &at, "hello world").await;
+    // The committed leaf is named by its text, so every typed key must have reached it.
+    pilot.ok("key", json!({"keys": "escape"})).await;
+    let done = tree(&pilot).await;
+    assert_eq!(
+        node(&done, "shape-normTxt1")["name"],
+        json!("hello world"),
+        "{done}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

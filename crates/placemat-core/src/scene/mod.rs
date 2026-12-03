@@ -17,6 +17,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::board::{ArrowEnd, Board, Element, ElementId, Fill, FontFamily, Kind, ZKey};
 
 pub(crate) mod anchor;
+#[cfg_attr(not(test), expect(dead_code, reason = "not wired into the scene yet"))]
+mod freehand;
 mod hit;
 mod label;
 mod rough;

@@ -104,3 +104,48 @@ fn scan_benchmark() {
         times[50]
     );
 }
+
+/// A Lissajous scribble of `n` points in tenths, `amp` tenths across each way from its origin:
+/// it loops and crosses itself as a long drawn stroke does.
+pub fn lissajous(n: usize, amp: f64) -> Vec<Point> {
+    (0..n)
+        .map(|k| {
+            let t = std::f64::consts::TAU * k as f64 / n as f64;
+            Point::new(
+                (amp * (3.0 * t).sin()).round() as i32,
+                (amp * (4.0 * t).sin()).round() as i32,
+            )
+        })
+        .collect()
+}
+
+#[test]
+#[ignore = "release timing: heavy cargo test --release -p placemat-core --test scene ink_draft_benchmark -- --ignored --nocapture"]
+fn ink_draft_benchmark() {
+    let stroke = Stroke::new(Point::new(1920, 1920), lissajous(10_000, 18_000.0));
+    let e = Element::new(
+        id("inkDraft"),
+        Seed::new(1).unwrap(),
+        z("a2"),
+        Kind::Freedraw(stroke),
+    );
+    let board = Board::new();
+    let mut ms: Vec<f64> = (0..21)
+        .map(|_| {
+            let start = Instant::now();
+            let d = Scene::draft(&e, &board, &STUB);
+            let took = start.elapsed().as_secs_f64() * 1e3;
+            assert!(!d.geometry.fallback, "the draft fell back");
+            took
+        })
+        .collect();
+    ms.sort_by(f64::total_cmp);
+    println!(
+        "PERF ink-draft 10000 points: median {:.3} ms, max {:.3} ms",
+        ms[10], ms[20]
+    );
+    println!(
+        "PERF size_of Op {} B",
+        std::mem::size_of::<placemat_core::scene::Op>()
+    );
+}

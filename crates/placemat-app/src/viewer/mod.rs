@@ -11,6 +11,7 @@ pub mod budget;
 pub mod editor;
 pub mod element;
 pub mod frame;
+pub mod glyphs;
 pub mod handles;
 pub mod input;
 pub mod measure;

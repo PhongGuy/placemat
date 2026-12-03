@@ -8,12 +8,13 @@
 use std::borrow::Cow;
 use std::sync::Arc;
 
-use gpui_kit::{FontRun, PlatformTextSystem, TextSystem, font, px};
+use gpui_kit::{FontRun, LineLayout, PlatformTextSystem, TextSystem, font, px};
 use placemat_app::theme::FONTS;
-use placemat_app::viewer::measure::{Faces, GpuiMeasure, HAND_FACE};
+use placemat_app::viewer::glyphs::scaled;
+use placemat_app::viewer::measure::{Faces, GpuiMeasure, HAND_FACE, PLAIN_FACE};
 use placemat_core::board::FontFamily;
 use placemat_core::font::HAND_TTF;
-use placemat_core::scene::TextMeasure;
+use placemat_core::scene::{TextMeasure, glyph_px};
 
 /// The platform's text system, raw for shaping and wrapped for measuring, with the bundled
 /// fonts registered.
@@ -36,14 +37,19 @@ impl Text {
         GpuiMeasure::new(Arc::clone(&self.text), faces)
     }
 
-    /// The width the platform shapes `line` to in `face`, as the painter would.
-    fn shaped(&self, face: &str, line: &str, size: f32) -> f32 {
+    /// The platform's shaping of `line` in `face` at `size`, as the painter shapes it.
+    fn layout(&self, face: &str, line: &str, size: f32) -> LineLayout {
         let font_id = self.platform.font_id(&font(face.to_owned())).unwrap();
         let runs = [FontRun {
             len: line.len(),
             font_id,
         }];
-        f32::from(self.platform.layout_line(line, px(size), &runs).width)
+        self.platform.layout_line(line, px(size), &runs)
+    }
+
+    /// The width the platform shapes `line` to in `face`, as the painter would.
+    fn shaped(&self, face: &str, line: &str, size: f32) -> f32 {
+        f32::from(self.layout(face, line, size).width)
     }
 }
 
@@ -86,6 +92,63 @@ fn a_char_the_hand_face_lacks_counts_one_em(t: &Text) {
     );
 }
 
+fn a_label_scaled_from_its_raster_size_spans_its_measured_width(t: &Text) {
+    let m = t.measure();
+    let line = "AVATAR Tower";
+    // 87 px lies between the eighth-octave steps 83.0 and 90.5, and is over 64 so it settles
+    // to the moving size; 30.5 px settles to 30 px.
+    for (size, settled) in [(87.0, false), (87.0, true), (30.5, false), (30.5, true)] {
+        let raster = glyph_px(size, 1.0, settled);
+        assert!(raster < size, "{size} rasters at {raster}");
+        let hand = f32::from(scaled(&t.layout(HAND_FACE, line, raster), size).width);
+        let measured = m.line_width(line, size, FontFamily::Hand);
+        assert!(
+            (hand - measured).abs() <= 0.5,
+            "Hand at {size} from {raster}: scaled {hand}, measured {measured}"
+        );
+        let inter = f32::from(scaled(&t.layout(PLAIN_FACE, line, raster), size).width);
+        let exact = t.shaped(PLAIN_FACE, line, size);
+        assert!(
+            (inter - exact).abs() <= 0.5,
+            "Inter at {size} from {raster}: scaled {inter}, shaped at size {exact}"
+        );
+        // Not a check: Inter kerns and the measure does not, so print how far apart they are.
+        let measured = m.line_width(line, size, FontFamily::Normal);
+        let gap = (measured - inter) / inter * 100.0;
+        println!("Inter gap at {size}: measured {measured:.2}, scaled {inter:.2}, gap {gap:+.1}%");
+    }
+}
+
+fn an_on_step_label_keeps_the_shaped_layout(t: &Text) {
+    let size = 64.0;
+    assert_eq!(
+        glyph_px(size, 1.0, false),
+        size,
+        "64 px is an eighth-octave step"
+    );
+    for face in [HAND_FACE, PLAIN_FACE] {
+        let shaped = t.layout(face, "AVATAR Tower", size);
+        let same = scaled(&shaped, size);
+        assert_eq!(
+            (same.width, same.ascent, same.descent),
+            (shaped.width, shaped.ascent, shaped.descent),
+            "{face}"
+        );
+        let pos = |l: &LineLayout| -> Vec<_> {
+            l.runs
+                .iter()
+                .flat_map(|r| &r.glyphs)
+                .map(|g| g.position)
+                .collect()
+        };
+        assert_eq!(
+            pos(&same),
+            pos(&shaped),
+            "{face}: baseline and positions as GPUI paints them"
+        );
+    }
+}
+
 /// Not a check: prints the measured against the shaped width for scripts the hand face
 /// lacks and for a decomposed accent. Runs only under `--ignored`.
 fn fallback_gap(t: &Text) {
@@ -101,7 +164,7 @@ fn fallback_gap(t: &Text) {
 /// A check, and whether libtest would mark it `#[ignore]`.
 type Check = (&'static str, fn(&Text), bool);
 
-const CHECKS: [Check; 4] = [
+const CHECKS: [Check; 6] = [
     (
         "the_bundled_hand_font_registers_under_its_family_name",
         the_bundled_hand_font_registers_under_its_family_name,
@@ -115,6 +178,16 @@ const CHECKS: [Check; 4] = [
     (
         "a_char_the_hand_face_lacks_counts_one_em",
         a_char_the_hand_face_lacks_counts_one_em,
+        false,
+    ),
+    (
+        "a_label_scaled_from_its_raster_size_spans_its_measured_width",
+        a_label_scaled_from_its_raster_size_spans_its_measured_width,
+        false,
+    ),
+    (
+        "an_on_step_label_keeps_the_shaped_layout",
+        an_on_step_label_keeps_the_shaped_layout,
         false,
     ),
     ("fallback_gap", fallback_gap, true),

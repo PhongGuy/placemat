@@ -152,10 +152,11 @@ async fn spike(leaf: &str) {
         settle(&pilot).await;
         let overlay = rect(node(&tree(&pilot).await, "text-editor"));
         // Only a text the window shows whole, still untyped, has a comparable width; the wheel
-        // zoomed the board.
+        // zoomed the board. The box runs past the text by the caret, a device pixel and the
+        // kit's 10 px scroll margin.
         if !typed && s.leaf.0 + s.leaf.2 < WINDOW_W - 1.0 {
             assert!(
-                (overlay.2 - s.leaf.2 - 2.0).abs() <= 3.0,
+                (overlay.2 - s.leaf.2 - 12.0).abs() <= 3.0,
                 "zoom {}: {overlay:?} vs {:?}",
                 s.zoom,
                 s.leaf

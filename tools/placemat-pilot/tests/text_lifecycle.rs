@@ -94,13 +94,30 @@ async fn leaving_the_window_mid_composition_commits_what_remains() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_plain_edit_commits_when_the_window_loses_focus() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let (pilot, path) = launched(dir.path(), &boxes(None), None).await;
+    edit(&pilot, "shape-r1").await;
+    pilot.ok("type", json!({"text": "Plan"})).await;
+    let left = pilot.ok("compose", json!({"end": "deactivate"})).await;
+    assert_eq!(left["active"], json!(false), "{left}");
+    assert!(!editing(&pilot).await);
+    // The key reactivates the window and reaches the board, which took the focus on commit.
+    pilot.ok("key", json!({"keys": "r"})).await;
+    assert_eq!(
+        node(&pilot.ok("tree", json!({})).await, "tool-rect")["checked"],
+        json!(true)
+    );
+    pilot.ok("key", json!({"keys": "ctrl-s"})).await;
+    assert_eq!(saved(&path, "r1").as_deref(), Some("Plan"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_refused_commit_on_leaving_the_window_keeps_the_input() {
     let dir = tempfile::TempDir::new().unwrap();
     let (pilot, path) = launched(dir.path(), &boxes(None), None).await;
     edit(&pilot, "shape-r1").await;
     pilot.ok("type", json!({"text": "x".repeat(257)})).await;
-    // Deactivating needs a composition; the pilot drops its preedit before the window leaves.
-    pilot.ok("compose", json!({"text": "日"})).await;
     let left = pilot.ok("compose", json!({"end": "deactivate"})).await;
     assert_eq!(left["active"], json!(false), "{left}");
     let tree = pilot.ok("tree", json!({})).await;

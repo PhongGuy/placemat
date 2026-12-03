@@ -2844,8 +2844,8 @@ dependencies = [
 
 [[package]]
 name = "gpui-pilot-host"
-version = "0.14.0"
-source = "git+https://github.com/PhongGuy/gpui-pilot?tag=v0.14.0#3271f5f432bea372eb2e55f1d0c088a220394c56"
+version = "0.14.2"
+source = "git+https://github.com/PhongGuy/gpui-pilot?tag=v0.14.2#461a9b4cfb1647322eb9f1dbcc24fd360d2a74d0"
 dependencies = [
  "anyhow",
  "async-task",
@@ -2859,8 +2859,8 @@ dependencies = [
 
 [[package]]
 name = "gpui-pilot-protocol"
-version = "0.14.0"
-source = "git+https://github.com/PhongGuy/gpui-pilot?tag=v0.14.0#3271f5f432bea372eb2e55f1d0c088a220394c56"
+version = "0.14.2"
+source = "git+https://github.com/PhongGuy/gpui-pilot?tag=v0.14.2#461a9b4cfb1647322eb9f1dbcc24fd360d2a74d0"
 dependencies = [
  "serde",
  "serde_json",

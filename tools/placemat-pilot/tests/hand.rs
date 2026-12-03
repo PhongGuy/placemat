@@ -80,7 +80,8 @@ async fn label_paints(pilot: &Pilot, shot: &Path, ink: [u8; 3], zoom: f64) {
     assert!(label >= 50, "the box label paints: {label} ink pixels");
 }
 
-/// How far `size_px` sits from the midpoint between its two quarter-octave steps, in steps.
+/// How far `size_px` sits from the midpoint between two steps of the old quarter-octave snap,
+/// in steps; the sizes nearest that midpoint are the ones the snap rounded furthest.
 fn off_mid(size_px: f64) -> f64 {
     ((4.0 * size_px.log2()).fract() - 0.5).abs()
 }
@@ -112,7 +113,8 @@ async fn hand_shows(appearance: &str, ink: [u8; 3]) {
     label_paints(&pilot, &shot, ink, zoom_of(&fit)).await;
 
     // The zoom from the two texts' world gap; pick the whole-notch zoom (1.1 per notch) that
-    // puts the hand text nearest midway between quarter-octave steps, about its left edge.
+    // puts the hand text at a size the old quarter-octave snap rounded furthest, about its
+    // left edge.
     let hand = rect(node(&fit, "shape-handTxt1"));
     let zoom = zoom_of(&fit);
     let k = (-4..=3)

@@ -117,6 +117,16 @@ fn a_label_scaled_from_its_raster_size_spans_its_measured_width(t: &Text) {
         let gap = (measured - inter) / inter * 100.0;
         println!("Inter gap at {size}: measured {measured:.2}, scaled {inter:.2}, gap {gap:+.1}%");
     }
+    // A line with few kerning pairs, so the gap above can be told apart from kerning.
+    for size in [87.0, 30.5] {
+        let plain = "hello world";
+        let measured = m.line_width(plain, size, FontFamily::Normal);
+        let shaped = t.shaped(PLAIN_FACE, plain, size);
+        let gap = (measured - shaped) / shaped * 100.0;
+        println!(
+            "Inter gap for {plain:?} at {size}: measured {measured:.2}, shaped {shaped:.2}, gap {gap:+.1}%"
+        );
+    }
 }
 
 fn an_on_step_label_keeps_the_shaped_layout(t: &Text) {

@@ -20,5 +20,6 @@ mod layout;
 mod many;
 mod perf;
 mod preview;
+mod settle;
 mod util;
 mod view;

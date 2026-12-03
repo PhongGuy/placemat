@@ -8,6 +8,7 @@
 
 mod faces;
 mod frame;
+mod glyphs;
 mod input;
 mod launch_args;
 mod lifecycle;

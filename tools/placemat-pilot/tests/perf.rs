@@ -238,6 +238,37 @@ async fn board_render_perf() {
     );
 }
 
+/// GPU and resident memory after a realistic session on the hand board: fit to 8x and back
+/// about the hand text, four notches at a time, resting past the settle delay after each group.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the dev GPU; run with heavy make pilot-perf"]
+async fn hand_atlas_session() {
+    let pilot = Pilot::start().await;
+    for scale in [1.0, 2.0] {
+        let (pid, _) = open(&pilot, "headless", &fixture("hand/text.board"), scale).await;
+        let tree = pilot.ok("tree", json!({})).await;
+        let hand = rect(node(&tree, "shape-handTxt1"));
+        let at = json!({"x": hand.0 + hand.2 / 4.0, "y": hand.1 + hand.3 / 2.0});
+        let (gpu_fit, rss_fit) = (gpu_mib(pid), rss_kib(pid));
+        // 22 notches of 1.1 is 8.1x.
+        for sign in [-1, 1] {
+            for group in [4, 4, 4, 4, 4, 2] {
+                let notches = sign * group;
+                let scroll =
+                    json!({"target": at, "notches": notches, "notch_ms": 16, "settle_ms": 0});
+                pilot.ok("scroll", scroll).await;
+                pilot.ok("wait", json!({"ms": 300})).await;
+            }
+        }
+        println!(
+            "PERF hand-atlas scale={scale} pid={pid} gpu-mib fit={gpu_fit:?} after={:?} rss-kib fit={rss_fit:?} after={:?}",
+            gpu_mib(pid),
+            rss_kib(pid)
+        );
+    }
+    pilot.ok("close", json!({})).await;
+}
+
 /// Captured from `nvidia-smi pmon -c 1 -s m` on driver 620.73.04, plus a row with no value.
 const PMON_SAMPLE: &str = "\
 # gpu         pid   type     fb   ccpm    command

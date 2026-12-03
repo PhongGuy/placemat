@@ -4,6 +4,7 @@
 
 pub mod board;
 pub mod edit;
+pub mod font;
 mod fsx;
 pub mod kdl;
 pub mod scene;

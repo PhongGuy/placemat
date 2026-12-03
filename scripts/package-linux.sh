@@ -154,7 +154,7 @@ desktop_entry_ok() {
 deb_layout_missing() {
   local data=$1 f
   for f in usr/bin/placemat usr/share/applications/placemat.desktop \
-    usr/lib/placemat/Inter-OFL.txt usr/lib/placemat/Lucide-ISC.txt \
+    usr/lib/placemat/Inter-OFL.txt usr/lib/placemat/Lucide-ISC.txt usr/lib/placemat/PlacematHand-OFL.txt \
     usr/lib/placemat/THIRD-PARTY-NOTICES.html; do
     [[ -f $data/$f ]] || echo "$f"
   done

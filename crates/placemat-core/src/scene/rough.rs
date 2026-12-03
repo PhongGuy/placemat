@@ -15,10 +15,11 @@ use roughr::generator::Generator;
 use roughr::renderer;
 use roughr::{Point2D, Srgba};
 
-use super::label::{BOX_LABEL_SIZE, layout};
+use super::label::layout;
 use super::{Geometry, Label, Op, OpSet, Rect, SetKind, TextMeasure};
 use crate::board::{
-    Arrow, ArrowEnd, Board, Boxed, Element, ElementId, Fill, FillStyle, Head, Kind, Path, Text,
+    Arrow, ArrowEnd, Board, Boxed, Element, ElementId, Fill, FillStyle, Head, Kind, LABEL_FONT,
+    Path, Text,
 };
 
 /// Where arrow ends find their targets: the board itself, or edits not yet committed to it.
@@ -157,7 +158,7 @@ fn with_no_label((origin, geometry): ((f64, f64), Geometry)) -> Shaped {
 fn text(t: &Text, measure: &dyn TextMeasure) -> Built {
     let origin = (f64::from(t.at.x), f64::from(t.at.y));
     let world_size = f32::from(t.font.size) / 10.0;
-    let (lines, w, h) = layout(&t.content, world_size, measure);
+    let (lines, w, h) = layout(&t.content, world_size, t.font.family, measure);
     Built {
         origin,
         bounds: Rect::new(
@@ -170,6 +171,7 @@ fn text(t: &Text, measure: &dyn TextMeasure) -> Built {
             label: Some(Label {
                 lines,
                 world_size,
+                family: t.font.family,
                 at: (0.0, 0.0),
             }),
             ..Geometry::default()
@@ -177,7 +179,7 @@ fn text(t: &Text, measure: &dyn TextMeasure) -> Built {
     }
 }
 
-/// A box or arrow label laid out at the label size and centred on `centre`, with its block
+/// A box or arrow label laid out in [`LABEL_FONT`] and centred on `centre`, with its block
 /// size; an absent or empty label is no label.
 fn centred(
     text: Option<&str>,
@@ -185,10 +187,12 @@ fn centred(
     measure: &dyn TextMeasure,
 ) -> Option<(Label, (f32, f32))> {
     let text = text.filter(|t| !t.is_empty())?;
-    let (lines, w, h) = layout(text, BOX_LABEL_SIZE, measure);
+    let world_size = f32::from(LABEL_FONT.size) / 10.0;
+    let (lines, w, h) = layout(text, world_size, LABEL_FONT.family, measure);
     let label = Label {
         lines,
-        world_size: BOX_LABEL_SIZE,
+        world_size,
+        family: LABEL_FONT.family,
         at: (centre.0 - w / 2.0, centre.1 - h / 2.0),
     };
     Some((label, (w, h)))
@@ -407,7 +411,12 @@ pub(crate) fn nominal(kind: &Kind, measure: &dyn TextMeasure) -> Option<(f64, f6
             f64::from(b.size.h),
         )),
         Kind::Text(t) => {
-            let (_, w, h) = layout(&t.content, f32::from(t.font.size) / 10.0, measure);
+            let (_, w, h) = layout(
+                &t.content,
+                f32::from(t.font.size) / 10.0,
+                t.font.family,
+                measure,
+            );
             Some((
                 f64::from(t.at.x),
                 f64::from(t.at.y),

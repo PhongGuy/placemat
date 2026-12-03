@@ -109,5 +109,27 @@ fn resources_ship_every_licence_text() {
         .filter(|n| n.ends_with(".txt"))
         .collect();
     names.sort();
-    assert_eq!(names, ["Inter-OFL.txt", "Lucide-ISC.txt"]);
+    assert_eq!(
+        names,
+        ["Inter-OFL.txt", "Lucide-ISC.txt", "PlacematHand-OFL.txt"]
+    );
+}
+
+#[test]
+fn the_hand_font_licence_is_the_ofl_with_the_excalifont_copyright() {
+    let dir = xtask::workspace_root().join("licenses");
+    let hand = std::fs::read_to_string(dir.join("PlacematHand-OFL.txt")).unwrap();
+    let inter = std::fs::read_to_string(dir.join("Inter-OFL.txt")).unwrap();
+    let body = |s: &str| s[s.find("-----").unwrap()..].to_owned();
+    assert_eq!(body(&hand), body(&inter), "the OFL 1.1 text, unchanged");
+    let head = &hand[..hand.find("-----").unwrap()];
+    assert!(head.contains("Copyright"), "a copyright line: {head}");
+    assert!(
+        head.contains("Excalifont"),
+        "the copyright names the source font: {head}"
+    );
+    assert!(
+        head.contains("SIL Open Font License, Version 1.1"),
+        "{head}"
+    );
 }

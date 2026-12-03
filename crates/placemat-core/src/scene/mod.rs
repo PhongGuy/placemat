@@ -14,7 +14,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::board::{ArrowEnd, Board, Element, ElementId, Fill, Kind, ZKey};
+use crate::board::{ArrowEnd, Board, Element, ElementId, Fill, FontFamily, Kind, ZKey};
 
 pub(crate) mod anchor;
 mod hit;
@@ -36,14 +36,15 @@ pub const FOLLOW_MAX: usize = 3500;
 ///
 /// Implementations may return any `f32`; callers sanitise non-finite or negative results.
 pub trait TextMeasure: Send + Sync {
-    /// The advance width of one line (no line breaks) at font size `size`, in world units.
-    fn line_width(&self, line: &str, size: f32) -> f32;
-    /// The distance between baselines at font size `size`, in world units.
-    fn line_height(&self, size: f32) -> f32;
+    /// The advance width of one line (no line breaks) at font size `size` in `family`, in world
+    /// units.
+    fn line_width(&self, line: &str, size: f32, family: FontFamily) -> f32;
+    /// The distance between baselines at font size `size` in `family`, in world units.
+    fn line_height(&self, size: f32, family: FontFamily) -> f32;
 }
 
-/// A monospace measurer: every character advances by the same fraction of the font size.
-/// Used headless and in tests, where no real font is loaded.
+/// A monospace measurer: every character advances by the same fraction of the font size, in
+/// every family. Used headless and in tests, where no real font is loaded.
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FixedAdvance {
@@ -65,11 +66,11 @@ impl FixedAdvance {
 
 impl TextMeasure for FixedAdvance {
     // Characters, not bytes: a multi-byte character is still one glyph wide.
-    fn line_width(&self, line: &str, size: f32) -> f32 {
+    fn line_width(&self, line: &str, size: f32, _: FontFamily) -> f32 {
         line.chars().count() as f32 * self.advance * size
     }
 
-    fn line_height(&self, size: f32) -> f32 {
+    fn line_height(&self, size: f32, _: FontFamily) -> f32 {
         self.line_height * size
     }
 }
@@ -166,7 +167,8 @@ pub struct OpSet {
     pub ops: Vec<Op>,
 }
 
-/// Laid-out text: its lines, the font size in world units and the block's top-left corner.
+/// Laid-out text: its lines, the font size in world units, its face and the block's top-left
+/// corner.
 #[non_exhaustive]
 #[derive(Clone, Debug, PartialEq)]
 pub struct Label {
@@ -174,6 +176,8 @@ pub struct Label {
     pub lines: Vec<LabelLine>,
     /// Font size in world units.
     pub world_size: f32,
+    /// The face the text is set in.
+    pub family: FontFamily,
     /// Top-left corner of the text block, local to the element's origin.
     pub at: (f32, f32),
 }

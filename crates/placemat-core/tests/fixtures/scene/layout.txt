@@ -1,25 +1,25 @@
 canonical/arrow.board 3kTq8wZp origin (80.0, 120.0)
-  world_size 20.0 at (50.0, 37.5)
+  world_size 20.0 family Hand at (50.0, 37.5)
   line "Web client" hidden []
 canonical/arrow.board 7hWc4nRd origin (480.0, 120.0)
   no label
 canonical/arrow.board 9rLm2xQe origin (285.0, 170.0)
-  world_size 20.0 at (70.0, -12.5)
+  world_size 20.0 family Hand at (70.0, -12.5)
   line "HTTPS" hidden []
 canonical/arrow.board aFree001 origin (120.0, 340.0)
   no label
 canonical/diamond.board d1Mn5pQr origin (-10.0, 0.0)
   no label
 canonical/ellipse.board b2Dy6sKu origin (500.0, 320.0)
-  world_size 20.0 at (40.0, 32.5)
+  world_size 20.0 family Hand at (40.0, 32.5)
   line "Postgres" hidden []
 canonical/escapes.board esc origin (0.0, 0.0)
   bounds 0.0 0.0 980.0 50.0
-  world_size 20.0 at (0.0, 0.0)
+  world_size 20.0 family Hand at (0.0, 0.0)
   line "q\"b\\s" hidden []
   line "n<U+000D>r t<U+0008>b<U+000C>f<U+0000><U+001B><U+007F><U+0085>\u{200E}<U+202E><U+2066><U+2028><U+FEFF>\u{00E9}\u{6F22}\u{1F389}" hidden [1..9, 12..20, 21..29, 30..38, 38..46, 46..54, 54..62, 65..73, 73..81, 81..89, 89..97]
 canonical/escapes.board uni origin (0.0, 0.0)
-  world_size 20.0 at (-104.5, -12.0)
+  world_size 20.0 family Hand at (-104.5, -12.0)
   line "\u{65E5}\u{672C}\u{8A9E} \u{2713} <U+202E>txt.exe" hidden [14..22]
 canonical/freedraw.board f7Hj2kLm origin (0.0, 0.0)
   no label
@@ -44,34 +44,34 @@ canonical/heads.board tri4 origin (0.0, 640.0)
 canonical/line.board e5Gp0vXa origin (580.0, 220.0)
   no label
 canonical/rect.board 3kTq8wZp origin (80.0, 120.0)
-  world_size 20.0 at (50.0, 37.5)
+  world_size 20.0 family Hand at (50.0, 37.5)
   line "Web client" hidden []
 canonical/rect.board 7hWc4nRd origin (480.0, 120.0)
   no label
 canonical/text.board q1Nf3jTb origin (80.0, 260.0)
   bounds 80.0 260.0 387.5 311.25
-  world_size 20.5 at (0.0, 0.0)
+  world_size 20.5 family Normal at (0.0, 0.0)
   line "Sketch of the v1 request path." hidden []
   line "Not to scale." hidden []
 canonical/text.board q2Code00 origin (-1.0, -1.0)
   bounds -1.0 -1.0 71.0 14.0
-  world_size 12.0 at (0.0, 0.0)
+  world_size 12.0 family Code at (0.0, 0.0)
   line "fn main() {}" hidden []
 canonical/unknown.board c origin (0.0, 0.0)
   no label
 canonical/unknown.board d origin (0.0, 0.0)
   no label
 hidden/labels.board hidRlo01 origin (0.0, 0.0)
-  world_size 20.0 at (195.0, 47.5)
+  world_size 20.0 family Hand at (195.0, 47.5)
   line "report<U+202E>txt.exe" hidden [6..14]
 hidden/labels.board hidTags1 origin (0.0, 200.0)
-  world_size 20.0 at (280.0, 47.5)
+  world_size 20.0 family Hand at (280.0, 47.5)
   line "<U+202E><U+202E><U+202E><U+202E><U+202E><U+202E><U+202E><U+202E>" hidden [0..8, 8..16, 16..24, 24..32, 32..40, 40..48, 48..56, 56..64]
 hidden/labels.board hidText1 origin (0.0, 400.0)
   bounds 0.0 400.0 140.0 425.0
-  world_size 20.0 at (0.0, 0.0)
+  world_size 20.0 family Normal at (0.0, 0.0)
   line "\u{0645}\u{0631}\u{062D}\u{0628}\u{0627}\u{200F} \u{1F3F4}\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}" hidden []
 hidden/labels.board hidFam01 origin (0.0, 600.0)
   bounds 0.0 600.0 50.0 625.0
-  world_size 20.0 at (0.0, 0.0)
+  world_size 20.0 family Normal at (0.0, 0.0)
   line "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}" hidden []

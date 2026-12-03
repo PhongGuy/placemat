@@ -29,7 +29,12 @@ fn escaped(s: &str) -> String {
 }
 
 fn label(out: &mut String, l: &Label) {
-    writeln!(out, "  world_size {:?} at {:?}", l.world_size, l.at).unwrap();
+    writeln!(
+        out,
+        "  world_size {:?} family {:?} at {:?}",
+        l.world_size, l.family, l.at
+    )
+    .unwrap();
     for line in &l.lines {
         writeln!(
             out,

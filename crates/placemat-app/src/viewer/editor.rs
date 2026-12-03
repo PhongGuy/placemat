@@ -449,9 +449,12 @@ impl BoardEditor {
             }
             Framing::Unfitted | Framing::Placed(_) | _ => None,
         };
-        // Losing the focus commits; a refusal leaves the overlay showing, unfocused.
+        // Losing the focus commits; a refusal leaves the overlay showing, unfocused. Leaving the
+        // window blurs too, and a commit then hands the board the focus it returns to.
         let blur = cx.on_blur(&input.focus_handle(cx), window, |this, window, cx| {
-            this.end_text(window, cx);
+            if this.end_text(window, cx) && !window.is_window_active() {
+                window.focus(&this.focus, cx);
+            }
         });
         self.text = Some(TextSession {
             target,

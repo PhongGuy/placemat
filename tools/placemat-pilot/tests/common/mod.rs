@@ -2,6 +2,8 @@
 //! plus helpers that read the element tree.
 #![allow(dead_code)]
 
+pub mod text;
+
 use std::fs::File;
 use std::io::BufReader;
 use std::os::unix::net::UnixListener;

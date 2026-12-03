@@ -207,6 +207,21 @@ fn a_double_click_on_a_line_does_nothing() {
 }
 
 #[test]
+fn a_double_click_on_a_line_across_an_unfilled_box_does_nothing() {
+    let line = el(
+        "ln",
+        "a2",
+        Kind::Line(Path::new(
+            Point::new(-50, 50),
+            vec![Point::new(0, 0), Point::new(3000, 0)],
+        )),
+    );
+    let d = doc(&board_of(vec![rect("ub", "a1", 0, 0), line]));
+    let mut t = tools();
+    assert_eq!(t.double_click(&d, (100.0, 50.0), 1.0), Effect::None);
+}
+
+#[test]
 fn a_double_click_mid_gesture_does_nothing() {
     let (mut t, mut d) = (tools(), mixed());
     feed(&mut t, &mut d, left(1000.0, 1000.0), 1.0);

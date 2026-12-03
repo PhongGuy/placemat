@@ -10,9 +10,10 @@ pub(crate) const LINES_MAX: usize = crate::board::TEXT_LINES_MAX;
 /// The most characters a line keeps; the rest is cut.
 pub(crate) const CHARS_MAX: usize = crate::board::TEXT_LINE_CHARS_MAX;
 
-/// The first 16 lines (split on '\n', a trailing '\r' dropped), each cut to 256 source chars
-/// and then expanded for display, and the block's width (widest display line) and height
-/// (lines * line height), measured in `family`; a non-finite or negative measurement counts as 0.
+/// The first [`LINES_MAX`] lines (split on '\n', a trailing '\r' dropped), each cut to
+/// [`CHARS_MAX`] source chars and then expanded for display, and the block's width (widest
+/// display line) and height (lines * line height), measured in `family`; a non-finite or
+/// negative measurement counts as 0.
 pub(crate) fn layout(
     text: &str,
     size: f32,

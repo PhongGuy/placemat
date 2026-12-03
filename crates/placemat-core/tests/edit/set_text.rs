@@ -71,14 +71,16 @@ fn golden(board: &str, i: &str, t: &str, from: &str, to: &str) -> String {
 }
 
 /// The label of box or arrow `i` on `board`, as loaded.
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "every other kind, present or future, has no label"
+)]
 fn label_of(board: &str, i: &str) -> Option<String> {
     let d = doc_from_text(board);
     match &d.board().get(&id(i)).unwrap().kind {
         Kind::Rect(b) | Kind::Ellipse(b) | Kind::Diamond(b) => b.label.clone(),
         Kind::Arrow(a) => a.label.clone(),
-        other @ (Kind::Line(_) | Kind::Freedraw(_) | Kind::Text(_) | _) => {
-            panic!("no label on {other:?}")
-        }
+        other => panic!("no label on {other:?}"),
     }
 }
 
@@ -257,5 +259,6 @@ fn a_read_only_board_refuses_set_text() {
 #[test]
 fn a_line_or_a_missing_id_changes_nothing() {
     unchanged(&canonical("line"), "e5Gp0vXa", "x");
+    unchanged(&canonical("freedraw"), "f7Hj2kLm", "x");
     unchanged(&canonical("rect"), "nope", "x");
 }

@@ -35,7 +35,7 @@ use crate::viewer::paint;
 use crate::viewer::palette::card_rows;
 use crate::viewer::style_card::style_card;
 use crate::viewer::text_edit::{
-    CARET_PX, Ending, Start, ending, land, overlay_rect, session_start,
+    Ending, Start, ending, land, overlay_rect, overlay_slack, session_start,
 };
 use crate::viewer::toolbar::toolbar;
 use crate::viewer::{
@@ -580,7 +580,7 @@ impl BoardEditor {
                 f32::from(shaped.width)
             })
             .fold(0.0_f32, f32::max);
-        let width = r.width.max(shaped + CARET_PX + (1.0 / scale) as f32);
+        let width = r.width.max(shaped + overlay_slack(scale));
         Some(
             div()
                 .id("text-editor")

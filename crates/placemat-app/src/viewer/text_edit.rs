@@ -14,6 +14,17 @@ use crate::viewer::editor::refusal;
 /// The kit's caret width (gpui-base input/base/blink_cursor.rs:8, not exported).
 pub const CARET_PX: f32 = 1.0;
 
+/// How close the caret may come to the input's right edge before the kit scrolls it into
+/// view, in screen px (gpui-base's `RIGHT_MARGIN` in input/base/element.rs, not exported).
+pub const KIT_SCROLL_MARGIN_PX: f32 = 10.0;
+
+/// The room the box keeps past the widest line on a display of `scale` device pixels per
+/// logical pixel: the caret, one device pixel, and the kit's scroll margin, so the input never
+/// scrolls and clips the first glyph while the caret sits at a line's end.
+pub fn overlay_slack(scale: f64) -> f32 {
+    CARET_PX + (1.0 / scale) as f32 + KIT_SCROLL_MARGIN_PX
+}
+
 /// Which point of the text block sits on a placement's anchor.
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -58,7 +69,7 @@ pub struct OverlayRect {
     pub left: f32,
     /// Top edge.
     pub top: f32,
-    /// Width: the widest line, the caret and one device pixel.
+    /// Width: the widest line plus `overlay_slack`.
     pub width: f32,
     /// Height: one line height per line.
     pub height: f32,
@@ -70,7 +81,7 @@ pub struct OverlayRect {
 
 /// The overlay for `text` placed by `p` under `camera` on a display of `scale` device pixels
 /// per logical pixel. The font is the canvas's label size, floored at LABEL_MIN_PX so text too
-/// small to paint stays editable; the box fits the text exactly plus room for the caret.
+/// small to paint stays editable; the box fits the text plus `overlay_slack`.
 pub fn overlay_rect(
     text: &str,
     p: Placement,
@@ -96,7 +107,7 @@ pub fn overlay_rect(
     OverlayRect {
         left,
         top,
-        width: text_width + CARET_PX + (1.0 / scale) as f32,
+        width: text_width + overlay_slack(scale),
         height,
         font_px,
         line_height,

@@ -314,11 +314,12 @@ fn a_label_editor_centres_on_its_box_and_is_named_for_it(cx: &mut TestAppContext
     cx.simulate_input(rig.win, "bcef");
     let b = overlay_bounds(cx, &rig);
     let centre = board_origin(cx, &rig) + offset_of(cx, &rig, (100.0, 150.0));
-    // The caret and a device pixel past the text put the middle one pixel right of centre.
+    // The caret, a device pixel and the kit's 10 px scroll margin past the text put the
+    // middle six pixels right of centre.
     let dx = f32::from(b.origin.x + b.size.width / 2.0 - centre.x);
     let dy = f32::from(b.origin.y + b.size.height / 2.0 - centre.y);
     assert!(
-        (dx - 1.0).abs() <= 1.0 && dy.abs() <= 1.0,
+        (dx - 6.0).abs() <= 1.0 && dy.abs() <= 1.0,
         "{b:?} vs {centre:?}"
     );
 }

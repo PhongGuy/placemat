@@ -8,7 +8,7 @@ mod common;
 use std::path::{Path, PathBuf};
 
 use common::text::{boxes, centre, edit, editing, empty_spot, launched, saved};
-use common::{decode, find_node, near, node, rect};
+use common::{Shot, WINDOW_W, decode, find_node, near, node, rect};
 use placemat_core::board::{ElementId, Kind, Size, load};
 use serde_json::json;
 
@@ -26,6 +26,30 @@ fn texts(path: &std::path::Path) -> Vec<String> {
             _ => None,
         })
         .collect()
+}
+
+/// The leftmost logical x in the logical box `b` holding a pixel within `tol` of `ink`.
+fn leftmost_ink(shot: &Shot, b: (f64, f64, f64, f64), ink: [u8; 3], tol: u8) -> Option<f64> {
+    let s = f64::from(shot.width) / WINDOW_W;
+    let (x0, x1) = (
+        (b.0 * s).max(0.0) as u32,
+        (((b.0 + b.2) * s) as u32).min(shot.width),
+    );
+    let (y0, y1) = (
+        (b.1 * s).max(0.0) as u32,
+        (((b.1 + b.3) * s) as u32).min(shot.height),
+    );
+    (x0..x1)
+        .find(|&x| {
+            (y0..y1).any(|y| {
+                let i = y as usize * shot.line + x as usize * shot.samples;
+                shot.data[i..i + 3]
+                    .iter()
+                    .zip(ink)
+                    .all(|(&a, b)| a.abs_diff(b) <= tol)
+            })
+        })
+        .map(|x| f64::from(x) / s)
 }
 
 /// Where a scenario's screenshots go: `PLACEMAT_QA_DIR` when set, so a run can keep them,
@@ -234,8 +258,21 @@ async fn a_multi_line_label_is_shot_on_the_canvas_and_under_the_editor() {
     let shot = shots(dir.path()).join("label-multiline-editor.png");
     pilot.ok("screenshot", json!({"save_to": shot})).await;
     eprintln!("SHOT {}", shot.display());
+    let img = decode(&shot);
+    assert!(near(&img, ed, INK, INK_TOL) >= 10, "the overlay paints");
+    // The widest line, the last, must start where the canvas drew it: a box that scrolls to
+    // keep the caret in view clips its first glyph.
+    let line = ed.3 / 12.0;
+    let band = (
+        ed.0 - 30.0,
+        ed.1 + 11.0 * line + 0.2 * line,
+        ed.2 + 30.0,
+        0.6 * line,
+    );
+    let canvas_left = leftmost_ink(&decode(&canvas), band, INK, INK_TOL).unwrap();
+    let editor_left = leftmost_ink(&img, band, INK, INK_TOL).unwrap();
     assert!(
-        near(&decode(&shot), ed, INK, INK_TOL) >= 10,
-        "the overlay paints"
+        (editor_left - canvas_left).abs() <= 1.0,
+        "the widest line's first glyph is clipped or shifted under the editor: {editor_left} vs {canvas_left}"
     );
 }

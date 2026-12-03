@@ -492,12 +492,18 @@ impl Scene {
     }
 
     /// The topmost element whose outline (or interior, when solid) lies within `margin_world`
-    /// plus half its own stroke width of `at`; text hits on its bounds.
+    /// plus half its own stroke width of `at`; text hits on its bounds. A freedraw is solid ink
+    /// whose polygon already is its painted edge, so its tolerance is `margin_world` alone.
     pub fn hit(&self, board: &Board, at: (f64, f64), margin_world: f64) -> Option<&ElementId> {
         // Top of paint order first; a cheap inflated-bounds check guards the outline walk.
         self.entries.iter().rev().find_map(|e| {
             let el = board.get(&e.id)?;
-            let tol = margin_world + f64::from(el.stroke.width) / 20.0;
+            let ink = matches!(el.kind, Kind::Freedraw(_));
+            let tol = if ink {
+                margin_world
+            } else {
+                margin_world + f64::from(el.stroke.width) / 20.0
+            };
             let b = e.built.bounds;
             let near = b.x0 - tol <= at.0
                 && at.0 <= b.x1 + tol
@@ -512,7 +518,8 @@ impl Scene {
                     Kind::Rect(x) | Kind::Ellipse(x) | Kind::Diamond(x) => {
                         !matches!(x.fill, Fill::None)
                     }
-                    Kind::Line(_) | Kind::Arrow(_) | Kind::Text(_) | Kind::Freedraw(_) => false,
+                    Kind::Freedraw(_) => true,
+                    Kind::Line(_) | Kind::Arrow(_) | Kind::Text(_) => false,
                 };
             let landed = matches!(el.kind, Kind::Text(_))
                 || hit::touches(&e.built.geometry, e.built.origin, at, tol, solid);

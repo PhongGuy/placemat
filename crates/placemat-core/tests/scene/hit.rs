@@ -4,7 +4,7 @@ use placemat_core::board::{
     Arrow, ArrowEnd, Board, Boxed, Colour, Element, Fill, FillStyle, Kind, Path, Point, Seed, Size,
     Text,
 };
-use placemat_core::scene::{Rect, Scene};
+use placemat_core::scene::{INK_SIZE_FACTOR, Rect, Scene};
 
 use crate::util::{STUB, everything, id, z};
 
@@ -134,4 +134,57 @@ fn contained_takes_wholly_inside_bounds_in_paint_order() {
     assert!(ids(Rect::new(1000.0, 1000.0, 2000.0, 2000.0)).is_empty());
     assert!(scene.bounds_of(&id("nope")).is_none());
     assert!(scene.bounds_of(&id("a")).unwrap().intersects(&everything()));
+}
+
+#[test]
+fn a_freedraw_hits_anywhere_on_its_ink_but_not_in_its_loop() {
+    // Centreline (0,0) (30,0) (30,20) (15,20) (15,-15); the last run crosses the first at (15, 0).
+    let points = [(0, 0), (300, 0), (300, 200), (150, 200), (150, -150)]
+        .map(|(x, y)| Point::new(x, y))
+        .to_vec();
+    let s = scene_of(vec![el(
+        "ink",
+        "a1",
+        Kind::Freedraw(Path::new(Point::new(0, 0), points)),
+    )]);
+    assert_eq!(
+        hit(&s, 8.0, 0.0, 0.0).as_deref(),
+        Some("ink"),
+        "inside the ink"
+    );
+    assert_eq!(
+        hit(&s, 15.0, 0.0, 0.0).as_deref(),
+        Some("ink"),
+        "where the loop crosses itself"
+    );
+    // At least 7 units from every centreline run, so outside the ink for any SIZE_FACTOR under 6.
+    assert_eq!(hit(&s, 22.0, 10.0, 0.0), None, "inside the loop's hole");
+}
+
+#[test]
+fn a_wide_freedraw_hits_deep_inside_its_ink_and_not_past_its_edge() {
+    // Width 4 units inks a radius of 2 * INK_SIZE_FACTOR around the centreline.
+    let mut e = el(
+        "ink",
+        "a1",
+        Kind::Freedraw(Path::new(
+            Point::new(0, 0),
+            vec![Point::new(0, 0), Point::new(300, 0)],
+        )),
+    );
+    e.stroke.width = 40;
+    let s = scene_of(vec![e]);
+    let r = 2.0 * f64::from(INK_SIZE_FACTOR);
+    assert_eq!(
+        hit(&s, 15.0, 0.0, 0.0).as_deref(),
+        Some("ink"),
+        "on the centreline"
+    );
+    // Past the painted edge, a zero margin misses: the ink's edge already is the stroke's.
+    assert_eq!(hit(&s, 15.0, r + 0.1, 0.0), None, "just past the ink");
+    assert_eq!(
+        hit(&s, 15.0, r + 0.1, 0.2).as_deref(),
+        Some("ink"),
+        "within the margin"
+    );
 }

@@ -3,15 +3,16 @@
 
 use std::collections::BTreeSet;
 use std::rc::Rc;
+use std::time::Instant;
 
 use gpui_kit::accesskit::{self, Role};
 use gpui_kit::component::{ActiveTheme as _, ThemeMode};
 use gpui_kit::{
-    A11ySubtreeBuilder, App, BorderStyle, Bounds, ContentMask, CursorStyle, DispatchPhase, Element,
-    ElementId, Entity, GlobalElementId, Hitbox, HitboxBehavior, Hsla, InspectorElementId, LayoutId,
-    LineJoin, MouseMoveEvent, MouseUpEvent, Path, PathBuilder, PathStyle, Pixels, Point, Rgba,
-    ShapedLine, SharedString, StrokeOptions, Style, TextAlign, TextRun, Window, fill, font,
-    outline, point, px, relative, size,
+    A11ySubtreeBuilder, App, BorderStyle, Bounds, ContentMask, CursorStyle, DecorationRun,
+    DispatchPhase, Element, ElementId, Entity, GlobalElementId, Hitbox, HitboxBehavior, Hsla,
+    InspectorElementId, LayoutId, LineJoin, LineLayout, MouseMoveEvent, MouseUpEvent, Path,
+    PathBuilder, PathStyle, Pixels, Point, Rgba, SharedString, StrokeOptions, Style, TextAlign,
+    TextRun, Window, fill, font, outline, point, px, relative, size,
 };
 use placemat_core::board::{
     Align, Appearance, Board, Element as BoardItem, Fill, Kind, LABEL_FONT, Stroke,
@@ -27,6 +28,7 @@ use crate::viewer::budget::{
 };
 use crate::viewer::editor::{BoardEditor, ViewState};
 use crate::viewer::frame::{self, Item, Leaf};
+use crate::viewer::glyphs;
 use crate::viewer::handles::{self, Focus};
 use crate::viewer::measure::{Faces, LINE_HEIGHT_EM};
 use crate::viewer::paint;
@@ -83,9 +85,12 @@ enum Draw {
     Text(Box<TextLine>),
 }
 
-/// One shaped label line and where it sits; `align` places it within `width`.
+/// One label line laid out at its exact size from glyphs shaped at its raster size, the
+/// colours and tag backgrounds it paints with, and where it sits; `align` places it within
+/// `width`.
 struct TextLine {
-    line: ShapedLine,
+    layout: LineLayout,
+    decorations: Vec<DecorationRun>,
     origin: Point<Pixels>,
     line_height: Pixels,
     align: TextAlign,
@@ -178,6 +183,7 @@ impl Element for BoardElement {
             },
             appearance: appearance(cx.theme().mode),
             faces: cx.try_global::<Faces>().copied().unwrap_or_default(),
+            moving: self.view.settle.get().is_moving(Instant::now()),
         };
         // The tool never starts a drag on a read-only board; the guard keeps that true here.
         let drag = tool
@@ -304,7 +310,8 @@ impl Element for BoardElement {
                     Draw::Dot(at, colour) => window.paint_quad(fill(at, colour)),
                     Draw::Text(text) => {
                         let TextLine {
-                            line,
+                            layout,
+                            decorations,
                             origin,
                             line_height,
                             align,
@@ -312,9 +319,20 @@ impl Element for BoardElement {
                         } = *text;
                         // Tag backgrounds go down first, under the glyphs; a line that fails
                         // to paint leaves a gap and the frame goes on.
-                        line.paint_background(origin, line_height, align, Some(width), window, cx)
+                        let width = Some(width);
+                        layout
+                            .paint_background(
+                                origin,
+                                line_height,
+                                align,
+                                width,
+                                &decorations,
+                                window,
+                                cx,
+                            )
                             .ok();
-                        line.paint(origin, line_height, align, Some(width), window, cx)
+                        layout
+                            .paint(origin, line_height, align, width, &decorations, window, cx)
                             .ok();
                     }
                 }
@@ -411,6 +429,8 @@ struct View {
     appearance: Appearance,
     /// The faces that registered, which pick the face each label paints in.
     faces: Faces,
+    /// Whether the camera is still changing, which picks the size labels raster at.
+    moving: bool,
 }
 
 /// The board appearance for the kit's theme mode.
@@ -784,8 +804,8 @@ fn cubic_at(p: [(f32, f32); 4], t: f64) -> (f32, f32) {
     (axis(|q| q.0), axis(|q| q.1))
 }
 
-/// Shapes each label line in the label's face at its screen size, aligned within the widest line;
-/// a label too small to read adds nothing.
+/// Shapes each label line in the label's face at its raster size and lays it out at its exact
+/// screen size, aligned within the widest line; a label too small to read adds nothing.
 #[expect(
     clippy::too_many_arguments,
     reason = "one call site threading the frame's state"
@@ -807,26 +827,32 @@ fn label_lines(
     let colour = Hsla::from(paint::rgba(stroke.colour.shown(view.appearance)));
     let line_height = size_px * LINE_HEIGHT_EM;
     let (x, y) = paint::to_px(label.at, origin, camera);
-    let shaped: Vec<ShapedLine> = label
+    // Glyphs raster at a bounded set of sizes at or below the exact one; their shaped
+    // positions scale up so the line spans exactly what was measured.
+    let raster = glyphs::raster_px(size_px, view.scale, view.moving);
+    let laid: Vec<(LineLayout, Vec<DecorationRun>)> = label
         .lines
         .iter()
         .map(|line| {
-            window.text_system().shape_line(
+            let runs = label_runs(line, colour, view.tags, view.faces.face(label.family));
+            let shaped = window.text_system().shape_line(
                 SharedString::from(line.text.clone()),
-                px(size_px),
-                &label_runs(line, colour, view.tags, view.faces.face(label.family)),
+                px(raster),
+                &runs,
                 None,
-            )
+            );
+            (glyphs::scaled(&shaped, size_px), glyphs::decorations(&runs))
         })
         .collect();
-    let width = shaped
+    let width = laid
         .iter()
-        .map(ShapedLine::width)
+        .map(|(layout, _)| layout.width)
         .fold(px(0.), Pixels::max);
-    for (i, line) in shaped.into_iter().enumerate() {
+    for (i, (layout, decorations)) in laid.into_iter().enumerate() {
         let origin = point(px(corner.0 + x), px(corner.1 + y + i as f32 * line_height));
         draws.push(Draw::Text(Box::new(TextLine {
-            line,
+            layout,
+            decorations,
             origin,
             line_height: px(line_height),
             align,
@@ -928,6 +954,7 @@ mod tests {
             tags: TagColours::default(),
             appearance: Appearance::Light,
             faces: Faces::default(),
+            moving: false,
         }
     }
 

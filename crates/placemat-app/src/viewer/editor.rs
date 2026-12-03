@@ -4,11 +4,12 @@ use std::cell::Cell;
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Instant;
 
 use gpui_kit::{
     App, Bounds, Context, FocusHandle, InteractiveElement as _, IntoElement, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Render, ScrollEvent,
-    SharedString, Styled as _, TestSupportExt as _, Window, div,
+    SharedString, Styled as _, Task, TestSupportExt as _, Window, div,
 };
 use placemat_core::board::{
     ArrowEnd, Board, Element, ElementId, Kind, Limit, LimitReached, Point, Rng, SaveError, Saved,
@@ -17,7 +18,7 @@ use placemat_core::board::{
 use placemat_core::edit::{
     Button, Document, Edit, EditError, Effect, Handle, Pointer, StylePatch, ToolKind, Tools,
 };
-use placemat_core::scene::{Camera, Draft, Framing, Scene, TextMeasure};
+use placemat_core::scene::{Camera, Draft, Framing, SETTLE, Scene, Settle, TextMeasure};
 
 use crate::viewer::element::BoardElement;
 use crate::viewer::input::{Wheel, move_pointer, no_bind, tool_button, wheel, window_px, world_at};
@@ -99,6 +100,8 @@ fn may_restyle(tools: &Tools, doc: &Document) -> bool {
 pub(crate) struct ViewState {
     /// Who owns the camera: the fit, which follows the canvas size, or the user.
     pub(crate) framing: Cell<Framing>,
+    /// When the user last moved the camera, which picks the label raster size.
+    pub(crate) settle: Cell<Settle>,
     /// The canvas bounds from the last frame, None before the first.
     pub(crate) canvas: Cell<Option<Bounds<Pixels>>>,
     /// Whether the last frame's budget cut any detail or label.
@@ -119,6 +122,8 @@ pub struct BoardEditor {
     edit_error: Option<SharedString>,
     /// The handle under the pointer as of its last idle move; a gesture leaves it latched.
     hover: Option<Handle>,
+    /// The pending repaint once the camera rests; replacing it cancels the previous wait.
+    settle_task: Option<Task<()>>,
 }
 
 impl BoardEditor {
@@ -133,6 +138,7 @@ impl BoardEditor {
             measure,
             edit_error: None,
             hover: None,
+            settle_task: None,
         }
     }
 
@@ -210,6 +216,7 @@ impl BoardEditor {
         let mut framing = self.view.framing.get();
         framing.place(camera);
         self.view.framing.set(framing);
+        self.camera_moved(cx);
         cx.notify();
     }
 
@@ -217,7 +224,33 @@ impl BoardEditor {
     /// zoom.
     pub fn fit(&mut self, cx: &mut Context<Self>) {
         self.view.framing.set(Framing::Unfitted);
+        self.camera_moved(cx);
         cx.notify();
+    }
+
+    /// Records a camera change and schedules the repaint that settles the canvas. Replacing
+    /// the task cancels the previous wait; a wait that wakes early waits out the remainder.
+    fn camera_moved(&mut self, cx: &mut Context<Self>) {
+        let mut settle = self.view.settle.get();
+        settle.camera_changed(Instant::now());
+        self.view.settle.set(settle);
+        self.settle_task = Some(cx.spawn(async move |this, cx| {
+            let mut wait = SETTLE;
+            loop {
+                cx.background_executor().timer(wait).await;
+                let due = this.update(cx, |editor, cx| {
+                    let due = editor.view.settle.get().due(Instant::now());
+                    if due.is_none() {
+                        cx.notify();
+                    }
+                    due
+                });
+                match due {
+                    Ok(Some(rest)) => wait = rest,
+                    Ok(None) | Err(_) => break,
+                }
+            }
+        }));
     }
 
     /// Applies `change` to the camera as the user's own; while no fit is drawn, input does nothing.

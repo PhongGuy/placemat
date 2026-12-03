@@ -56,8 +56,8 @@ pilot-check-ci:
 pilot-check: pilot-check-ci
 	env -u WAYLAND_DISPLAY -u DISPLAY $(CARGO) test $(LOCKED) $(PILOT) --test board -- --ignored --show-output
 
-# Frame cost of the board canvas on this machine's GPU, never in CI: the timing app for the
-# session step, then the ignored perf scenario, which fails only on the frame gate.
+# Frame cost and GPU memory of the board canvas on this machine's GPU, never in CI: the timing
+# app for the session step, then both ignored perf scenarios; only the frame one has a gate.
 pilot-perf:
 	$(CARGO) build $(LOCKED) -p placemat-app --bin placemat --profile timing
 	env -u WAYLAND_DISPLAY -u DISPLAY $(CARGO) test $(LOCKED) $(PILOT) --test perf -- --ignored --nocapture

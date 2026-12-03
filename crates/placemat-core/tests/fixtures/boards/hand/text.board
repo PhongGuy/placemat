@@ -1,0 +1,29 @@
+placemat-board version=0
+
+text "handTxt1" {
+    at 0 0
+    seed 1
+    content "AVATAR Tower"
+    font family=hand size=40 align=left
+    stroke "#1e1e1e" width=2 roughness=0 dash=solid
+    z "a1"
+}
+
+text "normTxt1" {
+    at 0 100
+    seed 2
+    content "AVATAR Tower"
+    font family=normal size=40 align=left
+    stroke "#1e1e1e" width=2 roughness=0 dash=solid
+    z "a2"
+}
+
+rect "handBox1" {
+    at 0 200
+    seed 3
+    size 400 120
+    fill none
+    stroke "#1e1e1e" width=2 roughness=0 dash=solid
+    label "AVATAR Tower"
+    z "a3"
+}

@@ -234,15 +234,31 @@ pub const LABEL_MIN_PX: f32 = 4.0;
 /// The largest label size drawn, in pixels.
 pub const LABEL_MAX_PX: f32 = 256.0;
 
-/// The pixel size to draw a label of `world_size` at `zoom`, or `None` when it would be under
-/// [`LABEL_MIN_PX`] or is NaN. Sizes snap to quarter octaves, so zooming reuses few glyph sizes.
+/// The exact pixel size of a label of `world_size` at `zoom`, clamped to [`LABEL_MAX_PX`], or
+/// `None` when it would be under [`LABEL_MIN_PX`] or is NaN. [`glyph_px`] picks the raster size.
 pub fn label_px(world_size: f32, zoom: f64) -> Option<f32> {
     let px = (f64::from(world_size) * zoom) as f32;
     if px.is_nan() || px < LABEL_MIN_PX {
         return None;
     }
-    let k = (4.0 * px.log2()).round();
-    Some(2f32.powf(k / 4.0).min(LABEL_MAX_PX))
+    Some(px.min(LABEL_MAX_PX))
+}
+
+/// Settled labels raster at whole device pixels up to this size; larger ones keep the moving
+/// step, so the glyph atlas holds a bounded set of sizes either way.
+const SETTLED_MAX_DEVICE_PX: f32 = 64.0;
+
+/// The size to raster a label of exact size `px` at, never above `px`. Moving: the
+/// eighth-octave step at or below `px`. Settled: `px` floored to a whole device pixel while
+/// `px * scale_factor <= 64`, the moving size above.
+pub fn glyph_px(px: f32, scale_factor: f32, settled: bool) -> f32 {
+    let device = px * scale_factor;
+    // Each min guards a rounding that lands a hair above `px`: the division back from device
+    // pixels at a fractional scale, and a log that rounds up just under a step.
+    if settled && device <= SETTLED_MAX_DEVICE_PX {
+        return (device.floor() / scale_factor).min(px);
+    }
+    ((8.0 * px.log2()).floor() / 8.0).exp2().min(px)
 }
 
 /// The most dash periods a path is drawn with before it falls back to solid.

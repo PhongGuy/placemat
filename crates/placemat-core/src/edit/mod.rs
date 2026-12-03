@@ -7,6 +7,7 @@ mod handle;
 mod history;
 mod resize;
 mod style;
+mod text;
 mod tool;
 mod tools;
 
@@ -18,6 +19,7 @@ pub use handle::{
 };
 use history::{Change, Entry, History};
 pub use style::{FillSet, Mixed, StylePatch, StyleSummary, style_summary};
+pub use text::{TextTarget, editable_text};
 pub use tool::*;
 pub use tools::{ToolKind, Tools};
 
@@ -82,6 +84,18 @@ pub enum Edit {
         ids: Vec<ElementId>,
         /// The style fields to write.
         patch: StylePatch,
+    },
+    /// Sets the content of a free text or the label of a box or arrow to `text`, with "\r\n" and
+    /// '\r' stored as '\n'. Text equal to the current one after that normalisation records
+    /// nothing; text past the caps of `board::check_text` is refused. Empty or whitespace-only
+    /// text deletes a free text as `Delete` would, freeing arrows bound to it, and removes a
+    /// box's or arrow's label line, `label ""` included. Ids not on the board and kinds without
+    /// text change nothing.
+    SetText {
+        /// The text, box or arrow being edited.
+        id: ElementId,
+        /// What the user typed, marked text included.
+        text: String,
     },
 }
 
@@ -224,6 +238,7 @@ impl Document {
             }
             Edit::Resize { id, geometry } => self.resized(&id, &geometry)?,
             Edit::Style { ids, patch } => self.styled(&ids, &patch),
+            Edit::SetText { id, text } => self.texted(&id, &text, m)?,
         };
         if changes.is_empty() {
             return Ok(false);

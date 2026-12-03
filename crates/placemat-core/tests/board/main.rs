@@ -21,6 +21,7 @@ mod order;
 mod repair;
 mod save;
 mod shown;
+mod text_caps;
 mod unknown;
 mod util;
 mod write;

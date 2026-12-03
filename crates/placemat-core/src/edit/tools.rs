@@ -2,8 +2,12 @@
 
 use super::create::{self, CreateTool, Reach, Style};
 use super::style::{self, FillSet, Mixed, StylePatch, StyleSummary};
-use super::{Button, Document, Effect, Handle, Pointer, SelectTool, Selection, handle_at, resize};
-use crate::board::{Element, ElementId, Fill, FillStyle, Rng};
+use super::text::box_under;
+use super::{
+    Button, Document, Effect, HIT_MARGIN_PX, Handle, Pointer, SelectTool, Selection, TextTarget,
+    editable_text, handle_at, resize, snapped,
+};
+use crate::board::{Element, ElementId, Fill, FillStyle, Kind, Rng, Text};
 use crate::scene::{Rect, TextMeasure};
 
 /// A tool the user can pick.
@@ -23,6 +27,8 @@ pub enum ToolKind {
     Arrow,
     /// Draws lines.
     Line,
+    /// Places free text.
+    Text,
 }
 
 /// Routes pointer events to the active tool. At most one gesture runs at a time: its press
@@ -76,7 +82,8 @@ impl Tools {
 
     /// Advances the gesture by one event at `zoom` (screen pixels per world unit), measuring
     /// text targets with `m`. A middle press always pans through the select tool; a committed
-    /// shape returns to Select.
+    /// shape returns to Select. A left press with the Text tool opens a new text at the snapped
+    /// press point; other events with it do nothing.
     pub fn pointer(
         &mut self,
         doc: &Document,
@@ -97,6 +104,13 @@ impl Tools {
         };
         if to_select {
             return self.select.pointer(doc, ev, zoom, m);
+        }
+        // The Text tool holds no gesture: its press opens the editor and the tool waits there.
+        if self.active == ToolKind::Text {
+            return match ev {
+                Pointer::Down { at, .. } => self.new_text(doc, at),
+                Pointer::Move { .. } | Pointer::Up { .. } => Effect::None,
+            };
         }
         let r = Reach {
             doc,
@@ -133,6 +147,65 @@ impl Tools {
             self.active = ToolKind::Select;
         }
         effect
+    }
+
+    /// Opens the editor for a double-click at `at`: on a text, box or arrow the select tool's
+    /// hit rule finds at `zoom`, for that element; else inside the shape of a rectangle,
+    /// ellipse or diamond (topmost first, filled or not), for its label; else for a new text
+    /// there. None on a read-only board, mid-gesture, or on a line or freehand hit.
+    pub fn double_click(&mut self, doc: &Document, at: (f64, f64), zoom: f64) -> Effect {
+        if !self.is_idle() || doc.is_read_only() {
+            return Effect::None;
+        }
+        let board = doc.board();
+        if let Some(id) = doc.scene().hit(board, at, HIT_MARGIN_PX / zoom) {
+            return opened(doc, id);
+        }
+        // An unfilled box is hit only on its outline, so a click inside it labels it.
+        if let Some(id) = box_under(board, at) {
+            return Effect::EditText(TextTarget::Element(id.clone()));
+        }
+        self.new_text(doc, at)
+    }
+
+    /// Opens the editor for the one selected text, box or arrow; None otherwise, mid-gesture,
+    /// or on a read-only board.
+    pub fn enter(&self, doc: &Document) -> Effect {
+        let selection = doc.selection();
+        if !self.is_idle() || doc.is_read_only() || selection.len() != 1 {
+            return Effect::None;
+        }
+        match selection.iter().next() {
+            Some(id) => opened(doc, id),
+            None => Effect::None,
+        }
+    }
+
+    /// The editor closed: the Text tool returns to Select (`Redraw`); any other tool stays (`None`).
+    pub fn text_ended(&mut self) -> Effect {
+        if self.active != ToolKind::Text {
+            return Effect::None;
+        }
+        self.active = ToolKind::Select;
+        Effect::Redraw
+    }
+
+    /// A new empty text at the snapped `at` in the tool's stroke, its id, seed and paint key
+    /// drawn now; refused when no paint key is left, before the rng moves.
+    fn new_text(&mut self, doc: &Document, at: (f64, f64)) -> Effect {
+        if doc.is_read_only() {
+            return Effect::None;
+        }
+        let board = doc.board();
+        let z = match board.next_z() {
+            Ok(z) => z,
+            Err(limit) => return Effect::Refused(limit),
+        };
+        let (id, seed) = (self.rng.element_id(board), self.rng.seed());
+        let body = Kind::Text(Text::new(snapped(at), String::new()));
+        let mut draft = Element::new(id, seed, z, body);
+        draft.stroke = self.style.stroke;
+        Effect::EditText(TextTarget::New(Box::new(draft)))
     }
 
     /// Cancels a drawing in progress and keeps its tool; an idle creation tool returns to
@@ -279,6 +352,14 @@ impl Tools {
     /// The shape being drawn, once the drag has passed the threshold; `None` otherwise.
     pub fn draft(&self) -> Option<&Element> {
         self.create.draft()
+    }
+}
+
+/// The editor on `id` when it holds text; None for a line, a freehand stroke or a missing id.
+fn opened(doc: &Document, id: &ElementId) -> Effect {
+    match doc.board().get(id).and_then(editable_text) {
+        Some(_) => Effect::EditText(TextTarget::Element(id.clone())),
+        None => Effect::None,
     }
 }
 

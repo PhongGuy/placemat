@@ -272,7 +272,7 @@ pub(crate) fn shape(kind: ToolKind, at: (f64, f64), style: &Style) -> Option<Kin
             a.heads = style.heads;
             Some(Kind::Arrow(a))
         }
-        ToolKind::Select => None,
+        ToolKind::Select | ToolKind::Text => None,
     }
 }
 

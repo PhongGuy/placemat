@@ -120,6 +120,24 @@ impl LimitReached {
     }
 }
 
+/// The most lines a label or text content holds, counted on '\n'; equal to the display cap.
+pub const TEXT_LINES_MAX: usize = 16;
+/// The most characters (Unicode scalar values) one line holds; equal to the display cap.
+pub const TEXT_LINE_CHARS_MAX: usize = 256;
+
+/// Refuses `text` with `Limit::Range` when it holds more than TEXT_LINES_MAX lines or a line
+/// longer than TEXT_LINE_CHARS_MAX characters. Lines split on '\n' only, so callers normalise first.
+pub fn check_text(text: &str) -> Result<(), LimitReached> {
+    let mut lines = 0;
+    for line in text.split('\n') {
+        lines += 1;
+        if lines > TEXT_LINES_MAX || line.chars().nth(TEXT_LINE_CHARS_MAX).is_some() {
+            return Err(LimitReached::new(Limit::Range));
+        }
+    }
+    Ok(())
+}
+
 /// Largest magnitude of a coordinate or size, in whole units.
 pub(crate) const COORD_MAX: i32 = 1 << 24;
 /// Largest magnitude of a path point, in tenths.

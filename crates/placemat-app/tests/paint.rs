@@ -175,4 +175,7 @@ fn ink_under_a_pixel_across_is_thin() {
     assert!(ink_thin(20, zoom(0.2)), "d 0.2");
     assert!(ink_thin(20, zoom(0.99)), "d 0.99");
     assert!(!ink_thin(20, zoom(1.0)), "d 1.0 is not thin");
+    // Width 0 still inks 0.1 units across, so at 20 px per unit it is 2 px and not thin.
+    let floor = 20.0 / f64::from(INK_SIZE_FACTOR);
+    assert!(!ink_thin(0, floor), "width 0 keeps the 0.1 floor");
 }

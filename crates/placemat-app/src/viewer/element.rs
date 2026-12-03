@@ -597,11 +597,7 @@ fn shape(
     let dashes = dash.map_or(0.0, |[on, off]| len / (on + off));
     let s = view.scale;
     // Fills list their own curves; strokes, thin ink included, their flattened outline.
-    let filled = match set.kind {
-        SetKind::Fill | SetKind::Solid => true,
-        SetKind::Ink => !thin,
-        SetKind::Sketch | SetKind::Undashed | SetKind::Stroke | _ => false,
-    };
+    let filled = fills(set.kind, thin);
     let curves = if filled {
         w.fill_curves
     } else {
@@ -826,12 +822,16 @@ fn path_of(
     if let Some([on, off]) = dash {
         b = b.dash_array(&[px(on), px(off)]);
     }
-    let filled = match set.kind {
+    trace(b, ops, fills(set.kind, thin), origin, camera, corner, scale)
+}
+
+/// Whether a set of `kind` paints as a fill: Fill and Solid always, Ink unless it is `thin`.
+fn fills(kind: SetKind, thin: bool) -> bool {
+    match kind {
         SetKind::Fill | SetKind::Solid => true,
         SetKind::Ink => !thin,
         SetKind::Sketch | SetKind::Stroke | SetKind::Undashed | _ => false,
-    };
-    trace(b, ops, filled, origin, camera, corner, scale)
+    }
 }
 
 /// A stroke builder `width` px wide. Strokes join with bevels and arrive as lines: tiny-skia's

@@ -9,9 +9,9 @@ use placemat_core::scene::{Geometry, Op, Scene, SetKind};
 use crate::board_util::fixture;
 use crate::util::{STUB, everything};
 
-pub(crate) const BOARDS: [&str; 11] = [
-    "arrow", "diamond", "ellipse", "empty", "escapes", "freedraw", "heads", "line", "rect", "text",
-    "unknown",
+pub(crate) const BOARDS: [&str; 12] = [
+    "arrow", "diamond", "ellipse", "empty", "escapes", "freedraw", "heads", "line", "pen", "rect",
+    "text", "unknown",
 ];
 
 /// FNV-1a 64: no toolchain or dependency update can change its output.

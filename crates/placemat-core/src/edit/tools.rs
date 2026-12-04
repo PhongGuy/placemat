@@ -1,5 +1,7 @@
 //! The tools dispatcher: the active tool, and which tool owns the gesture in progress.
 
+use std::sync::Arc;
+
 use super::create::{self, CreateTool, Reach, Style};
 use super::pen::PenTool;
 use super::style::{self, FillSet, Mixed, StylePatch, StyleSummary};
@@ -9,7 +11,7 @@ use super::{
     editable_text, handle_at, resize, snapped,
 };
 use crate::board::{Element, ElementId, Fill, FillStyle, Kind, Rng, Text};
-use crate::scene::{Rect, TextMeasure};
+use crate::scene::{Draft, Rect, TextMeasure};
 
 /// A tool the user can pick.
 #[non_exhaustive]
@@ -116,7 +118,7 @@ impl Tools {
         }
         // The pen owns its stroke and keeps the tool, so its commit skips the return to Select.
         if !self.pen.is_idle() || self.active == ToolKind::Pen {
-            return self.pen_pointer(doc, ev, zoom);
+            return self.pen_pointer(doc, ev, zoom, m);
         }
         // The Text tool holds no gesture: its press opens the editor and the tool waits there.
         if self.active == ToolKind::Text {
@@ -163,10 +165,16 @@ impl Tools {
     }
 
     /// Routes one event to the pen: a press starts a stroke, a move feeds it, a release ends it.
-    fn pen_pointer(&mut self, doc: &Document, ev: Pointer, zoom: f64) -> Effect {
+    fn pen_pointer(
+        &mut self,
+        doc: &Document,
+        ev: Pointer,
+        zoom: f64,
+        m: &dyn TextMeasure,
+    ) -> Effect {
         match ev {
-            Pointer::Down { at, .. } => self.pen.down(doc, at, zoom, &mut self.rng, &self.style),
-            Pointer::Move { at, held, .. } => self.pen.moved(at, held, zoom),
+            Pointer::Down { at, .. } => self.pen.down(doc, at, zoom, &mut self.rng, &self.style, m),
+            Pointer::Move { at, held, .. } => self.pen.moved(doc, at, held, zoom, m),
             Pointer::Up { at, button } => {
                 let left = match button {
                     Button::Left => true,
@@ -382,6 +390,13 @@ impl Tools {
     /// The draft being resized, once the drag has passed the threshold.
     pub fn resizing(&self) -> Option<&Element> {
         self.select.resizing()
+    }
+
+    /// The pen's stroke in progress and its draft geometry, identical to `Scene::draft` of that
+    /// element; the geometry is rebuilt only when the captured point count changes. None when
+    /// the pen is not drawing.
+    pub fn ink(&self) -> Option<(&Element, &Arc<Draft>)> {
+        self.pen.ink()
     }
 
     /// The shape being drawn, once the drag has passed the threshold; `None` otherwise.

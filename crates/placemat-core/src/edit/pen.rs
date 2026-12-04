@@ -1,10 +1,12 @@
 //! The pen tool: one freedraw per drag, captured through a filtered, smoothed point buffer
 //! and simplified once when the stroke ends.
 
+use std::sync::Arc;
+
 use super::create::Style;
 use super::{Document, Edit, Effect, snapped};
 use crate::board::{Board, Element, Kind, LIMITS, Limit, LimitReached, Path, Point, Rng, Stroke};
-use crate::scene::INK_SIZE_FACTOR;
+use crate::scene::{Draft, INK_SIZE_FACTOR, Scene, TextMeasure};
 
 /// Upstream's streamline lerp at streamline 0.5: 0.15 + (1 - 0.5) * 0.85.
 pub(crate) const CAPTURE_LERP: f64 = 0.575;
@@ -108,7 +110,7 @@ impl Ink {
     }
 
     /// How many points are captured.
-    // The live draft reads this to rebuild only when a point is taken; until then only tests do.
+    // The draft rebuilds on `push` returning true, so only the unit tests read the count.
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn len(&self) -> usize {
         self.points.len()
@@ -154,18 +156,28 @@ pub(crate) struct PenTool {
     drawing: Option<Drawing>,
 }
 
-/// A stroke in progress: its ink, the element it commits as, and the latest event's zoom.
+/// A stroke in progress: its ink, the element it commits as, the draft geometry of that
+/// element's unsimplified path, and the latest event's zoom.
 #[derive(Debug)]
 struct Drawing {
     ink: Ink,
     element: Element,
+    draft: Arc<Draft>,
     zoom: f64,
+}
+
+impl Drawing {
+    /// Points the element at the captured path and rebuilds the draft from it.
+    fn redraft(&mut self, board: &Board, m: &dyn TextMeasure) {
+        self.element.kind = Kind::Freedraw(self.ink.path());
+        self.draft = Arc::new(Scene::draft(&self.element, board, m));
+    }
 }
 
 impl PenTool {
     /// Starts a stroke at `at` holding up to `cap(board)` points: None on a read-only board or
     /// mid-stroke; Refused when no paint key is left or the cap is under 2, before the rng
-    /// moves; else Redraw.
+    /// moves; else Redraw, with a one-point draft measured by `m`.
     pub(crate) fn down(
         &mut self,
         doc: &Document,
@@ -173,6 +185,7 @@ impl PenTool {
         zoom: f64,
         rng: &mut Rng,
         style: &Style,
+        m: &dyn TextMeasure,
     ) -> Effect {
         if !self.is_idle() || doc.is_read_only() {
             return Effect::None;
@@ -197,13 +210,26 @@ impl PenTool {
             width: style.stroke.width,
             ..Stroke::default()
         };
-        self.drawing = Some(Drawing { ink, element, zoom });
+        let draft = Arc::new(Scene::draft(&element, board, m));
+        self.drawing = Some(Drawing {
+            ink,
+            element,
+            draft,
+            zoom,
+        });
         Effect::Redraw
     }
 
-    /// A held move feeds the ink (Redraw when a point was taken, else None); a move with
-    /// nothing held commits what was drawn.
-    pub(crate) fn moved(&mut self, at: (f64, f64), held: bool, zoom: f64) -> Effect {
+    /// A held move feeds the ink (Redraw with a rebuilt draft when a point was taken, else
+    /// None); a move with nothing held commits what was drawn.
+    pub(crate) fn moved(
+        &mut self,
+        doc: &Document,
+        at: (f64, f64),
+        held: bool,
+        zoom: f64,
+        m: &dyn TextMeasure,
+    ) -> Effect {
         let Some(d) = &mut self.drawing else {
             return Effect::None;
         };
@@ -213,6 +239,7 @@ impl PenTool {
             return self.commit();
         }
         if d.ink.push(at, zoom) {
+            d.redraft(doc.board(), m);
             Effect::Redraw
         } else {
             Effect::None
@@ -240,6 +267,11 @@ impl PenTool {
         self.finish(None, None)
     }
 
+    /// The stroke in progress and its draft geometry; None when idle.
+    pub(crate) fn ink(&self) -> Option<(&Element, &Arc<Draft>)> {
+        self.drawing.as_ref().map(|d| (&d.element, &d.draft))
+    }
+
     /// Whether no stroke is being drawn.
     pub(crate) fn is_idle(&self) -> bool {
         self.drawing.is_none()
@@ -251,6 +283,7 @@ impl PenTool {
             ink,
             mut element,
             zoom: last,
+            ..
         }) = self.drawing.take()
         else {
             return Effect::None;

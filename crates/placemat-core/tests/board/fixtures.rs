@@ -8,9 +8,9 @@ use crate::util::{
     rect, stacked_hachure_board, stacked_hachure_boxes,
 };
 
-pub(crate) const CANONICAL: [&str; 11] = [
-    "arrow", "diamond", "ellipse", "empty", "escapes", "freedraw", "heads", "line", "rect", "text",
-    "unknown",
+pub(crate) const CANONICAL: [&str; 12] = [
+    "arrow", "diamond", "ellipse", "empty", "escapes", "freedraw", "heads", "line", "pen", "rect",
+    "text", "unknown",
 ];
 
 #[test]

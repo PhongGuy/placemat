@@ -37,6 +37,9 @@ pub use view::{
     dash_array, detail, glyph_px, label_px,
 };
 
+/// Line height as a multiple of the font size, for layout and for painting labels.
+pub const LINE_HEIGHT_EM: f32 = 1.25;
+
 /// The most arrows [`Scene::dependents`] drafts; past it, none follow until release.
 // Sized to an 8 ms per-move budget; see docs/research/2026-12-02-dependents-cost.md.
 pub const FOLLOW_MAX: usize = 3500;

@@ -23,6 +23,7 @@ mod memory;
 mod pen;
 mod pen_draft;
 mod pen_limits;
+mod pen_research;
 mod refused;
 mod resize;
 mod resizing;

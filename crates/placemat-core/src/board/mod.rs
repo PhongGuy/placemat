@@ -115,7 +115,7 @@ pub struct LimitReached {
 }
 
 impl LimitReached {
-    const fn new(limit: Limit) -> Self {
+    pub(crate) const fn new(limit: Limit) -> Self {
         Self { limit }
     }
 }
@@ -261,6 +261,11 @@ impl Board {
     /// Every element, in id order.
     pub fn elements(&self) -> impl Iterator<Item = &Element> {
         self.elements.values()
+    }
+
+    /// How many more line and freedraw points fit under [`LIMITS`]`.points_total`.
+    pub fn points_left(&self) -> usize {
+        LIMITS.points_total.saturating_sub(self.points_total)
     }
 
     /// The paint key for a new top element: one past the highest valid key, [`ZKey::first`] on a

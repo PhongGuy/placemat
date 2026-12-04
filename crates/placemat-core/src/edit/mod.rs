@@ -5,6 +5,7 @@ mod bind;
 mod create;
 mod handle;
 mod history;
+mod pen;
 mod resize;
 mod style;
 mod text;

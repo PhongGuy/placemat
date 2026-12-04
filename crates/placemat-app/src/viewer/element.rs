@@ -3,6 +3,7 @@
 
 use std::collections::BTreeSet;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Instant;
 
 use gpui_kit::accesskit::{self, Role};
@@ -49,7 +50,7 @@ const HINT_ALPHA: f32 = 0.15;
 pub struct BoardElement {
     editor: Entity<BoardEditor>,
     view: Rc<ViewState>,
-    draft: Option<(BoardItem, Draft)>,
+    draft: Option<(BoardItem, Arc<Draft>)>,
     followers: Vec<(placemat_core::board::ElementId, Draft)>,
     editing: Option<Hidden>,
 }
@@ -67,7 +68,7 @@ impl BoardElement {
     }
 
     /// Paints `draft` (the element and its geometry) above every board element.
-    pub(crate) fn with_draft(self, draft: Option<(BoardItem, Draft)>) -> Self {
+    pub(crate) fn with_draft(self, draft: Option<(BoardItem, Arc<Draft>)>) -> Self {
         Self { draft, ..self }
     }
 

@@ -133,3 +133,22 @@ fn every_kind_at_once_mixes_every_row() {
     assert_eq!(s.start_head, Mixed::Mixed);
     assert_eq!(s.end_head, Mixed::Mixed);
 }
+
+#[test]
+fn a_freehand_shows_colour_and_width_only() {
+    let s = summary(&canonical("freedraw"), &["f7Hj2kLm"]);
+    assert_eq!(s.stroke_colour, Mixed::Uniform(INK));
+    assert_eq!(s.width, Mixed::Uniform(20));
+    assert_eq!(s.roughness, Mixed::Absent);
+    assert_eq!(s.dash, Mixed::Absent);
+    assert_eq!(s.fill_colour, Mixed::Absent);
+    assert_eq!(s.start_head, Mixed::Absent);
+}
+
+#[test]
+fn beside_a_line_the_line_alone_decides_roughness_and_dash() {
+    let s = summary(ALL_KINDS, &["e5Gp0vXa", "f7Hj2kLm"]);
+    assert_eq!(s.width, Mixed::Mixed, "1 and 2");
+    assert_eq!(s.roughness, Mixed::Uniform(10));
+    assert_eq!(s.dash, Mixed::Uniform(Dash::Dashed));
+}

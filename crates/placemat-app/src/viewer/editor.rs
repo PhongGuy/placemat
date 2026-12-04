@@ -22,8 +22,8 @@ use placemat_core::board::{
     TEXT_LINES_MAX, save,
 };
 use placemat_core::edit::{
-    Button, Document, Edit, EditError, Effect, Handle, Pointer, StylePatch, TextTarget, ToolKind,
-    Tools,
+    Button, Document, Edit, EditError, Effect, Handle, Pointer, Selection, StylePatch, TextTarget,
+    ToolKind, Tools,
 };
 use placemat_core::scene::{Camera, Draft, Framing, SETTLE, Scene, Settle, TextMeasure};
 
@@ -40,7 +40,7 @@ use crate::viewer::text_edit::{
 use crate::viewer::toolbar::toolbar;
 use crate::viewer::{
     Cancel, DeleteSelection, EDITOR_CONTEXT, EditSelection, PickArrow, PickDiamond, PickEllipse,
-    PickLine, PickRect, PickSelect, PickText, Redo, Undo,
+    PickLine, PickPen, PickRect, PickSelect, PickText, Redo, Undo,
 };
 
 /// The edit error for an insert refused for any other reason.
@@ -619,7 +619,10 @@ impl BoardEditor {
             Effect::Commit(e) => {
                 let kind = says(&e);
                 match self.doc.apply(e, &*self.measure) {
-                    Ok(_) => self.edit_error = None,
+                    Ok(_) => {
+                        self.edit_error = None;
+                        settle_pen(&self.tools, &mut self.doc);
+                    }
                     Err(err) => {
                         if let Some(text) = banner(kind, &err) {
                             self.edit_error = Some(text.into());
@@ -767,6 +770,27 @@ pub(crate) fn painted_draft(tools: &Tools) -> Option<&Element> {
     tools.draft().or_else(|| tools.resizing())
 }
 
+/// The draft the canvas paints: the pen's cached ink, else the shape being drawn or resized,
+/// built for this frame.
+pub(crate) fn drafted(
+    tools: &Tools,
+    doc: &Document,
+    m: &dyn TextMeasure,
+) -> Option<(Element, Arc<Draft>)> {
+    if let Some((e, d)) = tools.ink() {
+        return Some((e.clone(), Arc::clone(d)));
+    }
+    painted_draft(tools).map(|e| (e.clone(), Arc::new(Scene::draft(e, doc.board(), m))))
+}
+
+/// Leaves a stroke the pen just committed unselected, so the pen draws on; other tools' commits
+/// keep their selection.
+pub(crate) fn settle_pen(tools: &Tools, doc: &mut Document) {
+    if tools.active() == ToolKind::Pen {
+        doc.select(Selection::default());
+    }
+}
+
 /// Readies the tools for a press of `button`: an idle middle press drops the arrow tool's
 /// hover hint, which the pan would otherwise leave painted. Returns abandon's effect for
 /// that case, else `Effect::None`.
@@ -859,6 +883,7 @@ impl Render for BoardEditor {
             .on_action(cx.listener(|this, _: &PickArrow, w, cx| this.pick(ToolKind::Arrow, w, cx)))
             .on_action(cx.listener(|this, _: &PickLine, w, cx| this.pick(ToolKind::Line, w, cx)))
             .on_action(cx.listener(|this, _: &PickText, w, cx| this.pick(ToolKind::Text, w, cx)))
+            .on_action(cx.listener(|this, _: &PickPen, w, cx| this.pick(ToolKind::Pen, w, cx)))
             .on_action(cx.listener(|this, _: &EditSelection, w, cx| this.enter_text(w, cx)))
             .relative()
             .size_full()
@@ -875,11 +900,7 @@ impl Render for BoardEditor {
             .on_scroll(cx.listener(|this, e, _, cx| this.scroll(e, cx)))
             .child(
                 BoardElement::new(cx.entity(), Rc::clone(&self.view))
-                    .with_draft(
-                        painted_draft(&self.tools).map(|e| {
-                            (e.clone(), Scene::draft(e, self.doc.board(), &*self.measure))
-                        }),
-                    )
+                    .with_draft(drafted(&self.tools, &self.doc, &*self.measure))
                     .with_followers(following(&self.tools, &self.doc, &*self.measure))
                     .with_editing(self.text.as_ref().and_then(|s| s.start.hidden.clone())),
             )
@@ -902,6 +923,8 @@ impl Render for BoardEditor {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use placemat_core::board::{
         Anchor, Arrow, ArrowEnd, Board, Boxed, Colour, Element, ElementId, Kind, LIMITS, Limit,
         Path, Point, Rng, Seed, Size, ZKey, load, write,
@@ -913,8 +936,8 @@ mod tests {
     use placemat_core::scene::{FixedAdvance, Scene};
 
     use super::{
-        Says, banner, before_press, following, hover_after, hovered, may_restyle, move_overrides,
-        painted_draft, refusal, says, style_edit,
+        Says, banner, before_press, drafted, following, hover_after, hovered, may_restyle,
+        move_overrides, painted_draft, refusal, says, settle_pen, style_edit,
     };
 
     const MEASURE: FixedAdvance = FixedAdvance::new(0.6, 1.25);
@@ -1265,6 +1288,78 @@ mod tests {
             shift: false,
             no_bind: false,
         }
+    }
+
+    /// A left release at `at`.
+    fn release(at: (f64, f64)) -> Pointer {
+        Pointer::Up {
+            at,
+            button: Button::Left,
+        }
+    }
+
+    /// `doc_with_a` with `kind` picked and its selection cleared.
+    fn picked(kind: ToolKind) -> (Tools, Document) {
+        let mut doc = doc_with_a(0);
+        let mut tools = Tools::new(Rng::seeded(7));
+        if let Effect::Select(s) = tools.set(kind, &doc) {
+            doc.select(s);
+        }
+        (tools, doc)
+    }
+
+    #[test]
+    fn the_pen_draft_is_its_cached_ink() {
+        let (mut tools, doc) = picked(ToolKind::Pen);
+        tools.pointer(&doc, left_down((300.0, 300.0)), 1.0, &MEASURE);
+        tools.pointer(&doc, held_move((340.0, 320.0)), 1.0, &MEASURE);
+        let (e, d) = drafted(&tools, &doc, &MEASURE).expect("the pen's draft");
+        let (cached, outline) = tools.ink().expect("the pen's ink");
+        assert_eq!(&e, cached);
+        assert!(
+            Arc::ptr_eq(&d, outline),
+            "the canvas reuses the cached outline"
+        );
+    }
+
+    #[test]
+    fn a_shape_draft_is_built_for_the_frame() {
+        let (mut tools, doc) = picked(ToolKind::Rect);
+        tools.pointer(&doc, left_down((300.0, 300.0)), 1.0, &MEASURE);
+        tools.pointer(&doc, held_move((400.0, 380.0)), 1.0, &MEASURE);
+        let (e, d) = drafted(&tools, &doc, &MEASURE).expect("the rect draft");
+        assert_eq!(*d, Scene::draft(&e, doc.board(), &MEASURE));
+        assert!(drafted(&Tools::new(Rng::seeded(7)), &doc, &MEASURE).is_none());
+    }
+
+    #[test]
+    fn a_pen_stroke_is_left_unselected_and_the_pen_stays() {
+        let (mut tools, mut doc) = picked(ToolKind::Pen);
+        tools.pointer(&doc, left_down((300.0, 300.0)), 1.0, &MEASURE);
+        tools.pointer(&doc, held_move((340.0, 320.0)), 1.0, &MEASURE);
+        let Effect::Commit(edit) = tools.pointer(&doc, release((340.0, 320.0)), 1.0, &MEASURE)
+        else {
+            panic!("the release commits");
+        };
+        doc.apply(edit, &MEASURE).unwrap();
+        assert_eq!(doc.selection().len(), 1, "an insert selects what it added");
+        settle_pen(&tools, &mut doc);
+        assert!(doc.selection().is_empty());
+        assert_eq!(tools.active(), ToolKind::Pen);
+    }
+
+    #[test]
+    fn other_commits_keep_their_selection() {
+        let (mut tools, mut doc) = picked(ToolKind::Rect);
+        tools.pointer(&doc, left_down((300.0, 300.0)), 1.0, &MEASURE);
+        tools.pointer(&doc, held_move((400.0, 380.0)), 1.0, &MEASURE);
+        let Effect::Commit(edit) = tools.pointer(&doc, release((400.0, 380.0)), 1.0, &MEASURE)
+        else {
+            panic!("the release commits");
+        };
+        doc.apply(edit, &MEASURE).unwrap();
+        settle_pen(&tools, &mut doc);
+        assert_eq!(doc.selection().len(), 1, "a drawn rect stays selected");
     }
 
     /// Arrow x drafted on `board`, as the committed board would paint it.

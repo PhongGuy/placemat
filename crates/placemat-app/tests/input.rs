@@ -137,6 +137,8 @@ fn each_tool_is_bound_to_its_letter_and_digit() {
             ("6", "placemat::PickLine"),
             ("t", "placemat::PickText"),
             ("7", "placemat::PickText"),
+            ("p", "placemat::PickPen"),
+            ("8", "placemat::PickPen"),
         ]
     );
 }
@@ -150,6 +152,7 @@ fn each_tooltip_names_the_keys_that_are_bound() {
     assert_eq!(tool_label(ToolKind::Arrow), "Arrow (A or 5)");
     assert_eq!(tool_label(ToolKind::Line), "Line (L or 6)");
     assert_eq!(tool_label(ToolKind::Text), "Text (T or 7)");
+    assert_eq!(tool_label(ToolKind::Pen), "Pen (P or 8)");
 }
 
 #[test]

@@ -192,3 +192,16 @@ fn undo_does_not_revert_the_defaults() {
         Mixed::Uniform(RED)
     );
 }
+
+#[test]
+fn the_pen_shows_colour_and_width_only() {
+    let s = defaults(&mut tools(), ToolKind::Pen);
+    assert_eq!(s.stroke_colour, Mixed::Uniform(INK));
+    assert_eq!(s.width, Mixed::Uniform(20));
+    assert_eq!(s.roughness, Mixed::Absent);
+    assert_eq!(s.dash, Mixed::Absent);
+    assert_eq!(s.fill_colour, Mixed::Absent);
+    assert_eq!(s.fill_style, Mixed::Absent);
+    assert_eq!(s.start_head, Mixed::Absent);
+    assert_eq!(s.end_head, Mixed::Absent);
+}

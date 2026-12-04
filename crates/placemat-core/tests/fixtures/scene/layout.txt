@@ -43,6 +43,8 @@ canonical/heads.board tri4 origin (0.0, 640.0)
   no label
 canonical/line.board e5Gp0vXa origin (580.0, 220.0)
   no label
+canonical/pen.board vNsdHKxF origin (0.0, 0.0)
+  no label
 canonical/rect.board 3kTq8wZp origin (80.0, 120.0)
   world_size 20.0 family Hand at (50.0, 37.5)
   line "Web client" hidden []

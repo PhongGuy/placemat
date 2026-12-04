@@ -20,20 +20,18 @@ fn golden(rel: &str) -> PathBuf {
         .join(format!("{name}.svg"))
 }
 
-// roughr's sin and cos go through the platform libm, so exact bytes are pinned on Linux only.
-#[cfg(target_os = "linux")]
 #[test]
-fn exports_match_the_goldens() {
+fn exports_match_the_goldens_exactly_on_linux_and_within_a_rounding_step() {
     for rel in GOLDENS {
-        bless_or_compare(&golden(rel), &svg_of(&board(rel)), "the export changed");
-    }
-}
-
-#[test]
-fn exports_match_the_goldens_within_a_rounding_step() {
-    for rel in GOLDENS {
-        let committed = std::fs::read_to_string(golden(rel)).unwrap();
         let now = svg_of(&board(rel));
+        // roughr's sin and cos go through the platform libm, so exact bytes are pinned on Linux
+        // only; this one test also blesses, so no other test reads a golden mid-write.
+        let committed = if cfg!(target_os = "linux") {
+            bless_or_compare(&golden(rel), &now, "the export changed")
+        } else {
+            std::fs::read_to_string(golden(rel)).unwrap()
+        };
+        clean(&committed);
         let strip = |s: &str| s.replace(|c: char| c.is_ascii_digit() || c == '-' || c == '.', "");
         assert_eq!(
             strip(&committed),
@@ -60,4 +58,35 @@ fn every_golden_board_exports_clean_and_parses() {
             );
         }
     }
+}
+
+#[test]
+fn the_content_check_rejects_what_a_board_could_inject() {
+    let path = r##"<path d="M0 0" stroke="#1e1e1e"/>"##;
+    let bad = [
+        r##"<image href="#h1"/>"##,
+        "<foreignObject><p>x</p></foreignObject>",
+        "<style>path{}</style>",
+        "<script>alert(1)</script>",
+        "<text>hi</text>",
+        "<!-- a comment -->",
+        r##"<g onload="alert(1)"></g>"##,
+        r##"<g ONclick="x"></g>"##,
+        r##"<path d="M0 0" fill="url(#x)"/>"##,
+        r##"<path d="M0 0" style="@import 'x'"/>"##,
+        r##"<use href="https://example.com/a.svg#h1"/>"##,
+        r##"<use href='#h1x'/>"##,
+        r##"<use href='javascript:alert(1)'/>"##,
+        r##"<use href="#x1"/>"##,
+        r##"<use href="#h"/>"##,
+        r##"<path d="M0 0" stroke="#1e1e1e80"/>"##,
+    ];
+    for inner in bad {
+        let svg = format!(r##"<svg xmlns="http://www.w3.org/2000/svg">{path}{inner}</svg>"##);
+        let caught = std::panic::catch_unwind(|| clean(&svg));
+        assert!(caught.is_err(), "clean let through {inner}");
+    }
+    clean(&format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg"><defs><path id="h1" d="M0 0"/></defs>{path}<use href="#h1"/><use href='#i22'/></svg>"##
+    ));
 }

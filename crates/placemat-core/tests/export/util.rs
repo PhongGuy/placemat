@@ -41,23 +41,57 @@ pub fn parses(svg: &str) {
     assert!(tree.root().has_children(), "an empty tree");
 }
 
-/// Nothing a board could inject: every href is a glyph def, and no external or scripted content.
+/// The elements the writer emits: the shapes, and the glyph defs and their uses.
+const ELEMENTS: &[&str] = &["svg", "g", "path", "rect", "defs", "use"];
+
+/// Nothing a board could inject: only allowlisted elements, no event handlers, every href a
+/// glyph def, and no external or scripted content.
 pub fn clean(svg: &str) {
-    for bad in ["url(", "<script", "@import", "<text"] {
+    for bad in ["url(", "@import"] {
         assert!(!svg.contains(bad), "{bad} in the export");
     }
-    for v in svg
-        .split("href=\"")
-        .skip(1)
-        .map(|s| s.split('"').next().unwrap())
-    {
-        let digits = v
+    // Every tag, opening or closing, must name an allowlisted element and end its name cleanly,
+    // so a comment, a doctype or a prefixed name like `svg:script` fails too.
+    for tag in svg.split('<').skip(1) {
+        let tag = tag.strip_prefix('/').unwrap_or(tag);
+        let name = tag
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .next()
+            .unwrap();
+        let after = tag[name.len()..].chars().next();
+        assert!(
+            ELEMENTS.contains(&name)
+                && after.is_some_and(|c| c.is_whitespace() || c == '>' || c == '/'),
+            "element <{}",
+            tag.chars().take(20).collect::<String>()
+        );
+    }
+    let lower = svg.to_ascii_lowercase();
+    for (at, _) in lower.match_indices("on") {
+        let before = lower[..at].chars().next_back();
+        if !before.is_some_and(|c| c.is_whitespace() || c == '"' || c == '\'') {
+            continue;
+        }
+        let rest = &lower[at + 2..];
+        let name = rest.len()
+            - rest
+                .trim_start_matches(|c: char| c.is_ascii_alphabetic())
+                .len();
+        let handler = name > 0 && rest[name..].trim_start().starts_with('=');
+        assert!(!handler, "an event handler {:?}", &rest[..name]);
+    }
+    for (at, _) in lower.match_indices("href") {
+        let rest = svg[at + 4..].trim_start();
+        let rest = rest.strip_prefix('=').map(str::trim_start).unwrap_or("");
+        let quote = rest.chars().next().filter(|&q| q == '"' || q == '\'');
+        let value = quote.map_or("", |q| rest[1..].split(q).next().unwrap());
+        let digits = value
             .strip_prefix("#h")
-            .or_else(|| v.strip_prefix("#i"))
+            .or_else(|| value.strip_prefix("#i"))
             .unwrap_or("");
         assert!(
             !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()),
-            "href {v:?}"
+            "href {value:?}"
         );
     }
     assert!(!hex8(svg), "an eight-digit colour");

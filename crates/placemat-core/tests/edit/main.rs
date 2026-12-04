@@ -20,6 +20,7 @@ mod handles;
 mod history;
 mod insert;
 mod memory;
+mod pen;
 mod refused;
 mod resize;
 mod resizing;

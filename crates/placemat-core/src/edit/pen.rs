@@ -1,11 +1,9 @@
-//! The pen's capture math: a filtered, smoothed point buffer per stroke, and the
-//! simplification that runs once on release.
+//! The pen tool: one freedraw per drag, captured through a filtered, smoothed point buffer
+//! and simplified once when the stroke ends.
 
-// Nothing outside the tests calls these until the pen joins the tool set.
-#![cfg_attr(not(test), allow(dead_code))]
-
-use super::snapped;
-use crate::board::{Board, LIMITS, Path, Point};
+use super::create::Style;
+use super::{Document, Edit, Effect, snapped};
+use crate::board::{Board, Element, Kind, LIMITS, Path, Point, Rng, Stroke};
 use crate::scene::INK_SIZE_FACTOR;
 
 /// Upstream's streamline lerp at streamline 0.5: 0.15 + (1 - 0.5) * 0.85.
@@ -110,6 +108,8 @@ impl Ink {
     }
 
     /// How many points are captured.
+    // The live draft reads this to rebuild only when a point is taken; until then only tests do.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn len(&self) -> usize {
         self.points.len()
     }
@@ -146,6 +146,116 @@ fn tenths(origin: Point, points: &[(f64, f64)]) -> Path {
         .collect();
     out.dedup();
     Path::new(origin, out)
+}
+
+/// The pen: idle, or one stroke being drawn.
+#[derive(Debug, Default)]
+pub(crate) struct PenTool {
+    drawing: Option<Drawing>,
+}
+
+/// A stroke in progress: its ink, the element it commits as, and the latest event's zoom.
+#[derive(Debug)]
+struct Drawing {
+    ink: Ink,
+    element: Element,
+    zoom: f64,
+}
+
+impl PenTool {
+    /// Starts a stroke at `at` holding up to LIMITS.points_per_element points: None on a
+    /// read-only board or mid-stroke; Refused when no paint key is left, before the rng moves;
+    /// else Redraw.
+    pub(crate) fn down(
+        &mut self,
+        doc: &Document,
+        at: (f64, f64),
+        zoom: f64,
+        rng: &mut Rng,
+        style: &Style,
+    ) -> Effect {
+        if !self.is_idle() || doc.is_read_only() {
+            return Effect::None;
+        }
+        let board = doc.board();
+        // The key is checked first so a refused press leaves the rng where it was.
+        let z = match board.next_z() {
+            Ok(z) => z,
+            Err(limit) => return Effect::Refused(limit),
+        };
+        let (id, seed) = (rng.element_id(board), rng.seed());
+        let ink = Ink::new(at, cap(board));
+        // Ink takes the stroke's colour and width only; roughness and dash stay default.
+        let mut element = Element::new(id, seed, z, Kind::Freedraw(ink.path()));
+        element.stroke = Stroke {
+            colour: style.stroke.colour,
+            width: style.stroke.width,
+            ..Stroke::default()
+        };
+        self.drawing = Some(Drawing { ink, element, zoom });
+        Effect::Redraw
+    }
+
+    /// A held move feeds the ink (Redraw when a point was taken, else None); a move with
+    /// nothing held commits what was drawn.
+    pub(crate) fn moved(&mut self, at: (f64, f64), held: bool, zoom: f64) -> Effect {
+        let Some(d) = &mut self.drawing else {
+            return Effect::None;
+        };
+        d.zoom = zoom;
+        if !held {
+            // The release was lost; keep the stroke, but not the point where nothing was held.
+            return self.commit();
+        }
+        if d.ink.push(at, zoom) {
+            Effect::Redraw
+        } else {
+            Effect::None
+        }
+    }
+
+    /// A left release commits the stroke, release point included; other buttons do nothing.
+    pub(crate) fn up(&mut self, at: (f64, f64), left: bool, zoom: f64) -> Effect {
+        if !left {
+            return Effect::None;
+        }
+        self.finish(Some(at), Some(zoom))
+    }
+
+    /// Drops the stroke: Redraw when one was drawing, else None.
+    pub(crate) fn cancel(&mut self) -> Effect {
+        match self.drawing.take() {
+            Some(_) => Effect::Redraw,
+            None => Effect::None,
+        }
+    }
+
+    /// Commits the stroke so far at its last zoom, with no release point; None when idle.
+    pub(crate) fn commit(&mut self) -> Effect {
+        self.finish(None, None)
+    }
+
+    /// Whether no stroke is being drawn.
+    pub(crate) fn is_idle(&self) -> bool {
+        self.drawing.is_none()
+    }
+
+    /// Ends the stroke with the release point `at`, simplified at `zoom` or the last one seen.
+    fn finish(&mut self, at: Option<(f64, f64)>, zoom: Option<f64>) -> Effect {
+        let Some(Drawing {
+            ink,
+            mut element,
+            zoom: last,
+        }) = self.drawing.take()
+        else {
+            return Effect::None;
+        };
+        let path = ink.finish(at, zoom.unwrap_or(last), element.stroke.width);
+        element.kind = Kind::Freedraw(path);
+        Effect::Commit(Edit::Insert {
+            elements: vec![element],
+        })
+    }
 }
 
 #[cfg(test)]

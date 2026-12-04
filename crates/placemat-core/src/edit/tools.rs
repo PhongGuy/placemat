@@ -1,6 +1,7 @@
 //! The tools dispatcher: the active tool, and which tool owns the gesture in progress.
 
 use super::create::{self, CreateTool, Reach, Style};
+use super::pen::PenTool;
 use super::style::{self, FillSet, Mixed, StylePatch, StyleSummary};
 use super::text::box_under;
 use super::{
@@ -29,6 +30,8 @@ pub enum ToolKind {
     Line,
     /// Places free text.
     Text,
+    /// Draws freehand ink.
+    Pen,
 }
 
 /// Routes pointer events to the active tool. At most one gesture runs at a time: its press
@@ -38,6 +41,7 @@ pub struct Tools {
     active: ToolKind,
     select: SelectTool,
     create: CreateTool,
+    pen: PenTool,
     rng: Rng,
     style: Style,
     /// The fill style the next colour pick gives an unfilled default.
@@ -51,6 +55,7 @@ impl Tools {
             active: ToolKind::Select,
             select: SelectTool::default(),
             create: CreateTool::default(),
+            pen: PenTool::default(),
             rng,
             style: Style::default(),
             fill_style: FillStyle::Hachure,
@@ -83,7 +88,8 @@ impl Tools {
     /// Advances the gesture by one event at `zoom` (screen pixels per world unit), measuring
     /// text targets with `m`. A middle press always pans through the select tool; a committed
     /// shape returns to Select. A left press with the Text tool opens a new text at the snapped
-    /// press point; other events with it do nothing.
+    /// press point; other events with it do nothing. The pen draws over shapes and stays after
+    /// a stroke.
     pub fn pointer(
         &mut self,
         doc: &Document,
@@ -99,11 +105,18 @@ impl Tools {
                 Button::Middle => true,
             },
             Pointer::Move { .. } | Pointer::Up { .. } => {
-                !self.select.is_idle() || (self.create.is_idle() && self.active == ToolKind::Select)
+                !self.select.is_idle()
+                    || (self.create.is_idle()
+                        && self.pen.is_idle()
+                        && self.active == ToolKind::Select)
             }
         };
         if to_select {
             return self.select.pointer(doc, ev, zoom, m);
+        }
+        // The pen owns its stroke and keeps the tool, so its commit skips the return to Select.
+        if !self.pen.is_idle() || self.active == ToolKind::Pen {
+            return self.pen_pointer(doc, ev, zoom);
         }
         // The Text tool holds no gesture: its press opens the editor and the tool waits there.
         if self.active == ToolKind::Text {
@@ -149,12 +162,27 @@ impl Tools {
         effect
     }
 
+    /// Routes one event to the pen: a press starts a stroke, a move feeds it, a release ends it.
+    fn pen_pointer(&mut self, doc: &Document, ev: Pointer, zoom: f64) -> Effect {
+        match ev {
+            Pointer::Down { at, .. } => self.pen.down(doc, at, zoom, &mut self.rng, &self.style),
+            Pointer::Move { at, held, .. } => self.pen.moved(at, held, zoom),
+            Pointer::Up { at, button } => {
+                let left = match button {
+                    Button::Left => true,
+                    Button::Middle => false,
+                };
+                self.pen.up(at, left, zoom)
+            }
+        }
+    }
+
     /// Opens the editor for a double-click at `at`: on a text, box or arrow the select tool's
     /// hit rule finds at `zoom`, for that element; else inside the shape of a rectangle,
     /// ellipse or diamond (topmost first, filled or not), for its label; else for a new text
-    /// there. None on a read-only board, mid-gesture, or on a line or freehand hit.
+    /// there. None on a read-only board, mid-gesture, with the pen, or on a line or freehand hit.
     pub fn double_click(&mut self, doc: &Document, at: (f64, f64), zoom: f64) -> Effect {
-        if !self.is_idle() || doc.is_read_only() {
+        if !self.is_idle() || doc.is_read_only() || self.active == ToolKind::Pen {
             return Effect::None;
         }
         let board = doc.board();
@@ -208,9 +236,12 @@ impl Tools {
         Effect::EditText(TextTarget::New(Box::new(draft)))
     }
 
-    /// Cancels a drawing in progress and keeps its tool; an idle creation tool returns to
-    /// Select; otherwise the select tool's escape.
+    /// Cancels a drawing or stroke in progress and keeps its tool; an idle creation tool
+    /// returns to Select; otherwise the select tool's escape.
     pub fn escape(&mut self, doc: &Document) -> Effect {
+        if !self.pen.is_idle() {
+            return self.pen.cancel();
+        }
         if !self.create.is_idle() {
             return self.create.cancel();
         }
@@ -222,10 +253,14 @@ impl Tools {
         self.select.escape(doc)
     }
 
-    /// Drops a gesture in progress without committing it, as when the window loses focus.
-    /// The active tool and the selection stay; returns `Redraw` when a preview, marquee, draft
-    /// or bind hint was showing. Otherwise it changes nothing and returns `Effect::None`.
+    /// Ends a gesture in progress, as when the window loses focus: a pen stroke commits what
+    /// was drawn; every other gesture drops without committing. The active tool and the
+    /// selection stay; returns `Redraw` when a preview, marquee, draft or bind hint was
+    /// showing. Otherwise it changes nothing and returns `Effect::None`.
     pub fn abandon(&mut self, _doc: &Document) -> Effect {
+        if !self.pen.is_idle() {
+            return self.pen.commit();
+        }
         if !self.create.is_idle() {
             return self.create.cancel();
         }
@@ -309,7 +344,7 @@ impl Tools {
 
     /// Whether no gesture is in progress.
     pub fn is_idle(&self) -> bool {
-        self.select.is_idle() && self.create.is_idle()
+        self.select.is_idle() && self.create.is_idle() && self.pen.is_idle()
     }
 
     /// The whole-unit offset to paint the selection at while it is dragged.

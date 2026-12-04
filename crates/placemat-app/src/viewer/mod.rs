@@ -60,6 +60,8 @@ actions!(
         PickLine,
         /// Picks the text tool.
         PickText,
+        /// Picks the pen tool.
+        PickPen,
         /// Opens the text editor on the one selected text, box or arrow.
         EditSelection
     ]
@@ -82,7 +84,7 @@ pub struct ToolEntry {
 }
 
 /// Every tool in toolbar order; the key bindings and the tooltips are both built from it.
-pub const TOOLS: [ToolEntry; 7] = [
+pub const TOOLS: [ToolEntry; 8] = [
     ToolEntry {
         kind: ToolKind::Select,
         id: "tool-select",
@@ -132,6 +134,13 @@ pub const TOOLS: [ToolEntry; 7] = [
         keys: ["t", "7"],
         icon: IconName::Type,
     },
+    ToolEntry {
+        kind: ToolKind::Pen,
+        id: "tool-pen",
+        name: "Pen",
+        keys: ["p", "8"],
+        icon: IconName::Pencil,
+    },
 ];
 
 /// The action that picks `kind`.
@@ -143,6 +152,7 @@ fn pick_action(kind: ToolKind) -> Box<dyn Action> {
         ToolKind::Arrow => Box::new(PickArrow),
         ToolKind::Line => Box::new(PickLine),
         ToolKind::Text => Box::new(PickText),
+        ToolKind::Pen => Box::new(PickPen),
         // Select, and any tool the core adds before the window offers it.
         ToolKind::Select | _ => Box::new(PickSelect),
     }

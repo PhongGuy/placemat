@@ -8,7 +8,7 @@ use gpui_kit::{AssetSource, SharedString};
 // The toolbar's icons that the kit's default bundle leaves out; square and minus are in it.
 icon_assets!(
     ToolIcons,
-    [MousePointer2, Diamond, Circle, MoveUpRight, Type]
+    [MousePointer2, Diamond, Circle, MoveUpRight, Type, Pencil]
 );
 
 /// The assets the app draws with. A path neither source has is absent rather than an error,

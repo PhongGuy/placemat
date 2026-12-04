@@ -21,6 +21,7 @@ mod history;
 mod insert;
 mod memory;
 mod pen;
+mod pen_limits;
 mod refused;
 mod resize;
 mod resizing;

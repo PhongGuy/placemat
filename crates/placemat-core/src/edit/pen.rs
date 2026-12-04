@@ -3,7 +3,7 @@
 
 use super::create::Style;
 use super::{Document, Edit, Effect, snapped};
-use crate::board::{Board, Element, Kind, LIMITS, Path, Point, Rng, Stroke};
+use crate::board::{Board, Element, Kind, LIMITS, Limit, LimitReached, Path, Point, Rng, Stroke};
 use crate::scene::INK_SIZE_FACTOR;
 
 /// Upstream's streamline lerp at streamline 0.5: 0.15 + (1 - 0.5) * 0.85.
@@ -163,9 +163,9 @@ struct Drawing {
 }
 
 impl PenTool {
-    /// Starts a stroke at `at` holding up to LIMITS.points_per_element points: None on a
-    /// read-only board or mid-stroke; Refused when no paint key is left, before the rng moves;
-    /// else Redraw.
+    /// Starts a stroke at `at` holding up to `cap(board)` points: None on a read-only board or
+    /// mid-stroke; Refused when no paint key is left or the cap is under 2, before the rng
+    /// moves; else Redraw.
     pub(crate) fn down(
         &mut self,
         doc: &Document,
@@ -183,8 +183,13 @@ impl PenTool {
             Ok(z) => z,
             Err(limit) => return Effect::Refused(limit),
         };
+        // A stroke needs two points, a press and its release, within the board's headroom.
+        let cap = cap(board);
+        if cap < 2 {
+            return Effect::Refused(LimitReached::new(Limit::PointsTotal));
+        }
         let (id, seed) = (rng.element_id(board), rng.seed());
-        let ink = Ink::new(at, cap(board));
+        let ink = Ink::new(at, cap);
         // Ink takes the stroke's colour and width only; roughness and dash stay default.
         let mut element = Element::new(id, seed, z, Kind::Freedraw(ink.path()));
         element.stroke = Stroke {

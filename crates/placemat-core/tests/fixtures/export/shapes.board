@@ -1,0 +1,54 @@
+placemat-board version=0
+
+rect "s1Solid0" {
+    at 0 0
+    seed 1201
+    size 160 90
+    fill "#a5d8ff" style=solid
+    stroke "#1e1e1e" width=2 roughness=1 dash=solid
+    z "a1"
+}
+
+rect "s2Hach00" {
+    at 220 0
+    seed 1202
+    size 160 90
+    fill "#b2f2bb" style=hachure
+    stroke "#1e1e1e" width=2 roughness=1 dash=dashed
+    z "a2"
+}
+
+ellipse "s3Cross0" {
+    at 440 0
+    seed 1203
+    size 160 90
+    fill "#ffec99" style=cross-hatch
+    stroke "#1e1e1e" width=2 roughness=1 dash=dotted
+    z "a3"
+}
+
+diamond "s4Zigz00" {
+    at 0 160
+    seed 1204
+    size 160 120
+    fill "#ffc9c9" style=zigzag
+    stroke "#1e1e1e80" width=2 roughness=1 dash=solid
+    z "a4"
+}
+
+line "s5Line00" {
+    at 220 180
+    seed 1205
+    points 0 0 160 80
+    stroke "#1e1e1e" width=0 roughness=1 dash=dashed
+    z "a5"
+}
+
+arrow "s6Arrow0" {
+    from 440 180
+    seed 1206
+    to 600 260
+    head start=arrow end=triangle
+    stroke "#1e1e1e" width=2 roughness=1 dash=solid
+    z "a6"
+}

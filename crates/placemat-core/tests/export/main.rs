@@ -2,6 +2,11 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 mod generator;
+mod golden;
 mod shapes;
 mod util;
 mod worst;
+
+#[allow(dead_code)]
+#[path = "../scene/util.rs"]
+mod scene_util;

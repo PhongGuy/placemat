@@ -94,7 +94,10 @@ fn run(case: &str, board: &Board) {
     let started = Instant::now();
     let face = ttf_parser::Face::parse(HAND_TTF, 0).unwrap();
     let upem = f64::from(face.units_per_em());
-    let scene = Scene::build(board, &FixedAdvance::new(0.6, 1.25));
+    let scene = Scene::build(
+        board,
+        &FixedAdvance::new(ADVANCE_EM as f32, LINE_HEIGHT_EM as f32),
+    );
     let b = scene.bounds().unwrap();
     let (x, y) = (b.x0 - MARGIN, b.y0 - MARGIN);
     let (w, h) = (b.width() + 2.0 * MARGIN, b.height() + 2.0 * MARGIN);

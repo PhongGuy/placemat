@@ -110,8 +110,7 @@ impl Ink {
     }
 
     /// How many points are captured.
-    // The draft rebuilds on `push` returning true, so only the unit tests read the count.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
         self.points.len()
     }

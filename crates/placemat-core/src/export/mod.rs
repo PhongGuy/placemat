@@ -42,7 +42,7 @@ impl Default for Options {
 pub struct Stats {
     /// Characters no bundled face could draw.
     pub missing_glyphs: usize,
-    /// The nodes usvg builds from the SVG: its root, one per element written, two per `<use>`.
+    /// The nodes the writer counted: one per SVG element written, plus the root.
     pub nodes: usize,
 }
 

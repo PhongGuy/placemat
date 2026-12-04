@@ -106,8 +106,8 @@ impl BundledMeasure {
             .map_or(FALLBACK_UNITS_PER_EM, Face::units_per_em)
     }
 
-    /// The baseline below a line's top at `size`: ascent and descent (hhea) centred in the
-    /// line height, as GPUI places it.
+    /// The baseline below a line's top at `size`: the face's ascender and descender centred in
+    /// the line height, as GPUI places it.
     pub fn baseline(self, size: f32, family: FontFamily) -> f32 {
         let (ascent, descent) = self.face(family).map_or(
             (FALLBACK_ASCENT_EM * size, FALLBACK_DESCENT_EM * size),

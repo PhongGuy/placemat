@@ -47,8 +47,11 @@ const ELEMENTS: &[&str] = &["svg", "g", "path", "rect", "defs", "use"];
 /// Nothing a board could inject: only allowlisted elements, no event handlers, every href a
 /// glyph def, and no external or scripted content.
 pub fn clean(svg: &str) {
+    // The writer never escapes a character by number, so any reference could only hide a name.
+    assert!(!svg.contains("&#"), "a character reference in the export");
+    let lower = svg.to_ascii_lowercase();
     for bad in ["url(", "@import"] {
-        assert!(!svg.contains(bad), "{bad} in the export");
+        assert!(!lower.contains(bad), "{bad} in the export");
     }
     // Every tag, opening or closing, must name an allowlisted element and end its name cleanly,
     // so a comment, a doctype or a prefixed name like `svg:script` fails too.
@@ -66,7 +69,6 @@ pub fn clean(svg: &str) {
             tag.chars().take(20).collect::<String>()
         );
     }
-    let lower = svg.to_ascii_lowercase();
     for (at, _) in lower.match_indices("on") {
         let before = lower[..at].chars().next_back();
         if !before.is_some_and(|c| c.is_whitespace() || c == '"' || c == '\'') {

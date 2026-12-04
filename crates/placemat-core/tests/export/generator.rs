@@ -7,14 +7,13 @@ use std::time::Instant;
 
 use placemat_core::board::Board;
 use placemat_core::font::HAND_TTF;
-use placemat_core::scene::{FixedAdvance, Op, Rect, Scene};
+use placemat_core::scene::{FixedAdvance, LINE_HEIGHT_EM, Op, Rect, Scene};
 use resvg::{tiny_skia, usvg};
 
 use crate::worst;
 
 const MARGIN: f64 = 16.0;
 const ADVANCE_EM: f64 = 0.6;
-const LINE_HEIGHT_EM: f64 = 1.25;
 const BASELINE_EM: f64 = 0.9;
 const PIXELS_MAX: f64 = 67_108_864.0;
 const SIDE_PX_MAX: f64 = 16_384.0;
@@ -94,10 +93,7 @@ fn run(case: &str, board: &Board) {
     let started = Instant::now();
     let face = ttf_parser::Face::parse(HAND_TTF, 0).unwrap();
     let upem = f64::from(face.units_per_em());
-    let scene = Scene::build(
-        board,
-        &FixedAdvance::new(ADVANCE_EM as f32, LINE_HEIGHT_EM as f32),
-    );
+    let scene = Scene::build(board, &FixedAdvance::new(ADVANCE_EM as f32, LINE_HEIGHT_EM));
     let b = scene.bounds().unwrap();
     let (x, y) = (b.x0 - MARGIN, b.y0 - MARGIN);
     let (w, h) = (b.width() + 2.0 * MARGIN, b.height() + 2.0 * MARGIN);
@@ -177,7 +173,7 @@ fn run(case: &str, board: &Board) {
             let s = sig8(size / upem);
             let (lx, ly) = (f64::from(label.at.0), f64::from(label.at.1));
             for (i, line) in label.lines.iter().enumerate() {
-                let top = ly + i as f64 * LINE_HEIGHT_EM * size;
+                let top = ly + i as f64 * f64::from(LINE_HEIGHT_EM) * size;
                 // Tag bands sit under their glyphs, placed by char counts as the layout does.
                 for r in &line.hidden {
                     tags += 1;
@@ -189,7 +185,7 @@ fn run(case: &str, board: &Board) {
                         num(lx + before * ADVANCE_EM * size),
                         num(top),
                         num(len * ADVANCE_EM * size),
-                        num(LINE_HEIGHT_EM * size)
+                        num(f64::from(LINE_HEIGHT_EM) * size)
                     );
                 }
                 let mut gx = lx;

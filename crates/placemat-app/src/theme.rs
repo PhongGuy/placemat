@@ -5,6 +5,7 @@ use std::borrow::Cow;
 
 use gpui_kit::component::{Theme, ThemeMode, ThemeRegistry};
 use gpui_kit::{App, Window, WindowAppearance};
+use placemat_core::font::INTER_REGULAR;
 
 use crate::viewer::measure::Faces;
 
@@ -14,7 +15,6 @@ pub const THEME_JSON: &str = include_str!("../assets/theme/placemat.json");
 pub const DARK: &str = "Placemat Dark";
 /// The name of the shipped light theme.
 pub const LIGHT: &str = "Placemat Light";
-pub use placemat_core::font::INTER_REGULAR;
 /// The bundled TrueType fonts: Inter Regular, Medium, SemiBold and Italic.
 pub const FONTS: [&[u8]; 4] = [
     INTER_REGULAR,

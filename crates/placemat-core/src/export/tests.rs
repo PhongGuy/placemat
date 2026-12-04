@@ -1,5 +1,5 @@
 use super::svg::{num, sig8};
-use super::{ExportError, Options, write_svg};
+use super::{ExportError, Options, render_png, write_svg};
 use crate::board::{Board, Boxed, Element, ElementId, Kind, Point, Seed, Size, ZKey};
 
 #[test]
@@ -170,4 +170,50 @@ fn glyphs_bands_and_boxes_count_their_nodes() {
         stats.nodes - 1,
     );
     assert!(matches!(r, Err(ExportError::TooLarge { .. })), "{r:?}");
+}
+
+#[test]
+fn a_png_past_its_svg_cap_is_too_large_in_pixels() {
+    let r = render_png(&one_box(), 2, &Options::default(), 100, 1 << 20);
+    let s = crate::scene::Scene::build(&one_box(), &crate::font::BundledMeasure)
+        .bounds()
+        .unwrap();
+    // The viewBox side as written, times the scale, rounded up.
+    let px = |side: f64| (num(side + 32.0).parse::<f64>().unwrap() * 2.0).ceil() as u32;
+    let (w, h) = (px(s.width()), px(s.height()));
+    assert!(
+        matches!(r, Err(ExportError::TooLarge { width, height }) if (width, height) == (w, h)),
+        "{r:?}"
+    );
+}
+
+#[test]
+fn a_png_past_its_node_cap_is_too_large() {
+    let mut b = one_box();
+    let mut t = crate::board::Text::new(Point::new(0, 200), "abcdef".into());
+    t.font.size = 200;
+    b.insert(Element::new(
+        ElementId::new("t").unwrap(),
+        Seed::new(1).unwrap(),
+        ZKey::new("a2").unwrap(),
+        Kind::Text(t),
+    ))
+    .unwrap();
+    let nodes = crate::export::svg(&b, &Options::default(), &mut Vec::new())
+        .unwrap()
+        .nodes;
+    let r = render_png(&b, 1, &Options::default(), 1 << 20, nodes - 1);
+    assert!(matches!(r, Err(ExportError::TooLarge { .. })), "{r:?}");
+    assert!(render_png(&b, 1, &Options::default(), 1 << 20, nodes).is_ok());
+}
+
+#[test]
+fn a_scale_outside_one_to_two_is_clamped() {
+    let at = |s| {
+        render_png(&one_box(), s, &Options::default(), 1 << 20, 1 << 20)
+            .unwrap()
+            .len()
+    };
+    assert_eq!(at(0), at(1));
+    assert_eq!(at(9), at(2));
 }

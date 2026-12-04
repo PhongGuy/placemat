@@ -3,6 +3,8 @@
 
 mod generator;
 mod golden;
+mod measure;
+mod png;
 mod shapes;
 mod text;
 mod util;

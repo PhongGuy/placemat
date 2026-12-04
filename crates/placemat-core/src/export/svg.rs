@@ -96,14 +96,16 @@ impl<W: Write> Write for Capped<W> {
     }
 }
 
-/// Writes `board` as described in [`super::write_svg`].
-pub(super) fn write(
-    board: &Board,
-    options: &Options,
-    out: &mut impl Write,
-    cap: usize,
-    nodes: usize,
-) -> Result<Stats, ExportError> {
+/// A board's scene and the frame its viewBox writes, so the SVG and the PNG size agree.
+pub(super) struct Framed {
+    scene: Scene,
+    bounds: Rect,
+    /// The viewBox: x, y, width and height in world units, before rounding to hundredths.
+    pub(super) frame: [f64; 4],
+}
+
+/// The scene of `board` framed by the content bounds plus the margin; `Empty` when nothing draws.
+pub(super) fn frame(board: &Board, options: &Options) -> Result<Framed, ExportError> {
     let scene = Scene::build(board, &BundledMeasure);
     let bounds = scene.bounds().ok_or(ExportError::Empty)?;
     let margin = f64::from(options.margin);
@@ -118,6 +120,43 @@ pub(super) fn write(
         bounds.width() + 2.0 * margin,
         bounds.height() + 2.0 * margin,
     ];
+    Ok(Framed {
+        scene,
+        bounds,
+        frame,
+    })
+}
+
+/// `v` as the writer writes it, rounded to hundredths.
+pub(super) fn written(v: f64) -> f64 {
+    (v * 100.0).round() / 100.0
+}
+
+/// Writes `board` as described in [`super::write_svg`].
+pub(super) fn write(
+    board: &Board,
+    options: &Options,
+    out: &mut impl Write,
+    cap: usize,
+    nodes: usize,
+) -> Result<Stats, ExportError> {
+    write_framed(&frame(board, options)?, board, options, out, cap, nodes)
+}
+
+/// Writes the framed scene of `board`; a cap overrun is `TooLarge` in world units.
+pub(super) fn write_framed(
+    framed: &Framed,
+    board: &Board,
+    options: &Options,
+    out: &mut impl Write,
+    cap: usize,
+    nodes: usize,
+) -> Result<Stats, ExportError> {
+    let Framed {
+        scene,
+        bounds,
+        frame,
+    } = framed;
     // usvg's root counts before any tag does.
     let mut w = Capped {
         inner: BufWriter::new(out),
@@ -127,7 +166,7 @@ pub(super) fn write(
         nodes_max: nodes,
         over: false,
     };
-    match document(&mut w, board, &scene, bounds, options, frame)
+    match document(&mut w, board, scene, *bounds, options, *frame)
         .and_then(|missing| w.flush().map(|()| missing))
     {
         Ok(missing_glyphs) => Ok(Stats {

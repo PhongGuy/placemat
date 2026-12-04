@@ -1,4 +1,4 @@
-use super::{CAPTURE_LERP, Ink, cap, simplify, tolerance};
+use super::{CAPTURE_LERP, Ink, cap, simplify, to_segment, tolerance};
 use crate::board::{Board, Element, ElementId, Kind, LIMITS, Path, Point, Seed, ZKey};
 
 fn line(id: &str, n: usize) -> Element {
@@ -8,18 +8,6 @@ fn line(id: &str, n: usize) -> Element {
         ZKey::new("a1").unwrap(),
         Kind::Line(Path::new(Point::new(0, 0), vec![Point::new(0, 0); n])),
     )
-}
-
-/// Distance from `p` to the segment `a`-`b`.
-fn to_segment(p: (f64, f64), a: (f64, f64), b: (f64, f64)) -> f64 {
-    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
-    let len2 = dx * dx + dy * dy;
-    let t = if len2 == 0.0 {
-        0.0
-    } else {
-        (((p.0 - a.0) * dx + (p.1 - a.1) * dy) / len2).clamp(0.0, 1.0)
-    };
-    (p.0 - a.0 - t * dx).hypot(p.1 - a.1 - t * dy)
 }
 
 #[test]

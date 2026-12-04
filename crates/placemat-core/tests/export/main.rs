@@ -4,6 +4,7 @@
 mod generator;
 mod golden;
 mod shapes;
+mod text;
 mod util;
 mod worst;
 

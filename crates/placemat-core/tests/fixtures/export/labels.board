@@ -1,0 +1,38 @@
+placemat-board version=0
+
+text "lHand001" {
+    at 0 0
+    seed 11
+    content "Hand left\nsecond line"
+    font family=hand size=20 align=left
+    stroke "#1e1e1e" width=2 roughness=1 dash=solid
+    z "a1"
+}
+
+text "lNorm002" {
+    at 0 100
+    seed 12
+    content "Normal centre\nmid"
+    font family=normal size=20 align=center
+    stroke "#1971c2" width=2 roughness=1 dash=solid
+    z "a2"
+}
+
+text "lCode003" {
+    at 0 200
+    seed 13
+    content "fn code() {}\nright"
+    font family=code size=16 align=right
+    stroke "#2f9e44" width=2 roughness=1 dash=solid
+    z "a3"
+}
+
+rect "lRect004" {
+    at 300 0
+    seed 14
+    size 200 120
+    fill "#a5d8ff" style=solid
+    stroke "#1e1e1e" width=2 roughness=1 dash=solid
+    label "Box\nlabel"
+    z "a4"
+}

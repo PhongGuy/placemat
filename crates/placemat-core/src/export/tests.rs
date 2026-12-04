@@ -1,4 +1,4 @@
-use super::svg::num;
+use super::svg::{num, sig8};
 use super::{ExportError, Options, write_svg};
 use crate::board::{Board, Boxed, Element, ElementId, Kind, Point, Seed, Size, ZKey};
 
@@ -123,4 +123,51 @@ fn a_failing_writer_is_an_io_error() {
         usize::MAX,
     );
     assert!(matches!(r, Err(ExportError::Io(_))), "{r:?}");
+}
+
+#[test]
+fn scales_keep_eight_significant_digits() {
+    for (v, s) in [
+        (0.01953125, "0.01953125"),
+        (0.1, "0.1"),
+        (0.002, "0.002"),
+        (1.0 / 2048.0 * 20.0, "0.009765625"),
+        (1.0 / 3.0, "0.33333333"),
+    ] {
+        assert_eq!(sig8(v), s, "{v}");
+    }
+}
+
+#[test]
+fn glyphs_bands_and_boxes_count_their_nodes() {
+    let mut b = Board::new();
+    let t = crate::board::Text::new(Point::new(0, 0), "a b\u{200b}\u{6f22}".into());
+    b.insert(Element::new(
+        ElementId::new("t").unwrap(),
+        Seed::new(1).unwrap(),
+        ZKey::new("a1").unwrap(),
+        Kind::Text(t),
+    ))
+    .unwrap();
+    let mut out = Vec::new();
+    let stats = write_svg(&b, &Options::default(), &mut out, 1 << 20, usize::MAX).unwrap();
+    let svg = std::str::from_utf8(&out).unwrap();
+    assert!(
+        svg.contains("<use ") && svg.contains(r##"fill="#f7f7f9""##) && stats.missing_glyphs == 1,
+        "{svg}"
+    );
+    assert!(
+        stats.nodes >= tag_nodes(svg),
+        "{} counted, {} in the text",
+        stats.nodes,
+        tag_nodes(svg)
+    );
+    let r = write_svg(
+        &b,
+        &Options::default(),
+        &mut Vec::new(),
+        1 << 20,
+        stats.nodes - 1,
+    );
+    assert!(matches!(r, Err(ExportError::TooLarge { .. })), "{r:?}");
 }

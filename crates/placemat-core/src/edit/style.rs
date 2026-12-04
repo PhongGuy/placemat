@@ -103,6 +103,8 @@ pub fn style_summary(doc: &Document) -> StyleSummary {
         }
         if t.stroke {
             s.width = s.width.and(e.stroke.width);
+        }
+        if t.shape_stroke {
             s.roughness = s.roughness.and(e.stroke.roughness);
             s.dash = s.dash.and(e.stroke.dash);
         }
@@ -132,8 +134,10 @@ pub fn style_summary(doc: &Document) -> StyleSummary {
 pub(crate) struct Takes {
     /// The outline colour.
     pub(crate) stroke_colour: bool,
-    /// The outline width, roughness and dash.
+    /// The outline width.
     pub(crate) stroke: bool,
+    /// Roughness and dash: every stroked kind but freedraw, whose ink has neither.
+    pub(crate) shape_stroke: bool,
     /// The end marks.
     pub(crate) heads: bool,
     /// The interior fill.
@@ -142,15 +146,17 @@ pub(crate) struct Takes {
 
 /// The rows `kind` takes. Exhaustive, so a new kind must state its rows here.
 pub(crate) fn takes(kind: &Kind) -> Takes {
-    let (stroke, heads, fill) = match kind {
-        Kind::Rect(_) | Kind::Ellipse(_) | Kind::Diamond(_) => (true, false, true),
-        Kind::Line(_) | Kind::Freedraw(_) => (true, false, false),
-        Kind::Arrow(_) => (true, true, false),
-        Kind::Text(_) => (false, false, false),
+    let (stroke, shape_stroke, heads, fill) = match kind {
+        Kind::Rect(_) | Kind::Ellipse(_) | Kind::Diamond(_) => (true, true, false, true),
+        Kind::Line(_) => (true, true, false, false),
+        Kind::Freedraw(_) => (true, false, false, false),
+        Kind::Arrow(_) => (true, true, true, false),
+        Kind::Text(_) => (false, false, false, false),
     };
     Takes {
         stroke_colour: true,
         stroke,
+        shape_stroke,
         heads,
         fill,
     }
@@ -166,10 +172,12 @@ pub(crate) fn restyled(e: &Element, p: &StylePatch) -> Element {
     {
         out.stroke.colour = c;
     }
-    if t.stroke {
-        if let Some(w) = p.width {
-            out.stroke.width = w;
-        }
+    if t.stroke
+        && let Some(w) = p.width
+    {
+        out.stroke.width = w;
+    }
+    if t.shape_stroke {
         if let Some(r) = p.roughness {
             out.stroke.roughness = r;
         }

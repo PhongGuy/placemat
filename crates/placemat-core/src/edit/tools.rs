@@ -10,7 +10,7 @@ use super::{
     Button, Document, Effect, HIT_MARGIN_PX, Handle, Pointer, SelectTool, Selection, TextTarget,
     editable_text, handle_at, resize, snapped,
 };
-use crate::board::{Element, ElementId, Fill, FillStyle, Kind, Rng, Text};
+use crate::board::{Element, ElementId, Fill, FillStyle, Kind, Path, Point, Rng, Text};
 use crate::scene::{Draft, Rect, TextMeasure};
 
 /// A tool the user can pick.
@@ -319,8 +319,13 @@ impl Tools {
     /// table as the selection; every row `Absent` for Select.
     pub fn style_defaults(&self) -> StyleSummary {
         // Build the shape the tool would draw and read its rows through `takes`, so tools and
-        // selections share one applicability table.
-        let Some(kind) = create::shape(self.active, (0.0, 0.0), &self.style) else {
+        // selections share one applicability table. The pen draws no shape, so it reads an empty
+        // freedraw's rows.
+        let kind = if self.active == ToolKind::Pen {
+            Kind::Freedraw(Path::new(Point::new(0, 0), Vec::new()))
+        } else if let Some(kind) = create::shape(self.active, (0.0, 0.0), &self.style) {
+            kind
+        } else {
             return StyleSummary::default();
         };
         let t = style::takes(&kind);
@@ -332,8 +337,8 @@ impl Tools {
         StyleSummary {
             stroke_colour: row(t.stroke_colour, stroke.colour),
             width: row(t.stroke, stroke.width),
-            roughness: row(t.stroke, stroke.roughness),
-            dash: row(t.stroke, stroke.dash),
+            roughness: row(t.shape_stroke, stroke.roughness),
+            dash: row(t.shape_stroke, stroke.dash),
             fill_colour: row(t.fill, fill),
             fill_style: row(t.fill, self.fill_style),
             start_head: row(t.heads, heads.start),

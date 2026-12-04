@@ -148,9 +148,9 @@ fn lines_freehand_and_diamonds_take_the_stroke() {
     golden(
         &canonical("freedraw"),
         "f7Hj2kLm",
-        patch(|p| p.dash = Some(Dash::Dashed)),
+        patch(|p| p.width = Some(40)),
         WEB_STROKE,
-        r##"stroke "#1e1e1e" width=2 roughness=1 dash=dashed"##,
+        r##"stroke "#1e1e1e" width=4 roughness=1 dash=solid"##,
     );
     // Only the stroke line changes, so the fill's explicit alpha `ff` is kept.
     golden(
@@ -160,6 +160,25 @@ fn lines_freehand_and_diamonds_take_the_stroke() {
         r##"stroke "#868e96" width=0.5 roughness=10 dash=dotted"##,
         r##"stroke "#868e96" width=1 roughness=10 dash=dotted"##,
     );
+}
+
+#[test]
+fn a_freehand_takes_no_roughness_or_dash() {
+    unchanged(
+        &canonical("freedraw"),
+        &["f7Hj2kLm"],
+        patch(|p| {
+            p.roughness = Some(0);
+            p.dash = Some(Dash::Dashed);
+        }),
+    );
+    let red = r##"stroke "#e03131" width=2 roughness=1 dash=solid"##;
+    let every = patch(|p| {
+        p.stroke_colour = Some(RED);
+        p.roughness = Some(0);
+        p.dash = Some(Dash::Dotted);
+    });
+    golden(&canonical("freedraw"), "f7Hj2kLm", every, WEB_STROKE, red);
 }
 
 #[test]

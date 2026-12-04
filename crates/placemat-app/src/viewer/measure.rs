@@ -5,22 +5,16 @@ use std::sync::{Arc, LazyLock};
 
 use gpui_kit::{FontId, TextSystem, font, px};
 use placemat_core::board::FontFamily;
-use placemat_core::font::{Coverage, HAND_TTF};
+use placemat_core::font::{Coverage, HAND_TTF, INTER_REGULAR};
 use placemat_core::scene::TextMeasure;
 
-use crate::theme::INTER_REGULAR;
-
-/// Line height as a multiple of the font size, for layout and for painting labels.
-pub const LINE_HEIGHT_EM: f32 = 1.25;
+pub use placemat_core::font::advance_sum;
+pub use placemat_core::scene::LINE_HEIGHT_EM;
 
 /// The face hand text and labels paint in, once it is registered.
 pub const HAND_FACE: &str = placemat_core::font::HAND_FAMILY;
 /// The face Normal and Code paint in, and Hand when the hand face did not load.
 pub const PLAIN_FACE: &str = "Inter";
-
-/// The em fraction a char counts for when the face has no glyph for it: the width of the CJK
-/// fallback faces that paint it. Shared by every family.
-const MISSING_ADVANCE_EM: f32 = 1.0;
 
 // Which chars each face lacks comes from its own cmap, parsed once: DirectWrite gives an
 // unmapped char a placeholder advance, so the platform cannot be asked.
@@ -114,12 +108,4 @@ impl TextMeasure for GpuiMeasure {
     fn line_height(&self, size: f32, _: FontFamily) -> f32 {
         LINE_HEIGHT_EM * size
     }
-}
-
-/// Sum of per-char advances at `size`; a char whose advance is None (the face lacks it) counts
-/// 1 em (`size`).
-pub fn advance_sum(line: &str, size: f32, advance: impl Fn(char) -> Option<f32>) -> f32 {
-    line.chars()
-        .map(|c| advance(c).unwrap_or(MISSING_ADVANCE_EM * size))
-        .sum()
 }

@@ -1,17 +1,39 @@
-//! The bundled hand font (Excalifont merged into one TTF and renamed; see
-//! assets/fonts/hand/PROVENANCE.md) and which chars a bundled font has a glyph for.
+//! The bundled fonts: the hand font (Excalifont merged into one TTF and renamed; see
+//! assets/fonts/hand/PROVENANCE.md) and Inter Regular, which chars a bundled font has a glyph
+//! for, and [`BundledMeasure`], which lays out and outlines text from their own tables.
+
+use std::sync::LazyLock;
+
+use ttf_parser::{Face, GlyphId, OutlineBuilder};
+
+use crate::board::FontFamily;
+use crate::scene::{LINE_HEIGHT_EM, TextMeasure};
 
 /// The family name the bundled hand font registers under.
 pub const HAND_FAMILY: &str = "Placemat Hand";
 /// The bundled hand font, a TrueType file.
 pub const HAND_TTF: &[u8] = include_bytes!("../../../assets/fonts/hand/PlacematHand-Regular.ttf");
+/// Inter Regular, the face Normal and Code text measure and paint in.
+pub const INTER_REGULAR: &[u8] = include_bytes!("../../../assets/fonts/inter/Inter-Regular.ttf");
+
+/// The em fraction a char counts for when the face has no glyph for it: the width of the CJK
+/// fallback faces that paint it. Shared by every family.
+pub const MISSING_ADVANCE_EM: f32 = 1.0;
+
+/// Sum of per-char advances at `size`; a char whose advance is None (the face lacks it) counts
+/// `MISSING_ADVANCE_EM * size`.
+pub fn advance_sum(line: &str, size: f32, advance: impl Fn(char) -> Option<f32>) -> f32 {
+    line.chars()
+        .map(|c| advance(c).unwrap_or(MISSING_ADVANCE_EM * size))
+        .sum()
+}
 
 /// Which chars a bundled font has a glyph for, read from its cmap rather than from a platform
 /// that may report a placeholder glyph for a char the font lacks.
 #[derive(Clone)]
 #[non_exhaustive]
 pub struct Coverage {
-    face: Option<ttf_parser::Face<'static>>,
+    face: Option<Face<'static>>,
 }
 
 impl Coverage {
@@ -19,15 +41,13 @@ impl Coverage {
     /// every char, leaving the platform's advance to decide.
     pub fn new(ttf: &'static [u8]) -> Self {
         Self {
-            face: ttf_parser::Face::parse(ttf, 0).ok(),
+            face: Face::parse(ttf, 0).ok(),
         }
     }
 
     /// Whether the font maps `c` to a glyph other than `.notdef`.
     pub fn covers(&self, c: char) -> bool {
-        self.face
-            .as_ref()
-            .is_none_or(|f| f.glyph_index(c).is_some_and(|g| g.0 != 0))
+        self.face.as_ref().is_none_or(|f| glyph_of(f, c).is_some())
     }
 }
 
@@ -36,5 +56,125 @@ impl std::fmt::Debug for Coverage {
         f.debug_struct("Coverage")
             .field("parsed", &self.face.is_some())
             .finish()
+    }
+}
+
+/// The cmap rule both [`Coverage`] and [`BundledMeasure`] read: a glyph other than `.notdef`.
+fn glyph_of(face: &Face<'_>, c: char) -> Option<GlyphId> {
+    face.glyph_index(c).filter(|g| g.0 != 0)
+}
+
+// Each face is parsed once; a face that fails to parse lacks every char.
+static HAND_FACE: LazyLock<Option<Face<'static>>> = LazyLock::new(|| Face::parse(HAND_TTF, 0).ok());
+static INTER_FACE: LazyLock<Option<Face<'static>>> =
+    LazyLock::new(|| Face::parse(INTER_REGULAR, 0).ok());
+
+/// Font units per em, and the ascent and descent in em, assumed when a face does not parse.
+const FALLBACK_UNITS_PER_EM: u16 = 1000;
+const FALLBACK_ASCENT_EM: f32 = 0.8;
+const FALLBACK_DESCENT_EM: f32 = 0.2;
+
+/// Layout and glyphs from the bundled faces' own tables: Hand in the hand face, Normal and
+/// Code in Inter Regular. A face that fails to parse lacks every char.
+// A unit marker, so not non_exhaustive: callers name it.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct BundledMeasure;
+
+impl BundledMeasure {
+    fn face(self, family: FontFamily) -> Option<&'static Face<'static>> {
+        match family {
+            FontFamily::Hand => HAND_FACE.as_ref(),
+            FontFamily::Normal | FontFamily::Code => INTER_FACE.as_ref(),
+        }
+    }
+
+    /// The hmtx advance of `c` at `size` in `family`'s face, or None when the face lacks it.
+    pub fn advance(self, c: char, size: f32, family: FontFamily) -> Option<f32> {
+        let face = self.face(family)?;
+        let advance = face.glyph_hor_advance(glyph_of(face, c)?)?;
+        Some(f32::from(advance) * size / f32::from(face.units_per_em()))
+    }
+
+    /// The glyph id `family`'s face maps `c` to, never `.notdef`.
+    pub fn glyph(self, c: char, family: FontFamily) -> Option<u16> {
+        glyph_of(self.face(family)?, c).map(|g| g.0)
+    }
+
+    /// The font units per em of `family`'s face.
+    pub fn units_per_em(self, family: FontFamily) -> u16 {
+        self.face(family)
+            .map_or(FALLBACK_UNITS_PER_EM, Face::units_per_em)
+    }
+
+    /// The baseline below a line's top at `size`: the face's ascender and descender centred in
+    /// the line height, as GPUI places it.
+    pub fn baseline(self, size: f32, family: FontFamily) -> f32 {
+        let (ascent, descent) = self.face(family).map_or(
+            (FALLBACK_ASCENT_EM * size, FALLBACK_DESCENT_EM * size),
+            |f| {
+                let em = |v: i16| f32::from(v) * size / f32::from(f.units_per_em());
+                (em(f.ascender()), -em(f.descender()))
+            },
+        );
+        (LINE_HEIGHT_EM * size - ascent - descent) / 2.0 + ascent
+    }
+
+    /// The outline of `glyph` in `family`'s face, in font units with y pointing down, or None
+    /// when the glyph is blank or the face lacks it.
+    pub fn outline(self, family: FontFamily, glyph: u16) -> Option<Vec<GlyphOp>> {
+        let mut ops = Outline(Vec::new());
+        self.face(family)?.outline_glyph(GlyphId(glyph), &mut ops)?;
+        Some(ops.0)
+    }
+}
+
+impl TextMeasure for BundledMeasure {
+    fn line_width(&self, line: &str, size: f32, family: FontFamily) -> f32 {
+        advance_sum(line, size, |c| self.advance(c, size, family))
+    }
+
+    fn line_height(&self, size: f32, _: FontFamily) -> f32 {
+        LINE_HEIGHT_EM * size
+    }
+}
+
+/// One outline command in font units, y pointing down.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum GlyphOp {
+    /// Starts a contour at (x, y).
+    Move(f32, f32),
+    /// A straight segment to (x, y).
+    Line(f32, f32),
+    /// A quadratic curve: control (x1, y1), then the end (x, y).
+    Quad([f32; 4]),
+    /// A cubic curve: controls (x1, y1) and (x2, y2), then the end (x, y).
+    Cubic([f32; 6]),
+    /// Closes the contour.
+    Close,
+}
+
+/// Collects a glyph's outline, flipping the font's y-up units to the scene's y-down.
+struct Outline(Vec<GlyphOp>);
+
+impl OutlineBuilder for Outline {
+    fn move_to(&mut self, x: f32, y: f32) {
+        self.0.push(GlyphOp::Move(x, -y));
+    }
+
+    fn line_to(&mut self, x: f32, y: f32) {
+        self.0.push(GlyphOp::Line(x, -y));
+    }
+
+    fn quad_to(&mut self, x1: f32, y1: f32, x: f32, y: f32) {
+        self.0.push(GlyphOp::Quad([x1, -y1, x, -y]));
+    }
+
+    fn curve_to(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, x: f32, y: f32) {
+        self.0.push(GlyphOp::Cubic([x1, -y1, x2, -y2, x, -y]));
+    }
+
+    fn close(&mut self) {
+        self.0.push(GlyphOp::Close);
     }
 }

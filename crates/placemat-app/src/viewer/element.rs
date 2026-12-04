@@ -15,13 +15,11 @@ use gpui_kit::{
     MouseUpEvent, Path, PathBuilder, PathStyle, Pixels, Point, Rgba, SharedString, StrokeOptions,
     Style, TextAlign, TextRun, Window, fill, font, outline, point, px, relative, size,
 };
-use placemat_core::board::{
-    Align, Appearance, Board, Element as BoardItem, Fill, Kind, LABEL_FONT, Stroke,
-};
+use placemat_core::board::{Align, Appearance, Board, Element as BoardItem, Fill, Stroke};
 use placemat_core::edit::{OUTLINE_GAP_PX, Selection};
 use placemat_core::scene::{
-    Camera, Detail, Draft, Label, LabelLine, Op, OpSet, Rect, Scene, SetKind, Visible, dash_array,
-    label_px,
+    Camera, Detail, Draft, Label, LabelLine, Op, OpSet, Paint, Rect, Scene, SetKind, Visible,
+    dash_array, fill_of, label_px, set_colour, set_paint,
 };
 
 use crate::viewer::budget::{
@@ -551,26 +549,21 @@ struct Shape {
     dash: Option<[f32; 2]>,
 }
 
-/// What `set` paints as: thin ink strokes its `spine` (or its polygon when it has none)
-/// `HAIRLINE_PX` wide; wide ink and every other set paint their own ops.
+/// What `set` paints and how: thin ink strokes its `spine` (or its polygon when it has none);
+/// every other set paints its own ops.
 fn painted_ops<'a>(
     set: &'a OpSet,
     spine: Option<&'a OpSet>,
     stroke: &Stroke,
     zoom: f64,
-) -> (&'a [Op], bool) {
-    match set.kind {
-        SetKind::Ink if paint::ink_thin(stroke.width, zoom) => {
-            (spine.map_or(&set.ops, |s| &s.ops), true)
-        }
-        SetKind::Ink
-        | SetKind::Fill
-        | SetKind::Solid
-        | SetKind::Sketch
-        | SetKind::Stroke
-        | SetKind::Undashed
-        | _ => (&set.ops, false),
-    }
+) -> (&'a [Op], Paint) {
+    let (paint, thin) = set_paint(set.kind, stroke, zoom);
+    let ops = if thin {
+        spine.map_or(&set.ops, |s| &s.ops)
+    } else {
+        &set.ops
+    };
+    (ops, paint)
 }
 
 /// Prices `set` as `path_of` builds it; `spine` is its geometry's, which thin ink paints.
@@ -582,23 +575,21 @@ fn shape(
     view: View,
 ) -> Shape {
     let zoom = view.camera.zoom;
-    let (ops, thin) = painted_ops(set, spine, stroke, zoom);
+    let (ops, painted) = painted_ops(set, spine, stroke, zoom);
     let w = paint::walk(ops, origin, view.camera, view.scale);
     let len = w.len as f32;
-    let (width, dash) = match set.kind {
-        SetKind::Fill | SetKind::Solid => (0.0, None),
-        SetKind::Ink => (if thin { paint::HAIRLINE_PX } else { 0.0 }, None),
-        SetKind::Sketch => (paint::sketch_px(stroke.width, zoom), None),
-        SetKind::Undashed => (paint::stroke_px(stroke.width, zoom), None),
-        SetKind::Stroke | _ => {
-            let width = paint::stroke_px(stroke.width, zoom);
-            (width, dash_array(stroke.dash, width, len))
+    let (width, dash, filled) = match painted {
+        Paint::Stroke { width, dashed } => {
+            let dash = dashed
+                .then(|| dash_array(stroke.dash, width, len))
+                .flatten();
+            (width, dash, false)
         }
+        Paint::Fill { .. } | _ => (0.0, None, true),
     };
     let dashes = dash.map_or(0.0, |[on, off]| len / (on + off));
     let s = view.scale;
     // Fills list their own curves; strokes, thin ink included, their flattened outline.
-    let filled = fills(set.kind, thin);
     let curves = if filled {
         w.fill_curves
     } else {
@@ -669,7 +660,7 @@ fn build(
         draws.push(dot(p, &stroke, view, corner));
         return;
     }
-    let fill = fill_of(e);
+    let fill = fill_of(&e.kind);
     for (set, dash) in p.sets() {
         let Some(colour) = ink(set.kind, &stroke, fill, view.appearance) else {
             continue;
@@ -680,16 +671,7 @@ fn build(
         }
     }
     if let Some(label) = v.geometry.label.as_ref().filter(|_| label && p.grant.label) {
-        let align = match &e.kind {
-            Kind::Text(t) => text_align(t.font.align),
-            Kind::Rect(_)
-            | Kind::Ellipse(_)
-            | Kind::Diamond(_)
-            | Kind::Line(_)
-            | Kind::Arrow(_)
-            | Kind::Freedraw(_)
-            | _ => text_align(LABEL_FONT.align),
-        };
+        let align = text_align(label.align);
         label_lines(draws, label, align, &stroke, v.origin, view, corner, window);
     }
 }
@@ -697,7 +679,7 @@ fn build(
 /// The paths a shape being drawn paints: every `rough` set at Full detail, inked as a
 /// committed element of the same stroke and fill would be.
 fn draft_draws(e: &BoardItem, d: &Draft, view: View, corner: (f32, f32)) -> Vec<Draw> {
-    let (stroke, fill, origin) = (e.stroke, fill_of(e), d.origin);
+    let (stroke, fill, origin) = (e.stroke, fill_of(&e.kind), d.origin);
     let (camera, scale, spine) = (view.camera, view.scale, d.geometry.spine.as_ref());
     paint::painted(&d.geometry, Detail::Full)
         .filter_map(|set| {
@@ -780,16 +762,7 @@ fn overlay(
 /// The colour a set of `kind` paints in on `appearance`'s canvas: outlines and heads in
 /// the stroke colour, fills and fill lines in the fill colour, None when there is no fill.
 fn ink(kind: SetKind, stroke: &Stroke, fill: Fill, appearance: Appearance) -> Option<Rgba> {
-    let fill_colour = match fill {
-        Fill::Colour { colour, .. } => Some(paint::rgba(colour.shown(appearance))),
-        Fill::None | _ => None,
-    };
-    match kind {
-        SetKind::Fill | SetKind::Sketch => fill_colour,
-        SetKind::Stroke | SetKind::Undashed | SetKind::Solid | SetKind::Ink | _ => {
-            Some(paint::rgba(stroke.colour.shown(appearance)))
-        }
-    }
+    set_colour(kind, stroke, fill).map(|c| paint::rgba(c.shown(appearance)))
 }
 
 /// Builds one op set as a canvas path in window pixels, thin ink as its `spine` stroke;
@@ -809,30 +782,21 @@ fn path_of(
     scale: f64,
 ) -> Option<Path> {
     let zoom = camera.zoom;
-    let (ops, thin) = painted_ops(set, spine, stroke, zoom);
-    let mut b = match set.kind {
-        SetKind::Fill | SetKind::Solid => PathBuilder::fill(),
-        SetKind::Ink if thin => stroked(paint::HAIRLINE_PX),
-        // Ink is one self-crossing outline, so a loop in the stroke stays solid only by winding.
-        SetKind::Ink => PathBuilder::fill().with_style(PathStyle::Fill(FillOptions {
-            fill_rule: FillRule::NonZero,
-        })),
-        SetKind::Sketch => stroked(paint::sketch_px(stroke.width, zoom)),
-        SetKind::Stroke | SetKind::Undashed | _ => stroked(paint::stroke_px(stroke.width, zoom)),
+    let (ops, painted) = painted_ops(set, spine, stroke, zoom);
+    let (mut b, filled) = match painted {
+        Paint::Stroke { width, .. } => (stroked(width), false),
+        Paint::Fill { nonzero: true } => (
+            PathBuilder::fill().with_style(PathStyle::Fill(FillOptions {
+                fill_rule: FillRule::NonZero,
+            })),
+            true,
+        ),
+        Paint::Fill { .. } | _ => (PathBuilder::fill(), true),
     };
     if let Some([on, off]) = dash {
         b = b.dash_array(&[px(on), px(off)]);
     }
-    trace(b, ops, fills(set.kind, thin), origin, camera, corner, scale)
-}
-
-/// Whether a set of `kind` paints as a fill: Fill and Solid always, Ink unless it is `thin`.
-fn fills(kind: SetKind, thin: bool) -> bool {
-    match kind {
-        SetKind::Fill | SetKind::Solid => true,
-        SetKind::Ink => !thin,
-        SetKind::Sketch | SetKind::Stroke | SetKind::Undashed | _ => false,
-    }
+    trace(b, ops, filled, origin, camera, corner, scale)
 }
 
 /// A stroke builder `width` px wide. Strokes join with bevels and arrive as lines: tiny-skia's
@@ -987,13 +951,6 @@ fn label_runs(line: &LabelLine, ink: Hsla, tags: TagColours, face: &'static str)
         runs.push(run(line.text.len() - at, ink, None));
     }
     runs
-}
-
-fn fill_of(e: &BoardItem) -> Fill {
-    match &e.kind {
-        Kind::Rect(b) | Kind::Ellipse(b) | Kind::Diamond(b) => b.fill,
-        Kind::Line(_) | Kind::Arrow(_) | Kind::Text(_) | Kind::Freedraw(_) | _ => Fill::None,
-    }
 }
 
 fn text_align(align: Align) -> TextAlign {

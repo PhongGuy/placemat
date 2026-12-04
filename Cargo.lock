@@ -5784,6 +5784,7 @@ dependencies = [
  "rust-embed",
  "tempfile",
  "thiserror 2.0.21",
+ "ttf-parser",
  "winresource",
 ]
 
@@ -5799,6 +5800,7 @@ dependencies = [
  "libc",
  "minisign",
  "minisign-verify",
+ "resvg 0.49.0",
  "roughr",
  "semver",
  "serde",

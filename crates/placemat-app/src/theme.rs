@@ -5,6 +5,7 @@ use std::borrow::Cow;
 
 use gpui_kit::component::{Theme, ThemeMode, ThemeRegistry};
 use gpui_kit::{App, Window, WindowAppearance};
+use placemat_core::font::INTER_REGULAR;
 
 use crate::viewer::measure::Faces;
 
@@ -14,14 +15,12 @@ pub const THEME_JSON: &str = include_str!("../assets/theme/placemat.json");
 pub const DARK: &str = "Placemat Dark";
 /// The name of the shipped light theme.
 pub const LIGHT: &str = "Placemat Light";
-/// Inter Regular, the face plain text measures and paints in.
-pub const INTER_REGULAR: &[u8] = include_bytes!("../assets/fonts/Inter-Regular.ttf");
 /// The bundled TrueType fonts: Inter Regular, Medium, SemiBold and Italic.
 pub const FONTS: [&[u8]; 4] = [
     INTER_REGULAR,
-    include_bytes!("../assets/fonts/Inter-Medium.ttf"),
-    include_bytes!("../assets/fonts/Inter-SemiBold.ttf"),
-    include_bytes!("../assets/fonts/Inter-Italic.ttf"),
+    include_bytes!("../../../assets/fonts/inter/Inter-Medium.ttf"),
+    include_bytes!("../../../assets/fonts/inter/Inter-SemiBold.ttf"),
+    include_bytes!("../../../assets/fonts/inter/Inter-Italic.ttf"),
 ];
 
 /// Registers the bundled fonts (Inter and the hand face) and themes, sets the `Faces` global

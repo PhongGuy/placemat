@@ -1,0 +1,126 @@
+use super::svg::num;
+use super::{ExportError, Options, write_svg};
+use crate::board::{Board, Boxed, Element, ElementId, Kind, Point, Seed, Size, ZKey};
+
+#[test]
+fn numbers_round_to_hundredths_and_trim() {
+    for (v, s) in [
+        (0.0, "0"),
+        (-0.0, "0"),
+        (-0.004, "0"),
+        (2.0, "2"),
+        (0.1, "0.1"),
+        (12.5, "12.5"),
+        (-3.25, "-3.25"),
+        (-1234.567, "-1234.57"),
+        (10_000_000.01, "10000000.01"),
+    ] {
+        assert_eq!(num(v), s, "{v}");
+    }
+}
+
+fn one_box() -> Board {
+    let mut b = Board::new();
+    let e = Element::new(
+        ElementId::new("a").unwrap(),
+        Seed::new(1).unwrap(),
+        ZKey::new("a1").unwrap(),
+        Kind::Rect(Boxed::new(Point::new(0, 0), Size::new(200, 100))),
+    );
+    b.insert(e).unwrap();
+    b
+}
+
+#[test]
+fn a_write_past_the_cap_is_too_large() {
+    let mut out = Vec::new();
+    let r = write_svg(&one_box(), &Options::default(), &mut out, 100, usize::MAX);
+    let s = crate::scene::Scene::build(&one_box(), &crate::font::BundledMeasure)
+        .bounds()
+        .unwrap();
+    let (w, h) = (
+        (s.width() + 32.0).ceil() as u32,
+        (s.height() + 32.0).ceil() as u32,
+    );
+    assert!(
+        matches!(r, Err(ExportError::TooLarge { width, height }) if (width, height) == (w, h)),
+        "{r:?}"
+    );
+    assert!(
+        write_svg(
+            &one_box(),
+            &Options::default(),
+            &mut Vec::new(),
+            1 << 20,
+            usize::MAX
+        )
+        .is_ok()
+    );
+}
+
+/// Nodes usvg builds from our output, counted from the text: one per start tag, one more per `<use>`, one for the root.
+fn tag_nodes(svg: &str) -> usize {
+    let starts = svg
+        .match_indices('<')
+        .filter(|(i, _)| !matches!(svg.as_bytes().get(i + 1), Some(b'/' | b'?' | b'!')))
+        .count();
+    starts + svg.matches("<use ").count() + 1
+}
+
+#[test]
+fn the_node_count_never_undercounts_and_the_node_cap_is_too_large() {
+    let mut out = Vec::new();
+    let stats = write_svg(
+        &one_box(),
+        &Options::default(),
+        &mut out,
+        1 << 20,
+        usize::MAX,
+    )
+    .unwrap();
+    assert!(
+        stats.nodes >= tag_nodes(std::str::from_utf8(&out).unwrap()),
+        "{} nodes counted",
+        stats.nodes
+    );
+    let r = write_svg(
+        &one_box(),
+        &Options::default(),
+        &mut Vec::new(),
+        1 << 20,
+        stats.nodes - 1,
+    );
+    assert!(matches!(r, Err(ExportError::TooLarge { .. })), "{r:?}");
+    assert!(
+        write_svg(
+            &one_box(),
+            &Options::default(),
+            &mut Vec::new(),
+            1 << 20,
+            stats.nodes
+        )
+        .is_ok()
+    );
+}
+
+struct Broken;
+impl std::io::Write for Broken {
+    fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+        Err(std::io::Error::other("disk gone"))
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn a_failing_writer_is_an_io_error() {
+    let r = write_svg(
+        &one_box(),
+        &Options::default(),
+        &mut Broken,
+        1 << 20,
+        usize::MAX,
+    );
+    assert!(matches!(r, Err(ExportError::Io(_))), "{r:?}");
+}

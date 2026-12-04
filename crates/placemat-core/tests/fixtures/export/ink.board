@@ -1,0 +1,17 @@
+placemat-board version=0
+
+freedraw "i1Thick0" {
+    at 0 0
+    seed 1301
+    points 0 0 20 10 45 30 70 35 100 20 130 40
+    stroke "#1e1e1e" width=4 roughness=1 dash=solid
+    z "a1"
+}
+
+freedraw "i2Thin00" {
+    at 0 80
+    seed 1302
+    points 0 0 25 15 50 10 80 30 110 25 140 45
+    stroke "#1e1e1e" width=0.5 roughness=1 dash=solid
+    z "a2"
+}

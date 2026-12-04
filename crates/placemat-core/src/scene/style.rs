@@ -1,0 +1,99 @@
+//! How each op set paints, decided once so the screen and the export agree: its stored colour,
+//! whether it fills or strokes, and the width floors that keep a stroke visible at any zoom.
+
+use crate::board::{Colour, Fill, Kind, Stroke};
+
+use super::{INK_SIZE_FACTOR, SetKind};
+
+/// The width thin ink paints at: its spine stroked this many logical px wide.
+pub const HAIRLINE_PX: f32 = 1.0;
+
+/// A stroke `width_tenths` tenths of a world unit wide, in canvas pixels at `zoom`; never under 1.
+pub fn stroke_px(width_tenths: u16, zoom: f64) -> f32 {
+    (f64::from(width_tenths) / 10.0 * zoom).max(1.0) as f32
+}
+
+/// A sketch (hachure) line, half the stroke width as roughr draws it; never under 0.5 px.
+pub fn sketch_px(width_tenths: u16, zoom: f64) -> f32 {
+    (f64::from(width_tenths) / 20.0 * zoom).max(0.5) as f32
+}
+
+/// Whether ink `width_tenths` wide, as the core sizes it, is under 1 logical px across at
+/// `zoom`, where a fill would fade and its spine stroke paints instead.
+pub fn ink_thin(width_tenths: u16, zoom: f64) -> bool {
+    (f64::from(width_tenths) / 10.0).max(0.1) * f64::from(INK_SIZE_FACTOR) * zoom < 1.0
+}
+
+/// A box's fill; every other kind has none.
+pub fn fill_of(kind: &Kind) -> Fill {
+    match kind {
+        Kind::Rect(b) | Kind::Ellipse(b) | Kind::Diamond(b) => b.fill,
+        Kind::Line(_) | Kind::Arrow(_) | Kind::Text(_) | Kind::Freedraw(_) => Fill::None,
+    }
+}
+
+/// Whether a set fills its region or strokes its path.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Paint {
+    /// Filled by the even-odd rule, or nonzero when `nonzero`.
+    Fill {
+        /// Fill by the nonzero winding rule rather than even-odd.
+        nonzero: bool,
+    },
+    /// Stroked `width` px wide, butt caps and bevel joins; `dashed` when the element's dash applies.
+    Stroke {
+        /// The stroke width in logical px, already floored.
+        width: f32,
+        /// Whether the element's dash style applies.
+        dashed: bool,
+    },
+}
+
+/// Everything about how one set paints at a zoom.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SetStyle {
+    /// The stored colour; the app maps it through `Colour::shown`.
+    pub colour: Colour,
+    /// Fill or stroke, and how.
+    pub paint: Paint,
+    /// Thin ink: paint the geometry's spine instead of the set's own ops.
+    pub spine: bool,
+}
+
+/// How a set paints at `zoom`, with whether thin ink paints its spine; needs no fill.
+pub fn set_paint(kind: SetKind, stroke: &Stroke, zoom: f64) -> (Paint, bool) {
+    let line = |width, dashed| Paint::Stroke { width, dashed };
+    match kind {
+        SetKind::Fill | SetKind::Solid => (Paint::Fill { nonzero: false }, false),
+        SetKind::Ink if ink_thin(stroke.width, zoom) => (line(HAIRLINE_PX, false), true),
+        // Ink is one self-crossing outline, so a loop in the stroke stays solid only by winding.
+        SetKind::Ink => (Paint::Fill { nonzero: true }, false),
+        SetKind::Sketch => (line(sketch_px(stroke.width, zoom), false), false),
+        SetKind::Undashed => (line(stroke_px(stroke.width, zoom), false), false),
+        SetKind::Stroke => (line(stroke_px(stroke.width, zoom), true), false),
+    }
+}
+
+/// The stored colour a set paints in; None for a fill or sketch set on an unfilled box.
+pub fn set_colour(kind: SetKind, stroke: &Stroke, fill: Fill) -> Option<Colour> {
+    match kind {
+        SetKind::Fill | SetKind::Sketch => match fill {
+            Fill::Colour { colour, .. } => Some(colour),
+            Fill::None => None,
+        },
+        SetKind::Stroke | SetKind::Undashed | SetKind::Solid | SetKind::Ink => Some(stroke.colour),
+    }
+}
+
+/// Both together; None exactly when `set_colour` is None.
+pub fn set_style(kind: SetKind, stroke: &Stroke, fill: Fill, zoom: f64) -> Option<SetStyle> {
+    let colour = set_colour(kind, stroke, fill)?;
+    let (paint, spine) = set_paint(kind, stroke, zoom);
+    Some(SetStyle {
+        colour,
+        paint,
+        spine,
+    })
+}

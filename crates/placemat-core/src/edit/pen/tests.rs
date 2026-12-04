@@ -212,3 +212,24 @@ fn finishing_without_a_release_keeps_what_was_captured() {
         [Point::new(0, 0), Point::new(17, 0)]
     );
 }
+
+#[test]
+fn the_pixel_filter_measures_from_the_last_taken_pointer_position() {
+    let mut ink = Ink::new((0.0, 0.0), 10);
+    assert!(ink.push((1.0, 0.0), 1.0), "a pixel from the press");
+    // 0.95 from the raw (1, 0) but about 1.04 from the captured (0.575, 0).
+    assert!(
+        !ink.push((1.0, 0.95), 1.0),
+        "under a pixel from the raw position"
+    );
+    assert_eq!(ink.len(), 2);
+
+    // A refused move leaves the raw position where it was, so a slow drag still lands.
+    let mut slow = Ink::new((0.0, 0.0), 10);
+    assert!(!slow.push((0.5, 0.0), 1.0), "half a pixel is refused");
+    assert!(
+        slow.push((1.0, 0.0), 1.0),
+        "a pixel from the press, not from the refused move"
+    );
+    assert_eq!(slow.len(), 2);
+}

@@ -28,6 +28,7 @@ image = { version = "=0.25.10", default-features = false, features = ["png", "gi
 [dev-dependencies]
 gpui-kit = { workspace = true, features = ["test-support"] }
 tempfile.workspace = true
+ttf-parser.workspace = true
 object = { version = "=0.41.0", default-features = false, features = ["read_core", "pe", "std"] }
 
 [build-dependencies]

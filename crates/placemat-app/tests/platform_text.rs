@@ -171,10 +171,62 @@ fn fallback_gap(t: &Text) {
     }
 }
 
+/// Not a check: prints, per bundled face, the platform's ascent and descent beside the face's
+/// hhea, OS/2 typo and win metrics, and each sample's measured width beside its summed hmtx
+/// advances. Runs only under `--ignored`.
+fn export_metrics(t: &Text) {
+    const SAMPLES: [&str; 4] = [
+        "The quick brown fox jumps over the lazy dog 0123456789",
+        "Ærøskøbing café naïve",
+        "Γειά σου κόσμε",
+        "Привет, мир",
+    ];
+    let m = t.measure();
+    let faces = [
+        (HAND_FACE, FontFamily::Hand, HAND_TTF),
+        (PLAIN_FACE, FontFamily::Normal, FONTS[0]),
+    ];
+    for (face, family, ttf) in faces {
+        let f = ttf_parser::Face::parse(ttf, 0).unwrap();
+        let os2 = f.tables().os2.unwrap();
+        let upem = f32::from(f.units_per_em());
+        for size in [20.0_f32, 87.0] {
+            let l = t.layout(face, "Hxg", size);
+            let em = |v: i16| f32::from(v) * size / upem;
+            println!(
+                "{face} {size}: platform {:.3} {:.3} | ascender {:.3} {:.3} | typo {:.3} {:.3} gap {:.3} | win {:.3} {:.3}",
+                f32::from(l.ascent),
+                f32::from(l.descent),
+                em(f.ascender()),
+                -em(f.descender()),
+                em(os2.typographic_ascender()),
+                -em(os2.typographic_descender()),
+                em(f.line_gap()),
+                em(os2.windows_ascender()),
+                em(os2.windows_descender()),
+            );
+        }
+        for line in SAMPLES {
+            let hmtx: f32 = line
+                .chars()
+                .map(|c| {
+                    f.glyph_index(c)
+                        .filter(|g| g.0 != 0)
+                        .and_then(|g| f.glyph_hor_advance(g))
+                        .map_or(20.0, |a| f32::from(a) * 20.0 / upem)
+                })
+                .sum();
+            let measured = m.line_width(line, 20.0, family);
+            let gap = (measured - hmtx) / hmtx * 100.0;
+            println!("{face} {line:?}: measured {measured:.3} hmtx {hmtx:.3} gap {gap:+.2}%");
+        }
+    }
+}
+
 /// A check, and whether libtest would mark it `#[ignore]`.
 type Check = (&'static str, fn(&Text), bool);
 
-const CHECKS: [Check; 6] = [
+const CHECKS: [Check; 7] = [
     (
         "the_bundled_hand_font_registers_under_its_family_name",
         the_bundled_hand_font_registers_under_its_family_name,
@@ -201,6 +253,7 @@ const CHECKS: [Check; 6] = [
         false,
     ),
     ("fallback_gap", fallback_gap, true),
+    ("export_metrics", export_metrics, true),
 ];
 
 /// The subset of libtest's arguments this binary honours; the rest are accepted and ignored.

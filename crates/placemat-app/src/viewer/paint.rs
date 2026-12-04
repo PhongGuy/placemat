@@ -3,7 +3,7 @@
 
 use gpui_kit::Rgba;
 use placemat_core::board::Colour;
-use placemat_core::scene::{Camera, Detail, Geometry, INK_SIZE_FACTOR, Op, OpSet, Rect, SetKind};
+use placemat_core::scene::{Camera, Detail, Geometry, Op, OpSet, Rect, SetKind};
 
 use crate::viewer::budget::cubic_curves;
 
@@ -13,24 +13,7 @@ pub fn rgba(c: Colour) -> Rgba {
     Rgba { r, g, b, a }
 }
 
-/// A stroke `width_tenths` tenths of a world unit wide, in canvas pixels at `zoom`; never under 1.
-pub fn stroke_px(width_tenths: u16, zoom: f64) -> f32 {
-    (f64::from(width_tenths) / 10.0 * zoom).max(1.0) as f32
-}
-
-/// The width thin ink paints at: its spine stroked this many logical px wide.
-pub const HAIRLINE_PX: f32 = 1.0;
-
-/// Whether ink `width_tenths` wide, as the core sizes it, is under 1 logical px across at
-/// `zoom`, where a fill would fade and its spine stroke paints instead.
-pub fn ink_thin(width_tenths: u16, zoom: f64) -> bool {
-    (f64::from(width_tenths) / 10.0).max(0.1) * f64::from(INK_SIZE_FACTOR) * zoom < 1.0
-}
-
-/// A sketch (hachure) line, half the stroke width as roughr draws it; never under 0.5 px.
-pub fn sketch_px(width_tenths: u16, zoom: f64) -> f32 {
-    (f64::from(width_tenths) / 20.0 * zoom).max(0.5) as f32
-}
+pub use placemat_core::scene::{HAIRLINE_PX, ink_thin, sketch_px, stroke_px};
 
 /// A local op point to canvas pixels: (origin + local - camera.origin) * zoom, computed in f64.
 pub fn to_px(local: (f32, f32), origin: (f64, f64), camera: Camera) -> (f32, f32) {

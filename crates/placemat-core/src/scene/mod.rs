@@ -14,7 +14,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::board::{ArrowEnd, Board, Element, ElementId, Fill, FontFamily, Kind, ZKey};
+use crate::board::{Align, ArrowEnd, Board, Element, ElementId, Fill, FontFamily, Kind, ZKey};
 
 pub(crate) mod anchor;
 mod freehand;
@@ -22,11 +22,16 @@ mod hit;
 mod label;
 mod rough;
 mod settle;
+mod style;
 mod view;
 
 pub use freehand::SIZE_FACTOR as INK_SIZE_FACTOR;
 pub(crate) use rough::{resolve, tips};
 pub use settle::{SETTLE, Settle};
+pub use style::{
+    HAIRLINE_PX, Paint, SetStyle, fill_of, ink_thin, set_colour, set_paint, set_style, sketch_px,
+    stroke_px,
+};
 pub use view::{
     Camera, DASHES_MAX, DOT_BELOW_PX, Detail, Framing, LABEL_MAX_PX, LABEL_MIN_PX, SIMPLE_BELOW_PX,
     dash_array, detail, glyph_px, label_px,
@@ -187,6 +192,8 @@ pub struct Label {
     pub family: FontFamily,
     /// Top-left corner of the text block, local to the element's origin.
     pub at: (f32, f32),
+    /// How each line sits within the block's widest line.
+    pub align: Align,
 }
 
 /// One label line as it is shown: hidden code points tagged, tabs as spaces.

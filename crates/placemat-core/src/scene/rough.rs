@@ -175,6 +175,7 @@ fn text(t: &Text, measure: &dyn TextMeasure) -> Built {
                 world_size,
                 family: t.font.family,
                 at: (0.0, 0.0),
+                align: t.font.align,
             }),
             ..Geometry::default()
         },
@@ -196,6 +197,7 @@ fn centred(
         world_size,
         family: LABEL_FONT.family,
         at: (centre.0 - w / 2.0, centre.1 - h / 2.0),
+        align: LABEL_FONT.align,
     };
     Some((label, (w, h)))
 }

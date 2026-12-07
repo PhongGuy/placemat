@@ -36,12 +36,25 @@ pub(super) fn render(
         Err(e) => return Err(e),
     }
     drop(framed);
-    let tree = usvg::Tree::from_data(&bytes, &usvg::Options::default())
-        .map_err(|_| ExportError::Render)?;
+    let tree = tree(&bytes)?;
     drop(bytes);
     let mut pixmap = Pixmap::new(w as u32, h as u32).ok_or(ExportError::Render)?;
     let s = f32::from(s);
     resvg::render(&tree, Transform::from_scale(s, s), &mut pixmap.as_mut());
     drop(tree);
     pixmap.encode_png().map_err(|_| ExportError::Render)
+}
+
+/// The export's own SVG parsed for rasterising, with every `<image>` left unresolved.
+pub(super) fn tree(svg: &[u8]) -> Result<usvg::Tree, ExportError> {
+    // The writer never emits an image, so refuse them all rather than let usvg's defaults read
+    // a file or decode a data URL.
+    let options = usvg::Options {
+        image_href_resolver: usvg::ImageHrefResolver {
+            resolve_data: Box::new(|_, _, _| None),
+            resolve_string: Box::new(|_, _| None),
+        },
+        ..usvg::Options::default()
+    };
+    usvg::Tree::from_data(svg, &options).map_err(|_| ExportError::Render)
 }

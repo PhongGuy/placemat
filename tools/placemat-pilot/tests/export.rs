@@ -159,12 +159,11 @@ async fn an_edit_during_the_dialog_stays_out_of_the_export() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn an_empty_board_says_so_and_writes_nothing() {
-    let pilot = Pilot::start().await;
-    pilot.ok("launch", common::launch_args("headless")).await;
-    pilot.ok("key", json!({"keys": "ctrl-n"})).await;
-    pilot
-        .ok("tree", json!({"wait_for": {"id": ["board"]}}))
-        .await;
+    // A saved empty board, so the dialog would open in this scratch dir.
+    let dir = tempfile::TempDir::new().unwrap();
+    let path = dir.path().join("a.board");
+    std::fs::write(&path, write(&Board::new()).unwrap()).unwrap();
+    let pilot = launched(&path).await;
     pilot.ok("key", json!({"keys": "ctrl-e"})).await;
     let tree = pilot
         .ok("tree", json!({"wait_for": {"id": ["board-export-note"]}}))
@@ -179,6 +178,12 @@ async fn an_empty_board_says_so_and_writes_nothing() {
         json!("Status"),
         "an empty board only warns: {note}"
     );
+    assert!(tree["prompt"].is_null(), "a save dialog opened: {tree}");
+    let names: Vec<_> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(names, ["a.board"], "an export file was written");
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -1,5 +1,6 @@
-//! Saving a board to its file, atomically: the new text goes to a temp file beside the target
-//! and is renamed into place, so a crash or a full disk never leaves half a board.
+//! Saving a file atomically, a board or any other bytes: the new content goes to a temp file
+//! beside the target and is renamed into place, so a crash or a full disk never leaves half of
+//! it.
 
 use std::fs::{self, File, Metadata, OpenOptions};
 use std::io::{ErrorKind, Write as _};
@@ -8,16 +9,16 @@ use std::sync::Arc;
 
 use super::{Board, DiskStamp, WriteError, write};
 
-/// Why a board was not saved.
+/// Why a file was not saved.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum SaveError {
-    /// The board cannot be written at all; no file was touched.
+    /// The board cannot be written at all; no file was touched. Only [`save`] returns it.
     #[error(transparent)]
     Write(#[from] WriteError),
     /// The file system refused a step. No temp file remains and the original is untouched. Saving
     /// again is safe.
-    #[error("cannot save the board: {0}")]
+    #[error("cannot save the file: {0}")]
     Io(#[from] std::io::Error),
     /// The path names a directory or anything else but a regular file or a new name, or a link
     /// that cannot be followed (dangling, looping, or through a folder that cannot be searched);

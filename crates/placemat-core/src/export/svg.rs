@@ -2,7 +2,7 @@
 //! as uses of shared glyph outlines, all streamed through a writer that refuses to pass the
 //! byte and node caps.
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::fmt;
 use std::io::{self, BufWriter, Write};
 
@@ -275,17 +275,37 @@ fn drawn_size(label: &Label) -> Option<f32> {
     (label.world_size.is_finite() && label.world_size > 0.0).then_some(label.world_size)
 }
 
-/// The def id prefix and set key of a family's face: Hand sorts before Inter.
-fn face_key(family: FontFamily) -> (u8, char) {
-    match family {
-        FontFamily::Hand => (0, 'h'),
-        FontFamily::Normal | FontFamily::Code => (1, 'i'),
+/// A bundled face, which keys the glyph defs so two faces never share one: Hand sorts first.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Face {
+    Hand,
+    Inter,
+}
+
+impl Face {
+    fn of(family: FontFamily) -> Self {
+        match family {
+            FontFamily::Hand => Self::Hand,
+            FontFamily::Normal | FontFamily::Code => Self::Inter,
+        }
+    }
+
+    /// The def id prefix.
+    fn prefix(self) -> char {
+        match self {
+            Self::Hand => 'h',
+            Self::Inter => 'i',
+        }
     }
 }
 
-/// Every (face, glyph id) a visible label draws with an outline, so each is defined once.
-fn glyph_set(scene: &Scene, bounds: Rect) -> BTreeSet<(u8, u16)> {
-    let mut set = BTreeSet::new();
+/// Every (face, glyph id) a visible label draws, with its outline parsed once; a blank glyph
+/// such as a space maps to None, so it gets neither a def nor a use.
+type Glyphs = BTreeMap<(Face, u16), Option<Vec<GlyphOp>>>;
+
+/// The [`Glyphs`] of every visible label.
+fn glyph_set(scene: &Scene, bounds: Rect) -> Glyphs {
+    let mut set = Glyphs::new();
     for v in scene.visible(bounds) {
         let Some(label) = &v.geometry.label else {
             continue;
@@ -293,13 +313,11 @@ fn glyph_set(scene: &Scene, bounds: Rect) -> BTreeSet<(u8, u16)> {
         if drawn_size(label).is_none() {
             continue;
         }
-        let key = face_key(label.family).0;
+        let face = Face::of(label.family);
         for c in label.lines.iter().flat_map(|l| l.text.chars()) {
-            let Some(g) = M.glyph(c, label.family) else {
-                continue;
-            };
-            if !set.contains(&(key, g)) && M.outline(label.family, g).is_some() {
-                set.insert((key, g));
+            if let Some(g) = M.glyph(c, label.family) {
+                set.entry((face, g))
+                    .or_insert_with(|| M.outline(label.family, g));
             }
         }
     }
@@ -307,20 +325,20 @@ fn glyph_set(scene: &Scene, bounds: Rect) -> BTreeSet<(u8, u16)> {
 }
 
 /// The one `<defs>` block, each glyph's outline in font units, written only when a glyph draws.
-fn glyph_defs<W: Write>(w: &mut Capped<W>, glyphs: &BTreeSet<(u8, u16)>) -> io::Result<()> {
-    if glyphs.is_empty() {
+fn glyph_defs<W: Write>(w: &mut Capped<W>, glyphs: &Glyphs) -> io::Result<()> {
+    let mut outlined = glyphs
+        .iter()
+        .filter_map(|(&(face, g), ops)| Some((face.prefix(), g, ops.as_deref()?)))
+        .peekable();
+    if outlined.peek().is_none() {
         return Ok(());
     }
     w.node()?;
     writeln!(w, "<defs>")?;
-    for &(key, g) in glyphs {
-        let (family, prefix) = match key {
-            0 => (FontFamily::Hand, 'h'),
-            _ => (FontFamily::Normal, 'i'),
-        };
+    for (prefix, g, ops) in outlined {
         w.node()?;
         write!(w, r#"<path id="{prefix}{g}" d=""#)?;
-        glyph_data(w, &M.outline(family, g).unwrap_or_default())?;
+        glyph_data(w, ops)?;
         writeln!(w, "\"/>")?;
     }
     writeln!(w, "</defs>")
@@ -332,13 +350,14 @@ fn label_glyphs<W: Write>(
     w: &mut Capped<W>,
     label: &Label,
     ink: Colour,
-    glyphs: &BTreeSet<(u8, u16)>,
+    glyphs: &Glyphs,
 ) -> io::Result<usize> {
     let Some(size) = drawn_size(label) else {
         return Ok(0);
     };
     let family = label.family;
-    let (key, prefix) = face_key(family);
+    let face = Face::of(family);
+    let prefix = face.prefix();
     let em = f64::from(size);
     let scale = sig8(em / f64::from(M.units_per_em(family)));
     let line_h = f64::from(LINE_HEIGHT_EM) * em;
@@ -396,7 +415,7 @@ fn label_glyphs<W: Write>(
         for &(at, c, x, _) in &chars {
             let colour = if tagged(at) { MUTED_FOREGROUND } else { ink };
             match M.glyph(c, family) {
-                Some(g) if glyphs.contains(&(key, g)) => {
+                Some(g) if matches!(glyphs.get(&(face, g)), Some(Some(_))) => {
                     // usvg builds a group and a path for each use.
                     w.node()?;
                     w.node()?;

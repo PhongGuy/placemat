@@ -223,7 +223,7 @@ fn has_image(group: &resvg::usvg::Group) -> bool {
     group.children().iter().any(|n| match n {
         resvg::usvg::Node::Image(_) => true,
         resvg::usvg::Node::Group(g) => has_image(g),
-        _ => false,
+        resvg::usvg::Node::Path(_) | resvg::usvg::Node::Text(_) => false,
     })
 }
 

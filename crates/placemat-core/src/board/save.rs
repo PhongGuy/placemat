@@ -65,18 +65,25 @@ pub fn write_target(path: &Path) -> std::io::Result<PathBuf> {
 /// and left untouched; on Unix a read-only file in a writable directory is replaced and keeps its
 /// mode.
 pub fn save(path: &Path, board: &Board) -> Result<Saved, SaveError> {
-    save_with(path, board, sync_dir)
+    // Refuse a read-only or oversized board before any file work.
+    let text = write(board)?;
+    save_bytes_with(path, text.as_bytes(), sync_dir)
 }
 
-/// [`save`] with the directory sync passed in, so a test can make it fail.
-fn save_with(
+/// Writes `bytes` to `path` as [`save`] writes a board: through a synced temp file renamed into
+/// place, following links, never truncating the original; a failed directory sync after the
+/// rename is reported in [`Saved::unconfirmed`]. It never returns [`SaveError::Write`].
+pub fn save_bytes(path: &Path, bytes: &[u8]) -> Result<Saved, SaveError> {
+    save_bytes_with(path, bytes, sync_dir)
+}
+
+/// [`save_bytes`] with the directory sync passed in, so a test can make it fail.
+fn save_bytes_with(
     path: &Path,
-    board: &Board,
+    bytes: &[u8],
     sync: fn(&Path) -> std::io::Result<()>,
 ) -> Result<Saved, SaveError> {
-    // Refuse a read-only or oversized board before any file work, and resolve links so the
-    // rename replaces the real file rather than the link.
-    let text = write(board)?;
+    // Resolve links so the rename replaces the real file rather than the link.
     let target = write_target(path).map_err(|e| {
         let dangling = fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink());
         if dangling {
@@ -98,8 +105,8 @@ fn save_with(
         .create_new(true)
         .open(&temp)?;
     // The rename keeps the temp's inode and mtime, so its metadata already stamps the target.
-    let placed = fill(file, text.as_bytes(), permissions)
-        .and_then(|meta| fs::rename(&temp, &target).map(|()| meta));
+    let placed =
+        fill(file, bytes, permissions).and_then(|meta| fs::rename(&temp, &target).map(|()| meta));
     let meta = match placed {
         Ok(meta) => meta,
         Err(e) => {
@@ -111,8 +118,8 @@ fn save_with(
     // unconfirmed.
     let unconfirmed = sync(&dir).err().map(Arc::new);
     Ok(Saved {
-        disk: DiskStamp::new(target, &meta, text.as_bytes()),
-        bytes: text.len(),
+        disk: DiskStamp::new(target, &meta, bytes),
+        bytes: bytes.len(),
         unconfirmed,
     })
 }
@@ -161,7 +168,7 @@ mod tests {
     use std::fs;
     use std::path::Path;
 
-    use super::save_with;
+    use super::save_bytes_with;
     use crate::board::{
         Board, Boxed, DiskCheck, Element, ElementId, Kind, Point, Seed, Size, ZKey, check, write,
     };
@@ -196,7 +203,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("x.board");
         fs::write(&path, "placemat-board version=0\n").unwrap();
-        let saved = save_with(&path, &one_box(), eio).unwrap();
+        let saved = save_bytes_with(&path, write(&one_box()).unwrap().as_bytes(), eio).unwrap();
         assert_eq!(
             fs::read_to_string(&path).unwrap(),
             write(&one_box()).unwrap(),
@@ -216,10 +223,27 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_directory_sync_after_a_byte_write_is_unconfirmed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("x.png");
+        fs::write(&path, b"old").unwrap();
+        let saved = save_bytes_with(&path, b"new bytes", eio).unwrap();
+        assert_eq!(
+            fs::read(&path).unwrap(),
+            b"new bytes",
+            "the new bytes are in place"
+        );
+        assert_eq!(saved.bytes, 9);
+        assert!(saved.unconfirmed.is_some(), "the sync failure is carried");
+        assert_eq!(names(dir.path()), ["x.png"], "no temp file is left");
+    }
+
+    #[test]
     fn a_confirmed_save_has_nothing_unconfirmed() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("x.board");
-        let saved = save_with(&path, &one_box(), |_| Ok(())).unwrap();
+        let saved =
+            save_bytes_with(&path, write(&one_box()).unwrap().as_bytes(), |_| Ok(())).unwrap();
         assert!(saved.unconfirmed.is_none());
         assert_eq!(names(dir.path()), ["x.board"]);
     }

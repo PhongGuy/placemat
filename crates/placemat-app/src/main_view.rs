@@ -648,7 +648,15 @@ impl MainView {
                 true
             }
             Err(e) => {
-                self.save_error = Some(lifecycle::save_error_text(&name, &e).into());
+                let open = self
+                    .file
+                    .as_ref()
+                    .and_then(|f| f.path.file_name())
+                    .map_or_else(
+                        || "Untitled".to_owned(),
+                        |n| n.to_string_lossy().into_owned(),
+                    );
+                self.save_error = Some(lifecycle::save_error_text(&name, &open, &e).into());
                 false
             }
         };

@@ -143,7 +143,7 @@ fn warning_line(w: &Warning) -> String {
             bytes.div_ceil(1024),
             LIMITS.team_bytes / 1024
         ),
-        _ => "The board was repaired while loading".to_owned(),
+        Warning::NewerData { .. } | _ => "The board was repaired while loading".to_owned(),
     }
 }
 

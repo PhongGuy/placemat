@@ -16,6 +16,7 @@ mod fixtures;
 mod load;
 mod merge_lab;
 mod model;
+mod newer;
 mod next_z;
 mod open;
 mod order;

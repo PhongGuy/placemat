@@ -92,6 +92,11 @@ pub enum Warning {
         /// The element.
         id: ElementId,
     },
+    /// The board holds data this build does not understand, kept so a save writes it back.
+    NewerData {
+        /// Elements holding such data plus unknown top-level nodes; 0 when only the header has it.
+        elements: usize,
+    },
     /// The file is larger than [`LIMITS`]`.team_bytes`, too large to share comfortably.
     OverTeamLimit {
         /// The file's size.
@@ -190,6 +195,9 @@ pub fn load(bytes: &[u8]) -> Result<Loaded, LoadError> {
             }),
     );
     let board = assemble(text, board, mapped)?;
+    if let Some(newer) = newer_data(&board) {
+        warnings.insert(0, newer);
+    }
     if bytes.len() > LIMITS.team_bytes {
         warnings.push(Warning::OverTeamLimit { bytes: bytes.len() });
     }
@@ -203,6 +211,19 @@ pub fn load(bytes: &[u8]) -> Result<Loaded, LoadError> {
         warnings,
         access,
     })
+}
+
+/// One warning for whatever unknown data the assembled board still holds, so entries a repair
+/// dropped are not counted; `None` when it holds none.
+fn newer_data(board: &Board) -> Option<Warning> {
+    let elements = board
+        .elements
+        .values()
+        .filter(|e| !e.unknown.is_empty())
+        .count()
+        + board.keyed.values().map(Vec::len).sum::<usize>()
+        + board.unkeyed.len();
+    (elements > 0 || !board.header.is_empty()).then_some(Warning::NewerData { elements })
 }
 
 /// The reader's bounds for a board: an element block holds lines, so depth 4 leaves room for

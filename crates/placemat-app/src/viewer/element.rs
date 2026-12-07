@@ -1496,52 +1496,84 @@ mod tests {
         println!("PERF estimate small stacked at zoom 30: {bytes} bytes, {full} Full");
     }
 
-    /// The curve-bound breaches of every set an item would paint at its natural detail, and
-    /// the most real curves seen against the bound, per set kind.
-    fn curve_counts(name: &str, board: &Board, view: View) -> (Vec<String>, [f64; 2]) {
-        let scene = Scene::build(board, &MEASURE);
-        let (mut breaches, mut worst) = (Vec::new(), [0.0_f64; 2]);
-        for p in plan(&scene, board, view, None, &BTreeSet::new()) {
-            let Some(e) = board.get(&p.item.id) else {
-                continue;
-            };
-            for set in paint::painted(p.v.geometry, p.cost.natural) {
-                let sh = shape(
-                    set,
-                    p.v.geometry.spine.as_ref(),
-                    &e.stroke,
-                    p.v.origin,
-                    view,
-                );
-                let built = path_of(
-                    set,
-                    p.v.geometry.spine.as_ref(),
-                    &e.stroke,
-                    sh.dash,
-                    p.v.origin,
-                    view.camera,
-                    (0.0, 0.0),
-                    view.scale,
-                );
-                let Some(path) = built else {
-                    continue;
-                };
-                let curves = format!("{path:?}").matches("PathCurve {").count() as u64;
-                let k = usize::from(!matches!(set.kind, SetKind::Fill | SetKind::Solid));
-                worst[k] = worst[k].max(curves as f64 / sh.curves.max(1) as f64);
-                if curves > sh.curves {
-                    breaches.push(format!(
-                        "{name} {} {:?}: {curves} curves over a bound of {} ({} ops, dash {:?})",
-                        p.item.id,
-                        set.kind,
-                        sh.curves,
-                        set.ops.len(),
-                        sh.dash
-                    ));
-                }
+    /// The monotone curves a built path holds. `Path` keeps its curves private, so this
+    /// counts the `PathCurve` names its Debug output writes, into a sink that keeps no text.
+    fn curve_count(path: &Path) -> u64 {
+        struct Names(u64);
+        impl std::fmt::Write for Names {
+            fn write_str(&mut self, s: &str) -> std::fmt::Result {
+                self.0 += u64::from(s == "PathCurve");
+                Ok(())
             }
         }
-        (breaches, worst)
+        let mut names = Names(0);
+        std::fmt::write(&mut names, format_args!("{path:?}")).unwrap();
+        names.0
+    }
+
+    /// What measuring built sets against their curve bound found: the breaches, the worst
+    /// ratio of real curves to the bound and the most real curves, each per set kind.
+    #[derive(Default)]
+    struct CurveTally {
+        breaches: Vec<String>,
+        worst: [f64; 2],
+        most: [u64; 2],
+    }
+
+    impl CurveTally {
+        fn merge(&mut self, other: Self) {
+            self.breaches.extend(other.breaches);
+            for k in 0..2 {
+                self.worst[k] = self.worst[k].max(other.worst[k]);
+                self.most[k] = self.most[k].max(other.most[k]);
+            }
+        }
+    }
+
+    /// Builds every set `p` would paint at its natural detail and tallies its real curves
+    /// against the bound `shape` prices it at.
+    fn tally_curves(name: &str, board: &Board, view: View, p: &Planned<'_>) -> CurveTally {
+        let mut tally = CurveTally::default();
+        let Some(e) = board.get(&p.item.id) else {
+            return tally;
+        };
+        for set in paint::painted(p.v.geometry, p.cost.natural) {
+            let sh = shape(
+                set,
+                p.v.geometry.spine.as_ref(),
+                &e.stroke,
+                p.v.origin,
+                view,
+            );
+            let built = path_of(
+                set,
+                p.v.geometry.spine.as_ref(),
+                &e.stroke,
+                sh.dash,
+                p.v.origin,
+                view.camera,
+                (0.0, 0.0),
+                view.scale,
+            );
+            let Some(path) = built else {
+                continue;
+            };
+            let curves = curve_count(&path);
+            let k = usize::from(!matches!(set.kind, SetKind::Fill | SetKind::Solid));
+            tally.worst[k] = tally.worst[k].max(curves as f64 / sh.curves.max(1) as f64);
+            tally.most[k] = tally.most[k].max(curves);
+            if curves > sh.curves {
+                tally.breaches.push(format!(
+                    "{name} {} {:?}: {curves} curves over a bound of {} ({} ops, dash {:?})",
+                    p.item.id,
+                    set.kind,
+                    sh.curves,
+                    set.ops.len(),
+                    sh.dash
+                ));
+            }
+        }
+        tally
     }
 
     #[test]
@@ -1553,19 +1585,67 @@ mod tests {
             ("stacked hachure", stacked_hachure_board()),
             ("heads", heads_board()),
         ];
-        let mut breaches = Vec::new();
-        for (name, board) in &boards {
-            let scene = Scene::build(board, &MEASURE);
-            for (at, view) in [("fit", fitted(&scene)), ("zoom 30", at_max_zoom(&scene))] {
-                let (found, [fill, stroke]) = curve_counts(&format!("{name} at {at}"), board, view);
-                println!(
-                    "PERF curves {name} at {at}: worst real/bound {fill:.3} fill, {stroke:.3} \
-                     stroke, {} breaches",
-                    found.len()
-                );
-                breaches.extend(found);
+        let scenes: Vec<Scene> = boards
+            .iter()
+            .map(|(_, b)| Scene::build(b, &MEASURE))
+            .collect();
+        let mut views = Vec::new();
+        for ((name, board), scene) in boards.iter().zip(&scenes) {
+            for (at, view) in [("fit", fitted(scene)), ("zoom 30", at_max_zoom(scene))] {
+                let planned = plan(scene, board, view, None, &BTreeSet::new());
+                views.push((format!("{name} at {at}"), board, view, planned));
             }
         }
+        // Every item is measured alone, so one queue spans all the views, largest first: a
+        // worker per core then never waits behind one view's biggest path.
+        let mut items: Vec<(usize, &Planned<'_>)> = views
+            .iter()
+            .enumerate()
+            .flat_map(|(i, view)| view.3.iter().map(move |p| (i, p)))
+            .collect();
+        let ops = |p: &Planned<'_>| -> usize {
+            paint::painted(p.v.geometry, p.cost.natural)
+                .map(|s| s.ops.len())
+                .sum()
+        };
+        items.sort_by_key(|&(_, p)| std::cmp::Reverse(ops(p)));
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let workers = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+        let mut tallies: Vec<CurveTally> = views.iter().map(|_| CurveTally::default()).collect();
+        std::thread::scope(|s| {
+            let handles: Vec<_> = (0..workers)
+                .map(|_| {
+                    s.spawn(|| {
+                        let mut found = Vec::new();
+                        loop {
+                            let n = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            let Some(&(i, p)) = items.get(n) else {
+                                break found;
+                            };
+                            let (name, board, view, _) = &views[i];
+                            found.push((i, tally_curves(name, board, *view, p)));
+                        }
+                    })
+                })
+                .collect();
+            for h in handles {
+                for (i, tally) in h.join().unwrap() {
+                    tallies[i].merge(tally);
+                }
+            }
+        });
+        let mut breaches = Vec::new();
+        for ((name, ..), tally) in views.iter().zip(tallies) {
+            let ([fill, stroke], [most_fill, most_stroke]) = (tally.worst, tally.most);
+            println!(
+                "PERF curves {name}: worst real/bound {fill:.3} fill, {stroke:.3} stroke, most \
+                 curves {most_fill} fill, {most_stroke} stroke, {} breaches",
+                tally.breaches.len()
+            );
+            assert!(most_stroke > 0, "{name}: no stroke curves counted");
+            breaches.extend(tally.breaches);
+        }
+        breaches.sort();
         assert!(
             breaches.is_empty(),
             "{} breaches: {breaches:#?}",
@@ -1590,7 +1670,8 @@ mod tests {
     }
 
     /// The sets of `board` in `view` whose binned bytes exceed their estimate, the worst
-    /// ratio of binned bytes to estimate seen, and how many sets binned any bytes.
+    /// ratio of binned bytes to estimate seen, and how many sets binned any bytes. A Full item
+    /// is binned at Simple too, since the allocator can step it down to those sets.
     fn listing_overruns(
         name: &str,
         scene: &Scene,
@@ -1602,7 +1683,14 @@ mod tests {
             let Some(e) = board.get(&p.item.id) else {
                 continue;
             };
-            for set in paint::painted(p.v.geometry, p.cost.natural) {
+            let step_down = match p.cost.natural {
+                Detail::Full => Some(Detail::Simple),
+                Detail::Simple | Detail::Dot | _ => None,
+            };
+            let details = std::iter::once(p.cost.natural).chain(step_down);
+            for (detail, set) in
+                details.flat_map(|d| paint::painted(p.v.geometry, d).map(move |s| (d, s)))
+            {
                 let estimate = price(
                     set,
                     p.v.geometry.spine.as_ref(),
@@ -1628,7 +1716,7 @@ mod tests {
                 worst = worst.max(real as f64 / estimate.bytes.max(1) as f64);
                 if real > estimate.bytes {
                     overruns.push(format!(
-                        "{name} {} {:?}: {real} bytes binned over an estimate of {}",
+                        "{name} {} {detail:?} {:?}: {real} bytes binned over an estimate of {}",
                         p.item.id, set.kind, estimate.bytes
                     ));
                 }

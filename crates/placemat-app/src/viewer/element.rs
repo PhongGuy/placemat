@@ -2207,16 +2207,32 @@ mod tests {
         let mut home = head.clone();
         home.at = (0.0, 0.0);
         let view = fitted(&scene);
-        let built = path_of(
-            head,
-            None,
-            &stroke,
-            v.origin,
-            view.camera,
-            (0.0, 0.0),
-            view.scale,
+        // gpui's Path exposes no points, so compare whole built paths: the head from the
+        // element against its ops built at its own origin. Both sides share one Debug format,
+        // and the inequality proves that format still carries the path's position.
+        let built = |set: &OpSet, origin: (f64, f64)| {
+            let path = path_of(
+                set,
+                None,
+                &stroke,
+                origin,
+                view.camera,
+                (0.0, 0.0),
+                view.scale,
+            );
+            format!("{:?}", path.unwrap())
+        };
+        let head_path = built(head, v.origin);
+        assert_eq!(
+            head_path,
+            built(&home, head.origin_in(v.origin)),
+            "path_of builds the head at its own origin"
         );
-        assert!(built.is_some(), "the head builds");
+        assert_ne!(
+            head_path,
+            built(&home, v.origin),
+            "a built path shows where it sits"
+        );
         // gpui's Path keeps its points private, so compare the screen points path_of traces:
         // the ops and origin painted_ops hands it, placed by the camera.
         let traced = |set: &OpSet, origin: (f64, f64)| -> Vec<(f32, f32)> {

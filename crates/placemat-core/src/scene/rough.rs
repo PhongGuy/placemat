@@ -195,7 +195,7 @@ fn centred(
         lines,
         world_size,
         family: LABEL_FONT.family,
-        at: (centre.0 - w / 2.0, centre.1 - h / 2.0),
+        at: (f64::from(centre.0 - w / 2.0), f64::from(centre.1 - h / 2.0)),
         align: LABEL_FONT.align,
     };
     Some((label, (w, h)))
@@ -230,7 +230,10 @@ fn boxed(b: &Boxed, shape: Shape, style: &Style, measure: &dyn TextMeasure) -> S
         guarded(
             || Geometry {
                 rough: sets(Generator::default().line(0.0, 0.0, w, h, &Some(options))),
-                outline: vec![stroke(vec![Op::Move(0.0, 0.0), Op::Line(w, h)])],
+                outline: vec![stroke(vec![
+                    Op::Move(0.0, 0.0),
+                    Op::Line(f64::from(w), f64::from(h)),
+                ])],
                 ..Geometry::default()
             },
             w,
@@ -291,7 +294,10 @@ fn shaft(dx: f32, dy: f32, start: Head, end: Head, style: &Style) -> Geometry {
     rough.extend(far);
     Geometry {
         rough,
-        outline: vec![stroke(vec![Op::Move(0.0, 0.0), Op::Line(dx, dy)])],
+        outline: vec![stroke(vec![
+            Op::Move(0.0, 0.0),
+            Op::Line(f64::from(dx), f64::from(dy)),
+        ])],
         ..Geometry::default()
     }
 }
@@ -477,9 +483,14 @@ fn full_box(shape: Shape, w: f32, h: f32, options: Options) -> Geometry {
         Shape::Rect => rect_ops(w, h),
         Shape::Ellipse => ellipse_ops((w / 2.0, h / 2.0), w / 2.0, h / 2.0),
         Shape::Diamond => {
-            let mut ops = vec![Op::Move(w / 2.0, 0.0)];
-            ops.extend(corners.iter().skip(1).map(|&(x, y)| Op::Line(x, y)));
-            ops.push(Op::Line(w / 2.0, 0.0));
+            let mut ops = vec![Op::Move(f64::from(w / 2.0), 0.0)];
+            ops.extend(
+                corners
+                    .iter()
+                    .skip(1)
+                    .map(|&(x, y)| Op::Line(f64::from(x), f64::from(y))),
+            );
+            ops.push(Op::Line(f64::from(w / 2.0), 0.0));
             ops
         }
     };
@@ -619,6 +630,7 @@ fn polyline(vertices: &[(f32, f32)], style: &Style) -> Geometry {
 fn traced(vertices: &[(f32, f32)]) -> Vec<Op> {
     let mut ops = Vec::with_capacity(vertices.len());
     for (i, &(x, y)) in vertices.iter().enumerate() {
+        let (x, y) = (f64::from(x), f64::from(y));
         ops.push(if i == 0 {
             Op::Move(x, y)
         } else {
@@ -671,10 +683,10 @@ fn op_sets(sets: impl IntoIterator<Item = RoughOpSet<f32>>) -> Vec<OpSet> {
 /// One roughr op by its data's shape; a malformed one becomes NaN so [`checked`] rejects it.
 fn op(o: &RoughOp<f32>) -> Op {
     match (&o.op, o.data.as_slice()) {
-        (OpType::Move, &[x, y]) => Op::Move(x, y),
-        (OpType::LineTo, &[x, y]) => Op::Line(x, y),
-        (OpType::BCurveTo, &[a, b, c, d, e, f]) => Op::Cubic([a, b, c, d, e, f]),
-        _ => Op::Move(f32::NAN, f32::NAN),
+        (OpType::Move, &[x, y]) => Op::Move(f64::from(x), f64::from(y)),
+        (OpType::LineTo, &[x, y]) => Op::Line(f64::from(x), f64::from(y)),
+        (OpType::BCurveTo, &[a, b, c, d, e, f]) => Op::Cubic([a, b, c, d, e, f].map(f64::from)),
+        _ => Op::Move(f64::NAN, f64::NAN),
     }
 }
 
@@ -688,6 +700,7 @@ fn stroke(ops: Vec<Op>) -> OpSet {
 
 /// The closed `w` x `h` box from (0, 0), clockwise.
 fn rect_ops(w: f32, h: f32) -> Vec<Op> {
+    let (w, h) = (f64::from(w), f64::from(h));
     vec![
         Op::Move(0.0, 0.0),
         Op::Line(w, 0.0),
@@ -702,11 +715,11 @@ fn ellipse_ops((cx, cy): (f32, f32), rx: f32, ry: f32) -> Vec<Op> {
     const K: f32 = 0.552_284_8;
     let (kx, ky) = (K * rx, K * ry);
     vec![
-        Op::Move(cx + rx, cy),
-        Op::Cubic([cx + rx, cy + ky, cx + kx, cy + ry, cx, cy + ry]),
-        Op::Cubic([cx - kx, cy + ry, cx - rx, cy + ky, cx - rx, cy]),
-        Op::Cubic([cx - rx, cy - ky, cx - kx, cy - ry, cx, cy - ry]),
-        Op::Cubic([cx + kx, cy - ry, cx + rx, cy - ky, cx + rx, cy]),
+        Op::Move(f64::from(cx + rx), f64::from(cy)),
+        Op::Cubic([cx + rx, cy + ky, cx + kx, cy + ry, cx, cy + ry].map(f64::from)),
+        Op::Cubic([cx - kx, cy + ry, cx - rx, cy + ky, cx - rx, cy].map(f64::from)),
+        Op::Cubic([cx - rx, cy - ky, cx - kx, cy - ry, cx, cy - ry].map(f64::from)),
+        Op::Cubic([cx + kx, cy - ry, cx + rx, cy - ky, cx + rx, cy].map(f64::from)),
     ]
 }
 
@@ -733,7 +746,7 @@ fn plain_box(w: f32, h: f32, label: Option<super::Label>) -> Geometry {
 }
 
 /// The coordinate pairs an op touches, control points included.
-fn points(op: &Op) -> Vec<(f32, f32)> {
+fn points(op: &Op) -> Vec<(f64, f64)> {
     match *op {
         Op::Move(x, y) | Op::Line(x, y) => vec![(x, y)],
         Op::Cubic([a, b, c, d, e, f]) => vec![(a, b), (c, d), (e, f)],
@@ -741,14 +754,21 @@ fn points(op: &Op) -> Vec<(f32, f32)> {
 }
 
 fn shifted(mut g: Geometry, dx: f32, dy: f32) -> Geometry {
+    // Ops built in f32 are moved in f32, so a shifted fallback box keeps its f32 values.
+    let by = |v: f64, d: f32| f64::from(v as f32 + d);
     for set in g.rough.iter_mut().chain(&mut g.outline) {
         for op in &mut set.ops {
             *op = match *op {
-                Op::Move(x, y) => Op::Move(x + dx, y + dy),
-                Op::Line(x, y) => Op::Line(x + dx, y + dy),
-                Op::Cubic([a, b, c, d, e, f]) => {
-                    Op::Cubic([a + dx, b + dy, c + dx, d + dy, e + dx, f + dy])
-                }
+                Op::Move(x, y) => Op::Move(by(x, dx), by(y, dy)),
+                Op::Line(x, y) => Op::Line(by(x, dx), by(y, dy)),
+                Op::Cubic([a, b, c, d, e, f]) => Op::Cubic([
+                    by(a, dx),
+                    by(b, dy),
+                    by(c, dx),
+                    by(d, dy),
+                    by(e, dx),
+                    by(f, dy),
+                ]),
             };
         }
     }
@@ -759,7 +779,7 @@ fn shifted(mut g: Geometry, dx: f32, dy: f32) -> Geometry {
 /// label's `block`.
 fn bounds(origin: (f64, f64), g: &Geometry, stroke_width: f32, block: (f32, f32)) -> Rect {
     let label = g.label.as_ref().map(|l| {
-        let (x, y) = (origin.0 + f64::from(l.at.0), origin.1 + f64::from(l.at.1));
+        let (x, y) = (origin.0 + l.at.0, origin.1 + l.at.1);
         Rect::new(x, y, x + f64::from(block.0), y + f64::from(block.1))
     });
     let ops = ops_bounds(origin, g, stroke_width);
@@ -777,7 +797,7 @@ fn ops_bounds(origin: (f64, f64), g: &Geometry, stroke_width: f32) -> Option<Rec
         s.ops
             .iter()
             .flat_map(points)
-            .map(move |(x, y)| (o.0 + f64::from(x), o.1 + f64::from(y)))
+            .map(move |(x, y)| (o.0 + x, o.1 + y))
     });
     let (x0, y0, x1, y1) = all.fold(
         (

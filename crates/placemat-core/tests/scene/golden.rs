@@ -21,6 +21,17 @@ fn fnv(h: u64, bytes: &[u8]) -> u64 {
         .fold(h, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3))
 }
 
+/// The bytes an op value hashes as: its f32 bits when it is a widened f32, so every row hashed
+/// before ops were f64 keeps its hash, and its f64 bits otherwise.
+fn value_bytes(v: f64) -> Vec<u8> {
+    let narrow = v as f32;
+    if f64::from(narrow) == v {
+        narrow.to_bits().to_le_bytes().to_vec()
+    } else {
+        v.to_bits().to_le_bytes().to_vec()
+    }
+}
+
 fn hash(g: &Geometry) -> u64 {
     let mut h = 0xcbf2_9ce4_8422_2325;
     for (pass, sets) in [(b'r', &g.rough), (b'o', &g.outline)] {
@@ -51,7 +62,7 @@ fn hash(g: &Geometry) -> u64 {
                 };
                 h = fnv(h, &[tag]);
                 for v in values {
-                    h = fnv(h, &v.to_bits().to_le_bytes());
+                    h = fnv(h, &value_bytes(v));
                 }
             }
         }
@@ -105,5 +116,19 @@ fn canonical_ops_match_the_golden_hashes() {
         &path,
         &render(),
         "roughr ops changed: a roughr, rand or sanitisation change is a format event",
+    );
+}
+
+#[test]
+fn a_widened_f32_hashes_as_its_f32_bits_and_a_wide_value_as_its_own() {
+    assert_eq!(
+        value_bytes(f64::from(0.1_f32)),
+        0.1_f32.to_bits().to_le_bytes().to_vec(),
+        "a widened f32 keeps the hash it had as an f32"
+    );
+    assert_eq!(
+        value_bytes(0.1),
+        0.1_f64.to_bits().to_le_bytes().to_vec(),
+        "a value f32 cannot hold hashes its f64 bits"
     );
 }

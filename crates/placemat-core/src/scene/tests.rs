@@ -255,3 +255,14 @@ fn a_rect_contains_points_on_its_edges_and_corners() {
         "a zero-size rect holds its own point"
     );
 }
+
+#[test]
+fn an_op_keeps_a_far_coordinate_that_f32_cannot_hold() {
+    let far = 16_777_214.7_f64;
+    assert_ne!(far, f64::from(far as f32), "f32 rounds this coordinate");
+    let op = Op::Cubic([far, 0.0, far, 1.0, far, -far]);
+    assert!(
+        matches!(op, Op::Cubic(c) if c[0] == far && c[5] == -far),
+        "the op keeps it exactly: {op:?}"
+    );
+}

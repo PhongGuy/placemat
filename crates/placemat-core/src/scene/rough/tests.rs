@@ -41,7 +41,7 @@ fn built(e: &Element) -> Built {
     build(e, &Board::new(), &STUB)
 }
 
-fn values(g: &Geometry) -> Vec<f32> {
+fn values(g: &Geometry) -> Vec<f64> {
     let sets = g.rough.iter().chain(&g.outline);
     sets.flat_map(|s| &s.ops)
         .flat_map(|op| match *op {
@@ -268,8 +268,8 @@ fn ink_is_as_wide_as_the_stroke_width_times_the_size_factor() {
         e.stroke.width = width;
         let g = built(&e).geometry;
         let reach = g.outline.iter().flat_map(|s| &s.ops).flat_map(points);
-        let reach = reach.map(|(_, y)| y.abs()).fold(0.0_f32, f32::max);
-        let half = f32::from(width) / 10.0 * SIZE_FACTOR / 2.0;
+        let reach = reach.map(|(_, y)| y.abs()).fold(0.0_f64, f64::max);
+        let half = f64::from(f32::from(width) / 10.0 * SIZE_FACTOR / 2.0);
         assert!(
             (reach - half).abs() < 1e-3,
             "width {width}: reach {reach}, want {half}"
@@ -300,7 +300,7 @@ fn the_longest_freedraw_inks_within_its_outline_bound() {
 
 #[test]
 fn non_finite_geometry_falls_back_to_the_plain_box() {
-    let ops = vec![Op::Move(0.0, 0.0), Op::Line(f32::NAN, 1.0)];
+    let ops = vec![Op::Move(0.0, 0.0), Op::Line(f64::NAN, 1.0)];
     let bad = Geometry {
         rough: vec![OpSet {
             kind: SetKind::Stroke,
@@ -344,7 +344,7 @@ fn straight(from: ArrowEnd, to: ArrowEnd) -> Element {
     e
 }
 
-fn shaft(dx: f32, dy: f32) -> Vec<OpSet> {
+fn shaft(dx: f64, dy: f64) -> Vec<OpSet> {
     vec![OpSet {
         kind: SetKind::Stroke,
         ops: vec![Op::Move(0.0, 0.0), Op::Line(dx, dy)],
@@ -560,13 +560,15 @@ fn a_triangle_head_keeps_its_tip_and_wings_exact() {
     let head = g.rough.get(2).unwrap();
     assert_eq!(head.at, (300.0, 0.0), "the head sits at the shaft's end");
     let outline = &head.ops;
-    let ends: Vec<(f32, f32)> = outline
+    let ends: Vec<(f64, f64)> = outline
         .iter()
         .map(|op| match *op {
             Op::Move(x, y) | Op::Line(x, y) | Op::Cubic([.., x, y]) => (x, y),
         })
         .collect();
-    assert_eq!(ends, [tip, left, left, right, right, tip], "{outline:?}");
+    let want =
+        [tip, left, left, right, right, tip].map(|(x, y): (f32, f32)| (f64::from(x), f64::from(y)));
+    assert_eq!(ends, want, "{outline:?}");
 }
 
 #[test]
@@ -614,9 +616,9 @@ fn a_dot_head_is_a_filled_circle_as_wide_as_the_chevron() {
             Op::Cubic([a, b, c, d, e, f]) => vec![(a, b), (c, d), (e, f)],
         })
         .map(|(x, y)| x.hypot(y))
-        .fold(0.0, f32::max);
+        .fold(0.0, f64::max);
     assert!(
-        (0.9 * r..=1.2 * r).contains(&reach),
+        (f64::from(0.9 * r)..=f64::from(1.2 * r)).contains(&reach),
         "reach {reach}, radius {r}"
     );
     assert!(b.bounds.x1 >= f64::from(300.0 + 0.9 * r), "{:?}", b.bounds);
@@ -700,7 +702,7 @@ fn every_line_fill_is_deterministic() {
 
 /// A generator whose output is never finite, so the builder must take its fallback.
 fn failing() -> Geometry {
-    let ops = vec![Op::Move(f32::NAN, 0.0)];
+    let ops = vec![Op::Move(f64::NAN, 0.0)];
     Geometry {
         rough: vec![OpSet {
             kind: SetKind::Stroke,
@@ -720,7 +722,7 @@ fn flat(roughness: f32) -> Style {
 }
 
 /// The plain closed box from `(x0, y0)` to `(x1, y1)`, drawn rough and as the outline.
-fn closed_box(x0: f32, y0: f32, x1: f32, y1: f32) -> Vec<OpSet> {
+fn closed_box(x0: f64, y0: f64, x1: f64, y1: f64) -> Vec<OpSet> {
     let ops = vec![
         Op::Move(x0, y0),
         Op::Line(x1, y0),
@@ -756,7 +758,7 @@ fn a_failed_arrow_falls_back_to_the_box_over_its_span_in_any_direction() {
         let (origin, g, _) = arrow(&a, 10, &Board::new(), &flat(1.0), &STUB, |_, _| failing());
         assert_eq!(origin, (10.0, 20.0));
         assert!(g.fallback, "{g:?}");
-        let (dx, dy) = (dx as f32, dy as f32);
+        let (dx, dy) = (f64::from(dx), f64::from(dy));
         let expected = closed_box(dx.min(0.0), dy.min(0.0), dx.max(0.0), dy.max(0.0));
         assert_eq!((&g.rough, &g.outline), (&expected, &expected), "{dx} {dy}");
     }
@@ -790,7 +792,7 @@ fn the_widest_arrow_a_board_holds_spans_both_extreme_corners() {
     assert!(near(b.origin.0) && near(b.origin.1), "{:?}", b.origin);
     assert!(within_caps(&b.geometry), "{:?}", b.geometry);
     let w = (widest - 2.0 * inset) as f32;
-    assert_eq!(b.geometry.outline, shaft(w, w));
+    assert_eq!(b.geometry.outline, shaft(f64::from(w), f64::from(w)));
 }
 
 #[test]
@@ -833,7 +835,7 @@ fn heads_at_extreme_spans_keep_their_shape_in_their_own_frame() {
                 // The start head points at (0, 0), the end head at the far end of the span.
                 let (start, end) = g.rough.get(1..).unwrap().split_at(count);
                 let outline_end = g.outline.first().and_then(|s| s.ops.last()).map(end_of);
-                assert_eq!(outline_end, Some((dx, dy)), "{case}");
+                assert_eq!(outline_end, Some((f64::from(dx), f64::from(dy))), "{case}");
                 for (sets, tip) in [(start, (0.0, 0.0)), (end, (dx, dy))] {
                     let at = (f64::from(tip.0), f64::from(tip.1));
                     assert!(sets.iter().all(|s| s.at == at), "{case}: head at {at:?}");
@@ -841,6 +843,8 @@ fn heads_at_extreme_spans_keep_their_shape_in_their_own_frame() {
                     // Each head is drawn around (0, 0), so only the size's rounding is slack.
                     let slack = 2.0 * ulp(size);
                     for (x, y) in sets.iter().flat_map(|s| &s.ops).flat_map(super::points) {
+                        // Single-precision ops, so the reach is measured as f32 measured it.
+                        let (x, y) = (x as f32, y as f32);
                         let off = x.hypot(y);
                         assert!(
                             off <= size + slack,
@@ -858,7 +862,7 @@ fn heads_at_extreme_spans_keep_their_shape_in_their_own_frame() {
     }
 }
 
-fn end_of(op: &Op) -> (f32, f32) {
+fn end_of(op: &Op) -> (f64, f64) {
     match *op {
         Op::Move(x, y) | Op::Line(x, y) | Op::Cubic([.., x, y]) => (x, y),
     }

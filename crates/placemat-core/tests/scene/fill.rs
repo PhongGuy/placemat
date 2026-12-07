@@ -19,9 +19,9 @@ fn element(board: &str, id: &str) -> Geometry {
     v.unwrap().geometry.clone()
 }
 
-fn fill_points(g: &Geometry) -> Vec<(f32, f32)> {
+fn fill_points(g: &Geometry) -> Vec<(f64, f64)> {
     let fills = g.rough.iter().filter(|s| s.kind == SetKind::Sketch);
-    let points: Vec<(f32, f32)> = fills
+    let points: Vec<(f64, f64)> = fills
         .flat_map(|s| &s.ops)
         .flat_map(|op| match *op {
             Op::Move(x, y) | Op::Line(x, y) => vec![(x, y)],
@@ -34,11 +34,11 @@ fn fill_points(g: &Geometry) -> Vec<(f32, f32)> {
 }
 
 /// The furthest any fill point lies outside the 200 x 100 box at the local origin.
-fn past_box(g: &Geometry) -> f32 {
+fn past_box(g: &Geometry) -> f64 {
     fill_points(g)
         .iter()
         .map(|&(x, y)| (-x).max(x - 200.0).max(-y).max(y - 100.0))
-        .fold(0.0, f32::max)
+        .fold(0.0, f64::max)
 }
 
 #[test]
@@ -51,7 +51,7 @@ fn a_smooth_cross_hatch_ends_on_its_box() {
 fn a_rough_hachure_stays_within_its_jitter_of_its_box() {
     let past = past_box(&element("rect", "3kTq8wZp"));
     assert!(
-        past <= MAX_RANDOMNESS_OFFSET,
+        past <= f64::from(MAX_RANDOMNESS_OFFSET),
         "hachure reaches {past} past its box"
     );
 }
@@ -63,10 +63,11 @@ fn a_zigzag_stays_within_half_a_gap_and_its_jitter_of_its_ellipse() {
     let (rx, ry, gap) = (80.0f32, 45.0f32, 8.0f32);
     let slack = gap / 2.0 + MAX_RANDOMNESS_OFFSET + 1.0;
     let (ax, ay) = (rx * 1.05 + slack, ry * 1.05 + slack);
+    let [rx, ry, ax, ay] = [rx, ry, ax, ay].map(f64::from);
     let worst = fill_points(&element("ellipse", "b2Dy6sKu"))
         .iter()
         .map(|&(x, y)| ((x - rx) / ax).powi(2) + ((y - ry) / ay).powi(2))
-        .fold(0.0, f32::max);
+        .fold(0.0, f64::max);
     assert!(
         worst <= 1.0,
         "zigzag reaches {worst} of its allowed ellipse"

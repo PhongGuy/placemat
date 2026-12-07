@@ -816,7 +816,7 @@ fn trace(
     scale: f64,
 ) -> Option<Path> {
     // paint_path ignores the element's offset, so every point carries the canvas corner.
-    let local = |x: f32, y: f32| paint::to_px((x, y), origin, camera);
+    let local = |x: f64, y: f64| paint::to_px((x, y), origin, camera);
     let at = |(x, y): (f32, f32)| point(px(corner.0 + x), px(corner.1 + y));
     let mut current = (0.0_f32, 0.0_f32);
     for op in ops {

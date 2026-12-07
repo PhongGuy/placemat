@@ -6,9 +6,10 @@ use placemat_core::kdl::{ReadErrorKind, ReadLimits, Value, parse};
 use std::thread;
 
 const SMALL_STACK: usize = 256 * 1024;
-// Planning probe, dev profile, 256 KiB: Clone and Debug pass 200 and abort at 300; Drop passes 1,000.
-const CLONE_DEPTH: u16 = 150;
-const DROP_DEPTH: u16 = 1_000;
+// Under half the shallowest depth the stack probe below passes on Linux or Windows: Debug bounds
+// CLONE_DEPTH (also used for equality), Drop bounds DROP_DEPTH.
+const CLONE_DEPTH: u16 = 100;
+const DROP_DEPTH: u16 = 400;
 
 // A stack overflow aborts the whole binary, so each case runs on its own small-stack thread.
 fn on_small_stack(case: impl FnOnce() + Send + 'static) {
@@ -176,4 +177,98 @@ fn mutations_neither_panic_abort_nor_print() {
         stdout.contains("test result: ok. 1 passed;"),
         "the child ran no mutation test: {stdout}"
     );
+}
+
+// The stack probe measures how deep a tree each operation survives on a SMALL_STACK thread, so
+// the depths above can be sized per platform. It is ignored and returns at once unless
+// PLACEMAT_STACK_PROBE=1; a child run (PLACEMAT_STACK_PROBE_CHILD=<op>:<depth>) does one case.
+const PROBE_VAR: &str = "PLACEMAT_STACK_PROBE";
+const PROBE_CHILD_VAR: &str = "PLACEMAT_STACK_PROBE_CHILD";
+const PROBE_TEST: &str = "robustness::probe_stack_depth_per_operation";
+// Each operation with the depth its bisection searches up to.
+const PROBE_OPS: [(&str, usize); 4] = [
+    ("clone", 2_048),
+    ("eq", 2_048),
+    ("debug", 2_048),
+    ("drop", 8_192),
+];
+
+#[test]
+#[ignore = "measurement; run with PLACEMAT_STACK_PROBE=1 and --nocapture"]
+fn probe_stack_depth_per_operation() {
+    if let Ok(case) = std::env::var(PROBE_CHILD_VAR) {
+        probe_child(&case);
+        return;
+    }
+    if std::env::var(PROBE_VAR).as_deref() != Ok("1") {
+        return;
+    }
+    println!("operation  deepest pass  first fail");
+    for (op, ceiling) in PROBE_OPS {
+        // Bisect between a depth known to pass and one known to fail; a ceiling that passes
+        // ends the search with no failure found.
+        let (mut pass, mut fail) = (1, ceiling);
+        assert!(probe_survives(op, pass), "{op} failed at depth {pass}");
+        if probe_survives(op, fail) {
+            println!("{op:<9}  {fail:>12}  none to {fail}");
+            continue;
+        }
+        while fail - pass > 1 {
+            let mid = pass + (fail - pass) / 2;
+            if probe_survives(op, mid) {
+                pass = mid;
+            } else {
+                fail = mid;
+            }
+        }
+        println!("{op:<9}  {pass:>12}  {fail:>10}");
+    }
+}
+
+// Runs one case in a child of this test binary. An overflow aborts the child, and a filter that
+// matched no test would also exit 0, so success needs the one probe test reported as passed.
+fn probe_survives(op: &str, depth: usize) -> bool {
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", PROBE_TEST, "--ignored", "--test-threads=1"])
+        .env(PROBE_CHILD_VAR, format!("{op}:{depth}"))
+        .env_remove(PROBE_VAR)
+        .output()
+        .unwrap();
+    out.status.success()
+        && String::from_utf8_lossy(&out.stdout).contains("test result: ok. 1 passed;")
+}
+
+// Parses the tree on the test thread (the reader is not recursive), then runs only the measured
+// operation on a small stack; every other tree is leaked so no unmeasured drop recurses.
+fn probe_child(case: &str) {
+    let (op, depth) = case.split_once(':').unwrap();
+    let depth: u16 = depth.parse().unwrap();
+    let tree = || {
+        parse(
+            &nested(usize::from(depth)),
+            &ReadLimits::default().with_max_depth(depth),
+        )
+        .unwrap()
+    };
+    // Equality compares two parses, so its depth is not capped by Clone's.
+    let (nodes, twin) = (tree(), tree());
+    let op = op.to_owned();
+    on_small_stack(move || match op.as_str() {
+        "clone" => std::mem::forget((nodes.clone(), nodes, twin)),
+        "eq" => {
+            let same = nodes == twin;
+            std::mem::forget((nodes, twin));
+            assert!(same, "two parses of one text differ");
+        }
+        "debug" => {
+            let text = format!("{nodes:?}");
+            std::mem::forget((nodes, twin));
+            assert!(!text.is_empty(), "empty debug output");
+        }
+        "drop" => {
+            std::mem::forget(twin);
+            drop(nodes);
+        }
+        other => panic!("unknown probe operation {other}"),
+    });
 }

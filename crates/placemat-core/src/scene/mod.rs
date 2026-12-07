@@ -123,6 +123,11 @@ impl Rect {
         self.y1 - self.y0
     }
 
+    /// Whether the closed rectangle holds `(x, y)`; points on an edge or corner count.
+    pub fn contains(&self, (x, y): (f64, f64)) -> bool {
+        self.x0 <= x && x <= self.x1 && self.y0 <= y && y <= self.y1
+    }
+
     /// Whether the two closed rectangles share any point; touching edges count.
     pub fn intersects(&self, other: &Rect) -> bool {
         self.x0 <= other.x1 && other.x0 <= self.x1 && self.y0 <= other.y1 && other.y0 <= self.y1
@@ -376,34 +381,7 @@ impl Scene {
     /// Brings the cache in line with `board` after the element `id` was added, changed or
     /// removed, and regenerates every arrow bound to it.
     pub fn invalidate(&mut self, board: &Board, m: &dyn TextMeasure, id: &ElementId) {
-        // Drop the stale entry and its links, then file the fresh one at its paint position.
-        if let Some(&old) = self.index.get(id) {
-            let old = self.entries.remove(old);
-            unlink(&mut self.arrows, &old);
-        }
-        if let Some(e) = board.get(id) {
-            let fresh = entry(e, board, m);
-            let at = self
-                .entries
-                .partition_point(|x| (&x.z, &x.id) < (&fresh.z, &fresh.id));
-            link(&mut self.arrows, &fresh);
-            self.entries.insert(at, fresh);
-        }
-        self.reindex();
-        // Arrows keep their paint position, so the index stays valid while they regenerate.
-        let bound: Vec<ElementId> = self
-            .arrows
-            .get(id)
-            .map(|set| set.iter().cloned().collect())
-            .unwrap_or_default();
-        for arrow in bound {
-            let (Some(e), Some(&i)) = (board.get(&arrow), self.index.get(&arrow)) else {
-                continue;
-            };
-            if let Some(slot) = self.entries.get_mut(i) {
-                slot.built = rough::build(e, board, m);
-            }
-        }
+        self.invalidate_many(board, m, &BTreeSet::from([id.clone()]));
     }
 
     /// Brings the cache in line with `board` after every id in `ids` was added, changed or
@@ -530,11 +508,13 @@ impl Scene {
                 margin_world + f64::from(el.stroke.width) / 20.0
             };
             let b = e.built.bounds;
-            let near = b.x0 - tol <= at.0
-                && at.0 <= b.x1 + tol
-                && b.y0 - tol <= at.1
-                && at.1 <= b.y1 + tol;
-            if !near {
+            let near = Rect {
+                x0: b.x0 - tol,
+                y0: b.y0 - tol,
+                x1: b.x1 + tol,
+                y1: b.y1 + tol,
+            };
+            if !near.contains(at) {
                 return None;
             }
             // The scene stores no fill, so solidity comes from the board element.
@@ -557,8 +537,9 @@ impl Scene {
         self.entries
             .iter()
             .filter(move |e| {
+                // Bounds are always ordered, so holding both corners holds the whole box.
                 let b = e.built.bounds;
-                area.x0 <= b.x0 && b.x1 <= area.x1 && area.y0 <= b.y0 && b.y1 <= area.y1
+                area.contains((b.x0, b.y0)) && area.contains((b.x1, b.y1))
             })
             .map(|e| &e.id)
     }

@@ -36,6 +36,12 @@ fn hash(g: &Geometry) -> u64 {
                 _ => panic!("a set kind the golden hash does not know"),
             };
             h = fnv(h, &[kind]);
+            // Only a set off its element origin hashes it, so every other row keeps its hash.
+            if set.at != (0.0, 0.0) {
+                h = fnv(h, b"@");
+                h = fnv(h, &set.at.0.to_bits().to_le_bytes());
+                h = fnv(h, &set.at.1.to_bits().to_le_bytes());
+            }
             for op in &set.ops {
                 let (tag, values) = match *op {
                     Op::Move(x, y) => (b'm', vec![x, y]),

@@ -1,6 +1,6 @@
 //! The value types, and how invalidate keeps the private arrow links current.
 
-use super::{FixedAdvance, Geometry, Rect, Scene, TextMeasure};
+use super::{FixedAdvance, Geometry, Op, OpSet, Rect, Scene, SetKind, TextMeasure};
 use crate::board::{
     Align, Anchor, Arrow, ArrowEnd, Board, Boxed, Element, ElementId, Font, FontFamily, Kind,
     LABEL_FONT, Point, Seed, Size, Text, ZKey,
@@ -211,4 +211,18 @@ fn box_and_arrow_labels_measure_in_the_label_font() {
         (FontFamily::Hand, 20.0)
     );
     assert_eq!(arrowed.lines.len(), 1);
+}
+
+#[test]
+fn a_set_origin_is_the_element_origin_plus_its_offset_in_f64() {
+    let set = OpSet {
+        kind: SetKind::Stroke,
+        ops: vec![Op::Move(0.0, 0.0)],
+        at: (67_108_864.0, -3.0),
+    };
+    assert_eq!(
+        set.origin_in((0.25, 1e9)),
+        (67_108_864.25, 1e9 - 3.0),
+        "the offset adds exactly in f64"
+    );
 }

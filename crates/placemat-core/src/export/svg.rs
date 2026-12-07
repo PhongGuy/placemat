@@ -223,15 +223,19 @@ fn document<W: Write>(
             let Some(style) = set_style(set.kind, &e.stroke, fill_of(&e.kind), 1.0) else {
                 continue;
             };
-            // Thin ink paints its spine as a hairline, as the screen does.
-            let ops = match (&geometry.spine, style.spine) {
-                (Some(spine), true) => &spine.ops,
-                _ => &set.ops,
+            // Thin ink paints its spine as a hairline, as the screen does; the origin comes from
+            // whichever set is painted.
+            let (ops, at) = match (&geometry.spine, style.spine) {
+                (Some(spine), true) => (&spine.ops, spine.at),
+                _ => (&set.ops, set.at),
             };
             w.node()?;
             write!(w, r#"<path d=""#)?;
             path_data(w, ops)?;
             write!(w, "\"")?;
+            if at != (0.0, 0.0) {
+                write!(w, r#" transform="translate({} {})""#, Num(at.0), Num(at.1))?;
+            }
             match style.paint {
                 Paint::Fill { nonzero } => {
                     paint_colour(w, "fill", style.colour)?;

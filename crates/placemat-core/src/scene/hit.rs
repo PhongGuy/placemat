@@ -213,4 +213,25 @@ mod tests {
             "not where it would be without at"
         );
     }
+
+    #[test]
+    fn a_set_with_no_leading_move_draws_from_its_own_origin() {
+        use super::super::{Geometry, Op, OpSet, SetKind};
+        let g = Geometry {
+            outline: vec![OpSet {
+                kind: SetKind::Stroke,
+                ops: vec![Op::Line(10.0, 0.0)],
+                at: (1000.0, 0.0),
+            }],
+            ..Geometry::default()
+        };
+        assert!(
+            touches(&g, (0.0, 0.0), (1005.0, 0.2), 0.5, false),
+            "on the segment from the set's origin"
+        );
+        assert!(
+            !touches(&g, (0.0, 0.0), (5.0, 0.2), 0.5, false),
+            "the segment does not start at the element origin"
+        );
+    }
 }

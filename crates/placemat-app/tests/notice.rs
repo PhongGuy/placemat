@@ -395,3 +395,21 @@ fn only_a_failed_export_is_shown_as_a_failure() {
         NoteKind::Failure
     );
 }
+
+#[test]
+fn a_png_stopped_inside_the_pixel_limits_does_not_blame_its_size() {
+    // 4000 x 3000 px is inside PNG_SIDE_MAX and PNG_PIXELS_MAX, so a node or byte cap stopped it.
+    let p = Path::new("/repo/plan.png");
+    let big = |width, height| {
+        let e = ExportError::TooLarge { width, height };
+        export_text(p, Format::Png, &Err(Failure::Export(e))).unwrap()
+    };
+    let detailed = big(4000, 3000);
+    assert!(!detailed.contains(" px"), "{detailed}");
+    assert!(
+        detailed.starts_with("Could not export plan.png: ") && detailed.contains("SVG"),
+        "{detailed}"
+    );
+    assert!(big(16385, 10).contains("16385 x 10 px"));
+    assert!(big(9000, 9000).contains("9000 x 9000 px"));
+}

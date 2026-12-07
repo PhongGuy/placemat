@@ -7,7 +7,7 @@ use std::path::Path;
 use gpui_kit::SharedString;
 
 use placemat_core::board::{End, LIMITS, OpenError, SaveError, Saved, Warning};
-use placemat_core::export::{ExportError, Stats};
+use placemat_core::export::{ExportError, PNG_PIXELS_MAX, PNG_SIDE_MAX, Stats};
 use placemat_core::text::{self, Piece};
 
 use crate::export::{Failure, Format};
@@ -168,9 +168,15 @@ pub fn export_text(
         Err(Failure::Export(ExportError::Empty)) => {
             "Nothing to export: the board is empty.".to_owned()
         }
+        // Core reports the pixel size for every PNG cap; inside the pixel limits it was the
+        // node or byte cap that stopped it, so the size is not the reason.
         Err(Failure::Export(ExportError::TooLarge { width, height })) => match format {
-            Format::Png => format!(
+            Format::Png if over_pixel_limits(*width, *height) => format!(
                 "Could not export {name}: {width} x {height} px is too large for a PNG. \
+                 Export it as SVG instead."
+            ),
+            Format::Png => format!(
+                "Could not export {name}: it is too detailed or too large for a PNG. \
                  Export it as SVG instead."
             ),
             Format::Svg => format!("Could not export {name}: the SVG would be too large."),
@@ -197,6 +203,13 @@ pub enum NoteKind {
     Warning,
     /// The export wrote nothing.
     Failure,
+}
+
+/// Whether a `width` by `height` PNG passes a side or the pixel limit.
+fn over_pixel_limits(width: u32, height: u32) -> bool {
+    width > PNG_SIDE_MAX
+        || height > PNG_SIDE_MAX
+        || u64::from(width) * u64::from(height) > PNG_PIXELS_MAX
 }
 
 /// The kind of note [`export_text`] gives for `outcome`.

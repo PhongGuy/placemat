@@ -6,7 +6,7 @@ use placemat_core::kdl::{ReadErrorKind, ReadLimits, Value, parse};
 use std::thread;
 
 const SMALL_STACK: usize = 256 * 1024;
-// Half the shallowest depth the stack probe below passes on Linux or Windows: Debug bounds
+// Under half the shallowest depth the stack probe below passes on Linux or Windows: Debug bounds
 // CLONE_DEPTH (also used for equality), Drop bounds DROP_DEPTH.
 const CLONE_DEPTH: u16 = 100;
 const DROP_DEPTH: u16 = 400;

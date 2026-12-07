@@ -1141,3 +1141,24 @@ fn every_box_draws_the_same_ops_in_f32_and_f64_to_within_a_hair() {
         }
     }
 }
+
+#[test]
+fn a_far_box_built_from_its_element_keeps_its_corners_exact() {
+    let s = 16_777_217;
+    let g = built(&el(7, Kind::Rect(boxed((0, 0), (s, s), None)))).geometry;
+    let s = f64::from(s);
+    let corners = [(0.0, 0.0), (s, 0.0), (s, s), (0.0, s)];
+    let ends: Vec<(f64, f64)> = g
+        .outline
+        .iter()
+        .flat_map(|set| set.ops.iter().map(end_of))
+        .collect();
+    assert!(!ends.is_empty(), "the box has an outline");
+    for (x, y) in ends {
+        let off = corners
+            .iter()
+            .map(|&(cx, cy)| (x - cx).hypot(y - cy))
+            .fold(f64::INFINITY, f64::min);
+        assert!(off <= 1.0 / 60.0, "({x}, {y}) is {off} from every corner");
+    }
+}

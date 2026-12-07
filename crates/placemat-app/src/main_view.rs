@@ -15,16 +15,22 @@ use gpui_kit::{
 };
 use placemat_core::board::{Access, DiskCheck, DiskStamp, check, write_target};
 use placemat_core::edit::StateId;
+use placemat_core::export::ExportError;
 use placemat_core::scene::TextMeasure;
 
+use crate::export::{self, Failure, Format, default_name};
 use crate::lifecycle::{self, Landing, Reaction, SaveStep};
 use crate::theme;
 use crate::updates::{self, Notice, Updater, notice_text};
 use crate::viewer::editor::BoardEditor;
 use crate::viewer::measure::{Faces, GpuiMeasure};
-use crate::viewer::notice::{self, Tickets, WarningList, error_text, readonly_text, warning_list};
+use crate::viewer::notice::{
+    self, Tickets, WarningList, error_text, export_text, progress_text, readonly_text, warning_list,
+};
 use crate::viewer::open::{OpenedBoard, open_board};
-use crate::viewer::{FitBoard, KEY_CONTEXT, NewBoard, OpenBoard, Quit, SaveBoard, SaveBoardAs};
+use crate::viewer::{
+    ExportPng, ExportSvg, FitBoard, KEY_CONTEXT, NewBoard, OpenBoard, Quit, SaveBoard, SaveBoardAs,
+};
 
 /// The file the shown board belongs to.
 struct FileState {
@@ -85,6 +91,14 @@ enum Then {
     Restart,
 }
 
+/// The export in flight; while one is, a second export is ignored.
+enum Exporting {
+    /// The save dialog is open; nothing is shown.
+    Picking,
+    /// A path was picked and the file is being written; the text names it.
+    Writing(SharedString),
+}
+
 /// The window's only view, which also keeps the theme on the OS appearance.
 pub struct MainView {
     board: Option<Entity<BoardEditor>>,
@@ -97,6 +111,11 @@ pub struct MainView {
     save_error: Option<SharedString>,
     /// That the last save wrote a board too large for a team server, until dismissed.
     save_warning: Option<SharedString>,
+    /// The export in flight, from the key press until its write ends.
+    exporting: Option<Exporting>,
+    /// Why the last export failed or went unconfirmed, until an export succeeds or it is
+    /// dismissed.
+    export_note: Option<SharedString>,
     /// What happened to the board's file outside Placemat, until a newer fact replaces it, a
     /// save writes the file again or a board replaces it.
     file_note: Option<FileNote>,
@@ -164,6 +183,8 @@ impl MainView {
             error: None,
             save_error: None,
             save_warning: None,
+            exporting: None,
+            export_note: None,
             file_note: None,
             checking: false,
             window_title: String::new(),
@@ -526,6 +547,73 @@ impl MainView {
                 {
                     view.run_then(then, window, cx);
                 }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Exports a snapshot of the shown board as `format` to a file picked beside the board's own
+    /// (or in the working directory), writing it on the background executor. Edits made while
+    /// the dialog is open stay out of the file. An empty board says so without a dialog; while
+    /// an export or another prompt is up, it does nothing.
+    fn export(&mut self, format: Format, window: &mut Window, cx: &mut Context<Self>) {
+        if self.exporting.is_some() || self.pending.is_some() || !self.end_text(window, cx) {
+            return;
+        }
+        let Some(editor) = &self.board else {
+            return;
+        };
+        let board = editor.read(cx).document().board().clone();
+        let file = self.file.as_ref().map(|f| f.path.clone());
+        let name = default_name(file.as_deref(), format);
+        if board.is_empty() {
+            let empty = Err(Failure::Export(ExportError::Empty));
+            self.export_note = export_text(Path::new(&name), format, &empty).map(Into::into);
+            cx.notify();
+            return;
+        }
+        let dir = match &file {
+            Some(path) => path.parent().map(Path::to_path_buf),
+            None => std::env::current_dir().ok(),
+        }
+        .unwrap_or_else(|| PathBuf::from("."));
+        self.exporting = Some(Exporting::Picking);
+        let reply = cx.prompt_for_new_path(&dir, Some(&name));
+        cx.spawn_in(window, async move |this, cx| {
+            let path = match reply.await {
+                Ok(Ok(Some(path))) => path,
+                Ok(Err(e)) => {
+                    let text = notice::clean(&format!("Could not show the save dialog: {e}"));
+                    let _ = this.update(cx, |view, cx| {
+                        view.exporting = None;
+                        view.export_note = Some(text.into());
+                        cx.notify();
+                    });
+                    return;
+                }
+                Ok(Ok(None)) | Err(_) => {
+                    let _ = this.update(cx, |view, cx| {
+                        view.exporting = None;
+                        cx.notify();
+                    });
+                    return;
+                }
+            };
+            let progress = progress_text(&path);
+            let _ = this.update(cx, |view, cx| {
+                view.exporting = Some(Exporting::Writing(progress.into()));
+                cx.notify();
+            });
+            let target = path.clone();
+            let outcome = cx
+                .background_executor()
+                .spawn(async move { export::run(&board, format, &target) })
+                .await;
+            let text = export_text(&path, format, &outcome);
+            let _ = this.update(cx, |view, cx| {
+                view.exporting = None;
+                view.export_note = text.map(Into::into);
                 cx.notify();
             });
         })
@@ -925,6 +1013,54 @@ impl MainView {
         Some(row.test_support().into_any_element())
     }
 
+    /// The non-interactive notice naming the file an export is writing, while it writes.
+    fn export_progress_banner(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let Some(Exporting::Writing(text)) = &self.exporting else {
+            return None;
+        };
+        let theme = cx.theme();
+        let row = banner(
+            "board-export-progress",
+            Role::Status,
+            text,
+            theme.info,
+            theme.info_foreground,
+        );
+        Some(row.test_support().into_any_element())
+    }
+
+    /// Why the last export failed or went unconfirmed, until an export succeeds or it is
+    /// dismissed.
+    fn export_note_banner(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let text = self.export_note.clone()?;
+        let theme = cx.theme();
+        let row = banner(
+            "board-export-note",
+            Role::Alert,
+            &text,
+            theme.danger,
+            theme.danger_foreground,
+        )
+        .flex()
+        .items_start()
+        .justify_between()
+        .gap_2()
+        .child(
+            div().flex_none().child(
+                named_button("board-export-note-dismiss")
+                    .ghost()
+                    .small()
+                    .label("Dismiss")
+                    .text_color(theme.danger_foreground)
+                    .on_click(cx.listener(|view, _, _, cx| {
+                        view.export_note = None;
+                        cx.notify();
+                    })),
+            ),
+        );
+        Some(row.test_support().into_any_element())
+    }
+
     /// Why the shown board's last shape could not be added, until an edit lands or it is
     /// dismissed.
     fn edit_error_banner(&self, cx: &Context<Self>) -> Option<AnyElement> {
@@ -1099,6 +1235,12 @@ impl Render for MainView {
             .on_action(cx.listener(|view, _: &SaveBoardAs, window, cx| {
                 view.save_as(Then::Nothing, window, cx);
             }))
+            .on_action(cx.listener(|view, _: &ExportSvg, window, cx| {
+                view.export(Format::Svg, window, cx);
+            }))
+            .on_action(cx.listener(|view, _: &ExportPng, window, cx| {
+                view.export(Format::Png, window, cx);
+            }))
             .on_action(cx.listener(|view, _: &NewBoard, window, cx| {
                 view.guard(Then::New, window, cx);
             }))
@@ -1130,6 +1272,8 @@ impl Render for MainView {
             .children(self.update_banner(cx))
             .children(self.error_banner(cx))
             .children(self.save_error_banner(cx))
+            .children(self.export_note_banner(cx))
+            .children(self.export_progress_banner(cx))
             .children(self.edit_error_banner(cx))
             .children(self.save_warning_banner(cx))
             .children(self.file_note_banner(cx))

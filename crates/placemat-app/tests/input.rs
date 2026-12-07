@@ -110,6 +110,8 @@ fn the_window_keys_dispatch_the_file_actions() {
             ("secondary-n", "placemat::NewBoard"),
             ("secondary-shift-s", "placemat::SaveBoardAs"),
             ("secondary-q", "placemat::Quit"),
+            ("secondary-e", "placemat::ExportSvg"),
+            ("secondary-shift-e", "placemat::ExportPng"),
         ]
     );
 }

@@ -5730,6 +5730,7 @@ dependencies = [
  "placemat-app",
  "placemat-core",
  "png",
+ "resvg",
  "rmcp",
  "serde_json",
  "tempfile",

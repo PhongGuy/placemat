@@ -46,6 +46,10 @@ actions!(
         SaveBoardAs,
         /// Quits the app, once any unsaved changes are saved or let go.
         Quit,
+        /// Asks for a file and exports the board there as an SVG.
+        ExportSvg,
+        /// Asks for a file and exports the board there as a PNG.
+        ExportPng,
         /// Picks the select tool.
         PickSelect,
         /// Picks the rectangle tool.
@@ -217,12 +221,14 @@ pub fn main_bindings() -> Vec<(&'static str, Box<dyn Action>)> {
         ("secondary-n", Box::new(NewBoard)),
         ("secondary-shift-s", Box::new(SaveBoardAs)),
         ("secondary-q", Box::new(Quit)),
+        ("secondary-e", Box::new(ExportSvg)),
+        ("secondary-shift-e", Box::new(ExportPng)),
     ]
 }
 
-/// Binds the viewer's keys: fit, open, new, the saves and quit to the main view, so they work
-/// from anywhere inside it whether or not a click has focused the board, and the edit and tool
-/// keys to the board editor while no text input in it has the focus. A key that fails to load
+/// Binds the viewer's keys: fit, open, new, the saves, the exports and quit to the main view, so
+/// they work from anywhere inside it whether or not a click has focused the board, and the edit
+/// and tool keys to the board editor while no text input in it has the focus. A key that fails to load
 /// is reported and skipped; the rest still bind.
 pub fn init(cx: &mut App) {
     bind(KEY_CONTEXT, main_bindings(), cx);

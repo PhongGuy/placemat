@@ -381,34 +381,7 @@ impl Scene {
     /// Brings the cache in line with `board` after the element `id` was added, changed or
     /// removed, and regenerates every arrow bound to it.
     pub fn invalidate(&mut self, board: &Board, m: &dyn TextMeasure, id: &ElementId) {
-        // Drop the stale entry and its links, then file the fresh one at its paint position.
-        if let Some(&old) = self.index.get(id) {
-            let old = self.entries.remove(old);
-            unlink(&mut self.arrows, &old);
-        }
-        if let Some(e) = board.get(id) {
-            let fresh = entry(e, board, m);
-            let at = self
-                .entries
-                .partition_point(|x| (&x.z, &x.id) < (&fresh.z, &fresh.id));
-            link(&mut self.arrows, &fresh);
-            self.entries.insert(at, fresh);
-        }
-        self.reindex();
-        // Arrows keep their paint position, so the index stays valid while they regenerate.
-        let bound: Vec<ElementId> = self
-            .arrows
-            .get(id)
-            .map(|set| set.iter().cloned().collect())
-            .unwrap_or_default();
-        for arrow in bound {
-            let (Some(e), Some(&i)) = (board.get(&arrow), self.index.get(&arrow)) else {
-                continue;
-            };
-            if let Some(slot) = self.entries.get_mut(i) {
-                slot.built = rough::build(e, board, m);
-            }
-        }
+        self.invalidate_many(board, m, &BTreeSet::from([id.clone()]));
     }
 
     /// Brings the cache in line with `board` after every id in `ids` was added, changed or

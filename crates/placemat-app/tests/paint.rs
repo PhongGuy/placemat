@@ -1,15 +1,11 @@
-//! The pure half of painting: colours, widths, the world-to-canvas map and the sets per detail.
+//! The pure half of painting: colours, the world-to-canvas map and the sets per detail.
 
 use std::path::Path;
 
 use gpui_kit::Rgba;
-use placemat_app::viewer::paint::{
-    cubic_segments, ink_thin, painted, rgba, sketch_px, stroke_px, to_px, walk,
-};
+use placemat_app::viewer::paint::{cubic_segments, painted, rgba, to_px, walk};
 use placemat_core::board::{Colour, read_file};
-use placemat_core::scene::{
-    Camera, Detail, FixedAdvance, INK_SIZE_FACTOR, Op, OpSet, Rect, Scene, SetKind,
-};
+use placemat_core::scene::{Camera, Detail, FixedAdvance, Op, OpSet, Rect, Scene, SetKind};
 
 #[test]
 fn colours_scale_each_channel_to_one() {
@@ -23,15 +19,6 @@ fn colours_scale_each_channel_to_one() {
         }
     );
     assert_eq!(rgba(Colour::rgb(0, 0, 0)).a, 1.0);
-}
-
-#[test]
-fn strokes_scale_with_zoom_but_never_vanish() {
-    assert_eq!(stroke_px(20, 1.5), 3.0);
-    assert_eq!(stroke_px(0, 30.0), 1.0);
-    assert_eq!(stroke_px(20, 0.1), 1.0);
-    assert_eq!(sketch_px(20, 1.5), 1.5);
-    assert_eq!(sketch_px(20, 0.1), 0.5);
 }
 
 #[test]
@@ -166,16 +153,4 @@ fn ink_paints_at_full_and_simple_and_simple_still_skips_arrowhead_solids() {
         );
     }
     assert!(solids > 0, "heads.board paints Solid heads at Full");
-}
-
-#[test]
-fn ink_under_a_pixel_across_is_thin() {
-    // Width 2 units; pick the zoom that makes the ink `d` logical px across.
-    let zoom = |d: f64| d / (2.0 * f64::from(INK_SIZE_FACTOR));
-    assert!(ink_thin(20, zoom(0.2)), "d 0.2");
-    assert!(ink_thin(20, zoom(0.99)), "d 0.99");
-    assert!(!ink_thin(20, zoom(1.0)), "d 1.0 is not thin");
-    // Width 0 still inks 0.1 units across, so at 20 px per unit it is 2 px and not thin.
-    let floor = 20.0 / f64::from(INK_SIZE_FACTOR);
-    assert!(!ink_thin(0, floor), "width 0 keeps the 0.1 floor");
 }

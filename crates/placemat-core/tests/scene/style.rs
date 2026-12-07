@@ -5,8 +5,8 @@ use placemat_core::board::{
     Stroke, Text,
 };
 use placemat_core::scene::{
-    HAIRLINE_PX, Paint, Scene, SetKind, fill_of, ink_thin, set_paint, set_style, sketch_px,
-    stroke_px,
+    HAIRLINE_PX, INK_SIZE_FACTOR, Paint, Scene, SetKind, fill_of, ink_thin, set_paint, set_style,
+    sketch_px, stroke_px,
 };
 
 use crate::util::{STUB, everything, id, z};
@@ -120,6 +120,15 @@ fn strokes_take_the_floored_width_and_only_stroke_sets_dash() {
 }
 
 #[test]
+fn strokes_scale_with_zoom_but_never_vanish() {
+    assert_eq!(stroke_px(20, 1.5), 3.0);
+    assert_eq!(stroke_px(0, 30.0), 1.0);
+    assert_eq!(stroke_px(20, 0.1), 1.0);
+    assert_eq!(sketch_px(20, 1.5), 1.5);
+    assert_eq!(sketch_px(20, 0.1), 0.5);
+}
+
+#[test]
 fn the_floors_hold_at_any_zoom() {
     assert_eq!(stroke_px(1, 0.1), 1.0);
     assert_eq!(sketch_px(1, 0.1), 0.5);
@@ -186,4 +195,16 @@ fn a_text_keeps_its_alignment_and_a_box_label_takes_the_label_font_s() {
         .map(|v| v.geometry.label.as_ref().unwrap().align)
         .collect();
     assert_eq!(aligns, [Align::Right, LABEL_FONT.align]);
+}
+
+#[test]
+fn ink_under_a_pixel_across_is_thin() {
+    // Width 2 units; pick the zoom that makes the ink `d` logical px across.
+    let zoom = |d: f64| d / (2.0 * f64::from(INK_SIZE_FACTOR));
+    assert!(ink_thin(20, zoom(0.2)), "d 0.2");
+    assert!(ink_thin(20, zoom(0.99)), "d 0.99");
+    assert!(!ink_thin(20, zoom(1.0)), "d 1.0 is not thin");
+    // Width 0 still inks 0.1 units across, so at 20 px per unit it is 2 px and not thin.
+    let floor = 20.0 / f64::from(INK_SIZE_FACTOR);
+    assert!(!ink_thin(0, floor), "width 0 keeps the 0.1 floor");
 }

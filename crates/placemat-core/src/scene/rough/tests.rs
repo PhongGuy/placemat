@@ -746,7 +746,7 @@ fn closed_box(x0: f64, y0: f64, x1: f64, y1: f64) -> Vec<OpSet> {
 fn a_failed_path_falls_back_to_the_box_over_its_vertices() {
     let points = [(-50, 30), (200, -100), (70, 80)].map(|(x, y)| Point::new(x, y));
     let p = Path::new(Point::new(9, 9), points.to_vec());
-    let (origin, g) = path(&p, &flat(1.0), |_| failing());
+    let (origin, g) = path(&p, &flat(1.0), |_, _| failing());
     assert_eq!(origin, (9.0, 9.0));
     assert!(g.fallback, "{g:?}");
     let expected = closed_box(-5.0, -10.0, 20.0, 8.0);
@@ -1274,5 +1274,165 @@ fn a_far_shaft_end_matches_the_shaft_drawn_around_it() {
     for (p, q) in near {
         let d = (p.0 - q.0).hypot(p.1 - q.1);
         assert!(d <= 1.0 / 60.0, "{p:?} is {d} from {q:?}");
+    }
+}
+
+/// A path element of `points` (tenths) at `at` (units), seed 7, width 2, `roughness` tenths.
+fn far_path(at: (i32, i32), points: &[(i32, i32)], roughness: u16, ink: bool) -> Element {
+    let points = points.iter().map(|&(x, y)| Point::new(x, y)).collect();
+    let p = Path::new(Point::new(at.0, at.1), points);
+    let mut e = el(
+        7,
+        if ink {
+            Kind::Freedraw(p)
+        } else {
+            Kind::Line(p)
+        },
+    );
+    e.stroke.roughness = roughness;
+    e.stroke.width = 20;
+    e
+}
+
+/// Every op point of the rough and outline sets in world space, in set and op order.
+fn world_points(b: &Built) -> Vec<(f64, f64)> {
+    let sets = b.geometry.rough.iter().chain(&b.geometry.outline);
+    sets.flat_map(|s| {
+        let o = s.origin_in(b.origin);
+        s.ops
+            .iter()
+            .flat_map(points)
+            .map(move |(x, y)| (o.0 + x, o.1 + y))
+            .collect::<Vec<_>>()
+    })
+    .collect()
+}
+
+#[test]
+fn a_line_wider_than_f32_holds_keeps_every_vertex_exact() {
+    let vertices = [(0.0, 0.0), (16_777_214.7, 0.0), (16_777_216.0, 5.0)];
+    let e = far_path(
+        (0, 0),
+        &[(0, 0), (167_772_147, 0), (167_772_160, 50)],
+        0,
+        false,
+    );
+    let b = built(&e);
+    let ends: Vec<(f64, f64)> = b
+        .geometry
+        .rough
+        .iter()
+        .chain(&b.geometry.outline)
+        .flat_map(|s| {
+            let o = s.origin_in(b.origin);
+            s.ops.iter().map(move |op| {
+                let (x, y) = end_of(op);
+                (o.0 + x, o.1 + y)
+            })
+        })
+        .collect();
+    assert!(!ends.is_empty(), "the line has ops");
+    for (x, y) in ends {
+        let off = vertices
+            .iter()
+            .map(|&(vx, vy)| (x - vx).hypot(y - vy))
+            .fold(f64::INFINITY, f64::min);
+        assert!(off <= 1.0 / 60.0, "({x}, {y}) is {off} from every vertex");
+    }
+}
+
+#[test]
+fn far_lines_and_ink_match_their_copies_drawn_around_the_far_vertex() {
+    let far = (16_777_216.0, 5.0);
+    for ink in [false, true] {
+        let here = built(&far_path((0, 0), &[(0, 0), (167_772_160, 50)], 10, ink));
+        let there = built(&far_path(
+            (16_777_216, 5),
+            &[(-167_772_160, -50), (0, 0)],
+            10,
+            ink,
+        ));
+        let (a, b) = (world_points(&here), world_points(&there));
+        assert_eq!(a.len(), b.len(), "ink {ink}: the same draws");
+        let near: Vec<_> = a
+            .iter()
+            .zip(&b)
+            .filter(|(p, _)| (p.0 - far.0).abs().max((p.1 - far.1).abs()) <= 1000.0)
+            .collect();
+        assert!(
+            !near.is_empty(),
+            "ink {ink}: some points lie near the far vertex"
+        );
+        for (p, q) in near {
+            let d = (p.0 - q.0).hypot(p.1 - q.1);
+            assert!(d <= 1.0 / 60.0, "ink {ink}: {p:?} is {d} from {q:?}");
+        }
+    }
+}
+
+#[test]
+fn a_failed_far_path_falls_back_to_the_exact_vertex_box() {
+    let p = Path::new(
+        Point::new(0, 0),
+        vec![Point::new(0, 0), Point::new(167_772_147, 3)],
+    );
+    let (origin, g) = path(&p, &flat(1.0), |_, _| failing());
+    assert_eq!(origin, (0.0, 0.0), "the origin is the path's");
+    assert!(g.fallback, "{g:?}");
+    let expected = closed_box(0.0, 0.0, 16_777_214.7, 0.3);
+    assert_eq!(
+        (&g.rough, &g.outline),
+        (&expected, &expected),
+        "the box spans the exact vertices"
+    );
+}
+
+#[test]
+fn an_element_within_the_precise_extent_stores_only_f32_values() {
+    let mut labelled = boxed((10, 20), (6_000, 4_000), Some(FillStyle::Hachure));
+    labelled.label = Some("label".to_owned());
+    let cases = [
+        Kind::Rect(labelled),
+        Kind::Ellipse(boxed((0, 0), (300, 200), Some(FillStyle::Zigzag))),
+        Kind::Diamond(boxed((0, 0), (300, 200), Some(FillStyle::CrossHatch))),
+        Kind::Line(Path::new(
+            Point::new(5, 5),
+            vec![
+                Point::new(0, 0),
+                Point::new(6_553, 1),
+                Point::new(-3, 655_300),
+            ],
+        )),
+        Kind::Freedraw(Path::new(
+            Point::new(5, 5),
+            vec![Point::new(1, 2), Point::new(654_321, -7), Point::new(3, 3)],
+        )),
+        Kind::Arrow(Arrow::new(
+            ArrowEnd::Free(Point::new(0, 0)),
+            ArrowEnd::Free(Point::new(60_000, -1_234)),
+        )),
+    ];
+    let narrow = |v: f64| f64::from(v as f32) == v;
+    for (i, kind) in cases.into_iter().enumerate() {
+        let mut e = el(7, kind);
+        (e.stroke.roughness, e.stroke.width) = (20, 20);
+        let b = built(&e);
+        let g = &b.geometry;
+        assert!(!g.fallback, "kind {i}: fell back");
+        assert!(
+            values(g).into_iter().all(narrow),
+            "kind {i}: an op value f32 cannot hold"
+        );
+        let mut origins = g.rough.iter().chain(&g.outline).chain(&g.spine);
+        assert!(
+            origins.all(|s| narrow(s.at.0) && narrow(s.at.1)),
+            "kind {i}: a set origin f32 cannot hold"
+        );
+        if let Some(l) = &g.label {
+            assert!(
+                narrow(l.at.0) && narrow(l.at.1),
+                "kind {i}: a label corner f32 cannot hold"
+            );
+        }
     }
 }

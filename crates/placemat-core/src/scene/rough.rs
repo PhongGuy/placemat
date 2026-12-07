@@ -104,7 +104,10 @@ pub(crate) fn build(e: &Element, board: &dyn Lookup, measure: &dyn TextMeasure) 
         Kind::Rect(b) => boxed(b, Shape::Rect, &style, measure),
         Kind::Ellipse(b) => boxed(b, Shape::Ellipse, &style, measure),
         Kind::Diamond(b) => boxed(b, Shape::Diamond, &style, measure),
-        Kind::Line(p) => with_no_label(path(p, &style, |v| polyline(v, &style))),
+        Kind::Line(p) => with_no_label(path(p, &style, |v, p| match p {
+            Precision::Single => polyline::<f32>(v, &style),
+            Precision::Double => polyline::<f64>(v, &style),
+        })),
         Kind::Freedraw(p) => with_no_label(ink(p, &style)),
         Kind::Text(t) => return text(t, measure),
         Kind::Arrow(a) => arrow(a, e.stroke.width, board, &style, measure, |dx, dy, p| {
@@ -563,70 +566,67 @@ fn line_filled<F: Coord>(
     op_sets(std::iter::once(fill).chain(stroked))
 }
 
-/// A path's world origin and its vertices in world units local to it, consecutive repeats
-/// dropped.
-fn vertices(p: &Path) -> ((f64, f64), Vec<(f32, f32)>) {
+/// The path's world origin, its precision, and its vertices in world units local to it,
+/// consecutive repeats dropped and each rounded by that precision.
+fn vertices(p: &Path, stroke_width: f32) -> ((f64, f64), Precision, Vec<(f64, f64)>) {
     let origin = (f64::from(p.at.x), f64::from(p.at.y));
     let mut points = p.points.clone();
     points.dedup();
-    let tenth = |v: i32| (f64::from(v) / 10.0) as f32;
-    let vertices = points.iter().map(|q| (tenth(q.x), tenth(q.y))).collect();
-    (origin, vertices)
+    let tenth = |v: i32| f64::from(v) / 10.0;
+    let exact: Vec<(f64, f64)> = points.iter().map(|q| (tenth(q.x), tenth(q.y))).collect();
+    let precision = Precision::of(local_extent(exact.iter().copied(), f64::from(stroke_width)));
+    let round = |(x, y): (f64, f64)| (precision.round(x), precision.round(y));
+    (origin, precision, exact.into_iter().map(round).collect())
 }
 
 /// The box around `vertices` as `(x0, y0, x1, y1)`, inverted (infinite) when there are none.
-fn vertex_box(vertices: &[(f32, f32)]) -> (f32, f32, f32, f32) {
+fn vertex_box(vertices: &[(f64, f64)]) -> (f64, f64, f64, f64) {
     vertices.iter().fold(
         (
-            f32::INFINITY,
-            f32::INFINITY,
-            f32::NEG_INFINITY,
-            f32::NEG_INFINITY,
+            f64::INFINITY,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::NEG_INFINITY,
         ),
         |(a, b, c, d), &(x, y)| (a.min(x), b.min(y), c.max(x), d.max(y)),
     )
 }
 
-/// `generate` over `vertices` under [`guarded`]; the fallback box is the vertex AABB, so it is
-/// built at (0, 0) and moved there.
+/// `generate` over `vertices` at precision `p` under [`guarded`]; the fallback box is the
+/// vertex AABB, so it is built at (0, 0) and moved there.
 fn guarded_over(
-    vertices: &[(f32, f32)],
-    generate: impl FnOnce(&[(f32, f32)]) -> Geometry,
+    vertices: &[(f64, f64)],
+    p: Precision,
+    generate: impl FnOnce(&[(f64, f64)], Precision) -> Geometry,
 ) -> Geometry {
     let (x0, y0, x1, y1) = vertex_box(vertices);
-    let g = guarded(
-        || generate(vertices),
-        f64::from(x1 - x0),
-        f64::from(y1 - y0),
-    );
-    if g.fallback {
-        shifted(g, f64::from(x0), f64::from(y0), Precision::Single)
-    } else {
-        g
-    }
+    let g = guarded(|| generate(vertices, p), p.round(x1 - x0), p.round(y1 - y0));
+    if g.fallback { shifted(g, x0, y0, p) } else { g }
 }
 
 /// A path from its origin: tenths become world units and consecutive repeats are dropped.
-/// Under two vertices it is a dot; otherwise `generate` draws the vertices (see [`polyline`]).
+/// Under two vertices it is a dot; otherwise `generate` draws the vertices at the path's
+/// precision (see [`polyline`]).
 fn path(
     p: &Path,
     style: &Style,
-    generate: impl FnOnce(&[(f32, f32)]) -> Geometry,
+    generate: impl FnOnce(&[(f64, f64)], Precision) -> Geometry,
 ) -> ((f64, f64), Geometry) {
-    let (origin, vertices) = vertices(p);
-    let geometry = match vertices.as_slice() {
-        [] => dot::<f32>((0.0, 0.0), style.width),
-        [only] => dot(*only, style.width),
-        _ => guarded_over(&vertices, generate),
+    let (origin, precision, vertices) = vertices(p, style.width);
+    let geometry = match (vertices.as_slice(), precision) {
+        ([], _) => dot::<f32>((0.0, 0.0), style.width),
+        ([(x, y)], Precision::Single) => dot((*x as f32, *y as f32), style.width),
+        ([only], Precision::Double) => dot(*only, style.width),
+        _ => guarded_over(&vertices, precision, generate),
     };
     (origin, geometry)
 }
 
 /// A freedraw as perfect-freehand ink: one closed polygon, painted and outlined alike, as wide
 /// as the stroke times [`SIZE_FACTOR`], plus its spine over two or more distinct points. No
-/// points inks a dot at the origin.
+/// points inks a dot at the origin. The polygon is held at the path's precision.
 fn ink(p: &Path, style: &Style) -> ((f64, f64), Geometry) {
-    let (origin, mut vertices) = vertices(p);
+    let (origin, precision, mut vertices) = vertices(p, style.width);
     if vertices.is_empty() {
         vertices.push((0.0, 0.0));
     }
@@ -637,10 +637,14 @@ fn ink(p: &Path, style: &Style) -> ((f64, f64), Geometry) {
         streamline: 0.0,
         last: true,
     };
-    let geometry = guarded_over(&vertices, |v| {
+    let geometry = guarded_over(&vertices, precision, |v, p| {
+        let polygon: Vec<(f64, f64)> = freehand::outline_f64(v, &options)
+            .into_iter()
+            .map(|(x, y)| (p.round(x), p.round(y)))
+            .collect();
         let set = OpSet {
             kind: SetKind::Ink,
-            ops: traced(&freehand::outline(v, &options)),
+            ops: traced(&polygon),
             at: (0.0, 0.0),
         };
         // Thin ink strokes its centreline instead, so keep it beside the polygon.
@@ -655,10 +659,13 @@ fn ink(p: &Path, style: &Style) -> ((f64, f64), Geometry) {
     (origin, geometry)
 }
 
-/// A line as roughr's linear path; the outline is the vertices.
-fn polyline(vertices: &[(f32, f32)], style: &Style) -> Geometry {
+/// A line as roughr's linear path generated in `F`; the outline is the vertices.
+fn polyline<F: Coord>(vertices: &[(f64, f64)], style: &Style) -> Geometry {
     let generator = Generator::default();
-    let points: Vec<Point2D<f32>> = vertices.iter().map(|&(x, y)| Point2D::new(x, y)).collect();
+    let points: Vec<Point2D<F>> = vertices
+        .iter()
+        .map(|&(x, y)| Point2D::new(F::of(x), F::of(y)))
+        .collect();
     let options = options(style, None, 0.0);
     let rough = generator.linear_path(&points, false, &Some(options));
     Geometry {
@@ -669,10 +676,9 @@ fn polyline(vertices: &[(f32, f32)], style: &Style) -> Geometry {
 }
 
 /// `vertices` as one subpath: a move to the first, then lines through the rest.
-fn traced(vertices: &[(f32, f32)]) -> Vec<Op> {
+fn traced(vertices: &[(f64, f64)]) -> Vec<Op> {
     let mut ops = Vec::with_capacity(vertices.len());
     for (i, &(x, y)) in vertices.iter().enumerate() {
-        let (x, y) = (f64::from(x), f64::from(y));
         ops.push(if i == 0 {
             Op::Move(x, y)
         } else {

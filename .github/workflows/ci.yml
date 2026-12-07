@@ -136,10 +136,8 @@ jobs:
       - name: Clippy
         run: cargo clippy --locked --workspace --all-targets --all-features -- -Dwarnings
       # The pilot host is its own workspace and is not run here.
-      # The kdl robustness tests size a 256 KiB thread from Linux measurements and overflowed it
-      # under MSVC debug; skipped here until #125 measures the Windows stack per tree level.
       - name: Tests
-        run: "cargo test --locked --workspace --no-fail-fast -- --skip robustness::"
+        run: cargo test --locked --workspace --no-fail-fast
 
   pilot:
     runs-on: ubuntu-26.04

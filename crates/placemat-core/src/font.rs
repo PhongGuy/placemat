@@ -28,40 +28,16 @@ pub fn advance_sum(line: &str, size: f32, advance: impl Fn(char) -> Option<f32>)
         .sum()
 }
 
-/// Which chars a bundled font has a glyph for, read from its cmap rather than from a platform
-/// that may report a placeholder glyph for a char the font lacks.
-#[derive(Clone)]
-#[non_exhaustive]
-pub struct Coverage {
-    face: Option<Face<'static>>,
-}
-
-impl Coverage {
-    /// Reads the cmap of the TrueType or OpenType font `ttf`. A font that does not parse covers
-    /// every char, leaving the platform's advance to decide.
-    pub fn new(ttf: &'static [u8]) -> Self {
-        Self {
-            face: Face::parse(ttf, 0).ok(),
-        }
-    }
-
-    /// Whether the font maps `c` to a glyph other than `.notdef`.
-    pub fn covers(&self, c: char) -> bool {
-        self.face.as_ref().is_none_or(|f| glyph_of(f, c).is_some())
-    }
-}
-
-impl std::fmt::Debug for Coverage {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Coverage")
-            .field("parsed", &self.face.is_some())
-            .finish()
-    }
-}
-
-/// The cmap rule both [`Coverage`] and [`BundledMeasure`] read: a glyph other than `.notdef`.
+/// The cmap rule [`BundledMeasure`] reads: a glyph other than `.notdef`.
 fn glyph_of(face: &Face<'_>, c: char) -> Option<GlyphId> {
     face.glyph_index(c).filter(|g| g.0 != 0)
+}
+
+/// Whether `face` has a glyph for `c`, read from its cmap rather than from a platform that may
+/// report a placeholder glyph for a char the font lacks. A face that did not parse covers every
+/// char, leaving the platform's advance to decide.
+fn covers_in(face: Option<&Face<'_>>, c: char) -> bool {
+    face.is_none_or(|f| glyph_of(f, c).is_some())
 }
 
 // Each face is parsed once; a face that fails to parse lacks every char.
@@ -93,6 +69,13 @@ impl BundledMeasure {
         let face = self.face(family)?;
         let advance = face.glyph_hor_advance(glyph_of(face, c)?)?;
         Some(f32::from(advance) * size / f32::from(face.units_per_em()))
+    }
+
+    /// Whether `family`'s face maps `c` to a glyph other than `.notdef`, read from the face
+    /// parsed once. A face that does not parse covers every char, leaving the platform's
+    /// advance to decide.
+    pub fn covers(self, c: char, family: FontFamily) -> bool {
+        covers_in(self.face(family), c)
     }
 
     /// The glyph id `family`'s face maps `c` to, never `.notdef`.
@@ -176,5 +159,20 @@ impl OutlineBuilder for Outline {
 
     fn close(&mut self) {
         self.0.push(GlyphOp::Close);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ttf_parser::Face;
+
+    use super::covers_in;
+
+    #[test]
+    fn a_font_that_does_not_parse_leaves_every_char_to_the_platform() {
+        let broken = Face::parse(b"not a font", 0).ok();
+        assert!(broken.is_none(), "the bytes must fail to parse");
+        assert!(covers_in(broken.as_ref(), 'a'));
+        assert!(covers_in(broken.as_ref(), '\u{3A9}'));
     }
 }

@@ -410,27 +410,23 @@ struct Planned<'a> {
 }
 
 impl Planned<'_> {
-    /// The sets `paint::painted` chooses at the granted detail, with their dash patterns.
-    fn sets(&self) -> Vec<(&OpSet, Option<[f32; 2]>)> {
+    /// The sets `paint::painted` chooses at the granted detail, as many as were priced.
+    fn sets(&self) -> impl Iterator<Item = &OpSet> {
         let detail = self.grant.detail;
         // `painted` yields Simple's sets in outline order through the same `simple_paints` filter
-        // that built `simple`, so the two zip set for set.
+        // that built `simple`, so the two pair set for set.
         let priced: &[Priced] = match detail {
             Detail::Full => &self.rough,
             Detail::Simple => &self.simple,
             Detail::Dot | _ => &[],
         };
-        paint::painted(self.v.geometry, detail)
-            .zip(priced)
-            .map(|(s, p)| (s, p.dash))
-            .collect()
+        paint::painted(self.v.geometry, detail).take(priced.len())
     }
 }
 
-/// One op set's dash pattern and estimated instance bytes this frame.
+/// One op set's estimated instance bytes this frame.
 #[derive(Clone, Copy, Debug)]
 struct Priced {
-    dash: Option<[f32; 2]>,
     bytes: u64,
 }
 
@@ -551,12 +547,11 @@ fn price_sets(
     }
 }
 
-/// The set's curve bound, device box and L1 length, and its dash pattern, from one walk.
+/// The set's curve bound, device box and L1 length, from one walk.
 struct Shape {
     curves: u64,
     bounds: Rect,
     l1: f64,
-    dash: Option<[f32; 2]>,
 }
 
 /// What `set` paints, from which origin, and how: thin ink strokes its `spine` (or its polygon
@@ -586,15 +581,11 @@ fn shape(
     let (ops, at, painted) = painted_ops(set, spine, stroke, origin, zoom);
     let w = paint::walk(ops, at, view.camera, view.scale);
     let len = w.len as f32;
-    let (width, dash, filled) = match painted {
-        Paint::Stroke { width, dashed } => {
-            let dash = dashed
-                .then(|| dash_array(stroke.dash, width, len))
-                .flatten();
-            (width, dash, false)
-        }
-        Paint::Fill { .. } | _ => (0.0, None, true),
+    let (width, filled) = match painted {
+        Paint::Stroke { width, .. } => (width, false),
+        Paint::Fill { .. } | _ => (0.0, true),
     };
+    let dash = dash_of(painted, stroke, || len);
     let dashes = dash.map_or(0.0, |[on, off]| len / (on + off));
     let s = view.scale;
     // Fills list their own curves; strokes, thin ink included, their flattened outline.
@@ -623,11 +614,18 @@ fn shape(
             dashes,
         )
     };
-    Shape {
-        curves,
-        bounds,
-        l1,
-        dash,
+    Shape { curves, bounds, l1 }
+}
+
+/// The `[on, off]` pattern `paint` dashes with along a path `len` px long, decided as the
+/// export decides it: a stroke whose Paint is dashed, in the element's dash style.
+fn dash_of(paint: Paint, stroke: &Stroke, len: impl FnOnce() -> f32) -> Option<[f32; 2]> {
+    match paint {
+        Paint::Stroke {
+            width,
+            dashed: true,
+        } => dash_array(stroke.dash, width, len()),
+        Paint::Stroke { .. } | Paint::Fill { .. } | _ => None,
     }
 }
 
@@ -646,7 +644,6 @@ fn price(
         view.viewport.1 * view.scale,
     );
     Priced {
-        dash: sh.dash,
         bytes: path_cost(sh.curves, sh.bounds, sh.l1, clip),
     }
 }
@@ -669,12 +666,12 @@ fn build(
         return;
     }
     let fill = fill_of(&e.kind);
-    for (set, dash) in p.sets() {
+    for set in p.sets() {
         let Some(colour) = ink(set.kind, &stroke, fill, view.appearance) else {
             continue;
         };
         let spine = v.geometry.spine.as_ref();
-        if let Some(path) = path_of(set, spine, &stroke, dash, v.origin, camera, corner, scale) {
+        if let Some(path) = path_of(set, spine, &stroke, v.origin, camera, corner, scale) {
             draws.push(Draw::Path(path, colour));
         }
     }
@@ -692,8 +689,7 @@ fn draft_draws(e: &BoardItem, d: &Draft, view: View, corner: (f32, f32)) -> Vec<
     paint::painted(&d.geometry, Detail::Full)
         .filter_map(|set| {
             let colour = ink(set.kind, &stroke, fill, view.appearance)?;
-            let dash = shape(set, spine, &stroke, origin, view).dash;
-            let path = path_of(set, spine, &stroke, dash, origin, camera, corner, scale)?;
+            let path = path_of(set, spine, &stroke, origin, camera, corner, scale)?;
             Some(Draw::Path(path, colour))
         })
         .collect()
@@ -766,17 +762,12 @@ fn ink(kind: SetKind, stroke: &Stroke, fill: Fill, appearance: Appearance) -> Op
     set_colour(kind, stroke, fill).map(|c| paint::rgba(c.shown(appearance)))
 }
 
-/// Builds one op set as a canvas path in window pixels, thin ink as its `spine` stroke;
-/// None when the builder rejects it.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the set, its spine and the frame's camera, threaded from each paint site"
-)]
+/// Builds one op set as a canvas path in window pixels, thin ink as its `spine` stroke and
+/// dashed as its Paint says; None when the builder rejects it.
 fn path_of(
     set: &OpSet,
     spine: Option<&OpSet>,
     stroke: &Stroke,
-    dash: Option<[f32; 2]>,
     origin: (f64, f64),
     camera: Camera,
     corner: (f32, f32),
@@ -794,7 +785,9 @@ fn path_of(
         ),
         Paint::Fill { .. } | _ => (PathBuilder::fill(), true),
     };
-    if let Some([on, off]) = dash {
+    // The dash needs the path's screen length, so only a dashed stroke walks its ops for it.
+    let len = || paint::walk(ops, at, camera, scale).len as f32;
+    if let Some([on, off]) = dash_of(painted, stroke, len) {
         b = b.dash_array(&[px(on), px(off)]);
     }
     trace(b, ops, filled, at, camera, corner, scale)
@@ -1012,7 +1005,7 @@ mod tests {
     use placemat_core::edit::Selection;
     use placemat_core::scene::FixedAdvance;
     use placemat_core::scene::Framing;
-    use placemat_core::scene::LabelLine;
+    use placemat_core::scene::{HAIRLINE_PX, LabelLine, ink_thin, stroke_px};
 
     use super::board_util::{
         all_kinds_board, extremes_board, hachured_box, limits_board, stacked_hachure_board,
@@ -1026,6 +1019,20 @@ mod tests {
     const VIEWPORT: (f64, f64) = (1280.0, 800.0);
     const SCALE: f64 = 2.0;
     const MEASURE: FixedAdvance = FixedAdvance::new(0.6, LINE_HEIGHT_EM);
+
+    /// The dash pattern `path_of` builds `set` with and `shape` prices it at.
+    fn drawn_dash(
+        set: &OpSet,
+        spine: Option<&OpSet>,
+        stroke: &Stroke,
+        origin: (f64, f64),
+        view: View,
+    ) -> Option<[f32; 2]> {
+        let (ops, at, painted) = painted_ops(set, spine, stroke, origin, view.camera.zoom);
+        dash_of(painted, stroke, || {
+            paint::walk(ops, at, view.camera, view.scale).len as f32
+        })
+    }
 
     fn fitted(scene: &Scene) -> View {
         let camera = Framing::default().camera_for(scene.bounds(), VIEWPORT);
@@ -1144,7 +1151,7 @@ mod tests {
         for (zoom, thin) in [(0.1, true), (1.0, false)] {
             let mut view = fitted(&scene);
             view.camera = Camera::new((0.0, 0.0), zoom);
-            assert_eq!(paint::ink_thin(e.stroke.width, zoom), thin, "zoom {zoom}");
+            assert_eq!(ink_thin(e.stroke.width, zoom), thin, "zoom {zoom}");
             let want = if thin {
                 let w = paint::walk(&spine.ops, v.origin, view.camera, view.scale);
                 stroke_curves(w.segments, w.subpaths, 0.0)
@@ -1162,7 +1169,7 @@ mod tests {
             };
             let polygon = |thin_ok: bool| {
                 let b = if thin_ok {
-                    stroked(paint::HAIRLINE_PX)
+                    stroked(HAIRLINE_PX)
                 } else {
                     PathBuilder::fill()
                 };
@@ -1193,18 +1200,20 @@ mod tests {
         let set = v.geometry.rough.first().unwrap();
         assert_eq!(set.kind, SetKind::Ink);
         let len = paint::walk(&set.ops, v.origin, view.camera, view.scale).len as f32;
-        let width = paint::stroke_px(stroke.width, view.camera.zoom);
+        let width = stroke_px(stroke.width, view.camera.zoom);
         assert!(
             dash_array(stroke.dash, width, len).is_some(),
             "a stroke here would dash"
         );
-        let sh = shape(set, None, &stroke, v.origin, view);
-        assert_eq!(sh.dash, None, "ink ignores the dash style");
+        assert_eq!(
+            drawn_dash(set, None, &stroke, v.origin, view),
+            None,
+            "ink ignores the dash style"
+        );
         let built = path_of(
             set,
             None,
             &stroke,
-            sh.dash,
             v.origin,
             view.camera,
             (0.0, 0.0),
@@ -1219,7 +1228,6 @@ mod tests {
             &as_fill,
             None,
             &stroke,
-            None,
             v.origin,
             view.camera,
             (0.0, 0.0),
@@ -1243,7 +1251,6 @@ mod tests {
             solid,
             None,
             &stroke,
-            None,
             origin,
             view.camera,
             (0.0, 0.0),
@@ -1268,7 +1275,7 @@ mod tests {
                 shape(solid, None, &stroke, origin, view),
                 shape(fill, None, &stroke, origin, view),
             );
-            assert_eq!(s.dash, None);
+            assert_eq!(drawn_dash(solid, None, &stroke, origin, view), None);
             assert_eq!((s.curves, s.bounds, s.l1), (f.curves, f.bounds, f.l1));
         }
     }
@@ -1282,12 +1289,10 @@ mod tests {
             view,
         } = dashed_solids();
         let build = |set: &OpSet| {
-            let dash = shape(set, None, &stroke, origin, view).dash;
             let path = path_of(
                 set,
                 None,
                 &stroke,
-                dash,
                 origin,
                 view.camera,
                 (0.0, 0.0),
@@ -1314,7 +1319,7 @@ mod tests {
             .geometry
             .rough
             .iter()
-            .map(|s| shape(s, None, &stroke, v.origin, view).dash)
+            .map(|s| drawn_dash(s, None, &stroke, v.origin, view))
             .collect();
         let (shaft, heads) = dashes.split_first().unwrap();
         assert!(shaft.is_some(), "{dashes:?}");
@@ -1556,7 +1561,6 @@ mod tests {
                 set,
                 p.v.geometry.spine.as_ref(),
                 &e.stroke,
-                sh.dash,
                 p.v.origin,
                 view.camera,
                 (0.0, 0.0),
@@ -1576,7 +1580,13 @@ mod tests {
                     set.kind,
                     sh.curves,
                     set.ops.len(),
-                    sh.dash
+                    drawn_dash(
+                        set,
+                        p.v.geometry.spine.as_ref(),
+                        &e.stroke,
+                        p.v.origin,
+                        view
+                    )
                 ));
             }
         }
@@ -1709,7 +1719,6 @@ mod tests {
                     set,
                     p.v.geometry.spine.as_ref(),
                     &e.stroke,
-                    estimate.dash,
                     p.v.origin,
                     view.camera,
                     (0.0, 0.0),
@@ -2203,7 +2212,6 @@ mod tests {
                 set,
                 None,
                 &stroke,
-                None,
                 origin,
                 view.camera,
                 (0.0, 0.0),
@@ -2227,7 +2235,7 @@ mod tests {
         let mut set = v.geometry.rough.first().unwrap().clone();
         set.at = (5.0, 7.0);
         let spine = v.geometry.spine.as_ref().unwrap();
-        assert!(paint::ink_thin(e.stroke.width, 0.1), "zoom 0.1 is thin");
+        assert!(ink_thin(e.stroke.width, 0.1), "zoom 0.1 is thin");
         let (_, thin_at, _) = painted_ops(&set, Some(spine), &e.stroke, v.origin, 0.1);
         assert_eq!(
             thin_at,

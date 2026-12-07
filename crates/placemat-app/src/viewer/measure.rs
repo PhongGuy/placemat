@@ -1,11 +1,11 @@
 //! Text measurement for scene layout, backed by GPUI's text system so labels lay out at the
 //! widths they paint at, and the mapping from a font family to the face it measures and paints in.
 
-use std::sync::{Arc, LazyLock};
+use std::sync::Arc;
 
 use gpui_kit::{FontId, TextSystem, font, px};
 use placemat_core::board::FontFamily;
-use placemat_core::font::{Coverage, HAND_TTF, INTER_REGULAR};
+use placemat_core::font::BundledMeasure;
 use placemat_core::scene::TextMeasure;
 
 pub use placemat_core::font::advance_sum;
@@ -15,11 +15,6 @@ pub use placemat_core::scene::LINE_HEIGHT_EM;
 pub const HAND_FACE: &str = placemat_core::font::HAND_FAMILY;
 /// The face Normal and Code paint in, and Hand when the hand face did not load.
 pub const PLAIN_FACE: &str = "Inter";
-
-// Which chars each face lacks comes from its own cmap, parsed once: DirectWrite gives an
-// unmapped char a placeholder advance, so the platform cannot be asked.
-static HAND_COVERAGE: LazyLock<Coverage> = LazyLock::new(|| Coverage::new(HAND_TTF));
-static PLAIN_COVERAGE: LazyLock<Coverage> = LazyLock::new(|| Coverage::new(INTER_REGULAR));
 
 /// Which faces registered. The default has no hand face, so every family maps to Inter.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -59,12 +54,13 @@ pub struct GpuiMeasure {
     plain: Measured,
 }
 
-/// A face as the measure reads it: the platform's font for advances, the bundled cmap for
-/// which chars it lacks.
+/// A face as the measure reads it: the platform's font for advances, and the family whose
+/// bundled face core parsed once, for which chars it lacks. DirectWrite gives an unmapped char
+/// a placeholder advance, so the platform cannot be asked.
 #[derive(Clone, Copy)]
 struct Measured {
     font: FontId,
-    coverage: &'static Coverage,
+    cmap: FontFamily,
 }
 
 impl GpuiMeasure {
@@ -73,10 +69,10 @@ impl GpuiMeasure {
     pub fn new(text: Arc<TextSystem>, faces: Faces) -> Self {
         let measured = |face: &'static str| Measured {
             font: text.resolve_font(&font(face)),
-            coverage: if face == HAND_FACE {
-                &HAND_COVERAGE
+            cmap: if face == HAND_FACE {
+                FontFamily::Hand
             } else {
-                &PLAIN_COVERAGE
+                FontFamily::Normal
             },
         };
         let hand = measured(faces.face(FontFamily::Hand));
@@ -95,7 +91,7 @@ impl TextMeasure for GpuiMeasure {
         };
         // Advances scale linearly with size, so world units in give world units out.
         advance_sum(line, size, |c| {
-            if !face.coverage.covers(c) {
+            if !BundledMeasure.covers(c, face.cmap) {
                 return None;
             }
             self.text

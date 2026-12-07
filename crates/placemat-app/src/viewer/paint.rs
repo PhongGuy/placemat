@@ -1,5 +1,5 @@
-//! The pure half of painting: colours, stroke widths, the world-to-canvas map and which op sets
-//! each level of detail paints.
+//! The pure half of painting: colours, the world-to-canvas map and which op sets each
+//! level of detail paints.
 
 use gpui_kit::Rgba;
 use placemat_core::board::Colour;
@@ -12,8 +12,6 @@ pub fn rgba(c: Colour) -> Rgba {
     let [r, g, b, a] = c.channels().map(|v| f32::from(v) / 255.0);
     Rgba { r, g, b, a }
 }
-
-pub use placemat_core::scene::{HAIRLINE_PX, ink_thin, sketch_px, stroke_px};
 
 /// A local op point to canvas pixels: (origin + local - camera.origin) * zoom, computed in f64.
 pub fn to_px(local: (f32, f32), origin: (f64, f64), camera: Camera) -> (f32, f32) {

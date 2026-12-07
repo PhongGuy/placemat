@@ -74,6 +74,25 @@ fn a_char_the_face_lacks_counts_one_em() {
 }
 
 #[test]
+fn coverage_reads_each_family_s_parsed_face() {
+    let m = BundledMeasure;
+    for (family, ttf) in FACES {
+        // The family's own cmap, parsed afresh: a glyph other than `.notdef`.
+        let own = Face::parse(ttf, 0).unwrap();
+        for c in ['a', 'W', '\u{416}', '\u{3A9}', '\u{6F22}', '\0', '\u{202E}'] {
+            let mapped = own.glyph_index(c).is_some_and(|g| g.0 != 0);
+            assert_eq!(m.covers(c, family), mapped, "{family:?} {c:?}");
+        }
+    }
+    assert!(m.covers('\u{416}', FontFamily::Hand), "Cyrillic Zhe");
+    assert!(!m.covers('\u{3A9}', FontFamily::Hand), "Greek Omega");
+    for family in [FontFamily::Normal, FontFamily::Code] {
+        assert!(m.covers('\u{3A9}', family), "Inter has Greek Omega");
+        assert!(!m.covers('\u{6F22}', family), "a CJK ideograph");
+    }
+}
+
+#[test]
 fn glyph_ids_come_from_each_family_s_face() {
     for (family, ttf) in FACES {
         let f = Face::parse(ttf, 0).unwrap();

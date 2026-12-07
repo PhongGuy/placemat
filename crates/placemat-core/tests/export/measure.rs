@@ -1,5 +1,5 @@
 //! Worst-case export size and peak memory through the real writer; Linux only (VmHWM).
-//! One case per process, as in Task 1.
+//! One case per process, so each VmHWM peak belongs to that case alone.
 
 use std::time::Instant;
 

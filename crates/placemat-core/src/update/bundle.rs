@@ -288,8 +288,21 @@ mod tests {
                 E::Hard(n, t) => (n, tar::EntryType::Link, t, &[][..], 0o644),
                 E::Special(n, k) => (n, k, "", &[][..], 0o644),
             };
+            // A name longer than the header's 100 bytes (an absolute path under a long TMPDIR)
+            // goes raw in a GNU long-name record before the entry, whose own name stays empty.
             let mut h = tar::Header::new_gnu();
-            h.as_old_mut().name[..name.len()].copy_from_slice(name.as_bytes());
+            if name.len() > h.as_old().name.len() {
+                const LONG_LINK: &[u8] = b"././@LongLink";
+                let mut long = tar::Header::new_gnu();
+                long.as_old_mut().name[..LONG_LINK.len()].copy_from_slice(LONG_LINK);
+                long.set_entry_type(tar::EntryType::GNULongName);
+                long.set_size(name.len() as u64 + 1);
+                long.set_cksum();
+                b.append(&long, [name.as_bytes(), b"\0"].concat().as_slice())
+                    .unwrap();
+            } else {
+                h.as_old_mut().name[..name.len()].copy_from_slice(name.as_bytes());
+            }
             h.as_old_mut().linkname[..link.len()].copy_from_slice(link.as_bytes());
             h.set_entry_type(kind);
             h.set_size(data.len() as u64);
@@ -466,18 +479,27 @@ mod tests {
         assert_eq!(exe(&bundle), b"old exe");
     }
 
+    // The absolute cases follow a valid bundle directory, past the first-entry rule. With its root
+    // dropped `/Placemat.app/evil` lies inside the bundle, so only the rooted-path rule refuses it.
     #[test]
     fn bundle_refuses_escaping_path() {
         let tmp = tempfile::tempdir().unwrap();
         let abs = tmp.path().join("evil");
         let abs = abs.to_str().unwrap();
-        assert_refused(vec![
-            ("absolute path", tarball(&[E::File(abs, b"x", 0o644)])),
-            (
-                "parent dir",
-                tarball(&[TOP, E::File("Placemat.app/../evil", b"x", 0o644)]),
-            ),
-        ]);
+        assert_refused_by(
+            "the update has a path outside its bundle",
+            vec![
+                ("absolute path", tarball(&[TOP, E::File(abs, b"x", 0o644)])),
+                (
+                    "absolute path into the bundle",
+                    tarball(&[TOP, E::File("/Placemat.app/evil", b"x", 0o644)]),
+                ),
+            ],
+        );
+        assert_refused(vec![(
+            "parent dir",
+            tarball(&[TOP, E::File("Placemat.app/../evil", b"x", 0o644)]),
+        )]);
         assert!(
             !tmp.path().join("evil").exists(),
             "wrote to the absolute path"
@@ -682,8 +704,12 @@ mod tests {
     // leftover work directory blocks every later install of that version.
     #[test]
     fn bundle_cleans_up_read_only_directories() {
-        let dir = tempfile::tempdir().unwrap();
+        // The tempdir sits in a parent the test owns, so the test can see its own cleanup.
+        let parent = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir_in(parent.path()).unwrap();
         let bundle = bundle_in(dir.path());
+        // Gives the installed read-only `ro/` write back before `dir` is removed, panic or not.
+        let writable = ModeGuard(bundle.join("ro"));
         let ro = |tail: &[E<'static>]| {
             let mut entries = vec![
                 TOP,
@@ -706,6 +732,9 @@ mod tests {
             assert_eq!(leftovers(dir.path()), ["Placemat.app"]);
         }
         assert_eq!(mode(&bundle.join("ro")) & 0o777, 0o555);
+        drop(writable);
+        drop(dir);
+        assert!(leftovers(parent.path()).is_empty());
     }
 
     // A directory its owner cannot open could not be emptied by a cleanup that never changes

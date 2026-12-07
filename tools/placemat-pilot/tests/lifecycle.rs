@@ -731,21 +731,12 @@ async fn a_file_that_cannot_be_checked_is_asked_about_and_saved_anyway() {
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_save_into_a_read_only_folder_says_so() {
-    use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::TempDir::new().unwrap();
     let a = dir.path().join("a.board");
     std::fs::write(&a, shapes(&["a"])).unwrap();
     let pilot = launched_on(&a).await;
 
-    /// Restores the directory's mode even when an assertion panics, so the TempDir can be removed.
-    struct Writable<'a>(&'a Path);
-    impl Drop for Writable<'_> {
-        fn drop(&mut self) {
-            let _ = std::fs::set_permissions(self.0, std::fs::Permissions::from_mode(0o700));
-        }
-    }
-    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o500)).unwrap();
-    let restore = Writable(dir.path());
+    let restore = common::read_only_dir(dir.path());
     pilot.ok("key", json!({"keys": "ctrl-s"})).await;
     let tree = pilot
         .ok("tree", json!({"wait_for": {"id": ["board-save-error"]}}))

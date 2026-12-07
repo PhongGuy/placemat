@@ -149,6 +149,24 @@ pub fn launch_with(mode: &str, paths: &[&Path]) -> Value {
     args
 }
 
+/// Gives a directory its mode back on drop, even when an assertion panics, so its TempDir
+/// can be removed.
+pub struct Writable<'a>(&'a Path);
+
+impl Drop for Writable<'_> {
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(self.0, std::fs::Permissions::from_mode(0o700));
+    }
+}
+
+/// Makes `dir` read-only, so nothing can be written into it, until the returned guard drops.
+pub fn read_only_dir(dir: &Path) -> Writable<'_> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+    Writable(dir)
+}
+
 /// The tree node for element `id`, if any: a session node carries it as `id`, a headless
 /// node as the last segment of its `path`.
 pub fn find_node<'a>(tree: &'a Value, id: &str) -> Option<&'a Value> {

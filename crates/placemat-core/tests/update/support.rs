@@ -98,6 +98,8 @@ pub enum Reply {
     Slow(Duration, Vec<u8>),
     /// Close the connection without answering.
     Hangup,
+    /// Promise a body of the given length, send these bytes, then close.
+    CutShort(usize, Vec<u8>),
 }
 
 /// One request as the server read it; header names are lowercased.
@@ -257,6 +259,7 @@ fn serve(stream: &TcpStream, routes: &Mutex<HashMap<String, Reply>>, seen: &Mute
             respond(&mut out, 200, None, &body)
         }
         Reply::Hangup => Ok(()),
+        Reply::CutShort(listed, sent) => cut_short(&mut out, listed, &sent),
     };
 }
 
@@ -276,6 +279,14 @@ fn respond(
     head.push_str("\r\n");
     out.write_all(head.as_bytes())?;
     out.write_all(body)?;
+    out.flush()
+}
+
+fn cut_short(out: &mut impl Write, listed: usize, sent: &[u8]) -> std::io::Result<()> {
+    let head =
+        format!("HTTP/1.1 200 Test\r\ncontent-length: {listed}\r\nconnection: close\r\n\r\n");
+    out.write_all(head.as_bytes())?;
+    out.write_all(sent)?;
     out.flush()
 }
 

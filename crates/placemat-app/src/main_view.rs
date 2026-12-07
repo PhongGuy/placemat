@@ -21,7 +21,7 @@ use placemat_core::scene::TextMeasure;
 use crate::export::{self, Failure, Format, default_name};
 use crate::lifecycle::{self, Landing, Reaction, SaveStep};
 use crate::theme;
-use crate::updates::{self, Notice, Updater, notice_text};
+use crate::updates::{self, NoticeButton, Updater, notice_buttons, notice_text};
 use crate::viewer::editor::BoardEditor;
 use crate::viewer::measure::{Faces, GpuiMeasure};
 use crate::viewer::notice::{
@@ -902,42 +902,25 @@ impl MainView {
         let notice = cx.try_global::<Updater>()?.model().notice()?;
         let theme = cx.theme();
         let fg = theme.info_foreground;
-        let button = |id: &'static str, label: &'static str, click: fn(&mut App)| {
-            named_button(id)
+        let buttons = notice_buttons(&notice).iter().map(|&which| {
+            let button = named_button(which.id())
                 .ghost()
                 .small()
-                .label(label)
-                .text_color(fg)
-                .on_click(move |_, _, cx| click(cx))
-        };
-        let later = button("update-later", "Later", updates::dismiss);
-        let buttons = match notice {
-            Notice::Offered(_) => vec![
-                button("update-install", "Install", updates::start_install),
-                later,
-            ],
-            Notice::Downloading(_) => vec![],
-            Notice::Ready(_) => vec![
+                .label(which.label())
+                .text_color(fg);
+            let click: fn(&mut App) = match which {
                 // Restarting quits, so it asks about unsaved changes first.
-                named_button("update-restart")
-                    .ghost()
-                    .small()
-                    .label("Restart now")
-                    .text_color(fg)
-                    .on_click(cx.listener(|view, _, window, cx| {
+                NoticeButton::Restart => {
+                    return button.on_click(cx.listener(|view, _, window, cx| {
                         view.guard(Then::Restart, window, cx);
-                    })),
-                later,
-            ],
-            Notice::DownloadFailed(_) | Notice::HowTo { .. } => vec![
-                button(
-                    "update-download-page",
-                    "Download page",
-                    updates::open_download_page,
-                ),
-                later,
-            ],
-        };
+                    }));
+                }
+                NoticeButton::Install | NoticeButton::Retry => updates::start_install,
+                NoticeButton::DownloadPage => updates::open_download_page,
+                NoticeButton::Later => updates::dismiss,
+            };
+            button.on_click(move |_, _, cx| click(cx))
+        });
         let text = SharedString::from(notice_text(&notice));
         let row = banner("update-notice", Role::Status, &text, theme.info, fg)
             .flex()

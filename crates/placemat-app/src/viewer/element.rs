@@ -546,21 +546,19 @@ struct Shape {
     dash: Option<[f32; 2]>,
 }
 
-/// What `set` paints and how: thin ink strokes its `spine` (or its polygon when it has none);
-/// every other set paints its own ops.
+/// What `set` paints, from which origin, and how: thin ink strokes its `spine` (or its polygon
+/// when it has none); every other set paints its own ops. The origin is that of the set whose
+/// ops are returned, placed in the element's `origin`.
 fn painted_ops<'a>(
     set: &'a OpSet,
     spine: Option<&'a OpSet>,
     stroke: &Stroke,
+    origin: (f64, f64),
     zoom: f64,
-) -> (&'a [Op], Paint) {
+) -> (&'a [Op], (f64, f64), Paint) {
     let (paint, thin) = set_paint(set.kind, stroke, zoom);
-    let ops = if thin {
-        spine.map_or(&set.ops, |s| &s.ops)
-    } else {
-        &set.ops
-    };
-    (ops, paint)
+    let painted = if thin { spine.unwrap_or(set) } else { set };
+    (&painted.ops, painted.origin_in(origin), paint)
 }
 
 /// Prices `set` as `path_of` builds it; `spine` is its geometry's, which thin ink paints.
@@ -572,8 +570,8 @@ fn shape(
     view: View,
 ) -> Shape {
     let zoom = view.camera.zoom;
-    let (ops, painted) = painted_ops(set, spine, stroke, zoom);
-    let w = paint::walk(ops, origin, view.camera, view.scale);
+    let (ops, at, painted) = painted_ops(set, spine, stroke, origin, zoom);
+    let w = paint::walk(ops, at, view.camera, view.scale);
     let len = w.len as f32;
     let (width, dash, filled) = match painted {
         Paint::Stroke { width, dashed } => {
@@ -779,7 +777,7 @@ fn path_of(
     scale: f64,
 ) -> Option<Path> {
     let zoom = camera.zoom;
-    let (ops, painted) = painted_ops(set, spine, stroke, zoom);
+    let (ops, at, painted) = painted_ops(set, spine, stroke, origin, zoom);
     let (mut b, filled) = match painted {
         Paint::Stroke { width, .. } => (stroked(width), false),
         Paint::Fill { nonzero: true } => (
@@ -793,7 +791,7 @@ fn path_of(
     if let Some([on, off]) = dash {
         b = b.dash_array(&[px(on), px(off)]);
     }
-    trace(b, ops, filled, origin, camera, corner, scale)
+    trace(b, ops, filled, at, camera, corner, scale)
 }
 
 /// A stroke builder `width` px wide. Strokes join with bevels and arrive as lines: tiny-skia's
@@ -2004,5 +2002,64 @@ mod tests {
             let one = place(short_then_long().split_off(1), top_left, px(12.), align);
             assert_eq!(origins(&one), [(5., 7.)]);
         }
+    }
+
+    #[test]
+    fn a_set_paints_from_its_own_origin_exactly_at_any_distance() {
+        let text = "placemat-board version=0\n\narrow \"aHead001\" {\n    from 0 0\n    seed 7\n    \
+                    to 100 100\n    head start=none end=arrow\n    stroke \"#1e1e1e\" width=2 roughness=1 dash=solid\n    \
+                    z \"a1\"\n}\n";
+        let board = placemat_core::board::load(text.as_bytes()).unwrap().board;
+        let scene = Scene::build(&board, &MEASURE);
+        let v = scene.visible(scene.bounds().unwrap()).next().unwrap();
+        let stroke = board.get(v.id).unwrap().stroke;
+        let near = v.geometry.rough.last().unwrap().clone();
+        assert_eq!(near.kind, SetKind::Undashed, "the end head is the last set");
+        // The same head moved 2^25 units: the farthest a free end reaches.
+        let far_by = (33_554_432.0, -33_554_432.0);
+        let mut far = near.clone();
+        far.at = (near.at.0 + far_by.0, near.at.1 + far_by.1);
+        let o = near.origin_in(v.origin);
+        let mut view = fitted(&scene);
+        view.camera = Camera::new((o.0 - 2.0, o.1 - 2.0), Camera::MAX_ZOOM);
+        let a = shape(&near, None, &stroke, v.origin, view).bounds;
+        view.camera = Camera::new(
+            (o.0 + far_by.0 - 2.0, o.1 + far_by.1 - 2.0),
+            Camera::MAX_ZOOM,
+        );
+        let b = shape(&far, None, &stroke, v.origin, view).bounds;
+        for (p, q) in [(a.x0, b.x0), (a.y0, b.y0), (a.x1, b.x1), (a.y1, b.y1)] {
+            assert!((p - q).abs() <= 0.01, "{a:?} vs {b:?}");
+        }
+        let (_, painted_at, _) = painted_ops(&far, None, &stroke, v.origin, Camera::MAX_ZOOM);
+        assert_eq!(
+            painted_at,
+            far.origin_in(v.origin),
+            "path_of traces from the same origin"
+        );
+    }
+
+    #[test]
+    fn thin_ink_paints_its_spine_from_the_spine_origin() {
+        let board = freedraw_board();
+        let scene = Scene::build(&board, &MEASURE);
+        let v = scene.visible(scene.bounds().unwrap()).next().unwrap();
+        let e = board.get(v.id).unwrap();
+        let mut set = v.geometry.rough.first().unwrap().clone();
+        set.at = (5.0, 7.0);
+        let spine = v.geometry.spine.as_ref().unwrap();
+        assert!(paint::ink_thin(e.stroke.width, 0.1), "zoom 0.1 is thin");
+        let (_, thin_at, _) = painted_ops(&set, Some(spine), &e.stroke, v.origin, 0.1);
+        assert_eq!(
+            thin_at,
+            spine.origin_in(v.origin),
+            "thin ink paints the spine"
+        );
+        let (_, wide_at, _) = painted_ops(&set, Some(spine), &e.stroke, v.origin, 1.0);
+        assert_eq!(
+            wide_at,
+            set.origin_in(v.origin),
+            "wide ink paints its own set"
+        );
     }
 }

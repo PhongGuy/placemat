@@ -214,3 +214,30 @@ fn elements_come_in_paint_order_each_in_its_own_group() {
     assert!(b < a, "a1 paints before a2");
     assert_eq!(svg.matches("<g ").count(), 2);
 }
+
+#[test]
+fn a_far_head_is_written_in_its_own_frame_and_nothing_else_moves() {
+    let m = 1 << 24;
+    let mut a = Arrow::new(
+        ArrowEnd::Free(Point::new(-m, -m)),
+        ArrowEnd::Free(Point::new(m, m)),
+    );
+    (a.heads.start, a.heads.end) = (Head::None, Head::Arrow);
+    let svg = svg_of(&board(vec![el("a", "a1", Kind::Arrow(a))]));
+    let p = paths(&svg);
+    assert_eq!(p.len(), 2, "the shaft and one head: {svg}");
+    let (shaft, head) = (p.first().unwrap(), p.last().unwrap());
+    assert!(
+        !shaft.contains("transform="),
+        "the shaft stays in the element frame: {shaft}"
+    );
+    assert!(
+        head.contains(r#"" transform="translate(33554432 33554432)""#),
+        "the head is moved to the shaft's end: {head}"
+    );
+    let small = svg_of(&board(vec![rect("r", "a1", 0, Fill::None)]));
+    assert!(
+        paths(&small).iter().all(|l| !l.contains("transform=")),
+        "a set at its element origin writes no transform: {small}"
+    );
+}

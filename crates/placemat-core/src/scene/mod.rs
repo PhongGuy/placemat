@@ -180,6 +180,18 @@ pub struct OpSet {
     pub kind: SetKind,
     /// The path commands, in order.
     pub ops: Vec<Op>,
+    /// This set's own origin relative to the element origin; `ops` are local to it.
+    pub at: (f64, f64),
+}
+
+impl OpSet {
+    /// The world point this set's ops are local to, given the element's world origin.
+    ///
+    /// The sum stays in f64, so a set far from its element keeps full precision.
+    #[must_use]
+    pub fn origin_in(&self, element: (f64, f64)) -> (f64, f64) {
+        (element.0 + self.at.0, element.1 + self.at.1)
+    }
 }
 
 /// Laid-out text: its lines, the font size in world units, its face and the block's top-left

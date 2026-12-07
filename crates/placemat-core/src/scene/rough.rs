@@ -126,19 +126,18 @@ pub(crate) fn guarded(generate: impl FnOnce() -> Geometry, w: f32, h: f32) -> Ge
     }
 }
 
-/// `g` when every op value is finite, else the plain `w` x `h` box marked as a fallback.
+/// `g` when every op value and set origin is finite, else the plain `w` x `h` box marked as a
+/// fallback.
 pub(crate) fn checked(g: Geometry, w: f32, h: f32) -> Geometry {
-    let finite = g
-        .rough
-        .iter()
-        .chain(&g.outline)
-        .chain(&g.spine)
-        .flat_map(|s| &s.ops)
-        .all(|op| {
-            points(op)
-                .iter()
-                .all(|(x, y)| x.is_finite() && y.is_finite())
-        });
+    let finite = g.rough.iter().chain(&g.outline).chain(&g.spine).all(|s| {
+        s.at.0.is_finite()
+            && s.at.1.is_finite()
+            && s.ops.iter().all(|op| {
+                points(op)
+                    .iter()
+                    .all(|(x, y)| x.is_finite() && y.is_finite())
+            })
+    });
     if finite { g } else { plain_box(w, h, g.label) }
 }
 
@@ -274,7 +273,7 @@ fn arrow(
 }
 
 /// The shaft from (0, 0) to the span, one set per arrow or bar head and two per triangle or dot
-/// head, its outline the plain shaft.
+/// head, its outline the plain shaft. The end head's sets are local to the span's end.
 fn shaft(dx: f32, dy: f32, start: Head, end: Head, style: &Style) -> Geometry {
     let options = Some(options(style, None, 0.0));
     let mut rough = sets(Generator::default().line(0.0, 0.0, dx, dy, &options));
@@ -283,7 +282,13 @@ fn shaft(dx: f32, dy: f32, start: Head, end: Head, style: &Style) -> Geometry {
     let (ux, uy) = (dx / len, dy / len);
     let size = (4.0 * style.width).max(10.0).min(len / 2.0);
     rough.extend(head(start, (0.0, 0.0), (-ux, -uy), size, style));
-    rough.extend(head(end, (dx, dy), (ux, uy), size, style));
+    // The far head is drawn around (0, 0) and placed by its f64 origin, so its wings keep f32's
+    // fine precision near zero instead of snapping to the coarse grid at the span's end.
+    let mut far = head(end, (0.0, 0.0), (ux, uy), size, style);
+    for set in &mut far {
+        set.at = (f64::from(dx), f64::from(dy));
+    }
+    rough.extend(far);
     Geometry {
         rough,
         outline: vec![stroke(vec![Op::Move(0.0, 0.0), Op::Line(dx, dy)])],
@@ -354,6 +359,7 @@ fn solid_then_outline(d: Drawable<f32>) -> Vec<OpSet> {
     let solid = OpSet {
         kind: SetKind::Solid,
         ops: solid.collect(),
+        at: (0.0, 0.0),
     };
     std::iter::once(solid).chain(outline).collect()
 }
@@ -582,6 +588,7 @@ fn ink(p: &Path, style: &Style) -> ((f64, f64), Geometry) {
         let set = OpSet {
             kind: SetKind::Ink,
             ops: traced(&freehand::outline(v, &options)),
+            at: (0.0, 0.0),
         };
         // Thin ink strokes its centreline instead, so keep it beside the polygon.
         let spine = (v.len() >= 2).then(|| stroke(traced(v)));
@@ -656,6 +663,7 @@ fn op_sets(sets: impl IntoIterator<Item = RoughOpSet<f32>>) -> Vec<OpSet> {
                 OpSetType::FillSketch => SetKind::Sketch,
             },
             ops: s.ops.iter().map(op).collect(),
+            at: (0.0, 0.0),
         })
         .collect()
 }
@@ -674,6 +682,7 @@ fn stroke(ops: Vec<Op>) -> OpSet {
     OpSet {
         kind: SetKind::Stroke,
         ops,
+        at: (0.0, 0.0),
     }
 }
 
@@ -762,29 +771,28 @@ fn bounds(origin: (f64, f64), g: &Geometry, stroke_width: f32, block: (f32, f32)
 }
 
 fn ops_bounds(origin: (f64, f64), g: &Geometry, stroke_width: f32) -> Option<Rect> {
-    let all = g.rough.iter().chain(&g.outline).flat_map(|s| &s.ops);
-    let (x0, y0, x1, y1) = all.flat_map(points).fold(
+    // Each set's points are local to its own origin, so place them in world space before folding.
+    let all = g.rough.iter().chain(&g.outline).flat_map(|s| {
+        let o = s.origin_in(origin);
+        s.ops
+            .iter()
+            .flat_map(points)
+            .map(move |(x, y)| (o.0 + f64::from(x), o.1 + f64::from(y)))
+    });
+    let (x0, y0, x1, y1) = all.fold(
         (
             f64::INFINITY,
             f64::INFINITY,
             f64::NEG_INFINITY,
             f64::NEG_INFINITY,
         ),
-        |(a, b, c, d), (x, y)| {
-            let (x, y) = (f64::from(x), f64::from(y));
-            (a.min(x), b.min(y), c.max(x), d.max(y))
-        },
+        |(a, b, c, d), (x, y)| (a.min(x), b.min(y), c.max(x), d.max(y)),
     );
     if x0 > x1 {
         return None;
     }
     let pad = f64::from(stroke_width) / 2.0;
-    Some(Rect::new(
-        origin.0 + x0 - pad,
-        origin.1 + y0 - pad,
-        origin.0 + x1 + pad,
-        origin.1 + y1 + pad,
-    ))
+    Some(Rect::new(x0 - pad, y0 - pad, x1 + pad, y1 + pad))
 }
 
 #[cfg(test)]

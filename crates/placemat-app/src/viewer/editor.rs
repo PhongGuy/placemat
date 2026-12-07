@@ -383,8 +383,13 @@ impl BoardEditor {
             return;
         };
         let at = world_at(window_px(event.position), origin, camera);
+        let ended = !self.tools.is_idle();
         let effect = self.pointer(Pointer::Up { at, button });
         self.effect(effect, cx);
+        // An ended gesture drops its preview, which needs a frame even when its edit was refused.
+        if ended {
+            cx.notify();
+        }
     }
 
     /// Feeds one pointer event to the tool at the current zoom and returns its effect.
@@ -609,6 +614,7 @@ impl BoardEditor {
     /// edit error the window shows, and a landed edit clears it; a refused move or delete stays
     /// silent, since the read-only banner or the unmoved shape already says why.
     fn effect(&mut self, effect: Effect, cx: &mut Context<Self>) {
+        let hovered = self.hover;
         self.hover = hover_after(&self.tools, &effect, self.hover);
         match effect {
             Effect::None => {}
@@ -618,18 +624,24 @@ impl BoardEditor {
             }
             Effect::Commit(e) => {
                 let kind = says(&e);
-                match self.doc.apply(e, &*self.measure) {
-                    Ok(_) => {
+                let said = self.edit_error.clone();
+                let changed = match self.doc.apply(e, &*self.measure) {
+                    Ok(changed) => {
                         self.edit_error = None;
                         settle_pen(&self.tools, &mut self.doc);
+                        changed
                     }
                     Err(err) => {
                         if let Some(text) = banner(kind, &err) {
                             self.edit_error = Some(text.into());
                         }
+                        false
                     }
+                };
+                // A refused or empty edit shows nothing new unless the banner or hover moved.
+                if changed || self.edit_error != said || self.hover != hovered {
+                    cx.notify();
                 }
-                cx.notify();
             }
             Effect::Refused(r) => {
                 self.edit_error = Some(refusal(&r).into());

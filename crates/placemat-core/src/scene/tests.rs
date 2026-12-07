@@ -226,3 +226,32 @@ fn a_set_origin_is_the_element_origin_plus_its_offset_in_f64() {
         "the offset adds exactly in f64"
     );
 }
+
+#[test]
+fn a_rect_contains_points_on_its_edges_and_corners() {
+    let r = Rect::new(10.0, 20.0, 30.0, 40.0);
+    for p in [
+        (10.0, 20.0),
+        (30.0, 40.0),
+        (10.0, 30.0),
+        (20.0, 40.0),
+        (20.0, 30.0),
+    ] {
+        assert!(r.contains(p), "{p:?} is on or inside the edges");
+    }
+    let below_x0 = 10.0_f64.next_down();
+    let above_y1 = 40.0_f64.next_up();
+    for p in [
+        (below_x0, 30.0),
+        (20.0, above_y1),
+        (31.0, 30.0),
+        (20.0, 19.0),
+    ] {
+        assert!(!r.contains(p), "{p:?} is outside");
+    }
+    let point = Rect::new(5.0, 5.0, 5.0, 5.0);
+    assert!(
+        point.contains((5.0, 5.0)),
+        "a zero-size rect holds its own point"
+    );
+}

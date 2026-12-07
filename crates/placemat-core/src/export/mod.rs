@@ -1,6 +1,8 @@
-//! Exporting a board as an image: an SVG of every element under a byte and node cap. The
-//! export lays text out with the bundled faces, so a file reads the same on every machine.
+//! Exporting a board as an image: an SVG of every element under a byte and node cap, or that
+//! SVG rasterised as a PNG within pixel limits. The export lays text out with the bundled
+//! faces, so a file reads the same on every machine.
 
+mod png;
 mod svg;
 #[cfg(test)]
 mod tests;
@@ -15,6 +17,15 @@ pub const SVG_BYTES_MAX: usize = 144 << 20;
 
 /// The most usvg nodes an SVG may build before it is rasterised: 90% of usvg's parse limit.
 pub const PNG_NODES_MAX: usize = 900_000;
+
+/// The longest side of a PNG export, in pixels.
+pub const PNG_SIDE_MAX: u32 = 16_384;
+
+/// The most pixels a PNG export may hold: 64 Mpx, so a 4000-unit board fits at 2x.
+pub const PNG_PIXELS_MAX: u64 = 64 << 20;
+
+/// The largest SVG a PNG export writes before rasterising it, in bytes.
+pub const PNG_SVG_BYTES_MAX: usize = 144 << 20;
 
 /// How an export frames the board.
 #[non_exhaustive]
@@ -53,12 +64,13 @@ pub enum ExportError {
     /// The board has nothing to draw.
     #[error("the board is empty")]
     Empty,
-    /// The export would pass a size cap; the image would be `width` by `height` world units.
+    /// The export would pass a size cap; the image would be `width` by `height`, in world units
+    /// for an SVG and in pixels for a PNG.
     #[error("the board is too large to export ({width} x {height})")]
     TooLarge {
-        /// The image width in world units, rounded up.
+        /// The image width, rounded up.
         width: u32,
-        /// The image height in world units, rounded up.
+        /// The image height, rounded up.
         height: u32,
     },
     /// Writing the output failed.
@@ -86,4 +98,26 @@ pub(crate) fn write_svg(
     nodes: usize,
 ) -> Result<Stats, ExportError> {
     svg::write(board, options, out, cap, nodes)
+}
+
+/// The board drawn at `scale` (clamped to 1..=2) as a PNG, within [`PNG_SIDE_MAX`] and
+/// [`PNG_PIXELS_MAX`]; it is never downscaled to fit.
+///
+/// # Errors
+/// `Empty` for a board with nothing to draw, `TooLarge` with the pixel size past a limit or
+/// past [`PNG_SVG_BYTES_MAX`] or [`PNG_NODES_MAX`], `Render` when rasterising fails.
+pub fn png(board: &Board, scale: u8, options: &Options) -> Result<Vec<u8>, ExportError> {
+    render_png(board, scale, options, PNG_SVG_BYTES_MAX, PNG_NODES_MAX)
+}
+
+/// [`png`] with its caps given: the SVG is written under `cap` bytes and `nodes` nodes, and
+/// past either it is `TooLarge` with the pixel size.
+pub(crate) fn render_png(
+    board: &Board,
+    scale: u8,
+    options: &Options,
+    cap: usize,
+    nodes: usize,
+) -> Result<Vec<u8>, ExportError> {
+    png::render(board, scale, options, cap, nodes)
 }

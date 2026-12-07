@@ -2,10 +2,13 @@
 
 use std::path::Path;
 
+use placemat_app::export::{Failure, Format};
 use placemat_app::viewer::notice::{
-    NOTICE_CHARS, Tickets, WARNING_LINES, clean, error_text, readonly_text, warning_list,
+    NOTICE_CHARS, NoteKind, Tickets, WARNING_LINES, clean, error_text, export_kind, export_text,
+    progress_text, readonly_text, warning_list,
 };
-use placemat_core::board::{ElementId, End, LoadError, OpenError, Warning};
+use placemat_core::board::{ElementId, End, LoadError, OpenError, SaveError, Warning, save_bytes};
+use placemat_core::export::ExportError;
 
 fn id(s: &str) -> ElementId {
     ElementId::new(s).unwrap()
@@ -306,4 +309,107 @@ fn an_open_superseded_by_another_ticket_still_counts_until_it_settles() {
     assert!(tickets.is_opening(), "a plain ticket settles nothing");
     tickets.settle(open);
     assert!(!tickets.is_opening());
+}
+
+#[test]
+fn export_failures_name_the_file_and_what_to_do() {
+    let p = Path::new("/repo/plan.png");
+    let text = |e| export_text(p, Format::Png, &Err(Failure::Export(e))).unwrap();
+    assert_eq!(
+        text(ExportError::Empty),
+        "Nothing to export: the board is empty."
+    );
+    let big = text(ExportError::TooLarge {
+        width: 20000,
+        height: 900,
+    });
+    assert!(
+        big.starts_with("Could not export plan.png: 20000 x 900 px") && big.contains("SVG"),
+        "{big}"
+    );
+    assert_eq!(
+        text(ExportError::Render),
+        "Could not export plan.png: the image could not be drawn."
+    );
+    let svg = export_text(
+        Path::new("a.svg"),
+        Format::Svg,
+        &Err(Failure::Export(ExportError::TooLarge {
+            width: 1,
+            height: 1,
+        })),
+    )
+    .unwrap();
+    assert_eq!(svg, "Could not export a.svg: the SVG would be too large.");
+}
+
+#[test]
+fn the_progress_text_names_the_picked_file() {
+    assert_eq!(
+        progress_text(Path::new("/repo/plan.png")),
+        "Exporting plan.png\u{2026}"
+    );
+    assert!(progress_text(Path::new("evil\u{202e}gnp.svg")).contains("<U+202E>"));
+}
+
+#[test]
+fn an_export_file_name_is_cleaned() {
+    let p = Path::new("evil\u{202e}gnp.svg");
+    let t = export_text(p, Format::Svg, &Err(Failure::Export(ExportError::Render))).unwrap();
+    assert!(t.contains("<U+202E>"), "{t}");
+}
+
+#[test]
+fn an_io_failure_shows_the_io_error_and_never_a_board_save() {
+    let io = std::io::Error::other("disk full");
+    let failed = Err(Failure::Save(SaveError::Io(io)));
+    let t = export_text(Path::new("/repo/plan.svg"), Format::Svg, &failed).unwrap();
+    assert_eq!(t, "Could not export plan.svg: disk full");
+    assert_eq!(export_kind(&failed), NoteKind::Failure);
+}
+
+#[test]
+fn an_unconfirmed_export_asks_for_another_and_only_warns() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("plan.svg");
+    let mut saved = save_bytes(&path, b"<svg/>").unwrap();
+    saved.unconfirmed = Some(std::sync::Arc::new(std::io::Error::other("no sync")));
+    let outcome = Ok((saved, Default::default()));
+    assert_eq!(
+        export_text(&path, Format::Svg, &outcome).unwrap(),
+        "Exported plan.svg, but the disk did not confirm the write. Export again to be sure."
+    );
+    assert_eq!(export_kind(&outcome), NoteKind::Warning);
+}
+
+#[test]
+fn only_a_failed_export_is_shown_as_a_failure() {
+    let kind = |e| export_kind(&Err(Failure::Export(e)));
+    assert_eq!(kind(ExportError::Empty), NoteKind::Warning);
+    assert_eq!(kind(ExportError::Render), NoteKind::Failure);
+    assert_eq!(
+        kind(ExportError::TooLarge {
+            width: 1,
+            height: 1
+        }),
+        NoteKind::Failure
+    );
+}
+
+#[test]
+fn a_png_stopped_inside_the_pixel_limits_does_not_blame_its_size() {
+    // 4000 x 3000 px is inside PNG_SIDE_MAX and PNG_PIXELS_MAX, so a node or byte cap stopped it.
+    let p = Path::new("/repo/plan.png");
+    let big = |width, height| {
+        let e = ExportError::TooLarge { width, height };
+        export_text(p, Format::Png, &Err(Failure::Export(e))).unwrap()
+    };
+    let detailed = big(4000, 3000);
+    assert!(!detailed.contains(" px"), "{detailed}");
+    assert!(
+        detailed.starts_with("Could not export plan.png: ") && detailed.contains("SVG"),
+        "{detailed}"
+    );
+    assert!(big(16385, 10).contains("16385 x 10 px"));
+    assert!(big(9000, 9000).contains("9000 x 9000 px"));
 }

@@ -1,13 +1,16 @@
-//! The banner text for a board that failed to open, was repaired, or is read-only, and the
-//! tickets that let only the latest open land. Every text passes [`clean`], because loader
-//! messages and file names echo bytes from the file system.
+//! The banner text for a board that failed to open, was repaired, or is read-only, and for an
+//! export's outcome, and the tickets that let only the latest open land. Every text passes
+//! [`clean`], because loader messages and file names echo bytes from the file system.
 
 use std::path::Path;
 
 use gpui_kit::SharedString;
 
-use placemat_core::board::{End, LIMITS, OpenError, Warning};
+use placemat_core::board::{End, LIMITS, OpenError, SaveError, Saved, Warning};
+use placemat_core::export::{ExportError, PNG_PIXELS_MAX, PNG_SIDE_MAX, Stats};
 use placemat_core::text::{self, Piece};
+
+use crate::export::{Failure, Format};
 
 /// The most chars one banner line shows, the closing ellipsis included.
 pub const NOTICE_CHARS: usize = 240;
@@ -147,6 +150,86 @@ fn warning_line(w: &Warning) -> String {
 /// The read-only banner for a board whose file declares the newer version `found`.
 pub fn readonly_text(found: u32) -> String {
     format!("This board was made by a newer Placemat (version {found}), so it opened read-only.")
+}
+
+/// The cleaned banner text for an export to `path` in `format`; `None` for a clean success.
+/// A failed write is worded here, so an export never reads as a failed board save.
+pub fn export_text(
+    path: &Path,
+    format: Format,
+    outcome: &Result<(Saved, Stats), Failure>,
+) -> Option<String> {
+    let name = file_name(path);
+    let text = match outcome {
+        Ok((saved, _)) if saved.unconfirmed.is_some() => format!(
+            "Exported {name}, but the disk did not confirm the write. Export again to be sure."
+        ),
+        Ok(_) => return None,
+        Err(Failure::Export(ExportError::Empty)) => {
+            "Nothing to export: the board is empty.".to_owned()
+        }
+        // Core reports the pixel size for every PNG cap; inside the pixel limits it was the
+        // node or byte cap that stopped it, so the size is not the reason.
+        Err(Failure::Export(ExportError::TooLarge { width, height })) => match format {
+            Format::Png if over_pixel_limits(*width, *height) => format!(
+                "Could not export {name}: {width} x {height} px is too large for a PNG. \
+                 Export it as SVG instead."
+            ),
+            Format::Png => format!(
+                "Could not export {name}: it is too detailed or too large for a PNG. \
+                 Export it as SVG instead."
+            ),
+            Format::Svg => format!("Could not export {name}: the SVG would be too large."),
+        },
+        Err(Failure::Export(ExportError::Render)) => {
+            format!("Could not export {name}: the image could not be drawn.")
+        }
+        // The io error alone: both wrappers' own wording speaks of something else.
+        Err(Failure::Export(ExportError::Io(e)) | Failure::Save(SaveError::Io(e))) => {
+            format!("Could not export {name}: {e}")
+        }
+        Err(Failure::Export(e)) => format!("Could not export {name}: {e}"),
+        Err(Failure::Save(e)) => format!("Could not export {name}: {e}"),
+    };
+    Some(clean(&text))
+}
+
+/// How an export note is shown: a warning for an empty board or an unconfirmed write, a
+/// failure for anything else.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoteKind {
+    /// Nothing went wrong that another export would fix differently.
+    Warning,
+    /// The export wrote nothing.
+    Failure,
+}
+
+/// Whether a `width` by `height` PNG passes a side or the pixel limit.
+fn over_pixel_limits(width: u32, height: u32) -> bool {
+    width > PNG_SIDE_MAX
+        || height > PNG_SIDE_MAX
+        || u64::from(width) * u64::from(height) > PNG_PIXELS_MAX
+}
+
+/// The kind of note [`export_text`] gives for `outcome`.
+pub fn export_kind(outcome: &Result<(Saved, Stats), Failure>) -> NoteKind {
+    match outcome {
+        Ok(_) | Err(Failure::Export(ExportError::Empty)) => NoteKind::Warning,
+        Err(_) => NoteKind::Failure,
+    }
+}
+
+/// "Exporting {name}\u{2026}" with `{name}` the cleaned file name of `path`.
+pub fn progress_text(path: &Path) -> String {
+    clean(&format!("Exporting {}\u{2026}", file_name(path)))
+}
+
+/// The file name of `path` for a banner, falling back to the whole path; not yet cleaned.
+fn file_name(path: &Path) -> std::borrow::Cow<'_, str> {
+    path.file_name()
+        .unwrap_or(path.as_os_str())
+        .to_string_lossy()
 }
 
 /// One open's place in the order opens were started.

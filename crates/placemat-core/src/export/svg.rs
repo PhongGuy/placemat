@@ -1,19 +1,41 @@
-//! The SVG writer: one group per element in paint order, one path per painted op set, all
-//! streamed through a writer that refuses to pass the byte and node caps.
+//! The SVG writer: one group per element in paint order, one path per painted op set, labels
+//! as uses of shared glyph outlines, all streamed through a writer that refuses to pass the
+//! byte and node caps.
 
+use std::collections::BTreeSet;
 use std::fmt;
 use std::io::{self, BufWriter, Write};
 
 use super::{ExportError, Options, Stats};
-use crate::board::{Board, Colour};
-use crate::font::BundledMeasure;
-use crate::scene::{Op, Paint, Rect, Scene, dash_array, fill_of, set_style};
+use crate::board::{Align, Board, Colour, FontFamily};
+use crate::font::{BundledMeasure, GlyphOp, MISSING_ADVANCE_EM};
+use crate::scene::{
+    LINE_HEIGHT_EM, Label, Op, Paint, Rect, Scene, TextMeasure, dash_array, fill_of, set_style,
+};
+
+const M: BundledMeasure = BundledMeasure;
+
+/// The band behind a hidden character's tag: the light theme's `muted.background`.
+const MUTED_BACKGROUND: Colour = Colour::rgb(0xf7, 0xf7, 0xf9);
+/// A tag's glyphs: the light theme's `muted.foreground`.
+const MUTED_FOREGROUND: Colour = Colour::rgb(0x52, 0x52, 0x5e);
 
 /// `v` in integer hundredths with trailing zeros trimmed, never `-0`; the writer streams the
 /// same text through [`Num`].
 #[cfg(test)]
 pub(super) fn num(v: f64) -> String {
     Num(v).to_string()
+}
+
+/// `v` to eight significant digits, trailing zeros trimmed.
+pub(super) fn sig8(v: f64) -> String {
+    let digits = (7.0 - v.abs().log10().floor()).clamp(0.0, 15.0) as usize;
+    let s = format!("{v:.digits$}");
+    if s.contains('.') {
+        s.trim_end_matches('0').trim_end_matches('.').to_owned()
+    } else {
+        s
+    }
 }
 
 /// A number written as `num` describes, without an allocation.
@@ -74,14 +96,16 @@ impl<W: Write> Write for Capped<W> {
     }
 }
 
-/// Writes `board` as described in [`super::write_svg`].
-pub(super) fn write(
-    board: &Board,
-    options: &Options,
-    out: &mut impl Write,
-    cap: usize,
-    nodes: usize,
-) -> Result<Stats, ExportError> {
+/// A board's scene and the frame its viewBox writes, so the SVG and the PNG size agree.
+pub(super) struct Framed {
+    scene: Scene,
+    bounds: Rect,
+    /// The viewBox: x, y, width and height in world units, before rounding to hundredths.
+    pub(super) frame: [f64; 4],
+}
+
+/// The scene of `board` framed by the content bounds plus the margin; `Empty` when nothing draws.
+pub(super) fn frame(board: &Board, options: &Options) -> Result<Framed, ExportError> {
     let scene = Scene::build(board, &BundledMeasure);
     let bounds = scene.bounds().ok_or(ExportError::Empty)?;
     let margin = f64::from(options.margin);
@@ -96,6 +120,43 @@ pub(super) fn write(
         bounds.width() + 2.0 * margin,
         bounds.height() + 2.0 * margin,
     ];
+    Ok(Framed {
+        scene,
+        bounds,
+        frame,
+    })
+}
+
+/// `v` as the writer writes it, rounded to hundredths.
+pub(super) fn written(v: f64) -> f64 {
+    (v * 100.0).round() / 100.0
+}
+
+/// Writes `board` as described in [`super::write_svg`].
+pub(super) fn write(
+    board: &Board,
+    options: &Options,
+    out: &mut impl Write,
+    cap: usize,
+    nodes: usize,
+) -> Result<Stats, ExportError> {
+    write_framed(&frame(board, options)?, board, options, out, cap, nodes)
+}
+
+/// Writes the framed scene of `board`; a cap overrun is `TooLarge` in world units.
+pub(super) fn write_framed(
+    framed: &Framed,
+    board: &Board,
+    options: &Options,
+    out: &mut impl Write,
+    cap: usize,
+    nodes: usize,
+) -> Result<Stats, ExportError> {
+    let Framed {
+        scene,
+        bounds,
+        frame,
+    } = framed;
     // usvg's root counts before any tag does.
     let mut w = Capped {
         inner: BufWriter::new(out),
@@ -105,9 +166,11 @@ pub(super) fn write(
         nodes_max: nodes,
         over: false,
     };
-    match document(&mut w, board, &scene, bounds, options, frame).and_then(|()| w.flush()) {
-        Ok(()) => Ok(Stats {
-            missing_glyphs: 0,
+    match document(&mut w, board, scene, *bounds, options, *frame)
+        .and_then(|missing| w.flush().map(|()| missing))
+    {
+        Ok(missing_glyphs) => Ok(Stats {
+            missing_glyphs,
             nodes: w.nodes,
         }),
         Err(_) if w.over => Err(ExportError::TooLarge {
@@ -125,7 +188,7 @@ fn document<W: Write>(
     bounds: Rect,
     options: &Options,
     [x, y, width, height]: [f64; 4],
-) -> io::Result<()> {
+) -> io::Result<usize> {
     let (x, y, width, height) = (Num(x), Num(y), Num(width), Num(height));
     w.node()?;
     writeln!(
@@ -141,6 +204,9 @@ fn document<W: Write>(
         paint_colour(w, "fill", bg)?;
         writeln!(w, "/>")?;
     }
+    let glyphs = glyph_set(scene, bounds);
+    glyph_defs(w, &glyphs)?;
+    let mut missing = 0;
     for v in scene.visible(bounds) {
         let Some(e) = board.get(v.id) else {
             continue;
@@ -191,9 +257,199 @@ fn document<W: Write>(
             }
             writeln!(w, "/>")?;
         }
+        if let Some(label) = &geometry.label {
+            missing += label_glyphs(w, label, e.stroke.colour, &glyphs)?;
+        }
         writeln!(w, "</g>")?;
     }
-    writeln!(w, "</svg>")
+    writeln!(w, "</svg>")?;
+    Ok(missing)
+}
+
+/// A label's size when it draws anything: finite and above 0.
+fn drawn_size(label: &Label) -> Option<f32> {
+    (label.world_size.is_finite() && label.world_size > 0.0).then_some(label.world_size)
+}
+
+/// The def id prefix and set key of a family's face: Hand sorts before Inter.
+fn face_key(family: FontFamily) -> (u8, char) {
+    match family {
+        FontFamily::Hand => (0, 'h'),
+        FontFamily::Normal | FontFamily::Code => (1, 'i'),
+    }
+}
+
+/// Every (face, glyph id) a visible label draws with an outline, so each is defined once.
+fn glyph_set(scene: &Scene, bounds: Rect) -> BTreeSet<(u8, u16)> {
+    let mut set = BTreeSet::new();
+    for v in scene.visible(bounds) {
+        let Some(label) = &v.geometry.label else {
+            continue;
+        };
+        if drawn_size(label).is_none() {
+            continue;
+        }
+        let key = face_key(label.family).0;
+        for c in label.lines.iter().flat_map(|l| l.text.chars()) {
+            let Some(g) = M.glyph(c, label.family) else {
+                continue;
+            };
+            if !set.contains(&(key, g)) && M.outline(label.family, g).is_some() {
+                set.insert((key, g));
+            }
+        }
+    }
+    set
+}
+
+/// The one `<defs>` block, each glyph's outline in font units, written only when a glyph draws.
+fn glyph_defs<W: Write>(w: &mut Capped<W>, glyphs: &BTreeSet<(u8, u16)>) -> io::Result<()> {
+    if glyphs.is_empty() {
+        return Ok(());
+    }
+    w.node()?;
+    writeln!(w, "<defs>")?;
+    for &(key, g) in glyphs {
+        let (family, prefix) = match key {
+            0 => (FontFamily::Hand, 'h'),
+            _ => (FontFamily::Normal, 'i'),
+        };
+        w.node()?;
+        write!(w, r#"<path id="{prefix}{g}" d=""#)?;
+        glyph_data(w, &M.outline(family, g).unwrap_or_default())?;
+        writeln!(w, "\"/>")?;
+    }
+    writeln!(w, "</defs>")
+}
+
+/// Writes a label's lines aligned within its widest line: per line the tag bands, then a use
+/// per outlined glyph and a hollow box per char the face lacks. Returns the boxes drawn.
+fn label_glyphs<W: Write>(
+    w: &mut Capped<W>,
+    label: &Label,
+    ink: Colour,
+    glyphs: &BTreeSet<(u8, u16)>,
+) -> io::Result<usize> {
+    let Some(size) = drawn_size(label) else {
+        return Ok(0);
+    };
+    let family = label.family;
+    let (key, prefix) = face_key(family);
+    let em = f64::from(size);
+    let scale = sig8(em / f64::from(M.units_per_em(family)));
+    let line_h = f64::from(LINE_HEIGHT_EM) * em;
+    let baseline = f64::from(M.baseline(size, family));
+    let widths: Vec<f32> = label
+        .lines
+        .iter()
+        .map(|l| M.line_width(&l.text, size, family))
+        .collect();
+    let widest = widths.iter().copied().fold(0.0, f32::max);
+    let mut missing = 0;
+    for (i, (line, width)) in label.lines.iter().zip(&widths).enumerate() {
+        let offset = match label.align {
+            Align::Left => 0.0,
+            Align::Center => (widest - width) / 2.0,
+            Align::Right => widest - width,
+        };
+        let top = f64::from(label.at.1) + i as f64 * line_h;
+        // Each char's byte offset, left edge and advance, so bands and glyphs share one walk.
+        let mut x = f64::from(label.at.0) + f64::from(offset);
+        let chars: Vec<(usize, char, f64, f64)> = line
+            .text
+            .char_indices()
+            .map(|(at, c)| {
+                let adv = f64::from(
+                    M.advance(c, size, family)
+                        .unwrap_or(MISSING_ADVANCE_EM * size),
+                );
+                let here = x;
+                x += adv;
+                (at, c, here, adv)
+            })
+            .collect();
+        let tagged = |at: usize| line.hidden.iter().any(|r| r.contains(&at));
+        for range in &line.hidden {
+            let inside = chars.iter().filter(|ch| range.contains(&ch.0));
+            let (x0, width) =
+                inside.fold((None, 0.0), |(x0, wd), ch| (x0.or(Some(ch.2)), wd + ch.3));
+            let Some(x0) = x0 else {
+                continue;
+            };
+            w.node()?;
+            write!(
+                w,
+                r#"<rect x="{}" y="{}" width="{}" height="{}""#,
+                Num(x0),
+                Num(top),
+                Num(width),
+                Num(line_h)
+            )?;
+            paint_colour(w, "fill", MUTED_BACKGROUND)?;
+            writeln!(w, "/>")?;
+        }
+        let y = top + baseline;
+        for &(at, c, x, _) in &chars {
+            let colour = if tagged(at) { MUTED_FOREGROUND } else { ink };
+            match M.glyph(c, family) {
+                Some(g) if glyphs.contains(&(key, g)) => {
+                    // usvg builds a group and a path for each use.
+                    w.node()?;
+                    w.node()?;
+                    write!(w, r##"<use href="#{prefix}{g}""##)?;
+                    paint_colour(w, "fill", colour)?;
+                    writeln!(
+                        w,
+                        r#" fill-rule="nonzero" transform="translate({} {}) scale({scale})"/>"#,
+                        Num(x),
+                        Num(y)
+                    )?;
+                }
+                // A blank glyph such as a space only advances.
+                Some(_) => {}
+                None => {
+                    missing += 1;
+                    let (x0, x1) = (Num(x + 0.1 * em), Num(x + 0.9 * em));
+                    let (y0, y1) = (Num(y - 0.8 * em), Num(y));
+                    w.node()?;
+                    write!(
+                        w,
+                        r#"<path d="M{x0} {y0} L{x1} {y0} L{x1} {y1} L{x0} {y1} Z" fill="none""#
+                    )?;
+                    paint_colour(w, "stroke", colour)?;
+                    writeln!(w, r#" stroke-width="{}"/>"#, Num(0.05 * em))?;
+                }
+            }
+        }
+    }
+    Ok(missing)
+}
+
+/// A glyph outline's path data in font units, quads kept as `Q`.
+fn glyph_data(w: &mut impl Write, ops: &[GlyphOp]) -> io::Result<()> {
+    let n = |v: f32| Num(f64::from(v));
+    for (i, op) in ops.iter().enumerate() {
+        let gap = if i == 0 { "" } else { " " };
+        match *op {
+            GlyphOp::Move(x, y) => write!(w, "{gap}M{} {}", n(x), n(y))?,
+            GlyphOp::Line(x, y) => write!(w, "{gap}L{} {}", n(x), n(y))?,
+            GlyphOp::Quad([x1, y1, x, y]) => {
+                write!(w, "{gap}Q{} {} {} {}", n(x1), n(y1), n(x), n(y))?;
+            }
+            GlyphOp::Cubic([x1, y1, x2, y2, x, y]) => write!(
+                w,
+                "{gap}C{} {} {} {} {} {}",
+                n(x1),
+                n(y1),
+                n(x2),
+                n(y2),
+                n(x),
+                n(y)
+            )?,
+            GlyphOp::Close => write!(w, "{gap}Z")?,
+        }
+    }
+    Ok(())
 }
 
 /// ` {attr}="#rrggbb"`, then ` {attr}-opacity="{a}"` unless the colour is opaque.

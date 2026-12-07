@@ -25,7 +25,7 @@ pub use model::{
 };
 pub use open::{OpenError, read_file, read_file_stamped};
 pub use rng::Rng;
-pub use save::{SaveError, Saved, save, write_target};
+pub use save::{SaveError, Saved, save, save_bytes, write_target};
 pub use write::{WriteError, write};
 pub use zkey::ZKey;
 

@@ -2,7 +2,7 @@
 
 use std::fs;
 
-use placemat_core::board::{SaveError, load, save, write};
+use placemat_core::board::{SaveError, load, save, save_bytes, write};
 
 use crate::util::rect;
 
@@ -251,4 +251,51 @@ fn not_a_file_says_it_may_be_a_link_that_cannot_be_followed() {
         SaveError::NotAFile.to_string(),
         "not a regular file, or a link that cannot be followed"
     );
+}
+
+#[test]
+fn save_bytes_writes_new_bytes_and_leaves_no_temp() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("x.svg");
+    let saved = save_bytes(&path, b"<svg/>").unwrap();
+    assert_eq!(fs::read(&path).unwrap(), b"<svg/>");
+    assert_eq!(saved.bytes, 6);
+    assert_eq!(names(dir.path()), ["x.svg"]);
+}
+
+#[test]
+fn save_bytes_replaces_an_existing_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("x.png");
+    fs::write(&path, b"old").unwrap();
+    save_bytes(&path, b"new bytes").unwrap();
+    assert_eq!(fs::read(&path).unwrap(), b"new bytes");
+    assert_eq!(names(dir.path()), ["x.png"]);
+}
+
+#[test]
+fn save_bytes_refuses_a_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    assert!(matches!(
+        save_bytes(dir.path(), b"x"),
+        Err(SaveError::NotAFile)
+    ));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_byte_write_leaves_the_original() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("x.svg");
+    fs::write(&path, b"old").unwrap();
+    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o500)).unwrap();
+    let r = save_bytes(&path, b"new");
+    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(
+        matches!(r, Err(SaveError::Io(_))),
+        "{r:?} (running as root defeats this test)"
+    );
+    assert_eq!(fs::read(&path).unwrap(), b"old");
+    assert_eq!(names(dir.path()), ["x.svg"]);
 }

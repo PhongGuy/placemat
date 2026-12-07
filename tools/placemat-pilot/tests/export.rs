@@ -1,0 +1,204 @@
+//! Export through the window: ctrl-e writes an SVG that parses, ctrl-shift-e a 2x PNG, an edit
+//! made during the dialog stays out of the file, and an empty board says so without a dialog.
+
+mod common;
+
+use std::path::Path;
+
+use common::{Pilot, decode, find_node, launch_with, leaves, rect};
+use placemat_core::board::{
+    Board, Boxed, Colour, Element, ElementId, Fill, FillStyle, Kind, Point, Seed, Size, ZKey, write,
+};
+use resvg::usvg;
+use serde_json::json;
+
+fn one_box_file(dir: &Path) -> std::path::PathBuf {
+    let mut b = Board::new();
+    b.insert(Element::new(
+        ElementId::new("a").unwrap(),
+        Seed::new(1).unwrap(),
+        ZKey::new("a1").unwrap(),
+        Kind::Rect(Boxed::new(Point::new(0, 0), Size::new(200, 100))),
+    ))
+    .unwrap();
+    let path = dir.join("a.board");
+    std::fs::write(&path, write(&b).unwrap()).unwrap();
+    path
+}
+
+async fn launched(path: &Path) -> Pilot {
+    let pilot = Pilot::start().await;
+    pilot.ok("launch", launch_with("headless", &[path])).await;
+    pilot
+        .ok("tree", json!({"wait_for": {"id": ["board"]}}))
+        .await;
+    pilot
+}
+
+/// Waits up to 10 s for `path` to hold bytes.
+async fn written(pilot: &Pilot, path: &Path) -> Vec<u8> {
+    for _ in 0..40 {
+        if let Ok(b) = std::fs::read(path)
+            && !b.is_empty()
+        {
+            return b;
+        }
+        pilot.ok("wait", json!({"ms": 250})).await;
+    }
+    panic!("{} was never written", path.display());
+}
+
+/// Waits up to 10 s for element `id` to leave the tree.
+async fn gone(pilot: &Pilot, id: &str) {
+    for _ in 0..40 {
+        if find_node(&pilot.ok("tree", json!({})).await, id).is_none() {
+            return;
+        }
+        pilot.ok("wait", json!({"ms": 250})).await;
+    }
+    panic!("{id} stayed in the tree");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ctrl_e_exports_an_svg_that_parses() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let pilot = launched(&one_box_file(dir.path())).await;
+    pilot.ok("key", json!({"keys": "ctrl-e"})).await;
+    let out = dir.path().join("a.svg");
+    let answer = pilot.ok("pick_file", json!({"paths": [&out]})).await;
+    assert_eq!(
+        answer["prompt"]["suggested_name"],
+        json!("a.svg"),
+        "{answer}"
+    );
+    let bytes = written(&pilot, &out).await;
+    let tree = usvg::Tree::from_data(&bytes, &usvg::Options::default()).unwrap();
+    assert!(tree.root().has_children());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ctrl_shift_e_exports_a_png_at_twice_the_view_box() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let pilot = launched(&one_box_file(dir.path())).await;
+    pilot.ok("key", json!({"keys": "ctrl-shift-e"})).await;
+    let out = dir.path().join("a.png");
+    let answer = pilot.ok("pick_file", json!({"paths": [&out]})).await;
+    assert_eq!(
+        answer["prompt"]["suggested_name"],
+        json!("a.png"),
+        "{answer}"
+    );
+    written(&pilot, &out).await;
+    gone(&pilot, "board-export-progress").await;
+    let shot = decode(&out);
+    assert!(
+        shot.width >= 464 && shot.height >= 264,
+        "{}x{}",
+        shot.width,
+        shot.height
+    );
+}
+
+/// Two filled, separated boxes, so a click lands on the first one's uncovered centre.
+fn two_boxes_file(dir: &Path) -> std::path::PathBuf {
+    let mut b = Board::new();
+    for (k, (i, z)) in [("a", "a1"), ("b", "a2")].into_iter().enumerate() {
+        let mut body = Boxed::new(
+            Point::new(i32::try_from(k).unwrap() * 400, 0),
+            Size::new(200, 100),
+        );
+        body.fill = Fill::Colour {
+            colour: Colour::rgb(0xa5, 0xd8, 0xff),
+            style: FillStyle::Solid,
+        };
+        b.insert(Element::new(
+            ElementId::new(i).unwrap(),
+            Seed::new(1).unwrap(),
+            ZKey::new(z).unwrap(),
+            Kind::Rect(body),
+        ))
+        .unwrap();
+    }
+    let path = dir.join("a.board");
+    std::fs::write(&path, write(&b).unwrap()).unwrap();
+    path
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_edit_during_the_dialog_stays_out_of_the_export() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let pilot = launched(&two_boxes_file(dir.path())).await;
+    pilot.ok("key", json!({"keys": "ctrl-e"})).await;
+    // The prompt is already pending; delete the first box under it. The export took its snapshot.
+    let tree = pilot.ok("tree", json!({})).await;
+    let (x, y, w, h) = rect(leaves(&tree)[0]);
+    pilot
+        .ok(
+            "click",
+            json!({"target": {"x": x + w / 2.0, "y": y + h / 2.0}}),
+        )
+        .await;
+    pilot.ok("key", json!({"keys": "delete"})).await;
+    let after = pilot.ok("tree", json!({})).await;
+    assert_eq!(
+        leaves(&after).len(),
+        1,
+        "the delete landed during the dialog"
+    );
+    let out = dir.path().join("a.svg");
+    pilot.ok("pick_file", json!({"paths": [&out]})).await;
+    let text = String::from_utf8(written(&pilot, &out).await).unwrap();
+    assert_eq!(
+        text.lines()
+            .filter(|l| l.starts_with("<g transform="))
+            .count(),
+        2,
+        "{text}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_empty_board_says_so_and_writes_nothing() {
+    let pilot = Pilot::start().await;
+    pilot.ok("launch", common::launch_args("headless")).await;
+    pilot.ok("key", json!({"keys": "ctrl-n"})).await;
+    pilot
+        .ok("tree", json!({"wait_for": {"id": ["board"]}}))
+        .await;
+    pilot.ok("key", json!({"keys": "ctrl-e"})).await;
+    let tree = pilot
+        .ok("tree", json!({"wait_for": {"id": ["board-export-note"]}}))
+        .await;
+    let note = find_node(&tree, "board-export-note").unwrap();
+    assert!(
+        note["name"].as_str().unwrap_or_default().contains("empty"),
+        "{note}"
+    );
+    assert_eq!(
+        note["role"],
+        json!("Status"),
+        "an empty board only warns: {note}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_export_note_leaves_when_a_board_replaces_the_shown_one() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let full = one_box_file(dir.path());
+    let pilot = Pilot::start().await;
+    pilot.ok("launch", common::launch_args("headless")).await;
+    pilot.ok("key", json!({"keys": "ctrl-n"})).await;
+    pilot
+        .ok("tree", json!({"wait_for": {"id": ["board"]}}))
+        .await;
+    pilot.ok("key", json!({"keys": "ctrl-e"})).await;
+    pilot
+        .ok("tree", json!({"wait_for": {"id": ["board-export-note"]}}))
+        .await;
+    pilot.ok("key", json!({"keys": "ctrl-o"})).await;
+    pilot.ok("pick_file", json!({"paths": [&full]})).await;
+    pilot
+        .ok("tree", json!({"wait_for": {"id": ["shape-a"]}}))
+        .await;
+    gone(&pilot, "board-export-note").await;
+}

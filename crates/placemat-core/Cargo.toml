@@ -16,6 +16,7 @@ fastrand.workspace = true
 flate2.workspace = true
 hex.workspace = true
 minisign-verify.workspace = true
+resvg.workspace = true
 roughr.workspace = true
 semver.workspace = true
 serde.workspace = true
@@ -33,5 +34,4 @@ libc.workspace = true
 [dev-dependencies]
 kdl.workspace = true
 minisign.workspace = true
-resvg.workspace = true
 tempfile.workspace = true

@@ -44,6 +44,14 @@ fn qualifiers_in_another_order_are_written_canonically_once() {
 }
 
 #[test]
+fn a_free_end_takes_the_canonical_qualifier_order_too() {
+    let plain = with_to("to \"r\" x=0 y=0.5");
+    let messy = plain.replace("from 0 0", "from 0 0 port=\"p\" float=#true");
+    let want = plain.replace("from 0 0", "from 0 0 float=#true port=\"p\"");
+    assert_eq!(round(&messy), want);
+}
+
+#[test]
 fn quoted_qualifier_keys_take_the_bare_canonical_form() {
     let quoted = with_to("to \"r\" x=0 y=0.5 \"port\"=\"k\" \"float\"=#true");
     assert_eq!(

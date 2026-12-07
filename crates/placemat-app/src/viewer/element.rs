@@ -36,11 +36,13 @@ use crate::viewer::text_edit::Hidden;
 /// The side of the square a `Dot`-detail element paints, in logical pixels.
 const DOT_PX: f32 = 2.0;
 
-/// The marquee's fill opacity over the theme's primary colour.
+/// The selection outline's border width, in logical pixels.
+const OUTLINE_BORDER_PX: f64 = 2.0;
+/// The marquee's fill opacity over the selection colour.
 const MARQUEE_ALPHA: f32 = 0.1;
 /// The bind hint's border width, in logical pixels.
 const HINT_BORDER_PX: f32 = 2.0;
-/// The bind hint's wash opacity over the theme's primary colour.
+/// The bind hint's wash opacity over the selection colour.
 const HINT_ALPHA: f32 = 0.15;
 
 /// The canvas that paints an editor's board through the shared camera.
@@ -115,7 +117,7 @@ pub struct Frame {
     squares: Vec<Bounds<Pixels>>,
     /// The box around the shape an arrow end would bind to, in window pixels.
     hint: Option<Bounds<Pixels>>,
-    /// The theme colour outlines, the marquee and the bind hint paint in.
+    /// The colour outlines, handle borders, the marquee and the bind hint paint in.
     accent: Hsla,
     /// The theme colour handle squares fill with.
     handle_fill: Hsla,
@@ -276,7 +278,7 @@ impl Element for BoardElement {
             marquee,
             squares,
             hint,
-            accent: cx.theme().primary,
+            accent: selection_colour(appearance(cx.theme().mode)),
             handle_fill: cx.theme().background,
             hitbox: window.insert_hitbox(bounds, HitboxBehavior::Normal),
             cursor,
@@ -354,7 +356,8 @@ impl Element for BoardElement {
             // Outlines, the bind hint, handle squares and the marquee sit over every element,
             // the marquee topmost.
             for at in &frame.outlines {
-                window.paint_quad(outline(*at, frame.accent, BorderStyle::Solid));
+                let line = outline(*at, frame.accent, BorderStyle::Solid);
+                window.paint_quad(line.border_widths(px(OUTLINE_BORDER_PX as f32)));
             }
             if let Some(at) = frame.hint {
                 let hint = outline(at, frame.accent, BorderStyle::Solid)
@@ -445,6 +448,17 @@ struct View {
     faces: Faces,
     /// Whether the camera is still changing, which picks the size labels raster at.
     moving: bool,
+}
+
+/// The colour selection outlines, handle borders, the marquee and the bind hint paint in on
+/// `appearance`'s canvas: a brighter green than the light theme's primary, so it holds 3:1
+/// against both the canvas and black ink, and the primary teal in dark.
+pub(crate) fn selection_colour(appearance: Appearance) -> Hsla {
+    if appearance == Appearance::Light {
+        gpui_kit::rgb(0x099268).into()
+    } else {
+        gpui_kit::rgb(0x20c997).into()
+    }
 }
 
 /// The board appearance for the kit's theme mode.
@@ -717,10 +731,10 @@ fn hint_box(items: &[Item], target: &placemat_core::board::ElementId) -> Option<
     Some(Rect::new(s.x0 - g, s.y0 - g, s.x1 + g, s.y1 + g))
 }
 
-/// The selection outlines and the marquee in window pixels: each selected item's screen box
-/// grown by `OUTLINE_GAP_PX`, except that `focus`'s own outline replaces its item's when it
-/// has one, and `marquee` (world units) mapped through `camera`; `corner` is the canvas
-/// origin in the window.
+/// The selection outline quads and the marquee in window pixels: each selected item's screen
+/// box grown by `OUTLINE_GAP_PX`, except that `focus`'s own outline replaces its item's when
+/// it has one, then grown by half the border so the inset line centres on the handle squares;
+/// and `marquee` (world units) mapped through `camera`; `corner` is the canvas origin.
 fn overlay(
     items: &[Item],
     selection: &Selection,
@@ -730,21 +744,14 @@ fn overlay(
     corner: (f32, f32),
 ) -> (Vec<Bounds<Pixels>>, Option<Bounds<Pixels>>) {
     let replaced = focus.and_then(|f| f.outline.map(|o| (&f.id, o)));
-    let g = OUTLINE_GAP_PX;
+    let grow = |r: Rect, g: f64| Rect::new(r.x0 - g, r.y0 - g, r.x1 + g, r.y1 + g);
     let outlines = items
         .iter()
         .filter(|i| selection.contains(&i.id))
         .filter(|i| replaced.is_none_or(|(id, _)| *id != i.id))
-        .map(|i| {
-            Rect::new(
-                i.screen.x0 - g,
-                i.screen.y0 - g,
-                i.screen.x1 + g,
-                i.screen.y1 + g,
-            )
-        })
+        .map(|i| grow(i.screen, OUTLINE_GAP_PX))
         .chain(replaced.map(|(_, o)| o))
-        .map(|r| on_canvas(r, corner))
+        .map(|r| on_canvas(grow(r, OUTLINE_BORDER_PX / 2.0), corner))
         .collect();
     let marquee = marquee.map(|m| {
         let (x0, y0) = camera.to_screen((m.x0, m.y0));
@@ -1013,6 +1020,7 @@ mod tests {
         stacked_hachure_boxes,
     };
     use super::*;
+    use crate::theme::THEME_JSON;
     use crate::viewer::budget::{GLYPHS_MAX, PATH_BYTES_MAX};
     use crate::viewer::measure::{HAND_FACE, PLAIN_FACE};
 
@@ -1912,6 +1920,55 @@ mod tests {
         assert_eq!(appearance(ThemeMode::Dark), Appearance::Dark);
     }
 
+    /// The `background` colour of the shipped theme in `mode` ("light" or "dark").
+    fn theme_background(mode: &str) -> Rgba {
+        let from = THEME_JSON.find(&format!("\"mode\": \"{mode}\"")).unwrap();
+        let key = "\"background\": \"#";
+        let at = from + THEME_JSON[from..].find(key).unwrap() + key.len();
+        let hex = u32::from_str_radix(&THEME_JSON[at..at + 6], 16).unwrap();
+        gpui_kit::rgb(hex)
+    }
+
+    /// The WCAG 2 contrast ratio between two opaque colours.
+    fn contrast(a: Rgba, b: Rgba) -> f32 {
+        let lum = |c: Rgba| {
+            let lin = |v: f32| {
+                if v <= 0.04045 {
+                    v / 12.92
+                } else {
+                    ((v + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b)
+        };
+        let (hi, lo) = (lum(a).max(lum(b)), lum(a).min(lum(b)));
+        (hi + 0.05) / (lo + 0.05)
+    }
+
+    #[test]
+    fn the_selection_colour_clears_three_to_one_on_each_canvas() {
+        for (a, mode) in [(Appearance::Light, "light"), (Appearance::Dark, "dark")] {
+            let c = selection_colour(a).to_rgb();
+            let ratio = contrast(c, theme_background(mode));
+            assert!(ratio >= 3.0, "{mode}: {ratio:.2}:1 against the canvas");
+        }
+        let black_ink = gpui_kit::rgb(0x1e1e1e);
+        let ratio = contrast(selection_colour(Appearance::Light).to_rgb(), black_ink);
+        assert!(ratio >= 3.0, "light: {ratio:.2}:1 against black ink");
+    }
+
+    #[test]
+    fn the_selection_colour_is_brighter_green_in_light_and_the_primary_teal_in_dark() {
+        assert_eq!(
+            selection_colour(Appearance::Light),
+            Hsla::from(gpui_kit::rgb(0x099268))
+        );
+        assert_eq!(
+            selection_colour(Appearance::Dark),
+            Hsla::from(gpui_kit::rgb(0x20c997))
+        );
+    }
+
     fn placed(id: &str, screen: Rect) -> Item {
         Item {
             id: placemat_core::board::ElementId::new(id).unwrap(),
@@ -1922,7 +1979,7 @@ mod tests {
     }
 
     #[test]
-    fn each_selected_item_is_outlined_four_pixels_out_from_its_screen_box() {
+    fn each_selected_item_is_outlined_five_pixels_out_from_its_screen_box() {
         let items = [
             placed("a", Rect::new(10.0, 20.0, 110.0, 70.0)),
             placed("b", Rect::new(200.0, 20.0, 300.0, 70.0)),
@@ -1930,13 +1987,13 @@ mod tests {
         let selection: Selection = [items[1].id.clone()].into_iter().collect();
         let camera = Camera::new((0.0, 0.0), 1.0);
         let (outlines, marquee) = overlay(&items, &selection, None, None, camera, (5.0, 7.0));
-        let want = Bounds::new(point(px(201.0), px(23.0)), size(px(108.0), px(58.0)));
+        let want = Bounds::new(point(px(200.0), px(22.0)), size(px(110.0), px(60.0)));
         assert_eq!(outlines, [want]);
         assert_eq!(marquee, None);
     }
 
     #[test]
-    fn a_focus_outline_replaces_its_items_scene_outline() {
+    fn a_focus_outline_replaces_its_items_scene_outline_one_pixel_wider() {
         use crate::viewer::handles::Focus;
         let items = [
             placed("a", Rect::new(10.0, 20.0, 110.0, 70.0)),
@@ -1950,7 +2007,7 @@ mod tests {
         };
         let camera = Camera::new((0.0, 0.0), 1.0);
         let (outlines, _) = overlay(&items, &selection, Some(&focus), None, camera, (5.0, 7.0));
-        let want = Bounds::new(point(px(17.0), px(29.0)), size(px(96.0), px(46.0)));
+        let want = Bounds::new(point(px(16.0), px(28.0)), size(px(98.0), px(48.0)));
         assert_eq!(outlines, [want]);
     }
 

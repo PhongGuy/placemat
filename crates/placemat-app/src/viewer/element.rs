@@ -2207,22 +2207,40 @@ mod tests {
         let mut home = head.clone();
         home.at = (0.0, 0.0);
         let view = fitted(&scene);
-        let trace_at = |set: &OpSet, origin: (f64, f64)| {
-            let path = path_of(
-                set,
-                None,
-                &stroke,
-                origin,
-                view.camera,
-                (0.0, 0.0),
-                view.scale,
-            );
-            format!("{:?}", path.unwrap())
+        let built = path_of(
+            head,
+            None,
+            &stroke,
+            v.origin,
+            view.camera,
+            (0.0, 0.0),
+            view.scale,
+        );
+        assert!(built.is_some(), "the head builds");
+        // gpui's Path keeps its points private, so compare the screen points path_of traces:
+        // the ops and origin painted_ops hands it, placed by the camera.
+        let traced = |set: &OpSet, origin: (f64, f64)| -> Vec<(f32, f32)> {
+            let (ops, at, _) = painted_ops(set, None, &stroke, origin, view.camera.zoom);
+            ops.iter()
+                .flat_map(|op| match *op {
+                    Op::Move(x, y) | Op::Line(x, y) => vec![(x, y)],
+                    Op::Cubic([a, b, c, d, x, y]) => vec![(a, b), (c, d), (x, y)],
+                    _ => Vec::new(),
+                })
+                .map(|p| paint::to_px(p, at, view.camera))
+                .collect()
         };
+        let from_element = traced(head, v.origin);
+        assert!(!from_element.is_empty(), "the head has points");
         assert_eq!(
-            trace_at(head, v.origin),
-            trace_at(&home, head.origin_in(v.origin)),
+            from_element,
+            traced(&home, head.origin_in(v.origin)),
             "path_of traces the head from its own origin"
+        );
+        assert_ne!(
+            from_element,
+            traced(&home, v.origin),
+            "the offset moves the head"
         );
     }
 

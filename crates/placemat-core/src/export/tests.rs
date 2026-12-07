@@ -1,6 +1,6 @@
-use super::svg::{num, sig8};
+use super::svg::{self, num, sig8};
 use super::{ExportError, Options, render_png, write_svg};
-use crate::board::{Board, Boxed, Element, ElementId, Kind, Point, Seed, Size, ZKey};
+use crate::board::{Board, Boxed, Element, ElementId, Kind, Path, Point, Seed, Size, ZKey};
 
 #[test]
 fn numbers_round_to_hundredths_and_trim() {
@@ -251,4 +251,51 @@ fn the_rasteriser_loads_no_image_from_a_data_url_or_a_file() {
         let tree = super::png::tree(svg.as_bytes()).unwrap();
         assert!(!has_image(tree.root()), "{href} was loaded");
     }
+}
+
+/// The SVG of a freedraw thin enough at zoom 1 to paint its spine, with its ink set and its
+/// spine moved to the given origins; only the `<path>` lines.
+fn thin_ink_paths(set_at: (f64, f64), spine_at: (f64, f64)) -> Vec<String> {
+    let id = ElementId::new("ink").unwrap();
+    let mut e = Element::new(
+        id.clone(),
+        Seed::new(1).unwrap(),
+        ZKey::new("a1").unwrap(),
+        Kind::Freedraw(Path::new(
+            Point::new(0, 0),
+            vec![Point::new(0, 0), Point::new(1000, 500)],
+        )),
+    );
+    e.stroke.width = 2;
+    let mut board = Board::new();
+    board.insert(e).unwrap();
+    let options = Options::default();
+    let mut framed = svg::frame(&board, &options).unwrap();
+    let g = framed.scene_mut().geometry_mut(&id).unwrap();
+    assert!(g.spine.is_some() && g.rough.len() == 1, "{g:?}");
+    g.rough[0].at = set_at;
+    g.spine.as_mut().unwrap().at = spine_at;
+    let mut out = Vec::new();
+    svg::write_framed(&framed, &board, &options, &mut out, 1 << 20, usize::MAX).unwrap();
+    String::from_utf8(out)
+        .unwrap()
+        .lines()
+        .filter(|l| l.starts_with("<path"))
+        .map(str::to_owned)
+        .collect()
+}
+
+#[test]
+fn thin_ink_translates_its_path_by_the_spine_origin() {
+    let moved = thin_ink_paths((0.0, 0.0), (12.5, -4.0));
+    assert!(
+        matches!(moved.as_slice(), [p] if p.contains(r#" transform="translate(12.5 -4)""#)),
+        "{moved:?}"
+    );
+    // The ink set's own origin does not apply when its spine paints.
+    let home = thin_ink_paths((30.0, 40.0), (0.0, 0.0));
+    assert!(
+        matches!(home.as_slice(), [p] if !p.contains("transform")),
+        "{home:?}"
+    );
 }

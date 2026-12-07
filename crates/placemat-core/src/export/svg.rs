@@ -104,6 +104,13 @@ pub(super) struct Framed {
     pub(super) frame: [f64; 4],
 }
 
+#[cfg(test)]
+impl Framed {
+    pub(super) fn scene_mut(&mut self) -> &mut Scene {
+        &mut self.scene
+    }
+}
+
 /// The scene of `board` framed by the content bounds plus the margin; `Empty` when nothing draws.
 pub(super) fn frame(board: &Board, options: &Options) -> Result<Framed, ExportError> {
     let scene = Scene::build(board, &BundledMeasure);

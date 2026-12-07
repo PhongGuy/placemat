@@ -2207,7 +2207,10 @@ mod tests {
         let mut home = head.clone();
         home.at = (0.0, 0.0);
         let view = fitted(&scene);
-        let trace_at = |set: &OpSet, origin: (f64, f64)| {
+        // gpui's Path exposes no points, so compare whole built paths: the head from the
+        // element against its ops built at its own origin. Both sides share one Debug format,
+        // and the inequality proves that format still carries the path's position.
+        let built = |set: &OpSet, origin: (f64, f64)| {
             let path = path_of(
                 set,
                 None,
@@ -2219,10 +2222,41 @@ mod tests {
             );
             format!("{:?}", path.unwrap())
         };
+        let head_path = built(head, v.origin);
         assert_eq!(
-            trace_at(head, v.origin),
-            trace_at(&home, head.origin_in(v.origin)),
+            head_path,
+            built(&home, head.origin_in(v.origin)),
+            "path_of builds the head at its own origin"
+        );
+        assert_ne!(
+            head_path,
+            built(&home, v.origin),
+            "a built path shows where it sits"
+        );
+        // gpui's Path keeps its points private, so compare the screen points path_of traces:
+        // the ops and origin painted_ops hands it, placed by the camera.
+        let traced = |set: &OpSet, origin: (f64, f64)| -> Vec<(f32, f32)> {
+            let (ops, at, _) = painted_ops(set, None, &stroke, origin, view.camera.zoom);
+            ops.iter()
+                .flat_map(|op| match *op {
+                    Op::Move(x, y) | Op::Line(x, y) => vec![(x, y)],
+                    Op::Cubic([a, b, c, d, x, y]) => vec![(a, b), (c, d), (x, y)],
+                    _ => Vec::new(),
+                })
+                .map(|p| paint::to_px(p, at, view.camera))
+                .collect()
+        };
+        let from_element = traced(head, v.origin);
+        assert!(!from_element.is_empty(), "the head has points");
+        assert_eq!(
+            from_element,
+            traced(&home, head.origin_in(v.origin)),
             "path_of traces the head from its own origin"
+        );
+        assert_ne!(
+            from_element,
+            traced(&home, v.origin),
+            "the offset moves the head"
         );
     }
 

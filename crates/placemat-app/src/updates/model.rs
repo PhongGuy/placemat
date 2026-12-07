@@ -46,7 +46,12 @@ pub enum Notice<'a> {
     /// This version is staged and installs at quit.
     Ready(&'a str),
     /// This version failed to download.
-    DownloadFailed(&'a str),
+    DownloadFailed {
+        /// The offered version.
+        version: &'a str,
+        /// Whether downloading it again may succeed, so the notice offers Retry.
+        retry: bool,
+    },
     /// This version exists but the user installs it by hand.
     HowTo {
         /// The offered version.
@@ -55,6 +60,16 @@ pub enum Notice<'a> {
         /// cannot replace it.
         reason: Option<Reason>,
     },
+}
+
+/// How a download failed: worth another try, or wrong in a way a retry cannot fix.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Failed {
+    /// A transient failure; Retry downloads the same offer again.
+    Retryable,
+    /// The server or the artifact is wrong; only the download page helps.
+    Final,
 }
 
 /// A staged install for quit to swap in.
@@ -79,7 +94,10 @@ enum State<A, S> {
         staged: S,
         restart: bool,
     },
-    DownloadFailed(String),
+    DownloadFailed {
+        offer: Offer<A>,
+        retry: bool,
+    },
 }
 
 /// The update notice's state for one session.
@@ -106,12 +124,13 @@ impl<A, S> UpdateModel<A, S> {
     }
 
     /// Whether a tick should check the feed: not while downloading, once staged, after a
-    /// failed download (whose notice already links the download page), or once dismissed.
+    /// failed download (whose notice retries the same offer or links the download page), or
+    /// once dismissed.
     pub fn should_check(&self) -> bool {
         !self.dismissed
             && !matches!(
                 self.state,
-                State::Downloading(_) | State::Ready { .. } | State::DownloadFailed(_)
+                State::Downloading(_) | State::Ready { .. } | State::DownloadFailed { .. }
             )
     }
 
@@ -140,7 +159,10 @@ impl<A, S> UpdateModel<A, S> {
             }),
             State::Downloading(offer) => Some(Notice::Downloading(&offer.version)),
             State::Ready { version, .. } => Some(Notice::Ready(version)),
-            State::DownloadFailed(version) => Some(Notice::DownloadFailed(version)),
+            State::DownloadFailed { offer, retry } => Some(Notice::DownloadFailed {
+                version: &offer.version,
+                retry: *retry,
+            }),
         }
     }
 
@@ -149,8 +171,8 @@ impl<A, S> UpdateModel<A, S> {
         self.dismissed = true;
     }
 
-    /// Moves an installable offer to Downloading and returns its payload; `None` when there
-    /// is nothing this install may download.
+    /// Moves an installable offer, or a retryable failure, to Downloading and returns its
+    /// payload; `None` when there is nothing this install may download.
     pub fn start_download(&mut self) -> Option<A>
     where
         A: Clone,
@@ -160,7 +182,10 @@ impl<A, S> UpdateModel<A, S> {
         }
         // Take the state to move the offer by value, and put it back on any mismatch.
         match mem::replace(&mut self.state, State::Idle) {
-            State::Offered(offer) if self.kind.accepts(offer.format) => {
+            State::Offered(offer)
+            | State::DownloadFailed {
+                offer, retry: true, ..
+            } if self.kind.accepts(offer.format) => {
                 let payload = offer.payload.clone();
                 self.state = State::Downloading(offer);
                 Some(payload)
@@ -169,27 +194,37 @@ impl<A, S> UpdateModel<A, S> {
             | State::Offered(_)
             | State::Downloading(_)
             | State::Ready { .. }
-            | State::DownloadFailed(_)) => {
+            | State::DownloadFailed { .. }) => {
                 self.state = other;
                 None
             }
         }
     }
 
-    /// Records the download's outcome: the staged file arms the install, `None` shows the
-    /// failure. Ignored unless downloading.
-    pub fn downloaded(&mut self, staged: Option<S>) {
-        let State::Downloading(offer) = &self.state else {
-            return;
+    /// Records the download's outcome: the staged file arms the install, a failure shows
+    /// the notice and keeps the offer for a retry. Ignored unless downloading.
+    pub fn downloaded(&mut self, outcome: Result<S, Failed>) {
+        // Take the state to move the offer by value, and put it back unless downloading.
+        let offer = match mem::replace(&mut self.state, State::Idle) {
+            State::Downloading(offer) => offer,
+            other @ (State::Idle
+            | State::Offered(_)
+            | State::Ready { .. }
+            | State::DownloadFailed { .. }) => {
+                self.state = other;
+                return;
+            }
         };
-        let version = offer.version.clone();
-        self.state = match staged {
-            Some(staged) => State::Ready {
-                version,
+        self.state = match outcome {
+            Ok(staged) => State::Ready {
+                version: offer.version,
                 staged,
                 restart: false,
             },
-            None => State::DownloadFailed(version),
+            Err(how) => State::DownloadFailed {
+                offer,
+                retry: how == Failed::Retryable,
+            },
         };
     }
 
@@ -212,7 +247,7 @@ impl<A, S> UpdateModel<A, S> {
             other @ (State::Idle
             | State::Offered(_)
             | State::Downloading(_)
-            | State::DownloadFailed(_)) => {
+            | State::DownloadFailed { .. }) => {
                 self.state = other;
                 None
             }

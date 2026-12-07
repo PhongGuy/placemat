@@ -58,7 +58,7 @@ fn staged(kind: InstallKind, format: Format, restart: bool) -> Model {
         m.start_download().is_some(),
         "the fixture's kind accepts its format"
     );
-    m.downloaded(Some("staged-file"));
+    m.downloaded(Ok("staged-file"));
     if restart {
         assert!(m.restart_now(), "a staged model restarts");
     }

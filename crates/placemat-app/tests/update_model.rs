@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use placemat_app::updates::{Notice, Offer, UpdateModel};
+use placemat_app::updates::{Failed, Notice, Offer, UpdateModel};
 use placemat_core::update::{CheckError, Format, InstallKind, Reason};
 
 type Model = UpdateModel<&'static str, &'static str>;
@@ -102,15 +102,15 @@ fn later_hides_for_session_and_ticks_stay_quiet() {
     let mut m = Model::new(appimage());
     m.checked(found("1.2.0", Format::AppImage));
     assert!(m.start_download().is_some(), "an offered release downloads");
-    m.downloaded(None);
-    assert_eq!(m.notice(), Some(Notice::DownloadFailed("1.2.0")));
+    m.downloaded(Err(Failed::Retryable));
+    let failed = Notice::DownloadFailed {
+        version: "1.2.0",
+        retry: true,
+    };
+    assert_eq!(m.notice(), Some(failed));
     assert!(!m.should_check(), "a failed download needs no more checks");
     m.checked(found("1.3.0", Format::AppImage));
-    assert_eq!(
-        m.notice(),
-        Some(Notice::DownloadFailed("1.2.0")),
-        "a tick hid the failure"
-    );
+    assert_eq!(m.notice(), Some(failed), "a tick hid the failure");
     m.later();
     m.checked(found("1.3.0", Format::AppImage));
     assert_eq!(m.notice(), None, "the failure came back");
@@ -157,7 +157,7 @@ fn a_tick_while_downloading_changes_nothing() {
     assert!(!m.should_check(), "no check while downloading");
     m.checked(found("1.3.0", Format::AppImage));
     assert_eq!(m.notice(), Some(Notice::Downloading("1.2.0")));
-    m.downloaded(Some("staged-1.2.0"));
+    m.downloaded(Ok("staged-1.2.0"));
     assert_eq!(
         m.notice(),
         Some(Notice::Ready("1.2.0")),
@@ -170,7 +170,7 @@ fn ready_skips_further_checks() {
     let mut m = Model::new(appimage());
     m.checked(found("1.2.0", Format::AppImage));
     assert!(m.start_download().is_some(), "an offered release downloads");
-    m.downloaded(Some("staged-1.2.0"));
+    m.downloaded(Ok("staged-1.2.0"));
     assert_eq!(m.notice(), Some(Notice::Ready("1.2.0")));
     assert!(!m.should_check(), "no check while an install is armed");
     m.checked(found("1.3.0", Format::AppImage));
@@ -189,7 +189,7 @@ fn restart_now_arms_the_relaunch_only_when_ready() {
     m.checked(found("1.2.0", Format::AppImage));
     assert!(!m.restart_now(), "nothing staged");
     assert!(m.start_download().is_some(), "an offered release downloads");
-    m.downloaded(Some("staged-1.2.0"));
+    m.downloaded(Ok("staged-1.2.0"));
     assert!(m.restart_now(), "a staged update restarts");
     assert!(
         m.take_armed().expect("armed").restart,
@@ -213,7 +213,7 @@ fn install_outside_an_offer_changes_nothing() {
         ready.start_download().is_some(),
         "an offered release downloads"
     );
-    ready.downloaded(Some("staged-1.2.0"));
+    ready.downloaded(Ok("staged-1.2.0"));
 
     let mut failed = Model::new(appimage());
     failed.checked(found("1.2.0", Format::AppImage));
@@ -221,7 +221,7 @@ fn install_outside_an_offer_changes_nothing() {
         failed.start_download().is_some(),
         "an offered release downloads"
     );
-    failed.downloaded(None);
+    failed.downloaded(Err(Failed::Final));
 
     for (name, mut m) in [
         ("downloading", downloading),
@@ -231,5 +231,64 @@ fn install_outside_an_offer_changes_nothing() {
         let before = format!("{:?}", m.notice());
         assert_eq!(m.start_download(), None, "{name} started a download");
         assert_eq!(format!("{:?}", m.notice()), before, "{name} notice moved");
+    }
+}
+
+/// A model whose 1.2.0 AppImage download has just failed as `how`.
+fn failed(how: Failed) -> Model {
+    let mut m = Model::new(appimage());
+    m.checked(found("1.2.0", Format::AppImage));
+    assert_eq!(m.start_download(), Some("1.2.0"), "the offer downloads");
+    m.downloaded(Err(how));
+    m
+}
+
+#[test]
+fn a_retryable_failure_retries_the_same_offer() {
+    let mut m = failed(Failed::Retryable);
+    assert_eq!(
+        m.notice(),
+        Some(Notice::DownloadFailed {
+            version: "1.2.0",
+            retry: true
+        })
+    );
+    assert_eq!(
+        m.start_download(),
+        Some("1.2.0"),
+        "Retry downloads the offer"
+    );
+    assert_eq!(m.notice(), Some(Notice::Downloading("1.2.0")));
+    assert_eq!(m.start_download(), None, "one download at a time");
+    m.downloaded(Ok("staged-1.2.0"));
+    assert_eq!(m.notice(), Some(Notice::Ready("1.2.0")));
+    assert_eq!(m.take_armed().expect("armed").staged, "staged-1.2.0");
+}
+
+#[test]
+fn a_final_failure_offers_no_retry() {
+    let mut m = failed(Failed::Final);
+    let want = Notice::DownloadFailed {
+        version: "1.2.0",
+        retry: false,
+    };
+    assert_eq!(m.notice(), Some(want));
+    assert_eq!(m.start_download(), None, "a final failure downloaded again");
+    assert_eq!(m.notice(), Some(want), "the failure moved");
+}
+
+#[test]
+fn a_dismissed_failure_does_not_retry() {
+    let mut m = failed(Failed::Retryable);
+    m.later();
+    assert_eq!(m.start_download(), None);
+    assert_eq!(m.notice(), None);
+}
+
+#[test]
+fn a_failed_download_stops_the_feed_checks() {
+    for how in [Failed::Retryable, Failed::Final] {
+        let m = failed(how);
+        assert!(!m.should_check(), "{how:?} re-opened the feed checks");
     }
 }

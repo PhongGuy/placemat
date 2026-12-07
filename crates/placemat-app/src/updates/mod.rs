@@ -14,11 +14,11 @@ use placemat_core::update::{
     staging_dir, sweep_staged,
 };
 
-pub use model::{Armed, Notice, Offer, UpdateModel};
+pub use model::{Armed, Failed, Notice, Offer, UpdateModel};
 pub use quit::{
     Launcher, QuitInstall, SystemLauncher, install_at_quit, installer_command, relaunch_command,
 };
-pub use text::notice_text;
+pub use text::{NoticeButton, notice_buttons, notice_text};
 
 /// How long the checker waits between feed checks.
 const CHECK_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
@@ -133,8 +133,8 @@ pub fn quit(cx: &mut App) {
     }
 }
 
-/// Install: downloads the offered release in the background and records the outcome;
-/// nothing unless an installable offer is shown.
+/// Install or Retry: downloads the offered release in the background and records the
+/// outcome; nothing unless an installable offer or a retryable failure is shown.
 pub fn start_install(cx: &mut App) {
     if !cx.has_global::<Updater>() {
         return;
@@ -152,7 +152,7 @@ pub fn start_install(cx: &mut App) {
         Ok(claim) => claim,
         Err(e) => {
             eprintln!("placemat: update download: {e}");
-            cx.update_global::<Updater, _>(|u, _| u.model.downloaded(None));
+            cx.update_global::<Updater, _>(|u, _| u.model.downloaded(Err(Failed::Retryable)));
             return;
         }
     };
@@ -160,10 +160,15 @@ pub fn start_install(cx: &mut App) {
         let result = cx
             .background_spawn(async move { update::download(&payload, &claim, |_, _| {}) })
             .await;
-        if let Err(e) = &result {
+        let outcome = result.map_err(|e| {
             eprintln!("placemat: update download failed: {e}");
-        }
-        cx.update(|cx| cx.update_global::<Updater, _>(|u, _| u.model.downloaded(result.ok())));
+            if e.is_retryable() {
+                Failed::Retryable
+            } else {
+                Failed::Final
+            }
+        });
+        cx.update(|cx| cx.update_global::<Updater, _>(|u, _| u.model.downloaded(outcome)));
     })
     .detach();
 }

@@ -61,7 +61,7 @@ pub fn evaluate(
     };
     if !url_allowed(&entry.url, cfg.allow_loopback_http()) {
         return Err(invalid(refused_url(
-            "the download URL must be https",
+            "the download URL must be a valid https URL",
             &entry.url,
         )));
     }

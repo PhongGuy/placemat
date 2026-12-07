@@ -225,3 +225,17 @@ fn config_error_keeps_unparsable_url_credentials_out() {
     }
     assert!(leaked.is_empty(), "{leaked:#?}");
 }
+
+// A URL that does not parse is refused even when it starts with https, so the wording
+// must not claim the scheme was the fault.
+#[test]
+fn config_refuses_an_unparsable_https_url_as_invalid() {
+    let text = source(Some("https://[bad"), Some(KEY_LINE))
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(
+        text.contains("the manifest URL must be a valid https URL"),
+        "{text}"
+    );
+}

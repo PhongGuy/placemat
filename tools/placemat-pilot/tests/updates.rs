@@ -75,11 +75,14 @@ impl Drop for Feed {
 }
 
 // Reads one request through its blank line, so the client sees a whole exchange, and answers
-// it. A read timeout keeps a silent client from holding the accept thread.
+// it. Read and write timeouts keep a stalled client from holding the accept thread.
 fn answer(mut stream: TcpStream, files: &[(&str, Vec<u8>)], seen: &Mutex<Vec<String>>) {
     if stream
         .set_read_timeout(Some(Duration::from_secs(3)))
         .is_err()
+        || stream
+            .set_write_timeout(Some(Duration::from_secs(3)))
+            .is_err()
     {
         return;
     }

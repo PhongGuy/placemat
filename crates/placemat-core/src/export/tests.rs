@@ -217,3 +217,38 @@ fn a_scale_outside_one_to_two_is_clamped() {
     assert_eq!(at(0), at(1));
     assert_eq!(at(9), at(2));
 }
+
+/// Whether any node under `group` is an image.
+fn has_image(group: &resvg::usvg::Group) -> bool {
+    group.children().iter().any(|n| match n {
+        resvg::usvg::Node::Image(_) => true,
+        resvg::usvg::Node::Group(g) => has_image(g),
+        _ => false,
+    })
+}
+
+#[test]
+fn the_rasteriser_loads_no_image_from_a_data_url_or_a_file() {
+    use base64::Engine as _;
+    let mut red = resvg::tiny_skia::Pixmap::new(4, 4).unwrap();
+    red.fill(resvg::tiny_skia::Color::from_rgba8(255, 0, 0, 255));
+    let png = red.encode_png().unwrap();
+    let dir = tempfile::TempDir::new().unwrap();
+    let file = dir.path().join("red.png");
+    std::fs::write(&file, &png).unwrap();
+    let data = format!(
+        "data:image/png;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(&png)
+    );
+    for href in [data, file.display().to_string()] {
+        let svg = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"><image href="{href}" width="4" height="4"/></svg>"#
+        );
+        // The same SVG under usvg's own defaults does load it, so the check can see an image.
+        let loose =
+            resvg::usvg::Tree::from_data(svg.as_bytes(), &resvg::usvg::Options::default()).unwrap();
+        assert!(has_image(loose.root()), "{href}");
+        let tree = super::png::tree(svg.as_bytes()).unwrap();
+        assert!(!has_image(tree.root()), "{href} was loaded");
+    }
+}

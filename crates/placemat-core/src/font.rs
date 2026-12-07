@@ -95,6 +95,13 @@ impl BundledMeasure {
         Some(f32::from(advance) * size / f32::from(face.units_per_em()))
     }
 
+    /// Whether `family`'s face maps `c` to a glyph other than `.notdef`, read from the face
+    /// parsed once, as [`Coverage`] reads it: a face that does not parse covers every char,
+    /// leaving the platform's advance to decide.
+    pub fn covers(self, c: char, family: FontFamily) -> bool {
+        self.face(family).is_none_or(|f| glyph_of(f, c).is_some())
+    }
+
     /// The glyph id `family`'s face maps `c` to, never `.notdef`.
     pub fn glyph(self, c: char, family: FontFamily) -> Option<u16> {
         glyph_of(self.face(family)?, c).map(|g| g.0)

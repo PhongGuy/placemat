@@ -4,7 +4,7 @@
 
 use placemat_core::board::FontFamily;
 use placemat_core::font::{
-    BundledMeasure, GlyphOp, HAND_TTF, INTER_REGULAR, MISSING_ADVANCE_EM, advance_sum,
+    BundledMeasure, Coverage, GlyphOp, HAND_TTF, INTER_REGULAR, MISSING_ADVANCE_EM, advance_sum,
 };
 use placemat_core::scene::{LINE_HEIGHT_EM, TextMeasure};
 use sha2::{Digest, Sha256};
@@ -71,6 +71,23 @@ fn a_char_the_face_lacks_counts_one_em() {
         assert_eq!(m.line_width("a漢", 20.0, family), a + 20.0);
     }
     assert_eq!(advance_sum("ab", 10.0, |c| (c == 'a').then_some(3.0)), 13.0);
+}
+
+#[test]
+fn coverage_reads_each_family_s_parsed_face() {
+    let m = BundledMeasure;
+    for (family, ttf) in FACES {
+        let own = Coverage::new(ttf);
+        for c in ['a', 'W', '\u{416}', '\u{3A9}', '\u{6F22}', '\0', '\u{202E}'] {
+            assert_eq!(m.covers(c, family), own.covers(c), "{family:?} {c:?}");
+        }
+    }
+    assert!(m.covers('\u{416}', FontFamily::Hand), "Cyrillic Zhe");
+    assert!(!m.covers('\u{3A9}', FontFamily::Hand), "Greek Omega");
+    for family in [FontFamily::Normal, FontFamily::Code] {
+        assert!(m.covers('\u{3A9}', family), "Inter has Greek Omega");
+        assert!(!m.covers('\u{6F22}', family), "a CJK ideograph");
+    }
 }
 
 #[test]

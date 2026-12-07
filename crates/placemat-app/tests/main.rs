@@ -16,6 +16,7 @@ mod lifecycle;
 mod notice;
 mod open;
 mod paint;
+mod repaint;
 mod text_edit;
 mod text_session;
 mod update_launch;

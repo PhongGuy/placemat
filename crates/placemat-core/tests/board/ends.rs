@@ -1,9 +1,9 @@
 //! Bound-end qualifiers a newer build writes (`float`, `port`) load, survive and write back in
 //! canonical order: x, y, float, port, then other entries in source order.
 
-use placemat_core::board::{LoadError, load, write};
+use placemat_core::board::{End, LoadError, Warning, load, write};
 
-use crate::util::fixture;
+use crate::util::{fixture, id};
 
 fn round(text: &str) -> String {
     write(&load(text.as_bytes()).unwrap().board).unwrap()
@@ -104,4 +104,46 @@ fn ports_past_the_unknown_budget_are_refused_like_any_unknown_data() {
             id: None
         })
     );
+}
+
+/// Rect "a" and arrow "x" from a, qualified at both ends, its `to` bound to a missing id.
+pub(crate) const DANGLING_QUALIFIED: &str = r##"placemat-board version=0
+
+rect "a" {
+    at 0 0
+    seed 1
+    size 200 100
+    fill none
+    stroke "#000000" width=1 roughness=0 dash=solid
+    z "a1"
+}
+
+arrow "x" {
+    from "a" x=1 y=0.5 port="id"
+    seed 2
+    to "gone" x=0 y=0.5 float=#true port="user_id"
+    head start=none end=arrow
+    stroke "#000000" width=1 roughness=0 dash=solid
+    z "a2"
+}
+"##;
+
+#[test]
+fn repair_frees_a_dangling_end_without_its_qualifiers_and_keeps_the_others() {
+    let loaded = load(DANGLING_QUALIFIED.as_bytes()).unwrap();
+    assert!(
+        loaded.warnings.contains(&Warning::DanglingBinding {
+            arrow: id("x"),
+            end: End::To,
+            target: id("gone"),
+        }),
+        "{:?}",
+        loaded.warnings
+    );
+    let want = DANGLING_QUALIFIED.replace(
+        "to \"gone\" x=0 y=0.5 float=#true port=\"user_id\"",
+        "to 200 50",
+    );
+    assert_eq!(write(&loaded.board).unwrap(), want);
+    assert_eq!(round(&want), want);
 }

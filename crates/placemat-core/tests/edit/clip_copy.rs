@@ -157,3 +157,23 @@ fn copying_from_a_read_only_board_is_refused() {
         "{refused:?}"
     );
 }
+
+/// A keyed unknown node is never copied, so an end bound to it is freed even when its id is
+/// in the selection; with no box to resolve, its tip is the origin.
+#[test]
+fn an_end_bound_to_a_selected_unknown_node_is_freed_without_its_qualifiers() {
+    let to_w = QUALIFIED_TO.replace("\"b\"", "\"w\"");
+    let text = format!(
+        "{}\nwidget \"w\" {{\n    x 1\n}}\n",
+        in_block(&write(&linked()).unwrap(), "x", PLAIN_TO, &to_w)
+    );
+    let d = doc_from_text(&text);
+    let out = copy(&d, &sel(&["a", "w", "x"]), &STUB).unwrap().unwrap();
+    assert!(!out.contains("float="), "{out}");
+    assert!(!out.contains("port="), "{out}");
+    let board = load(out.as_bytes()).unwrap().board;
+    assert_eq!(
+        ends(&board, "x"),
+        (bound("a", 10_000, 5_000), ArrowEnd::Free(Point::new(0, 0)))
+    );
+}

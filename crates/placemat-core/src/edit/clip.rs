@@ -31,9 +31,10 @@ pub fn copy(
             continue;
         };
         let mut copied = e.clone();
-        // An end whose target stays behind is freed where it was painted on the source board.
+        // An end whose target the copy does not write is freed where it was painted on the
+        // source board; a selected id that is no element, such as an unknown node, stays behind.
         let behind = |end: &ArrowEnd| match end {
-            ArrowEnd::Bound { target, .. } => !ids.contains(target),
+            ArrowEnd::Bound { target, .. } => !ids.contains(target) || source.get(target).is_none(),
             ArrowEnd::Free(_) => false,
         };
         if let Kind::Arrow(a) = &e.kind

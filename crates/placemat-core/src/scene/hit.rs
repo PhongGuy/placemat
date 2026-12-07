@@ -135,6 +135,7 @@ mod tests {
             outline: vec![OpSet {
                 kind: SetKind::Stroke,
                 ops: square,
+                at: (0.0, 0.0),
             }],
             fallback: true,
             ..Geometry::default()
@@ -166,6 +167,7 @@ mod tests {
             outline: vec![OpSet {
                 kind,
                 ops: star.clone(),
+                at: (0.0, 0.0),
             }],
             ..Geometry::default()
         };

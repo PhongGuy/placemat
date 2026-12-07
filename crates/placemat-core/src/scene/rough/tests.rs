@@ -305,6 +305,7 @@ fn non_finite_geometry_falls_back_to_the_plain_box() {
         rough: vec![OpSet {
             kind: SetKind::Stroke,
             ops,
+            at: (0.0, 0.0),
         }],
         ..Geometry::default()
     };
@@ -347,6 +348,7 @@ fn shaft(dx: f32, dy: f32) -> Vec<OpSet> {
     vec![OpSet {
         kind: SetKind::Stroke,
         ops: vec![Op::Move(0.0, 0.0), Op::Line(dx, dy)],
+        at: (0.0, 0.0),
     }]
 }
 
@@ -701,6 +703,7 @@ fn failing() -> Geometry {
         rough: vec![OpSet {
             kind: SetKind::Stroke,
             ops,
+            at: (0.0, 0.0),
         }],
         ..Geometry::default()
     }
@@ -726,6 +729,7 @@ fn closed_box(x0: f32, y0: f32, x1: f32, y1: f32) -> Vec<OpSet> {
     vec![OpSet {
         kind: SetKind::Stroke,
         ops,
+        at: (0.0, 0.0),
     }]
 }
 
@@ -851,5 +855,20 @@ fn heads_at_extreme_spans_stay_finite_and_within_their_size_of_the_tip() {
 fn end_of(op: &Op) -> (f32, f32) {
     match *op {
         Op::Move(x, y) | Op::Line(x, y) | Op::Cubic([.., x, y]) => (x, y),
+    }
+}
+
+#[test]
+fn a_set_with_a_non_finite_origin_falls_back_to_the_box() {
+    for at in [(f64::NAN, 0.0), (0.0, f64::INFINITY)] {
+        let g = Geometry {
+            rough: vec![OpSet {
+                kind: SetKind::Stroke,
+                ops: vec![Op::Move(0.0, 0.0), Op::Line(1.0, 1.0)],
+                at,
+            }],
+            ..Geometry::default()
+        };
+        assert!(checked(g, 10.0, 5.0).fallback, "{at:?} is rejected");
     }
 }

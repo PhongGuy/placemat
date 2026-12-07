@@ -126,19 +126,18 @@ pub(crate) fn guarded(generate: impl FnOnce() -> Geometry, w: f32, h: f32) -> Ge
     }
 }
 
-/// `g` when every op value is finite, else the plain `w` x `h` box marked as a fallback.
+/// `g` when every op value and set origin is finite, else the plain `w` x `h` box marked as a
+/// fallback.
 pub(crate) fn checked(g: Geometry, w: f32, h: f32) -> Geometry {
-    let finite = g
-        .rough
-        .iter()
-        .chain(&g.outline)
-        .chain(&g.spine)
-        .flat_map(|s| &s.ops)
-        .all(|op| {
-            points(op)
-                .iter()
-                .all(|(x, y)| x.is_finite() && y.is_finite())
-        });
+    let finite = g.rough.iter().chain(&g.outline).chain(&g.spine).all(|s| {
+        s.at.0.is_finite()
+            && s.at.1.is_finite()
+            && s.ops.iter().all(|op| {
+                points(op)
+                    .iter()
+                    .all(|(x, y)| x.is_finite() && y.is_finite())
+            })
+    });
     if finite { g } else { plain_box(w, h, g.label) }
 }
 
@@ -354,6 +353,7 @@ fn solid_then_outline(d: Drawable<f32>) -> Vec<OpSet> {
     let solid = OpSet {
         kind: SetKind::Solid,
         ops: solid.collect(),
+        at: (0.0, 0.0),
     };
     std::iter::once(solid).chain(outline).collect()
 }
@@ -582,6 +582,7 @@ fn ink(p: &Path, style: &Style) -> ((f64, f64), Geometry) {
         let set = OpSet {
             kind: SetKind::Ink,
             ops: traced(&freehand::outline(v, &options)),
+            at: (0.0, 0.0),
         };
         // Thin ink strokes its centreline instead, so keep it beside the polygon.
         let spine = (v.len() >= 2).then(|| stroke(traced(v)));
@@ -656,6 +657,7 @@ fn op_sets(sets: impl IntoIterator<Item = RoughOpSet<f32>>) -> Vec<OpSet> {
                 OpSetType::FillSketch => SetKind::Sketch,
             },
             ops: s.ops.iter().map(op).collect(),
+            at: (0.0, 0.0),
         })
         .collect()
 }
@@ -674,6 +676,7 @@ fn stroke(ops: Vec<Op>) -> OpSet {
     OpSet {
         kind: SetKind::Stroke,
         ops,
+        at: (0.0, 0.0),
     }
 }
 

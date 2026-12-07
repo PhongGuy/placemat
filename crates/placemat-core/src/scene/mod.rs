@@ -600,5 +600,14 @@ fn unlink(arrows: &mut BTreeMap<ElementId, BTreeSet<ElementId>>, e: &Entry) {
     }
 }
 
+/// Lets a test plant sets no board yields, such as a spine with its own origin.
+#[cfg(test)]
+impl Scene {
+    pub(crate) fn geometry_mut(&mut self, id: &ElementId) -> Option<&mut Geometry> {
+        let i = *self.index.get(id)?;
+        self.entries.get_mut(i).map(|e| &mut e.built.geometry)
+    }
+}
+
 #[cfg(test)]
 mod tests;

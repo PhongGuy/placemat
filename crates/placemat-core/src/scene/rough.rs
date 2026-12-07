@@ -273,7 +273,7 @@ fn arrow(
 }
 
 /// The shaft from (0, 0) to the span, one set per arrow or bar head and two per triangle or dot
-/// head, its outline the plain shaft.
+/// head, its outline the plain shaft. The end head's sets are local to the span's end.
 fn shaft(dx: f32, dy: f32, start: Head, end: Head, style: &Style) -> Geometry {
     let options = Some(options(style, None, 0.0));
     let mut rough = sets(Generator::default().line(0.0, 0.0, dx, dy, &options));
@@ -282,7 +282,13 @@ fn shaft(dx: f32, dy: f32, start: Head, end: Head, style: &Style) -> Geometry {
     let (ux, uy) = (dx / len, dy / len);
     let size = (4.0 * style.width).max(10.0).min(len / 2.0);
     rough.extend(head(start, (0.0, 0.0), (-ux, -uy), size, style));
-    rough.extend(head(end, (dx, dy), (ux, uy), size, style));
+    // The far head is drawn around (0, 0) and placed by its f64 origin, so its wings keep f32's
+    // fine precision near zero instead of snapping to the coarse grid at the span's end.
+    let mut far = head(end, (0.0, 0.0), (ux, uy), size, style);
+    for set in &mut far {
+        set.at = (f64::from(dx), f64::from(dy));
+    }
+    rough.extend(far);
     Geometry {
         rough,
         outline: vec![stroke(vec![Op::Move(0.0, 0.0), Op::Line(dx, dy)])],

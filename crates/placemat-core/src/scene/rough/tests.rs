@@ -553,11 +553,13 @@ fn a_triangle_head_keeps_its_tip_and_wings_exact() {
     // Head length max(10, 4 * 4) = 16, wings 25 degrees either side of the shaft.
     let (sin, cos) = 25f32.to_radians().sin_cos();
     let (tip, left, right) = (
-        (300.0, 0.0),
-        (300.0 - 16.0 * cos, -(16.0 * sin)),
-        (300.0 - 16.0 * cos, 16.0 * sin),
+        (0.0, 0.0),
+        (-(16.0 * cos), -(16.0 * sin)),
+        (-(16.0 * cos), 16.0 * sin),
     );
-    let outline = &g.rough.get(2).unwrap().ops;
+    let head = g.rough.get(2).unwrap();
+    assert_eq!(head.at, (300.0, 0.0), "the head sits at the shaft's end");
+    let outline = &head.ops;
     let ends: Vec<(f32, f32)> = outline
         .iter()
         .map(|op| match *op {
@@ -611,7 +613,7 @@ fn a_dot_head_is_a_filled_circle_as_wide_as_the_chevron() {
             Op::Move(x, y) | Op::Line(x, y) => vec![(x, y)],
             Op::Cubic([a, b, c, d, e, f]) => vec![(a, b), (c, d), (e, f)],
         })
-        .map(|(x, y)| (x - 300.0).hypot(y))
+        .map(|(x, y)| x.hypot(y))
         .fold(0.0, f32::max);
     assert!(
         (0.9 * r..=1.2 * r).contains(&reach),
@@ -792,7 +794,7 @@ fn the_widest_arrow_a_board_holds_spans_both_extreme_corners() {
 }
 
 #[test]
-fn heads_at_extreme_spans_stay_finite_and_within_their_size_of_the_tip() {
+fn heads_at_extreme_spans_keep_their_shape_in_their_own_frame() {
     // Sets each head adds, as head_sets draws them: line heads one, filled heads two.
     let heads = [
         (Head::None, 0),
@@ -830,21 +832,25 @@ fn heads_at_extreme_spans_stay_finite_and_within_their_size_of_the_tip() {
                 assert_eq!(g.rough.len(), 1 + 2 * count, "{case}");
                 // The start head points at (0, 0), the end head at the far end of the span.
                 let (start, end) = g.rough.get(1..).unwrap().split_at(count);
+                let outline_end = g.outline.first().and_then(|s| s.ops.last()).map(end_of);
+                assert_eq!(outline_end, Some((dx, dy)), "{case}");
                 for (sets, tip) in [(start, (0.0, 0.0)), (end, (dx, dy))] {
+                    let at = (f64::from(tip.0), f64::from(tip.1));
+                    assert!(sets.iter().all(|s| s.at == at), "{case}: head at {at:?}");
                     let ulp = |v: f32| f32::from_bits(v.abs().to_bits() + 1) - v.abs();
-                    // An ulp of the size too, so a zero tip does not rest on libm's last bit.
-                    let slack = 2.0 * ulp(size) + 2.0 * ulp(tip.0).max(ulp(tip.1));
+                    // Each head is drawn around (0, 0), so only the size's rounding is slack.
+                    let slack = 2.0 * ulp(size);
                     for (x, y) in sets.iter().flat_map(|s| &s.ops).flat_map(super::points) {
-                        let off = (x - tip.0).hypot(y - tip.1);
+                        let off = x.hypot(y);
                         assert!(
                             off <= size + slack,
-                            "{case}: ({x}, {y}) is {off} from {tip:?}, size {size}, slack {slack}"
+                            "{case}: ({x}, {y}) is {off} from its tip, size {size}, slack {slack}"
                         );
                     }
                     if head == Head::Triangle {
                         let outline = &sets.get(1).unwrap().ops;
                         let ends = [outline.first(), outline.last()].map(|op| op.map(end_of));
-                        assert_eq!(ends, [Some(tip); 2], "{case}");
+                        assert_eq!(ends, [Some((0.0, 0.0)); 2], "{case}");
                     }
                 }
             }
@@ -888,4 +894,28 @@ fn bounds_place_each_set_at_its_own_origin() {
         Some(Rect::new(1000.0, 2000.0, 1012.0, 2007.0)),
         "origin + at + op, padded by half the stroke width"
     );
+}
+
+#[test]
+fn a_head_drawn_at_the_origin_is_the_head_at_its_tip_moved_there() {
+    let style = flat(1.0);
+    for kind in [Head::Arrow, Head::Bar, Head::Triangle, Head::Dot] {
+        let at_tip = super::head_sets(kind, (300.0, 40.0), (0.6, 0.8), 10.0, &style);
+        let at_zero = super::head_sets(kind, (0.0, 0.0), (0.6, 0.8), 10.0, &style);
+        assert_eq!(kinds(&at_tip), kinds(&at_zero), "{kind:?}");
+        for (a, b) in at_tip.iter().zip(&at_zero) {
+            assert_eq!(a.ops.len(), b.ops.len(), "{kind:?}");
+            let pairs = a
+                .ops
+                .iter()
+                .flat_map(super::points)
+                .zip(b.ops.iter().flat_map(super::points));
+            for ((x, y), (u, v)) in pairs {
+                assert!(
+                    (x - (u + 300.0)).abs() <= 1e-3 && (y - (v + 40.0)).abs() <= 1e-3,
+                    "{kind:?}: ({x}, {y}) vs ({u}, {v}) moved"
+                );
+            }
+        }
+    }
 }

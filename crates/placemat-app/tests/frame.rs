@@ -4,17 +4,26 @@ use std::path::Path;
 
 use gpui_kit::accesskit::{self, Role};
 use placemat_app::viewer::frame::{
-    canvas_info, cull, cull_moved, leaf_bounds, leaf_id, leaf_name, leaf_role, leaves,
+    canvas_info, cull_moved, leaf_bounds, leaf_id, leaf_name, leaf_role, leaves,
 };
 use placemat_core::board::{Board, ElementId, load, read_file};
 use placemat_core::edit::Selection;
-use placemat_core::scene::{Camera, Detail, FixedAdvance, Rect, Scene};
+use placemat_core::scene::{Camera, Detail, FixedAdvance, Rect, Scene, Visible};
 
 fn canonical(name: &str) -> Board {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../placemat-core/tests/fixtures/boards/canonical")
         .join(name);
     read_file(&path).unwrap().board
+}
+
+/// The plain cull: nothing dragged, so every element sits where the board puts it.
+fn unmoved(
+    scene: &Scene,
+    camera: Camera,
+    viewport: (f64, f64),
+) -> impl Iterator<Item = (Visible<'_>, placemat_app::viewer::frame::Item)> {
+    cull_moved(scene, camera, viewport, (0.0, 0.0), |_| false)
 }
 
 fn el<'a>(b: &'a Board, id: &str) -> &'a placemat_core::board::Element {
@@ -26,7 +35,7 @@ fn cull_maps_visible_bounds_through_the_camera_in_paint_order() {
     let board = canonical("rect.board");
     let scene = Scene::build(&board, &FixedAdvance::new(0.5, 1.25));
     let camera = Camera::new((50.0, 100.0), 2.0);
-    let items: Vec<_> = cull(&scene, camera, (2000.0, 1000.0))
+    let items: Vec<_> = unmoved(&scene, camera, (2000.0, 1000.0))
         .map(|(_, i)| i)
         .collect();
     let ids: Vec<&str> = items.iter().map(|i| i.id.as_str()).collect();
@@ -54,7 +63,7 @@ fn cull_moved_places_a_dragged_item_at_its_shifted_screen_box() {
     let board = canonical("rect.board");
     let scene = Scene::build(&board, &FixedAdvance::new(0.5, 1.25));
     let camera = Camera::new((0.0, 0.0), 2.0);
-    let plain: Vec<_> = cull(&scene, camera, (4000.0, 4000.0))
+    let plain: Vec<_> = unmoved(&scene, camera, (4000.0, 4000.0))
         .map(|(_, i)| i)
         .collect();
     let first = plain[0].id.clone();
@@ -76,14 +85,14 @@ fn cull_moved_places_a_dragged_item_at_its_shifted_screen_box() {
 fn cull_drops_what_the_viewport_misses_and_simplifies_small_shapes() {
     let board = canonical("rect.board");
     let scene = Scene::build(&board, &FixedAdvance::new(0.5, 1.25));
-    let left: Vec<_> = cull(&scene, Camera::new((0.0, 0.0), 1.0), (400.0, 400.0))
+    let left: Vec<_> = unmoved(&scene, Camera::new((0.0, 0.0), 1.0), (400.0, 400.0))
         .map(|(_, i)| i)
         .collect();
     assert_eq!(
         left.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(),
         ["3kTq8wZp"]
     );
-    let far: Vec<_> = cull(&scene, Camera::new((0.0, 0.0), 0.1), (400.0, 400.0))
+    let far: Vec<_> = unmoved(&scene, Camera::new((0.0, 0.0), 0.1), (400.0, 400.0))
         .map(|(_, i)| i)
         .collect();
     assert_eq!(far.len(), 2);
@@ -190,7 +199,7 @@ rect "mid" {
 fn leaves_come_in_paint_order_not_screen_order() {
     let board = load(STACKED.as_bytes()).unwrap().board;
     let scene = Scene::build(&board, &FixedAdvance::new(0.5, 1.25));
-    let items: Vec<_> = cull(&scene, Camera::new((0.0, 0.0), 1.0), (800.0, 600.0))
+    let items: Vec<_> = unmoved(&scene, Camera::new((0.0, 0.0), 1.0), (800.0, 600.0))
         .map(|(_, i)| i)
         .collect();
     let canvas = Rect::new(10.0, 20.0, 810.0, 620.0);
@@ -212,7 +221,7 @@ fn leaves_come_in_paint_order_not_screen_order() {
 fn a_selected_shape_publishes_selected_and_the_rest_do_not() {
     let board = load(STACKED.as_bytes()).unwrap().board;
     let scene = Scene::build(&board, &FixedAdvance::new(0.5, 1.25));
-    let items: Vec<_> = cull(&scene, Camera::new((0.0, 0.0), 1.0), (800.0, 600.0))
+    let items: Vec<_> = unmoved(&scene, Camera::new((0.0, 0.0), 1.0), (800.0, 600.0))
         .map(|(_, i)| i)
         .collect();
     let canvas = Rect::new(0.0, 0.0, 800.0, 600.0);
@@ -238,7 +247,7 @@ fn a_selected_shape_publishes_selected_and_the_rest_do_not() {
 fn leaves_skip_items_wholly_off_the_canvas() {
     let board = load(STACKED.as_bytes()).unwrap().board;
     let scene = Scene::build(&board, &FixedAdvance::new(0.5, 1.25));
-    let items: Vec<_> = cull(&scene, Camera::new((0.0, 0.0), 1.0), (800.0, 600.0))
+    let items: Vec<_> = unmoved(&scene, Camera::new((0.0, 0.0), 1.0), (800.0, 600.0))
         .map(|(_, i)| i)
         .collect();
     let narrow = Rect::new(0.0, 0.0, 800.0, 40.0);
@@ -329,7 +338,7 @@ line "flat" {
 fn a_flat_hairline_still_publishes_its_leaf() {
     let board = load(FLAT.as_bytes()).unwrap().board;
     let scene = Scene::build(&board, &FixedAdvance::new(0.5, 1.25));
-    let items: Vec<_> = cull(&scene, Camera::new((0.0, 0.0), 1.0), (800.0, 600.0))
+    let items: Vec<_> = unmoved(&scene, Camera::new((0.0, 0.0), 1.0), (800.0, 600.0))
         .map(|(_, i)| i)
         .collect();
     assert_eq!(items.len(), 1);

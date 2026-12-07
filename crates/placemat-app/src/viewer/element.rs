@@ -191,10 +191,9 @@ impl Element for BoardElement {
             faces: cx.try_global::<Faces>().copied().unwrap_or_default(),
             moving: self.view.settle.get().is_moving(Instant::now()),
         };
-        // The tool never starts a drag on a read-only board; the guard keeps that true here.
+        // The select tool refuses to start a drag on a read-only board, so no preview comes here.
         let drag = tool
             .preview()
-            .filter(|_| !doc.is_read_only())
             .map(|(dx, dy)| ((f64::from(dx), f64::from(dy)), doc.selection()));
         // A resized element and the arrows following a gesture paint as drafts, so their
         // board versions step aside.

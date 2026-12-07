@@ -37,17 +37,8 @@ fn item(v: &Visible<'_>, camera: Camera) -> Item {
 }
 
 /// Every element a `viewport`-sized canvas shows through `camera`, in paint order, each with
-/// its placement on the canvas.
-pub fn cull(
-    scene: &Scene,
-    camera: Camera,
-    viewport: (f64, f64),
-) -> impl Iterator<Item = (Visible<'_>, Item)> {
-    cull_moved(scene, camera, viewport, (0.0, 0.0), |_| false)
-}
-
-/// Like [`cull`], but every element `moved` accepts is shifted by `offset` world units first,
-/// so a dragged selection is culled and placed where its preview draws.
+/// its placement on the canvas. Every element `moved` accepts is shifted by `offset` world
+/// units first, so a dragged selection is culled and placed where its preview draws.
 pub fn cull_moved<'a>(
     scene: &'a Scene,
     camera: Camera,

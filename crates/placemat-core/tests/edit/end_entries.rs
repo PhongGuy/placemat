@@ -99,6 +99,16 @@ fn dragging_the_end_off_its_shape_drops_the_qualifiers() {
 }
 
 #[test]
+fn rebinding_the_start_end_drops_its_qualifiers() {
+    let plain = "from \"a\" x=1 y=0.5";
+    let start = in_block(&qualified(), "x", plain, &format!("{plain} port=\"id\""));
+    let out = after(&start, bind(LineEnd::Start, "c", 5_000, 0));
+    let from = out.lines().find(|l| l.starts_with("    from ")).unwrap();
+    assert_eq!(from, "    from \"c\" x=0.5 y=0");
+    assert_eq!(to_line(&out), format!("    {QUALIFIED}"));
+}
+
+#[test]
 fn rebinding_the_other_end_keeps_this_ends_qualifiers() {
     let out = after(&qualified(), bind(LineEnd::Start, "c", 5_000, 0));
     assert_eq!(to_line(&out), format!("    {QUALIFIED}"));

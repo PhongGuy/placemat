@@ -2,6 +2,7 @@
 //! the element's origin, with the hachure gap capped and a plain box standing in for any
 //! generation that panics or produces a non-finite value.
 
+mod coord;
 mod hachure;
 
 use std::collections::BTreeMap;

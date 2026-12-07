@@ -6,7 +6,7 @@ use crate::board::{
     Access, ArrowEnd, Board, Element, ElementId, End, Kind, Limit, LimitReached, LoadError, Rng,
     WriteError, ZKey, load, write,
 };
-use crate::scene::{TextMeasure, tips};
+use crate::scene::{Rect, Scene, TextMeasure, tips};
 
 use super::{Document, Edit, EditError, Selection, bind, shifted, snapped};
 
@@ -35,6 +35,18 @@ impl Clip {
             })
             .collect::<Result<Vec<_>, _>>()?;
         Ok(Edit::Insert { elements })
+    }
+
+    /// The union of the elements' painted bounds, as the scene builds them, before any offset.
+    pub fn bounds(&self, m: &dyn TextMeasure) -> Rect {
+        // Each element fitted the board it was parsed from, so a refused insert is only skipped.
+        let mut board = Board::new();
+        for e in &self.elements {
+            let _ = board.insert(e.clone());
+        }
+        Scene::build(&board, m)
+            .bounds()
+            .unwrap_or(Rect::new(0.0, 0.0, 0.0, 0.0))
     }
 }
 
@@ -127,7 +139,8 @@ pub fn copy(
 
 /// Parses untrusted clipboard `text` as board elements to paste onto `board`, with fresh ids
 /// from `rng` and z keys above the board's top, kept in the text's paint order. Seeds and each
-/// element's unknown data are kept; a bound end's target is renamed with the elements.
+/// element's unknown data are kept; a bound end's target is renamed with the elements, and an
+/// end the insert would refuse is freed at its painted tip.
 ///
 /// # Errors
 ///
@@ -193,9 +206,9 @@ pub fn parse(
     Ok(Clip { elements })
 }
 
-/// A copy of `e` whose arrow ends that `Board::insert` would refuse are freed at their painted
-/// tips, without their qualifiers. `to` is judged first, so a `from` sharing its target with a
-/// freed `to` stays bound.
+/// A copy of `e` whose arrow ends that [`Document`]'s inserted path would refuse are freed at
+/// their painted tips, without their qualifiers. `to` is judged first, so a `from` sharing its
+/// target with a freed `to` stays bound.
 fn unbindable_freed(e: &Element, source: &Board, m: &dyn TextMeasure) -> Element {
     let mut out = e.clone();
     let Kind::Arrow(a) = &e.kind else {
@@ -226,4 +239,26 @@ fn unbindable_freed(e: &Element, source: &Board, m: &dyn TextMeasure) -> Element
         }
     }
     out
+}
+
+/// The selection copied and parsed back against the same board, moved by `(dx, dy)`, as one
+/// insert; `None` when nothing selected is on the board. Never touches the clipboard.
+///
+/// # Errors
+///
+/// [`PasteError::Write`] when the selection cannot be copied (a read-only board),
+/// [`PasteError::Edit`] when a copy would leave the coordinate range, and any error of [`parse`].
+pub fn duplicate(
+    doc: &Document,
+    ids: &Selection,
+    m: &dyn TextMeasure,
+    rng: &mut Rng,
+    dx: i32,
+    dy: i32,
+) -> Result<Option<Edit>, PasteError> {
+    let Some(text) = copy(doc, ids, m).map_err(PasteError::Write)? else {
+        return Ok(None);
+    };
+    let clip = parse(&text, doc.board(), rng, m)?;
+    clip.into_insert(dx, dy).map(Some).map_err(PasteError::Edit)
 }

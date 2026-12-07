@@ -289,11 +289,12 @@ mod tests {
                 E::Special(n, k) => (n, k, "", &[][..], 0o644),
             };
             // A name longer than the header's 100 bytes (an absolute path under a long TMPDIR)
-            // goes in a GNU long-name record first, still raw, as GNU tar would write it.
+            // goes raw in a GNU long-name record before the entry, whose own name stays empty.
             let mut h = tar::Header::new_gnu();
             if name.len() > h.as_old().name.len() {
+                const LONG_LINK: &[u8] = b"././@LongLink";
                 let mut long = tar::Header::new_gnu();
-                long.as_old_mut().name[..13].copy_from_slice(b"././@LongLink");
+                long.as_old_mut().name[..LONG_LINK.len()].copy_from_slice(LONG_LINK);
                 long.set_entry_type(tar::EntryType::GNULongName);
                 long.set_size(name.len() as u64 + 1);
                 long.set_cksum();
@@ -478,18 +479,27 @@ mod tests {
         assert_eq!(exe(&bundle), b"old exe");
     }
 
+    // The absolute cases follow a valid bundle directory, past the first-entry rule. With its root
+    // dropped `/Placemat.app/evil` lies inside the bundle, so only the rooted-path rule refuses it.
     #[test]
     fn bundle_refuses_escaping_path() {
         let tmp = tempfile::tempdir().unwrap();
         let abs = tmp.path().join("evil");
         let abs = abs.to_str().unwrap();
-        assert_refused(vec![
-            ("absolute path", tarball(&[E::File(abs, b"x", 0o644)])),
-            (
-                "parent dir",
-                tarball(&[TOP, E::File("Placemat.app/../evil", b"x", 0o644)]),
-            ),
-        ]);
+        assert_refused_by(
+            "the update has a path outside its bundle",
+            vec![
+                ("absolute path", tarball(&[TOP, E::File(abs, b"x", 0o644)])),
+                (
+                    "absolute path into the bundle",
+                    tarball(&[TOP, E::File("/Placemat.app/evil", b"x", 0o644)]),
+                ),
+            ],
+        );
+        assert_refused(vec![(
+            "parent dir",
+            tarball(&[TOP, E::File("Placemat.app/../evil", b"x", 0o644)]),
+        )]);
         assert!(
             !tmp.path().join("evil").exists(),
             "wrote to the absolute path"

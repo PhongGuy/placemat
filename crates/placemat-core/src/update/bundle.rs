@@ -288,8 +288,20 @@ mod tests {
                 E::Hard(n, t) => (n, tar::EntryType::Link, t, &[][..], 0o644),
                 E::Special(n, k) => (n, k, "", &[][..], 0o644),
             };
+            // A name longer than the header's 100 bytes (an absolute path under a long TMPDIR)
+            // goes in a GNU long-name record first, still raw, as GNU tar would write it.
             let mut h = tar::Header::new_gnu();
-            h.as_old_mut().name[..name.len()].copy_from_slice(name.as_bytes());
+            if name.len() > h.as_old().name.len() {
+                let mut long = tar::Header::new_gnu();
+                long.as_old_mut().name[..13].copy_from_slice(b"././@LongLink");
+                long.set_entry_type(tar::EntryType::GNULongName);
+                long.set_size(name.len() as u64 + 1);
+                long.set_cksum();
+                b.append(&long, [name.as_bytes(), b"\0"].concat().as_slice())
+                    .unwrap();
+            } else {
+                h.as_old_mut().name[..name.len()].copy_from_slice(name.as_bytes());
+            }
             h.as_old_mut().linkname[..link.len()].copy_from_slice(link.as_bytes());
             h.set_entry_type(kind);
             h.set_size(data.len() as u64);

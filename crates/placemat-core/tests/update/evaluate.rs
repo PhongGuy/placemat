@@ -191,3 +191,15 @@ fn evaluate_error_keeps_unparsable_url_credentials_out() {
         }
     }
 }
+
+#[test]
+fn evaluate_refuses_an_unparsable_https_download_url_as_invalid() {
+    let m = manifest("2.0.0", "appimage", "https://[bad", SHA);
+    let text = signed_evaluate(m.as_bytes(), &release("0.1.0"))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        text.contains("the download URL must be a valid https URL"),
+        "{text}"
+    );
+}

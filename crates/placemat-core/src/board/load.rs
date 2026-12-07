@@ -153,6 +153,7 @@ pub enum LoadError {
 /// a malformed z key is replaced by the empty key (written `z ""`, painted last), each with a
 /// warning. Later duplicate ids are renamed deterministically, and an arrow end bound to a
 /// missing id becomes a free end at the arrow's other end, clamped to ±2^24, each with a warning.
+/// A load that keeps unknown data reports one [`Warning::NewerData`] first.
 ///
 /// # Errors
 ///

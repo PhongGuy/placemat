@@ -5,7 +5,7 @@
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-use placemat_core::board::{DiskCheck, DiskStamp, LIMITS, SaveError};
+use placemat_core::board::{DiskCheck, DiskStamp, LIMITS, SaveError, WriteError};
 
 use crate::viewer::notice;
 
@@ -191,8 +191,14 @@ pub fn save_prompt(step: SaveStep, name: &str, now: &Path) -> Option<SavePrompt>
     })
 }
 
-/// The banner text for a save of the file `name` that failed with `e`, cleaned.
-pub fn save_error_text(name: &str, e: &SaveError) -> String {
+/// The banner text for a save to the file `name` that failed with `e`, cleaned. A board too
+/// new to write is refused whatever the target, so that refusal names `open`, the shown board.
+pub fn save_error_text(name: &str, open: &str, e: &SaveError) -> String {
+    if let SaveError::Write(WriteError::ReadOnly { .. }) = e {
+        return notice::clean(&format!(
+            "Could not save: {open} was made by a newer Placemat, so it is read-only."
+        ));
+    }
     // A refused save is usually the folder, since a save replaces the file by renaming into it.
     let why = match e {
         SaveError::Io(io) if io.kind() == ErrorKind::PermissionDenied => {

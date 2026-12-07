@@ -762,9 +762,9 @@ async fn a_save_into_a_read_only_folder_says_so() {
     assert_eq!(std::fs::read_to_string(&a).unwrap(), shapes(&["a"]));
 }
 
-const NEWER_REASON: &str = "board version 1 is newer than this Placemat, so it is read-only";
+/// Ctrl+S and Save As both name the open board, since the refusal is about it.
 const NEWER_REFUSED: &str =
-    "Could not save newer.board: board version 1 is newer than this Placemat, so it is read-only";
+    "Could not save: newer.board was made by a newer Placemat, so it is read-only.";
 
 /// Copies the newer-version fixture into `dir` and opens it.
 async fn launched_on_newer(dir: &Path) -> (Pilot, std::path::PathBuf, Vec<u8>) {
@@ -801,9 +801,9 @@ async fn save_as_on_a_newer_board_says_why_and_writes_nothing() {
     let x = dir.path().join("x.board");
     pilot.ok("key", json!({"keys": "ctrl-shift-s"})).await;
     pilot.ok("pick_file", json!({"paths": [&x]})).await;
-    // Only the reason is pinned; which file name the banner gives is left open on purpose.
     let said = save_error(&pilot).await;
-    assert!(said.contains(NEWER_REASON), "banner gave {said:?}");
+    assert_eq!(said, NEWER_REFUSED);
+    assert!(!said.contains("x.board"), "banner gave {said:?}");
     assert!(!x.exists(), "a refused Save As leaves no file");
     assert_eq!(std::fs::read(&path).unwrap(), before);
 }

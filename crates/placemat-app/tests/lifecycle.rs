@@ -285,7 +285,7 @@ fn failed(kind: ErrorKind) -> SaveError {
 #[test]
 fn a_refused_save_says_the_file_or_its_folder_is_read_only() {
     assert_eq!(
-        save_error_text("a.board", &failed(ErrorKind::PermissionDenied)),
+        save_error_text("a.board", "a.board", &failed(ErrorKind::PermissionDenied)),
         "Could not save a.board: it or its folder is read-only."
     );
 }
@@ -293,7 +293,7 @@ fn a_refused_save_says_the_file_or_its_folder_is_read_only() {
 #[test]
 fn a_save_to_a_read_only_drive_says_so() {
     assert_eq!(
-        save_error_text("a.board", &failed(ErrorKind::ReadOnlyFilesystem)),
+        save_error_text("a.board", "a.board", &failed(ErrorKind::ReadOnlyFilesystem)),
         "Could not save a.board: it is on a read-only drive."
     );
 }
@@ -301,7 +301,7 @@ fn a_save_to_a_read_only_drive_says_so() {
 #[test]
 fn a_target_that_is_not_a_file_says_so() {
     assert_eq!(
-        save_error_text("a.board", &SaveError::NotAFile),
+        save_error_text("a.board", "a.board", &SaveError::NotAFile),
         "Could not save a.board: it is not a regular file, or it is a link that cannot be followed."
     );
 }
@@ -310,14 +310,48 @@ fn a_target_that_is_not_a_file_says_so() {
 fn any_other_failure_names_the_file_and_the_error() {
     let io = Error::from(ErrorKind::NotFound);
     let text = format!("Could not save a.board: {io}");
-    assert_eq!(save_error_text("a.board", &SaveError::Io(io)), text);
+    assert_eq!(
+        save_error_text("a.board", "a.board", &SaveError::Io(io)),
+        text
+    );
 }
 
 #[test]
-fn a_board_that_could_not_be_written_names_the_file_and_the_reason() {
+fn a_save_as_refused_for_a_read_only_board_names_the_open_board_not_the_target() {
     let e = SaveError::Write(WriteError::ReadOnly { found: 99 });
-    let text = format!("Could not save a.board: {e}");
-    assert_eq!(save_error_text("a.board", &e), text);
+    let text = save_error_text("x.board", "newer.board", &e);
+    assert_eq!(
+        text,
+        "Could not save: newer.board was made by a newer Placemat, so it is read-only."
+    );
+    assert!(!text.contains("x.board"), "{text}");
+}
+
+#[test]
+fn a_save_refused_for_a_read_only_board_reads_the_same_as_save_as() {
+    let e = SaveError::Write(WriteError::ReadOnly { found: 99 });
+    assert_eq!(
+        save_error_text("newer.board", "newer.board", &e),
+        "Could not save: newer.board was made by a newer Placemat, so it is read-only."
+    );
+}
+
+#[test]
+fn a_save_as_that_fails_at_the_target_names_the_target() {
+    assert_eq!(
+        save_error_text("x.board", "a.board", &failed(ErrorKind::PermissionDenied)),
+        "Could not save x.board: it or its folder is read-only."
+    );
+}
+
+#[test]
+fn a_hidden_character_in_the_open_board_name_is_shown_as_a_tag() {
+    let e = SaveError::Write(WriteError::ReadOnly { found: 99 });
+    let text = save_error_text("x.board", "n\u{202e}.board", &e);
+    assert!(
+        text.starts_with("Could not save: n<U+202E>.board was "),
+        "{text}"
+    );
 }
 
 #[cfg(unix)]
@@ -327,13 +361,17 @@ fn the_unix_codes_for_refused_and_read_only_get_their_words() {
     let drive = "Could not save a.board: it is on a read-only drive.";
     for (code, want) in [(13, refused), (1, refused), (30, drive)] {
         let e = SaveError::Io(Error::from_raw_os_error(code));
-        assert_eq!(save_error_text("a.board", &e), want, "os error {code}");
+        assert_eq!(
+            save_error_text("a.board", "a.board", &e),
+            want,
+            "os error {code}"
+        );
     }
 }
 
 #[test]
 fn a_hidden_character_in_a_failed_name_is_shown_as_a_tag() {
-    let text = save_error_text("a\u{202e}.board", &SaveError::NotAFile);
+    let text = save_error_text("a\u{202e}.board", "a\u{202e}.board", &SaveError::NotAFile);
     assert!(
         text.starts_with("Could not save a<U+202E>.board: "),
         "{text}"

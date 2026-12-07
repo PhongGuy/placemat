@@ -530,12 +530,10 @@ fn own_end(e: &Element, handle: Handle) -> Option<&ArrowEnd> {
 }
 
 /// Whether `at` lies within the scene bounds of any selected element.
-fn inside_selection(doc: &Document, (x, y): (f64, f64)) -> bool {
-    doc.selection().iter().any(|id| {
-        doc.scene()
-            .bounds_of(id)
-            .is_some_and(|b| b.x0 <= x && x <= b.x1 && b.y0 <= y && y <= b.y1)
-    })
+fn inside_selection(doc: &Document, at: (f64, f64)) -> bool {
+    doc.selection()
+        .iter()
+        .any(|id| doc.scene().bounds_of(id).is_some_and(|b| b.contains(at)))
 }
 
 /// Whether the pointer has travelled the drag threshold in screen pixels.

@@ -106,7 +106,7 @@ fn save_bytes_with(
         .open(&temp)?;
     // The rename keeps the temp's inode and mtime, so its metadata already stamps the target.
     let placed =
-        fill(file, bytes, permissions).and_then(|meta| fs::rename(&temp, &target).map(|()| meta));
+        fill(file, bytes, permissions).and_then(|meta| rename(&temp, &target).map(|()| meta));
     let meta = match placed {
         Ok(meta) => meta,
         Err(e) => {
@@ -144,11 +144,20 @@ fn fill(
     permissions: Option<fs::Permissions>,
 ) -> std::io::Result<Metadata> {
     file.write_all(bytes)?;
+    #[cfg(test)]
+    tests::fault(tests::Step::Write)?;
     if let Some(permissions) = permissions {
         file.set_permissions(permissions)?;
     }
     file.sync_all()?;
     file.metadata()
+}
+
+/// Moves the filled temp file over the target.
+fn rename(temp: &Path, target: &Path) -> std::io::Result<()> {
+    #[cfg(test)]
+    tests::fault(tests::Step::Rename)?;
+    fs::rename(temp, target)
 }
 
 /// Syncs the directory so the rename itself survives a crash; Windows cannot open a directory
@@ -165,10 +174,11 @@ fn sync_dir(_dir: &Path) -> std::io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
     use std::fs;
     use std::path::Path;
 
-    use super::save_bytes_with;
+    use super::{SaveError, save_bytes_with};
     use crate::board::{
         Board, Boxed, DiskCheck, Element, ElementId, Kind, Point, Seed, Size, ZKey, check, write,
     };
@@ -192,6 +202,56 @@ mod tests {
             .collect();
         v.sort();
         v
+    }
+
+    /// A step of the save that runs once the temp file exists.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(super) enum Step {
+        Write,
+        Rename,
+    }
+
+    thread_local! {
+        static FAIL_AT: Cell<Option<Step>> = const { Cell::new(None) };
+    }
+
+    /// Fails `step` when this thread's test asked for it, so the cleanup path runs for real.
+    pub(super) fn fault(step: Step) -> std::io::Result<()> {
+        if FAIL_AT.get() == Some(step) {
+            return Err(std::io::Error::other("injected failure"));
+        }
+        Ok(())
+    }
+
+    /// Saves over an existing file with `step` failing, and checks that only the original stays.
+    fn fails_cleanly_at(step: Step) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("x.board");
+        fs::write(&path, "placemat-board version=0\n").unwrap();
+        FAIL_AT.set(Some(step));
+        let r = save_bytes_with(&path, write(&one_box()).unwrap().as_bytes(), |_| Ok(()));
+        FAIL_AT.set(None);
+        assert!(matches!(r, Err(SaveError::Io(_))), "{step:?}: {r:?}");
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "placemat-board version=0\n",
+            "{step:?}: the original is untouched"
+        );
+        assert_eq!(
+            names(dir.path()),
+            ["x.board"],
+            "{step:?}: no temp file is left"
+        );
+    }
+
+    #[test]
+    fn a_failed_write_into_the_temp_file_removes_it() {
+        fails_cleanly_at(Step::Write);
+    }
+
+    #[test]
+    fn a_failed_rename_removes_the_temp_file() {
+        fails_cleanly_at(Step::Rename);
     }
 
     fn eio(_dir: &Path) -> std::io::Result<()> {

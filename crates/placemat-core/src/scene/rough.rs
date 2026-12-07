@@ -107,8 +107,12 @@ pub(crate) fn build(e: &Element, board: &dyn Lookup, measure: &dyn TextMeasure) 
         Kind::Line(p) => with_no_label(path(p, &style, |v| polyline(v, &style))),
         Kind::Freedraw(p) => with_no_label(ink(p, &style)),
         Kind::Text(t) => return text(t, measure),
-        Kind::Arrow(a) => arrow(a, e.stroke.width, board, &style, measure, |dx, dy| {
-            shaft(dx, dy, a.heads.start, a.heads.end, &style)
+        Kind::Arrow(a) => arrow(a, e.stroke.width, board, &style, measure, |dx, dy, p| {
+            let (start, end) = (a.heads.start, a.heads.end);
+            match p {
+                Precision::Single => shaft(dx as f32, dy as f32, start, end, &style),
+                Precision::Double => shaft(dx, dy, start, end, &style),
+            }
         }),
     };
     let bounds = bounds(origin, &geometry, style.width, block);
@@ -268,59 +272,59 @@ fn box_geometry<F: Coord>(
 }
 
 /// An arrow from its resolved start: `generate` draws the shaft and heads over the span (see
-/// [`shaft`]), a dot when both ends meet, and a label centred on the shaft's midpoint.
+/// [`shaft`]) at the span's precision, a dot when both ends meet, and a label centred on the
+/// shaft's midpoint. The span reaches `generate` already rounded to that precision.
 fn arrow(
     a: &Arrow,
     width_tenths: u16,
     board: &dyn Lookup,
     style: &Style,
     measure: &dyn TextMeasure,
-    generate: impl FnOnce(f32, f32) -> Geometry,
+    generate: impl FnOnce(f64, f64, Precision) -> Geometry,
 ) -> Shaped {
     let (start, end) = tips(a, width_tenths, board, measure);
-    let (dx, dy) = ((end.0 - start.0) as f32, (end.1 - start.1) as f32);
+    let (dx, dy) = (end.0 - start.0, end.1 - start.1);
+    let p = Precision::of(local_extent([(dx, dy)], f64::from(style.width)));
+    let (dx, dy) = (p.round(dx), p.round(dy));
     let geometry = if dx == 0.0 && dy == 0.0 {
         dot::<f32>((0.0, 0.0), style.width)
     } else {
         // The fallback box spans both ends, so it is built at (0, 0) and moved there.
-        let (wide, high) = (f64::from(dx.abs()), f64::from(dy.abs()));
-        let g = guarded(|| generate(dx, dy), wide, high);
+        let g = guarded(|| generate(dx, dy, p), dx.abs(), dy.abs());
         if g.fallback {
-            let (x0, y0) = (f64::from(dx.min(0.0)), f64::from(dy.min(0.0)));
-            shifted(g, x0, y0, Precision::Single)
+            shifted(g, dx.min(0.0), dy.min(0.0), p)
         } else {
             g
         }
     };
-    let centre = (f64::from(dx / 2.0), f64::from(dy / 2.0));
-    let label = centred(a.label.as_deref(), centre, Precision::Single, measure);
+    let centre = (p.round(dx / 2.0), p.round(dy / 2.0));
+    let label = centred(a.label.as_deref(), centre, p, measure);
     let (geometry, block) = labelled(geometry, label);
     (start, geometry, block)
 }
 
 /// The shaft from (0, 0) to the span, one set per arrow or bar head and two per triangle or dot
 /// head, its outline the plain shaft. The end head's sets are local to the span's end.
-fn shaft(dx: f32, dy: f32, start: Head, end: Head, style: &Style) -> Geometry {
+fn shaft<F: Coord>(dx: F, dy: F, start: Head, end: Head, style: &Style) -> Geometry {
+    let zero = F::zero();
     let options = Some(options(style, None, 0.0));
-    let mut rough = sets(Generator::default().line(0.0, 0.0, dx, dy, &options));
+    let mut rough = sets(Generator::default().line(zero, zero, dx, dy, &options));
     // Heads point along the shaft into their tip, sized by the stroke but never past half of it.
     let len = dx.hypot(dy);
     let (ux, uy) = (dx / len, dy / len);
-    let size = (4.0 * style.width).max(10.0).min(len / 2.0);
-    rough.extend(head(start, (0.0, 0.0), (-ux, -uy), size, style));
-    // The far head is drawn around (0, 0) and placed by its f64 origin, so its wings keep f32's
+    let size = F::of(f64::from((4.0 * style.width).max(10.0))).min(len / F::of(2.0));
+    rough.extend(head(start, (zero, zero), (-ux, -uy), size, style));
+    // The far head is drawn around (0, 0) and placed by its f64 origin, so its wings keep the
     // fine precision near zero instead of snapping to the coarse grid at the span's end.
-    let mut far = head(end, (0.0, 0.0), (ux, uy), size, style);
+    let (wide, high): (f64, f64) = (dx.into(), dy.into());
+    let mut far = head(end, (zero, zero), (ux, uy), size, style);
     for set in &mut far {
-        set.at = (f64::from(dx), f64::from(dy));
+        set.at = (wide, high);
     }
     rough.extend(far);
     Geometry {
         rough,
-        outline: vec![stroke(vec![
-            Op::Move(0.0, 0.0),
-            Op::Line(f64::from(dx), f64::from(dy)),
-        ])],
+        outline: vec![stroke(vec![Op::Move(0.0, 0.0), Op::Line(wide, high)])],
         ..Geometry::default()
     }
 }
@@ -329,7 +333,7 @@ fn shaft(dx: f32, dy: f32, start: Head, end: Head, style: &Style) -> Geometry {
 /// either side, a bar spans the same width across the tip, and a dot is a circle of that width
 /// centred on it. A triangle or dot is a [`SetKind::Solid`] set and then its outline. Every
 /// outline is [`SetKind::Undashed`], so a dashed arrow's head still draws solid.
-fn head(kind: Head, tip: (f32, f32), dir: (f32, f32), size: f32, style: &Style) -> Vec<OpSet> {
+fn head<F: Coord>(kind: Head, tip: (F, F), dir: (F, F), size: F, style: &Style) -> Vec<OpSet> {
     let mut sets = head_sets(kind, tip, dir, size, style);
     for set in sets.iter_mut().filter(|s| s.kind == SetKind::Stroke) {
         set.kind = SetKind::Undashed;
@@ -338,13 +342,15 @@ fn head(kind: Head, tip: (f32, f32), dir: (f32, f32), size: f32, style: &Style) 
 }
 
 /// The head's sets as roughr draws them, outlines still [`SetKind::Stroke`].
-fn head_sets(kind: Head, tip: (f32, f32), dir: (f32, f32), size: f32, style: &Style) -> Vec<OpSet> {
+fn head_sets<F: Coord>(kind: Head, tip: (F, F), dir: (F, F), size: F, style: &Style) -> Vec<OpSet> {
+    // The 25-degree turn stays the f32 constant every head has used, met in `F`.
     let (sin, cos) = 25f32.to_radians().sin_cos();
-    let wing = |s: f32| {
+    let (sin, cos) = (F::of(f64::from(sin)), F::of(f64::from(cos)));
+    let wing = |s: F| {
         let (rx, ry) = (dir.0 * cos - s * dir.1 * sin, s * dir.0 * sin + dir.1 * cos);
         Point2D::new(tip.0 - size * rx, tip.1 - size * ry)
     };
-    let (left, right, point) = (wing(1.0), wing(-1.0), Point2D::new(tip.0, tip.1));
+    let (left, right, point) = (wing(F::one()), wing(-F::one()), Point2D::new(tip.0, tip.1));
     let generator = Generator::default();
     let options = Some(options(style, None, 0.0));
     match kind {
@@ -359,7 +365,7 @@ fn head_sets(kind: Head, tip: (f32, f32), dir: (f32, f32), size: f32, style: &St
             sets(generator.line(tip.0 - nx, tip.1 - ny, tip.0 + nx, tip.1 + ny, &options))
         }
         Head::Dot => {
-            let d = 2.0 * size * sin;
+            let d = F::of(2.0) * size * sin;
             let options = Some(filled_head(style, 0.5, false));
             solid_then_outline(generator.ellipse(tip.0, tip.1, d, d, &options))
         }

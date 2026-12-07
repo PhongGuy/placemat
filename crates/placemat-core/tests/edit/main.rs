@@ -9,6 +9,7 @@ mod binding;
 #[path = "../board/util.rs"]
 mod board_util;
 mod bound_handles;
+mod clip_copy;
 mod create;
 mod defaults;
 mod delete;

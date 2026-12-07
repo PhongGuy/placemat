@@ -74,6 +74,19 @@ pub enum DownloadError {
     },
 }
 
+impl DownloadError {
+    /// Whether downloading the same offer again may succeed: true for a transient network,
+    /// server or disk failure, false when the server or the artifact itself is wrong.
+    pub fn is_retryable(&self) -> bool {
+        // Every variant is named, so a new one forces a decision here.
+        match self {
+            Self::Offline(_) | Self::Timeout | Self::Io { .. } | Self::NotWritable(_) => true,
+            Self::Http(code) => matches!(code, 408 | 429 | 500..=599),
+            Self::ArtifactMissing | Self::SizeMismatch { .. } | Self::HashMismatch => false,
+        }
+    }
+}
+
 /// Why installing a staged update failed. The install is left as it was.
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

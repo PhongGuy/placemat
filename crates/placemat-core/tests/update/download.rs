@@ -248,3 +248,84 @@ fn sweep_keeps_a_live_download() {
     sweep_staged(dir.path());
     assert_eq!(std::fs::read(st.path()).unwrap(), BODY);
 }
+
+#[test]
+fn only_transient_download_failures_are_retryable() {
+    let path = std::path::PathBuf::from("/staging/x.part");
+    let cases = [
+        (DownloadError::Offline("refused".into()), true),
+        (DownloadError::Timeout, true),
+        (DownloadError::Http(408), true),
+        (DownloadError::Http(429), true),
+        (DownloadError::Http(500), true),
+        (DownloadError::Http(503), true),
+        (DownloadError::Http(599), true),
+        (DownloadError::Http(404), false),
+        (DownloadError::Http(403), false),
+        (DownloadError::Http(410), false),
+        (DownloadError::Http(600), false),
+        (
+            DownloadError::Io {
+                path: path.clone(),
+                message: "disk full".into(),
+            },
+            true,
+        ),
+        (DownloadError::NotWritable(path), true),
+        (DownloadError::ArtifactMissing, false),
+        (
+            DownloadError::SizeMismatch {
+                expected: 10,
+                got: 4,
+            },
+            false,
+        ),
+        (DownloadError::HashMismatch, false),
+    ];
+    for (e, want) in cases {
+        assert_eq!(e.is_retryable(), want, "{e:?}");
+    }
+}
+
+// The same offer, downloaded again under the same claim after a server error, stages cleanly.
+#[test]
+fn a_retry_after_a_server_error_stages_under_the_same_claim() {
+    let (s, dir, claim) = setup();
+    s.route("/artifact", Reply::Status(503));
+    let a = offer(&s, "appimage", BODY);
+    let first = download(&a, &claim, |_, _| {}).unwrap_err();
+    assert_eq!(first, DownloadError::Http(503));
+    assert!(first.is_retryable());
+    s.route("/artifact", Reply::Body(BODY.to_vec()));
+    let st = download(&a, &claim, |_, _| {}).unwrap();
+    assert_eq!(std::fs::read(st.path()).unwrap(), BODY);
+    let artifact_requests = s.seen().iter().filter(|r| r.path == "/artifact").count();
+    assert_eq!(artifact_requests, 2);
+    let mut all: Vec<String> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    all.sort();
+    let mut want = vec![
+        staged(&claim),
+        format!("placemat-update-{}.lock", claim.nonce()),
+    ];
+    want.sort();
+    assert_eq!(all, want);
+}
+
+// A server that closes before the promised length is a transport failure in ureq 3, so the
+// download reports it as retryable rather than as a short (final) body.
+#[test]
+fn a_connection_closed_mid_body_is_retryable() {
+    let (s, dir, claim) = setup();
+    s.route("/artifact", Reply::CutShort(BODY.len(), b"new ".to_vec()));
+    let got = download(&offer(&s, "appimage", BODY), &claim, |_, _| {}).unwrap_err();
+    assert!(matches!(got, DownloadError::Offline(_)), "{got:?}");
+    assert!(got.is_retryable());
+    assert!(
+        leftovers(dir.path()).is_empty(),
+        "{:?}",
+        leftovers(dir.path())
+    );
+}

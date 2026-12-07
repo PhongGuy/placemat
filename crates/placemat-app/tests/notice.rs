@@ -4,8 +4,8 @@ use std::path::Path;
 
 use placemat_app::export::{Failure, Format};
 use placemat_app::viewer::notice::{
-    NOTICE_CHARS, NoteKind, Tickets, WARNING_LINES, clean, error_text, export_kind, export_text,
-    progress_text, readonly_text, warning_list,
+    NOTICE_CHARS, NoteKind, Tickets, WARNING_LINES, clean, error_text, export_kind, export_note,
+    export_text, progress_text, readonly_text, warning_list,
 };
 use placemat_core::board::{ElementId, End, LoadError, OpenError, SaveError, Warning, save_bytes};
 use placemat_core::export::ExportError;
@@ -412,4 +412,35 @@ fn a_png_stopped_inside_the_pixel_limits_does_not_blame_its_size() {
     );
     assert!(big(16385, 10).contains("16385 x 10 px"));
     assert!(big(9000, 9000).contains("9000 x 9000 px"));
+}
+
+#[test]
+fn a_late_success_note_is_dropped_once_another_board_is_shown() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("plan.svg");
+    let mut saved = save_bytes(&path, b"<svg/>").unwrap();
+    saved.unconfirmed = Some(std::sync::Arc::new(std::io::Error::other("no sync")));
+    let outcome = Ok((saved, Default::default()));
+    let (kind, text) = export_note(&path, Format::Svg, &outcome, true).unwrap();
+    assert_eq!(kind, NoteKind::Warning);
+    assert!(text.starts_with("Exported plan.svg"), "{text}");
+    assert_eq!(export_note(&path, Format::Svg, &outcome, false), None);
+}
+
+#[test]
+fn a_late_failure_note_still_shows_and_names_its_file() {
+    let failed = Err(Failure::Save(SaveError::Io(std::io::Error::other(
+        "disk full",
+    ))));
+    let path = Path::new("/repo/plan.svg");
+    for same_board in [true, false] {
+        assert_eq!(
+            export_note(path, Format::Svg, &failed, same_board),
+            Some((
+                NoteKind::Failure,
+                "Could not export plan.svg: disk full".to_owned()
+            )),
+            "same board: {same_board}"
+        );
+    }
 }

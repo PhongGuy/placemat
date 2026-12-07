@@ -299,3 +299,10 @@ fn a_failed_byte_write_leaves_the_original() {
     assert_eq!(fs::read(&path).unwrap(), b"old");
     assert_eq!(names(dir.path()), ["x.svg"]);
 }
+
+#[test]
+fn a_failed_save_speaks_of_the_file_not_a_board() {
+    // The same writer saves exports, so its io message must fit any file.
+    let e = SaveError::Io(std::io::Error::other("disk full"));
+    assert_eq!(e.to_string(), "cannot save the file: disk full");
+}

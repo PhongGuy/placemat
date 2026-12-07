@@ -190,6 +190,7 @@ async fn board_render_perf() {
     );
 
     let (pid, at) = open(&pilot, "headless", &small, 1.0).await;
+    let fitted = rect(node(&pilot.ok("tree", json!({})).await, "shape-g00000"));
     let after_open = gpu_mib(pid);
     let gate = pan(&pilot, at, None).await;
     println!("PERF pan-1000 {gate}");
@@ -204,6 +205,14 @@ async fn board_render_perf() {
         tree["settled"],
         json!(true),
         "no settled tree after the refit"
+    );
+    // The pan moved the first box 100 px; a refit puts it back where the open fitted it.
+    let refit = rect(node(&tree, "shape-g00000"));
+    assert!(
+        (refit.0 - fitted.0).abs() < 0.5
+            && (refit.1 - fitted.1).abs() < 0.5
+            && (refit.2 - fitted.2).abs() < 0.5,
+        "ctrl-0 left the first box at {refit:?}, not its fitted {fitted:?}"
     );
     let with_leaves = pan(&pilot, at, Some(true)).await;
     println!("PERF pan-1000-a11y {with_leaves}");

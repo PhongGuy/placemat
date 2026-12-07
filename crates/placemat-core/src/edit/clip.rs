@@ -3,12 +3,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::board::{
-    Access, ArrowEnd, Board, Element, End, Kind, Limit, LimitReached, LoadError, Rng, WriteError,
-    ZKey, load, write,
+    Access, ArrowEnd, Board, Element, ElementId, End, Kind, Limit, LimitReached, LoadError, Rng,
+    WriteError, ZKey, load, write,
 };
 use crate::scene::{TextMeasure, tips};
 
-use super::{Document, Edit, EditError, Selection, shifted, snapped};
+use super::{Document, Edit, EditError, Selection, bind, shifted, snapped};
 
 /// Elements parsed from clipboard text, with ids and z keys drawn against one board state;
 /// apply at once, never keep across edits.
@@ -138,7 +138,7 @@ pub fn parse(
     text: &str,
     board: &Board,
     rng: &mut Rng,
-    _m: &dyn TextMeasure,
+    m: &dyn TextMeasure,
 ) -> Result<Clip, PasteError> {
     let loaded = load(text.as_bytes()).map_err(PasteError::NotABoard)?;
     if let Access::ReadOnly { found } = loaded.access {
@@ -167,13 +167,13 @@ pub fn parse(
         drawn.insert(fresh.clone());
         ids.insert(e.id.clone(), fresh);
     }
-    // Rename each element and the targets its arrow ends follow through the id map; a target
-    // outside the map is left as written.
+    // Free every bound end the insert would refuse, judged on the text as loaded; then rename
+    // each element and the targets its kept ends follow through the id map.
     let elements = order
         .into_iter()
         .zip(keys)
         .map(|(e, z)| {
-            let mut out = e.clone();
+            let mut out = unbindable_freed(e, &source, m);
             if let Some(fresh) = ids.get(&e.id) {
                 out.id = fresh.clone();
             }
@@ -191,4 +191,39 @@ pub fn parse(
         })
         .collect();
     Ok(Clip { elements })
+}
+
+/// A copy of `e` whose arrow ends that `Board::insert` would refuse are freed at their painted
+/// tips, without their qualifiers. `to` is judged first, so a `from` sharing its target with a
+/// freed `to` stays bound.
+fn unbindable_freed(e: &Element, source: &Board, m: &dyn TextMeasure) -> Element {
+    let mut out = e.clone();
+    let Kind::Arrow(a) = &e.kind else {
+        return out;
+    };
+    let find = |t: &ElementId| source.get(t);
+    let (tip_from, tip_to) = tips(a, e.stroke.width, source, m);
+    let keep = |end: &ArrowEnd, other: &ArrowEnd| match end {
+        ArrowEnd::Bound { target, .. } => bind::end_bindable(&e.id, target, other, find),
+        ArrowEnd::Free(_) => true,
+    };
+    let keep_to = keep(&a.to, &a.from);
+    let to = if keep_to {
+        a.to.clone()
+    } else {
+        ArrowEnd::Free(snapped(tip_to))
+    };
+    let keep_from = keep(&a.from, &to);
+    if let Kind::Arrow(c) = &mut out.kind {
+        if !keep_from {
+            c.from = ArrowEnd::Free(snapped(tip_from));
+        }
+        c.to = to;
+    }
+    for (kept, side) in [(keep_from, End::From), (keep_to, End::To)] {
+        if !kept {
+            out.clear_end_entries(side);
+        }
+    }
+    out
 }

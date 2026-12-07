@@ -1012,7 +1012,7 @@ mod tests {
     use placemat_core::edit::Selection;
     use placemat_core::scene::FixedAdvance;
     use placemat_core::scene::Framing;
-    use placemat_core::scene::LabelLine;
+    use placemat_core::scene::{HAIRLINE_PX, LabelLine, ink_thin, stroke_px};
 
     use super::board_util::{
         all_kinds_board, extremes_board, hachured_box, limits_board, stacked_hachure_board,
@@ -1144,7 +1144,7 @@ mod tests {
         for (zoom, thin) in [(0.1, true), (1.0, false)] {
             let mut view = fitted(&scene);
             view.camera = Camera::new((0.0, 0.0), zoom);
-            assert_eq!(paint::ink_thin(e.stroke.width, zoom), thin, "zoom {zoom}");
+            assert_eq!(ink_thin(e.stroke.width, zoom), thin, "zoom {zoom}");
             let want = if thin {
                 let w = paint::walk(&spine.ops, v.origin, view.camera, view.scale);
                 stroke_curves(w.segments, w.subpaths, 0.0)
@@ -1162,7 +1162,7 @@ mod tests {
             };
             let polygon = |thin_ok: bool| {
                 let b = if thin_ok {
-                    stroked(paint::HAIRLINE_PX)
+                    stroked(HAIRLINE_PX)
                 } else {
                     PathBuilder::fill()
                 };
@@ -1193,7 +1193,7 @@ mod tests {
         let set = v.geometry.rough.first().unwrap();
         assert_eq!(set.kind, SetKind::Ink);
         let len = paint::walk(&set.ops, v.origin, view.camera, view.scale).len as f32;
-        let width = paint::stroke_px(stroke.width, view.camera.zoom);
+        let width = stroke_px(stroke.width, view.camera.zoom);
         assert!(
             dash_array(stroke.dash, width, len).is_some(),
             "a stroke here would dash"
@@ -2227,7 +2227,7 @@ mod tests {
         let mut set = v.geometry.rough.first().unwrap().clone();
         set.at = (5.0, 7.0);
         let spine = v.geometry.spine.as_ref().unwrap();
-        assert!(paint::ink_thin(e.stroke.width, 0.1), "zoom 0.1 is thin");
+        assert!(ink_thin(e.stroke.width, 0.1), "zoom 0.1 is thin");
         let (_, thin_at, _) = painted_ops(&set, Some(spine), &e.stroke, v.origin, 0.1);
         assert_eq!(
             thin_at,

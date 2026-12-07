@@ -259,3 +259,57 @@ async fn the_dismiss_button_hides_a_failed_save_and_leaves_the_file() {
     );
     assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn escape_mid_drag_puts_the_box_back_and_records_nothing() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let path = dir.path().join("edit.board");
+    let original = write(&edit_board()).unwrap();
+    std::fs::write(&path, &original).unwrap();
+    let pilot = Pilot::start().await;
+    pilot.ok("launch", launch_with("headless", &[&path])).await;
+    let start = shapes(
+        &pilot
+            .ok("tree", json!({"wait_for": {"id": ["board"]}}))
+            .await,
+    );
+    let a = find(&start, "shape-a").unwrap();
+    let from = centre(a);
+    pilot.ok("click", json!({"target": from.clone()})).await;
+    let to = json!({"x": from["x"].as_f64().unwrap() + 60.0, "y": from["y"]});
+    let held = pilot
+        .ok("drag", json!({"from": from, "to": to, "hold": true}))
+        .await;
+    assert_eq!(held["held"], json!(true), "{held}");
+    let dragged = find(&now(&pilot).await, "shape-a").unwrap();
+    assert!(
+        (dragged.0 - a.0 - 60.0).abs() < 2.0,
+        "the preview follows: {dragged:?}"
+    );
+
+    pilot.ok("key", json!({"keys": "escape"})).await;
+    pilot.ok("drag", json!({})).await;
+    let after = now(&pilot).await;
+    assert_eq!(
+        find(&after, "shape-a"),
+        Some(a),
+        "the box is back where it started"
+    );
+    let tree = pilot.ok("tree", json!({})).await;
+    let title = common::node(&tree, "window-title")["name"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    assert_eq!(title, "edit.board - Placemat", "no unsaved edit in history");
+    pilot.ok("key", json!({"keys": "ctrl-z"})).await;
+    assert_eq!(
+        find(&now(&pilot).await, "shape-a"),
+        Some(a),
+        "undo has nothing to take back"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        original,
+        "nothing saved"
+    );
+}

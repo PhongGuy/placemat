@@ -2,7 +2,7 @@
 
 mod common;
 
-use common::{Pilot, decode, fixture, launch_with, leaves, near, rect, segment};
+use common::{Pilot, Shot, WINDOW_W, decode, fixture, launch_with, leaves, near, rect, segment};
 use serde_json::{Value, json};
 
 /// The dark theme's `muted.background`.
@@ -72,4 +72,74 @@ async fn hidden_characters_show_as_tags_in_the_names_and_on_the_canvas() {
 #[tokio::test(flavor = "multi_thread")]
 async fn hidden_characters_show_as_tags_in_the_light_appearance() {
     tags_show("light", MUTED_LIGHT).await;
+}
+
+/// Muted pixels at the right end of the first of two lines centred in the logical box `b`:
+/// the band in the last few pixels before the line's rightmost mark, the tag's closing `>`.
+/// The scan takes the second quarter of the box's height, below the toolbar and above the
+/// second line; `inset` keeps a shape's stroke out of it.
+fn band_at_line_end(shot: &Shot, b: (f64, f64, f64, f64), inset: f64, muted: [u8; 3]) -> usize {
+    let s = f64::from(shot.width) / WINDOW_W;
+    let (x0, x1) = (
+        ((b.0 + inset) * s) as usize,
+        ((b.0 + b.2 - inset) * s) as usize,
+    );
+    let y0 = ((b.1 + b.3 / 4.0) * s) as usize;
+    let y1 = ((b.1 + b.3 / 2.0 - 2.0) * s) as usize;
+    let at = |x: usize, y: usize| {
+        let i = y * shot.line + x * shot.samples;
+        [shot.data[i], shot.data[i + 1], shot.data[i + 2]]
+    };
+    // The first line is short and the box's left edge is bare canvas on its rows, so the
+    // rightmost column that differs from it is where the line's ink or band ends.
+    let canvas = at(x0, y0);
+    let marked =
+        |x: usize| (y0..y1).any(|y| at(x, y).iter().zip(canvas).any(|(&a, b)| a.abs_diff(b) > 8));
+    let end = (x0..x1)
+        .rev()
+        .find(|&x| marked(x))
+        .expect("the first line is painted");
+    let reach = (6.0 * s) as usize;
+    let tail = (
+        (end - reach) as f64 / s,
+        y0 as f64 / s,
+        reach as f64 / s,
+        (y1 - y0) as f64 / s,
+    );
+    near(shot, tail, muted, BAND_TOL)
+}
+
+/// A tag ending the short first line of a centred label and of a right-aligned text keeps
+/// its band to the end, past the alignment offset.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tag_ending_an_aligned_line_is_banded_to_its_end() {
+    let pilot = Pilot::start().await;
+    let dir = tempfile::TempDir::new().unwrap();
+    let mut launch = launch_with("headless", &[&fixture("hidden/aligned.board")]);
+    launch["appearance"] = json!("dark");
+    pilot.ok("launch", launch).await;
+    let tree = pilot
+        .ok("tree", json!({"wait_for": {"id": ["board"]}}))
+        .await;
+    let found = leaves(&tree);
+    let by = |id: &str| -> &Value {
+        found
+            .iter()
+            .find(|n| segment(n) == id)
+            .copied()
+            .unwrap_or_else(|| panic!("no {id}: {tree}"))
+    };
+    let path = dir.path().join("aligned.png");
+    pilot.ok("screenshot", json!({"save_to": path})).await;
+    let shot = decode(&path);
+    let centred = band_at_line_end(&shot, rect(by("shape-hidCent1")), 8.0, MUTED);
+    let right = band_at_line_end(&shot, rect(by("shape-hidRght1")), 0.0, MUTED);
+    assert!(
+        centred >= 10,
+        "the centred label's tag is banded to its end: {centred} muted pixels"
+    );
+    assert!(
+        right >= 10,
+        "the right-aligned text's tag is banded to its end: {right} muted pixels"
+    );
 }

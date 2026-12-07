@@ -1,0 +1,20 @@
+placemat-board version=0
+
+rect "hidCent1" {
+    at 0 0
+    seed 1
+    size 600 160
+    fill none
+    stroke "#e03131" width=2 roughness=0 dash=solid
+    label "Hi\u{200b}\na much longer second line"
+    z "a1"
+}
+
+text "hidRght1" {
+    at 0 300
+    seed 2
+    content "Hi\u{202e}\na much longer line"
+    font family=normal size=20 align=right
+    stroke "#e03131" width=2 roughness=0 dash=solid
+    z "a2"
+}

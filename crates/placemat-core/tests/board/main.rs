@@ -11,6 +11,7 @@ mod boardgen;
 mod crash;
 mod disk;
 mod edit;
+mod ends;
 mod fixtures;
 mod load;
 mod merge_lab;

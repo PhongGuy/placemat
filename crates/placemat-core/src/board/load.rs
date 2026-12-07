@@ -747,15 +747,31 @@ fn arrow_end(line: &Node, x: &mut Extra) -> Result<ArrowEnd, Bad> {
         Some(Value::String(_))
     ) {
         known_key_in_wrong_form(line, &["x", "y"])?;
-        return point(line, x).map(ArrowEnd::Free);
+        let at = point(line, x)?;
+        canonical_end_entries(line, x);
+        return Ok(ArrowEnd::Free(at));
     }
     let ([target], [ax, ay]) = fixed_split(line, ["x", "y"], x)?;
+    canonical_end_entries(line, x);
     let id = ElementId::new(string(target)?).ok_or_else(|| bad(target.start, "expected an id"))?;
     let fraction = |e: &Entry| number(e, 4, 0, ANCHOR_MAX.into());
     Ok(ArrowEnd::Bound {
         target: id,
         anchor: Anchor::new(fraction(ax)?, fraction(ay)?),
     })
+}
+
+/// Orders an end line's kept unknown entries as a newer build writes them: `float`, then
+/// `port`, then the rest, each group in source order, so the model only holds canonical form.
+fn canonical_end_entries(line: &Node, x: &mut Extra) {
+    let rank = |entry: &String| match entry {
+        e if e.starts_with("float=") => 0,
+        e if e.starts_with("port=") => 1,
+        _ => 2,
+    };
+    if let Some(entries) = x.get_mut(&line.name) {
+        entries.sort_by_key(rank);
+    }
 }
 
 fn heads(line: &Node, x: &mut Extra) -> Result<Heads, Bad> {

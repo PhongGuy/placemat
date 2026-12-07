@@ -1,9 +1,69 @@
 //! Copying a selection as board text, parsing it back with fresh ids, and duplicating.
 
-use crate::board::{ArrowEnd, Board, End, Kind, WriteError, write};
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::board::{
+    Access, ArrowEnd, Board, Element, End, Kind, Limit, LimitReached, LoadError, Rng, WriteError,
+    ZKey, load, write,
+};
 use crate::scene::{TextMeasure, tips};
 
-use super::{Document, Selection, snapped};
+use super::{Document, Edit, EditError, Selection, shifted, snapped};
+
+/// Elements parsed from clipboard text, with ids and z keys drawn against one board state;
+/// apply at once, never keep across edits.
+#[non_exhaustive]
+#[derive(Debug, Clone)]
+pub struct Clip {
+    /// The remapped elements in source paint order.
+    elements: Vec<Element>,
+}
+
+impl Clip {
+    /// One insert of every element, in source paint order, moved by `(dx, dy)`.
+    ///
+    /// # Errors
+    ///
+    /// [`EditError::OutOfRange`] when an element would leave the coordinate range.
+    pub fn into_insert(self, dx: i32, dy: i32) -> Result<Edit, EditError> {
+        let elements = self
+            .elements
+            .iter()
+            .map(|e| {
+                shifted(e, i64::from(dx), i64::from(dy))
+                    .ok_or_else(|| EditError::OutOfRange { id: e.id.clone() })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(Edit::Insert { elements })
+    }
+}
+
+/// Why clipboard text could not be pasted or a selection duplicated. A refusal changes nothing.
+#[non_exhaustive]
+#[derive(Debug, thiserror::Error)]
+pub enum PasteError {
+    /// The text is not a board this build reads.
+    #[error("the clipboard does not hold Placemat shapes: {0}")]
+    NotABoard(LoadError),
+    /// The text was written by a newer Placemat.
+    #[error("the shapes were copied from a newer Placemat (board version {found})")]
+    Newer {
+        /// The version the text declares.
+        found: u32,
+    },
+    /// The text is a board with no element.
+    #[error("the copied board holds no shapes")]
+    Empty,
+    /// A paint key could not be drawn above the board.
+    #[error(transparent)]
+    Limit(LimitReached),
+    /// The selection could not be written as board text.
+    #[error(transparent)]
+    Write(WriteError),
+    /// The insert could not be built.
+    #[error(transparent)]
+    Edit(EditError),
+}
 
 /// The selected elements of `doc` as canonical `.board` text, or `None` when no id in `ids`
 /// is on the board. Board-level unknown data stays behind; each element keeps its own. An
@@ -63,4 +123,72 @@ pub fn copy(
         return Ok(None);
     }
     write(&out).map(Some)
+}
+
+/// Parses untrusted clipboard `text` as board elements to paste onto `board`, with fresh ids
+/// from `rng` and z keys above the board's top, kept in the text's paint order. Seeds and each
+/// element's unknown data are kept; a bound end's target is renamed with the elements.
+///
+/// # Errors
+///
+/// [`PasteError::NotABoard`] when the text does not load, [`PasteError::Newer`] for a newer
+/// version, [`PasteError::Empty`] for a board with no element, and [`PasteError::Limit`] when
+/// no z key fits above the board.
+pub fn parse(
+    text: &str,
+    board: &Board,
+    rng: &mut Rng,
+    _m: &dyn TextMeasure,
+) -> Result<Clip, PasteError> {
+    let loaded = load(text.as_bytes()).map_err(PasteError::NotABoard)?;
+    if let Access::ReadOnly { found } = loaded.access {
+        return Err(PasteError::Newer { found });
+    }
+    let source = loaded.board;
+    let order: Vec<&Element> = source.paint_order().collect();
+    if order.is_empty() {
+        return Err(PasteError::Empty);
+    }
+    // Every z key is drawn before any id, so a board with no room on top refuses the paste
+    // without advancing the rng.
+    let mut keys: Vec<ZKey> = Vec::with_capacity(order.len());
+    for _ in &order {
+        let next = match keys.last() {
+            None => board.next_z(),
+            Some(z) => z.after().ok_or(LimitReached::new(Limit::Order)),
+        }
+        .map_err(PasteError::Limit)?;
+        keys.push(next);
+    }
+    let mut drawn = BTreeSet::new();
+    let mut ids = BTreeMap::new();
+    for e in &order {
+        let fresh = rng.element_id_avoiding(board, &drawn);
+        drawn.insert(fresh.clone());
+        ids.insert(e.id.clone(), fresh);
+    }
+    // Rename each element and the targets its arrow ends follow through the id map; a target
+    // outside the map is left as written.
+    let elements = order
+        .into_iter()
+        .zip(keys)
+        .map(|(e, z)| {
+            let mut out = e.clone();
+            if let Some(fresh) = ids.get(&e.id) {
+                out.id = fresh.clone();
+            }
+            out.z = z;
+            if let Kind::Arrow(a) = &mut out.kind {
+                for end in [&mut a.from, &mut a.to] {
+                    if let ArrowEnd::Bound { target, .. } = end
+                        && let Some(fresh) = ids.get(target)
+                    {
+                        *target = fresh.clone();
+                    }
+                }
+            }
+            out
+        })
+        .collect();
+    Ok(Clip { elements })
 }

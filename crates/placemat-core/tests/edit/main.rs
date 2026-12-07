@@ -10,6 +10,7 @@ mod binding;
 mod board_util;
 mod bound_handles;
 mod clip_copy;
+mod clip_paste;
 mod create;
 mod defaults;
 mod delete;

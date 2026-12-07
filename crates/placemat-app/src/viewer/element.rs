@@ -1670,7 +1670,8 @@ mod tests {
     }
 
     /// The sets of `board` in `view` whose binned bytes exceed their estimate, the worst
-    /// ratio of binned bytes to estimate seen, and how many sets binned any bytes.
+    /// ratio of binned bytes to estimate seen, and how many sets binned any bytes. A Full item
+    /// is binned at Simple too, since the allocator can step it down to those sets.
     fn listing_overruns(
         name: &str,
         scene: &Scene,
@@ -1682,7 +1683,14 @@ mod tests {
             let Some(e) = board.get(&p.item.id) else {
                 continue;
             };
-            for set in paint::painted(p.v.geometry, p.cost.natural) {
+            let step_down = match p.cost.natural {
+                Detail::Full => Some(Detail::Simple),
+                Detail::Simple | Detail::Dot | _ => None,
+            };
+            let details = std::iter::once(p.cost.natural).chain(step_down);
+            for (detail, set) in
+                details.flat_map(|d| paint::painted(p.v.geometry, d).map(move |s| (d, s)))
+            {
                 let estimate = price(
                     set,
                     p.v.geometry.spine.as_ref(),
@@ -1708,7 +1716,7 @@ mod tests {
                 worst = worst.max(real as f64 / estimate.bytes.max(1) as f64);
                 if real > estimate.bytes {
                     overruns.push(format!(
-                        "{name} {} {:?}: {real} bytes binned over an estimate of {}",
+                        "{name} {} {detail:?} {:?}: {real} bytes binned over an estimate of {}",
                         p.item.id, set.kind, estimate.bytes
                     ));
                 }

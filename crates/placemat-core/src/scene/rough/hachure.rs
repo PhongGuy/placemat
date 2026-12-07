@@ -1,8 +1,8 @@
 //! Hachure, cross-hatch and zigzag fills, ported from roughr 0.14.0 (MIT; filler/
-//! scan_line_hachure.rs, hatch_filler.rs, zig_zag_filler.rs), with two differences. An edge
+//! scan_line_hachure.rs, hatch_filler.rs, zig_zag_filler.rs), with three differences. An edge
 //! joining the active table is advanced to the current scan line, so every line ends on the
-//! shape's edge; and cross-hatch's second pass cuts the original polygon, not roughr's copy
-//! rotated there and back.
+//! shape's edge; cross-hatch's second pass cuts the original polygon, not roughr's copy
+//! rotated there and back; and zigzag rows are clipped to the polygon.
 
 use std::cmp::Ordering;
 
@@ -48,8 +48,81 @@ fn zigzag(polygon: &[Point2D<f32>], o: &mut Options) -> Vec<Op<f32>> {
     if gap < 0.0 {
         gap = o.stroke_width.unwrap_or(1.0) * 4.0;
     }
+    let lines = zigzag_lines(polygon, gap, o.hachure_angle.unwrap_or(0.0));
+    render(&lines, o)
+}
+
+/// The zigzag's lines across `polygon`, `gap` apart (at least 0.1) at `angle` degrees.
+/// Each row's start is pushed off the edge, so every row is cut back to the polygon.
+fn zigzag_lines(polygon: &[Point2D<f32>], gap: f32, angle: f32) -> Vec<Line<f32>> {
+    rows(polygon, gap, angle)
+        .iter()
+        .flat_map(|l| clip(l, polygon))
+        .collect()
+}
+
+/// The parts of `line` inside `polygon` (even-odd). The line is cut where it crosses an edge
+/// away from its own ends, and each run of pieces whose midpoints lie inside is kept whole, so
+/// a line already inside comes back unchanged.
+fn clip(line: &Line<f32>, polygon: &[Point2D<f32>]) -> Vec<Line<f32>> {
+    let (s, e) = (line.start_point, line.end_point);
+    let d = e - s;
+    let len = d.length();
+    if !len.is_finite() || len == 0.0 {
+        return Vec::new();
+    }
+    // Crossings within a hair of an end are the end resting on the edge, not a cut.
+    let near = 1e-4 / len;
+    let mut cuts = vec![0.0, 1.0];
+    for (&a, &b) in polygon.iter().zip(polygon.iter().cycle().skip(1)) {
+        let edge = b - a;
+        let denom = d.cross(edge);
+        if denom == 0.0 {
+            continue;
+        }
+        let (t, u) = ((a - s).cross(edge) / denom, (a - s).cross(d) / denom);
+        if (0.0..=1.0).contains(&u) && t > near && t < 1.0 - near {
+            cuts.push(t);
+        }
+    }
+    cuts.sort_by(|a, b| a.partial_cmp(b).unwrap_or(Ordering::Equal));
+    let at = |t: f32| if t <= 0.0 { s } else { s + d * t };
+    let mut kept = Vec::new();
+    let mut run: Option<f32> = None;
+    for (&t0, &t1) in cuts.iter().zip(cuts.iter().skip(1)) {
+        if contains(at((t0 + t1) / 2.0), polygon) {
+            run.get_or_insert(t0);
+        } else if let Some(from) = run.take() {
+            kept.push(Line {
+                start_point: at(from),
+                end_point: at(t0),
+            });
+        }
+    }
+    if let Some(from) = run {
+        kept.push(Line {
+            start_point: at(from),
+            end_point: e,
+        });
+    }
+    kept.retain(|l| l.length() > 0.0);
+    kept
+}
+
+/// Whether `p` lies inside the closed `polygon`, by the even-odd rule.
+fn contains(p: Point2D<f32>, polygon: &[Point2D<f32>]) -> bool {
+    let mut inside = false;
+    for (&a, &b) in polygon.iter().zip(polygon.iter().cycle().skip(1)) {
+        if (a.y > p.y) != (b.y > p.y) && p.x < a.x + (p.y - a.y) * (b.x - a.x) / (b.y - a.y) {
+            inside = !inside;
+        }
+    }
+    inside
+}
+
+/// roughr's zigzag rows, each hachure line's start pushed half a gap either side.
+fn rows(polygon: &[Point2D<f32>], gap: f32, angle: f32) -> Vec<Line<f32>> {
     let gap = gap.max(0.1);
-    let angle = o.hachure_angle.unwrap_or(0.0);
     let zig_zag_angle = (std::f32::consts::PI / 180.0) * angle;
     let (dgx, dgy) = (
         gap * 0.5 * zig_zag_angle.cos(),
@@ -70,7 +143,7 @@ fn zigzag(polygon: &[Point2D<f32>], o: &mut Options) -> Vec<Op<f32>> {
             end_point: end,
         });
     }
-    render(&zig_zag_lines, o)
+    zig_zag_lines
 }
 
 fn render(lines: &[Line<f32>], o: &mut Options) -> Vec<Op<f32>> {
@@ -173,8 +246,9 @@ fn straight(mut polygon: Vec<Point2D<f32>>, gap: f32) -> Vec<Line<f32>> {
 
 #[cfg(test)]
 mod tests {
-    use super::lines;
+    use super::{lines, rows, zigzag_lines};
     use roughr::Point2D;
+    use roughr::geometry::Line;
 
     const TOL: f32 = 1e-3;
 
@@ -247,6 +321,89 @@ mod tests {
         for angle in [-41.0, 49.0] {
             let w = worst(&ellipse, angle);
             assert!(w <= TOL, "angle {angle}: a line ends {w} outside");
+        }
+    }
+
+    /// The fill polygons `line_filled` cuts: the canonical ellipse's estimated outline, and a
+    /// 200 x 100 rectangle and diamond.
+    fn fill_polygons() -> Vec<(&'static str, Vec<Point2D<f32>>)> {
+        use crate::board::Kind;
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/boards/canonical/ellipse.board");
+        let board = crate::board::load(&std::fs::read(path).unwrap())
+            .unwrap()
+            .board;
+        let e = board.elements().next().unwrap();
+        let Kind::Ellipse(b) = &e.kind else {
+            panic!("not an ellipse")
+        };
+        let (w, h) = (
+            b.size.w.unsigned_abs() as f32,
+            b.size.h.unsigned_abs() as f32,
+        );
+        let style = super::super::Style {
+            seed: u64::from(e.seed.get()),
+            width: f32::from(e.stroke.width) / 10.0,
+            roughness: f32::from(e.stroke.roughness) / 10.0,
+        };
+        let mut o = super::super::options(&style, None, w.max(h));
+        let params = roughr::renderer::generate_ellipse_params(w, h, &mut o);
+        let ellipse = roughr::renderer::ellipse_with_params(w / 2.0, h / 2.0, &mut o, &params);
+        vec![
+            ("ellipse", ellipse.estimated_points),
+            (
+                "rect",
+                poly(&[(0.0, 0.0), (200.0, 0.0), (200.0, 100.0), (0.0, 100.0)]),
+            ),
+            (
+                "diamond",
+                poly(&[(100.0, 0.0), (200.0, 50.0), (100.0, 100.0), (0.0, 50.0)]),
+            ),
+        ]
+    }
+
+    #[test]
+    fn zigzag_lines_end_on_the_fill_polygon() {
+        for (name, polygon) in fill_polygons() {
+            for angle in [-41.0, 49.0] {
+                let w = zigzag_lines(&polygon, 10.0, angle)
+                    .iter()
+                    .flat_map(|l| [l.start_point, l.end_point])
+                    .map(|p| outside(p, &polygon))
+                    .fold(0.0, f32::max);
+                assert!(
+                    w <= TOL,
+                    "{name} at {angle}: a zigzag line ends {w} outside"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn clipping_leaves_the_zigzag_inside_the_shape_unchanged() {
+        let same = |a: &Line<f32>, b: &Line<f32>| {
+            a.start_point == b.start_point && a.end_point == b.end_point
+        };
+        for (name, polygon) in fill_polygons() {
+            for angle in [-41.0, 49.0] {
+                let raw = rows(&polygon, 10.0, angle);
+                let clipped = zigzag_lines(&polygon, 10.0, angle);
+                let inside: Vec<&Line<f32>> = raw
+                    .iter()
+                    .filter(|l| outside(l.start_point, &polygon) == 0.0)
+                    .collect();
+                assert!(
+                    clipped.len() <= raw.len(),
+                    "{name} at {angle}: lines were added"
+                );
+                assert!(!inside.is_empty(), "{name} at {angle}: nothing lies inside");
+                for l in inside {
+                    assert!(
+                        clipped.iter().any(|c| same(c, l)),
+                        "{name} at {angle}: an unclipped line moved"
+                    );
+                }
+            }
         }
     }
 }

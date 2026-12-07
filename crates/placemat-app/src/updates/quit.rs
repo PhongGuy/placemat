@@ -39,8 +39,8 @@ impl Launcher for SystemLauncher {
     }
 }
 
-// What follows an install runs with no stdio, and on Unix in its own process group, so it
-// outlives this process and the terminal it may have been started from.
+// Every process the updater starts, the installer and the relaunch alike, runs with no stdio
+// and on Unix in its own process group, so it outlives this process and its terminal.
 fn detach(command: &mut Command) {
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(command, 0);

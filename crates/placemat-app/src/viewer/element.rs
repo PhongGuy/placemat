@@ -93,15 +93,12 @@ enum Draw {
 }
 
 /// One label line laid out at its exact size from glyphs shaped at its raster size, the
-/// colours and tag backgrounds it paints with, and where it sits; `align` places it within
-/// `width`.
+/// colours and tag backgrounds it paints with, and where it starts once aligned.
 struct TextLine {
     layout: LineLayout,
     decorations: Vec<DecorationRun>,
     origin: Point<Pixels>,
     line_height: Pixels,
-    align: TextAlign,
-    width: Pixels,
 }
 
 /// What one prepaint built: the accessibility leaves and everything to paint. It holds only
@@ -331,25 +328,25 @@ impl Element for BoardElement {
                             decorations,
                             origin,
                             line_height,
-                            align,
-                            width,
                         } = *text;
                         // Tag backgrounds go down first, under the glyphs; a line that fails
-                        // to paint leaves a gap and the frame goes on.
-                        let width = Some(width);
+                        // to paint leaves a gap and the frame goes on. The origin is already
+                        // aligned, because gpui ends a band open at the line's end without
+                        // the alignment offset.
+                        let left = TextAlign::Left;
                         layout
                             .paint_background(
                                 origin,
                                 line_height,
-                                align,
-                                width,
+                                left,
+                                None,
                                 &decorations,
                                 window,
                                 cx,
                             )
                             .ok();
                         layout
-                            .paint(origin, line_height, align, width, &decorations, window, cx)
+                            .paint(origin, line_height, left, None, &decorations, window, cx)
                             .ok();
                     }
                 }
@@ -907,20 +904,44 @@ fn label_lines(
             (glyphs::scaled(&shaped, size_px), glyphs::decorations(&runs))
         })
         .collect();
+    let top_left = point(px(corner.0 + x), px(corner.1 + y));
+    let placed = place(laid, top_left, px(line_height), align);
+    draws.extend(placed.into_iter().map(|line| Draw::Text(Box::new(line))));
+}
+
+/// Stacks `laid` lines `line_height` apart from `top_left`, each starting where `align` puts
+/// it within the widest line.
+fn place(
+    laid: Vec<(LineLayout, Vec<DecorationRun>)>,
+    top_left: Point<Pixels>,
+    line_height: Pixels,
+    align: TextAlign,
+) -> Vec<TextLine> {
     let width = laid
         .iter()
         .map(|(layout, _)| layout.width)
         .fold(px(0.), Pixels::max);
-    for (i, (layout, decorations)) in laid.into_iter().enumerate() {
-        let origin = point(px(corner.0 + x), px(corner.1 + y + i as f32 * line_height));
-        draws.push(Draw::Text(Box::new(TextLine {
-            layout,
-            decorations,
-            origin,
-            line_height: px(line_height),
-            align,
-            width,
-        })));
+    laid.into_iter()
+        .enumerate()
+        .map(|(i, (layout, decorations))| {
+            let x = aligned_x(top_left.x, align, width, layout.width);
+            TextLine {
+                origin: point(x, top_left.y + line_height * i as f32),
+                layout,
+                decorations,
+                line_height,
+            }
+        })
+        .collect()
+}
+
+/// Where a line `line_width` wide starts when `align`ed within `width` from `origin_x`; the
+/// same arithmetic as gpui's own alignment, so glyphs land bit-identically.
+fn aligned_x(origin_x: Pixels, align: TextAlign, width: Pixels, line_width: Pixels) -> Pixels {
+    match align {
+        TextAlign::Left => origin_x,
+        TextAlign::Center => (origin_x * 2.0 + width - line_width) / 2.0,
+        TextAlign::Right => origin_x + width - line_width,
     }
 }
 
@@ -1934,5 +1955,54 @@ mod tests {
             None,
             "a culled target shows no hint"
         );
+    }
+
+    #[test]
+    fn aligned_x_places_a_line_within_the_widest() {
+        let (origin, width, line) = (px(10.), px(100.), px(40.));
+        assert_eq!(aligned_x(origin, TextAlign::Left, width, line), px(10.));
+        assert_eq!(aligned_x(origin, TextAlign::Center, width, line), px(40.));
+        assert_eq!(aligned_x(origin, TextAlign::Right, width, line), px(70.));
+    }
+
+    /// Two laid lines, 10 and 50 wide, with no decorations.
+    fn short_then_long() -> Vec<(LineLayout, Vec<DecorationRun>)> {
+        [10., 50.]
+            .into_iter()
+            .map(|w| {
+                let layout = LineLayout {
+                    width: px(w),
+                    ..LineLayout::default()
+                };
+                (layout, Vec::new())
+            })
+            .collect()
+    }
+
+    fn origins(lines: &[TextLine]) -> Vec<(f32, f32)> {
+        lines
+            .iter()
+            .map(|l| (f32::from(l.origin.x), f32::from(l.origin.y)))
+            .collect()
+    }
+
+    #[test]
+    fn placing_shifts_each_aligned_line_to_where_it_starts() {
+        let top_left = point(px(5.), px(7.));
+        let right = place(short_then_long(), top_left, px(12.), TextAlign::Right);
+        assert_eq!(origins(&right), [(45., 7.), (5., 19.)]);
+        let centred = place(short_then_long(), top_left, px(12.), TextAlign::Center);
+        assert_eq!(origins(&centred), [(25., 7.), (5., 19.)]);
+    }
+
+    #[test]
+    fn placing_leaves_left_aligned_and_single_lines_at_the_corner() {
+        let top_left = point(px(5.), px(7.));
+        let left = place(short_then_long(), top_left, px(12.), TextAlign::Left);
+        assert_eq!(origins(&left), [(5., 7.), (5., 19.)]);
+        for align in [TextAlign::Left, TextAlign::Center, TextAlign::Right] {
+            let one = place(short_then_long().split_off(1), top_left, px(12.), align);
+            assert_eq!(origins(&one), [(5., 7.)]);
+        }
     }
 }

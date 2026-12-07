@@ -194,6 +194,21 @@ pub fn export_text(
     Some(clean(&text))
 }
 
+/// The note an export's `outcome` leaves: its kind and [`export_text`]. Once another board
+/// replaced the one the export was taken from (`same_board` false), a success says nothing,
+/// as it belonged to the board that is gone; a failure still shows and names its file.
+pub fn export_note(
+    path: &Path,
+    format: Format,
+    outcome: &Result<(Saved, Stats), Failure>,
+    same_board: bool,
+) -> Option<(NoteKind, String)> {
+    if !same_board && outcome.is_ok() {
+        return None;
+    }
+    export_text(path, format, outcome).map(|text| (export_kind(outcome), text))
+}
+
 /// How an export note is shown: a warning for an empty board or an unconfirmed write, a
 /// failure for anything else.
 #[non_exhaustive]

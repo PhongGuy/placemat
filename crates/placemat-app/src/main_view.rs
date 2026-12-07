@@ -25,8 +25,8 @@ use crate::updates::{self, Notice, Updater, notice_text};
 use crate::viewer::editor::BoardEditor;
 use crate::viewer::measure::{Faces, GpuiMeasure};
 use crate::viewer::notice::{
-    self, NoteKind, Tickets, WarningList, error_text, export_kind, export_text, progress_text,
-    readonly_text, warning_list,
+    self, NoteKind, Tickets, WarningList, error_text, export_note, progress_text, readonly_text,
+    warning_list,
 };
 use crate::viewer::open::{OpenedBoard, open_board};
 use crate::viewer::{
@@ -115,7 +115,8 @@ pub struct MainView {
     /// The export in flight, from the key press until its write ends.
     exporting: Option<Exporting>,
     /// Why the last export failed or went unconfirmed and how to show it, until an export
-    /// succeeds, a board replaces the shown one or it is dismissed.
+    /// succeeds, a board replaces the shown one or it is dismissed. An export that ends after
+    /// its board was replaced leaves only a failure note.
     export_note: Option<(NoteKind, SharedString)>,
     /// What happened to the board's file outside Placemat, until a newer fact replaces it, a
     /// save writes the file again or a board replaces it.
@@ -568,12 +569,14 @@ impl MainView {
             return;
         };
         let board = editor.read(cx).document().board().clone();
+        // The editor's entity names the shown board, so a late result can tell it was replaced.
+        let shown = editor.entity_id();
         let file = self.file.as_ref().map(|f| f.path.clone());
         let name = default_name(file.as_deref(), format);
         if board.is_empty() {
             let empty = Err(Failure::Export(ExportError::Empty));
-            self.export_note = export_text(Path::new(&name), format, &empty)
-                .map(|text| (export_kind(&empty), text.into()));
+            self.export_note = export_note(Path::new(&name), format, &empty, true)
+                .map(|(kind, text)| (kind, text.into()));
             cx.notify();
             return;
         }
@@ -614,11 +617,11 @@ impl MainView {
                 .background_executor()
                 .spawn(async move { export::run(&board, format, &target) })
                 .await;
-            let note = export_text(&path, format, &outcome)
-                .map(|text| (export_kind(&outcome), SharedString::from(text)));
             let _ = this.update(cx, |view, cx| {
+                let same_board = view.board.as_ref().map(Entity::entity_id) == Some(shown);
                 view.exporting = None;
-                view.export_note = note;
+                view.export_note = export_note(&path, format, &outcome, same_board)
+                    .map(|(kind, text)| (kind, text.into()));
                 cx.notify();
             });
         })

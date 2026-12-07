@@ -1,5 +1,8 @@
 //! roughr behind Placemat's op type: determinism, local coordinates, degenerate shapes, the caps.
 
+use roughr::generator::Generator;
+
+use super::coord::{PRECISE_EXTENT, Precision, local_extent};
 use super::{Built, Style, arrow, build, checked, guarded, hachure_gap, path, points, resolve};
 use crate::board::{
     Anchor, Arrow, ArrowEnd, Board, Boxed, COORD_MAX, Colour, Dash, Element, ElementId, Fill,
@@ -823,8 +826,8 @@ fn heads_at_extreme_spans_keep_their_shape_in_their_own_frame() {
             for (head, count) in heads {
                 let g = guarded(
                     || super::shaft(dx, dy, head, head, &style),
-                    dx.abs(),
-                    dy.abs(),
+                    f64::from(dx.abs()),
+                    f64::from(dy.abs()),
                 );
                 let case = format!("{head:?} over ({dx}, {dy})");
                 assert!(
@@ -1000,6 +1003,141 @@ fn a_head_drawn_at_the_origin_is_the_head_at_its_tip_moved_there() {
                     "{kind:?}: ({x}, {y}) vs ({u}, {v}) moved"
                 );
             }
+        }
+    }
+}
+
+#[test]
+fn the_extent_is_the_largest_local_coordinate_plus_the_stroke_width() {
+    assert_eq!(
+        local_extent([(3.0, -7.5), (-2.0, 1.0)], 0.5),
+        8.0,
+        "|-7.5| plus 0.5"
+    );
+    assert_eq!(
+        local_extent(std::iter::empty(), 2.0),
+        2.0,
+        "no points leaves the width"
+    );
+}
+
+#[test]
+fn generation_runs_in_f32_up_to_the_precise_extent_and_in_f64_above() {
+    assert_eq!(PRECISE_EXTENT, 65_536.0, "2^16");
+    assert_eq!(
+        Precision::of(PRECISE_EXTENT),
+        Precision::Single,
+        "the bound is f32"
+    );
+    assert_eq!(
+        Precision::of(PRECISE_EXTENT + 0.1),
+        Precision::Double,
+        "above it is f64"
+    );
+    assert_eq!(
+        Precision::Single.round(0.1),
+        f64::from(0.1_f32),
+        "Single rounds through f32"
+    );
+    assert_eq!(Precision::Double.round(0.1), 0.1, "Double keeps the value");
+}
+
+#[test]
+fn a_box_wider_than_f32_holds_keeps_its_corners_exact() {
+    let s = 16_777_217.0_f64;
+    let corners = [(0.0, 0.0), (s, 0.0), (s, s), (0.0, s)];
+    let g = super::full_box::<f64>(
+        super::Shape::Rect,
+        s,
+        s,
+        super::options(&flat(0.0), None, 0.0),
+    );
+    let ends: Vec<(f64, f64)> = g
+        .rough
+        .iter()
+        .chain(&g.outline)
+        .flat_map(|set| set.ops.iter().map(end_of))
+        .collect();
+    assert!(!ends.is_empty(), "the box has ops");
+    for (x, y) in ends {
+        let off = corners
+            .iter()
+            .map(|&(cx, cy)| (x - cx).hypot(y - cy))
+            .fold(f64::INFINITY, f64::min);
+        assert!(off <= 1.0 / 60.0, "({x}, {y}) is {off} from every corner");
+    }
+}
+
+#[test]
+fn a_far_box_corner_matches_the_box_drawn_around_it() {
+    let s = 16_777_216.0_f64;
+    let o = super::options(&flat(1.0), None, 0.0);
+    let g = super::full_box::<f64>(super::Shape::Rect, s, s, o.clone());
+    let reference = Generator::default().rectangle(-s, -s, s, s, &Some(o));
+    let ours: Vec<(f64, f64)> = g
+        .rough
+        .iter()
+        .flat_map(|set| &set.ops)
+        .flat_map(points)
+        .collect();
+    let theirs: Vec<(f64, f64)> = reference
+        .sets
+        .iter()
+        .flat_map(|set| &set.ops)
+        .flat_map(|op| {
+            op.data
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|&[x, y]| (x + s, y + s))
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    assert_eq!(ours.len(), theirs.len(), "the same draws");
+    let near: Vec<_> = ours
+        .iter()
+        .zip(&theirs)
+        .filter(|(p, _)| (p.0 - s).abs().max((p.1 - s).abs()) <= 1000.0)
+        .collect();
+    assert!(!near.is_empty(), "some points lie near the far corner");
+    for (p, q) in near {
+        let d = (p.0 - q.0).hypot(p.1 - q.1);
+        assert!(d <= 1.0 / 60.0, "{p:?} is {d} from {q:?}");
+    }
+}
+
+#[test]
+fn every_box_draws_the_same_ops_in_f32_and_f64_to_within_a_hair() {
+    let shapes = [
+        ("rect", super::Shape::Rect),
+        ("ellipse", super::Shape::Ellipse),
+        ("diamond", super::Shape::Diamond),
+    ];
+    let fills = [
+        None,
+        Some(FillStyle::Hachure),
+        Some(FillStyle::CrossHatch),
+        Some(FillStyle::Zigzag),
+        Some(FillStyle::Solid),
+    ];
+    for (name, shape) in shapes {
+        for fill in fills {
+            let o = super::options(&flat(1.0), fill, 200.0);
+            let narrow = super::full_box::<f32>(shape, 200.0, 100.0, o.clone());
+            let broad = super::full_box::<f64>(shape, 200.0, 100.0, o);
+            let case = format!("{name} {fill:?}");
+            assert_eq!(
+                kinds(&narrow.rough),
+                kinds(&broad.rough),
+                "{case}: set kinds"
+            );
+            assert_eq!(op_count(&narrow), op_count(&broad), "{case}: op counts");
+            let worst = values(&narrow)
+                .iter()
+                .zip(values(&broad))
+                .map(|(a, b)| (a - b).abs())
+                .fold(0.0, f64::max);
+            assert!(worst <= 1e-3, "{case}: values differ by {worst}");
         }
     }
 }

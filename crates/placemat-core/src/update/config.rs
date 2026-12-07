@@ -70,7 +70,7 @@ pub fn build_config_with(
     let keys = trusted_keys(keys_text).map_err(|_| CheckError::Disabled)?;
     if !url_allowed(manifest_url, allow_loopback_http) {
         return Err(CheckError::ManifestInvalid(refused_url(
-            "the manifest URL must be https",
+            "the manifest URL must be a valid https URL",
             manifest_url,
         )));
     }

@@ -6,9 +6,10 @@ use placemat_core::kdl::{ReadErrorKind, ReadLimits, Value, parse};
 use std::thread;
 
 const SMALL_STACK: usize = 256 * 1024;
-// Planning probe, dev profile, 256 KiB: Clone and Debug pass 200 and abort at 300; Drop passes 1,000.
-const CLONE_DEPTH: u16 = 150;
-const DROP_DEPTH: u16 = 1_000;
+// Half the shallowest depth the stack probe below passes on Linux or Windows: Debug bounds
+// CLONE_DEPTH (also used for equality), Drop bounds DROP_DEPTH.
+const CLONE_DEPTH: u16 = 100;
+const DROP_DEPTH: u16 = 400;
 
 // A stack overflow aborts the whole binary, so each case runs on its own small-stack thread.
 fn on_small_stack(case: impl FnOnce() + Send + 'static) {

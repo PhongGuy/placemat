@@ -174,4 +174,31 @@ async fn an_empty_board_says_so_and_writes_nothing() {
         note["name"].as_str().unwrap_or_default().contains("empty"),
         "{note}"
     );
+    assert_eq!(
+        note["role"],
+        json!("Status"),
+        "an empty board only warns: {note}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_export_note_leaves_when_a_board_replaces_the_shown_one() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let full = one_box_file(dir.path());
+    let pilot = Pilot::start().await;
+    pilot.ok("launch", common::launch_args("headless")).await;
+    pilot.ok("key", json!({"keys": "ctrl-n"})).await;
+    pilot
+        .ok("tree", json!({"wait_for": {"id": ["board"]}}))
+        .await;
+    pilot.ok("key", json!({"keys": "ctrl-e"})).await;
+    pilot
+        .ok("tree", json!({"wait_for": {"id": ["board-export-note"]}}))
+        .await;
+    pilot.ok("key", json!({"keys": "ctrl-o"})).await;
+    pilot.ok("pick_file", json!({"paths": [&full]})).await;
+    pilot
+        .ok("tree", json!({"wait_for": {"id": ["shape-a"]}}))
+        .await;
+    gone(&pilot, "board-export-note").await;
 }

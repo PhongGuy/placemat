@@ -188,6 +188,25 @@ pub fn export_text(
     Some(clean(&text))
 }
 
+/// How an export note is shown: a warning for an empty board or an unconfirmed write, a
+/// failure for anything else.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoteKind {
+    /// Nothing went wrong that another export would fix differently.
+    Warning,
+    /// The export wrote nothing.
+    Failure,
+}
+
+/// The kind of note [`export_text`] gives for `outcome`.
+pub fn export_kind(outcome: &Result<(Saved, Stats), Failure>) -> NoteKind {
+    match outcome {
+        Ok(_) | Err(Failure::Export(ExportError::Empty)) => NoteKind::Warning,
+        Err(_) => NoteKind::Failure,
+    }
+}
+
 /// "Exporting {name}\u{2026}" with `{name}` the cleaned file name of `path`.
 pub fn progress_text(path: &Path) -> String {
     clean(&format!("Exporting {}\u{2026}", file_name(path)))

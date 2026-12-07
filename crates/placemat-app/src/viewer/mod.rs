@@ -228,8 +228,8 @@ pub fn main_bindings() -> Vec<(&'static str, Box<dyn Action>)> {
 
 /// Binds the viewer's keys: fit, open, new, the saves, the exports and quit to the main view, so
 /// they work from anywhere inside it whether or not a click has focused the board, and the edit
-/// and tool keys to the board editor while no text input in it has the focus. A key that fails to load
-/// is reported and skipped; the rest still bind.
+/// and tool keys to the board editor while no text input in it has the focus. A key that fails
+/// to load is reported and skipped; the rest still bind.
 pub fn init(cx: &mut App) {
     bind(KEY_CONTEXT, main_bindings(), cx);
     bind(EDITOR_KEYS, board_bindings(), cx);

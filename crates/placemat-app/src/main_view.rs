@@ -25,7 +25,8 @@ use crate::updates::{self, Notice, Updater, notice_text};
 use crate::viewer::editor::BoardEditor;
 use crate::viewer::measure::{Faces, GpuiMeasure};
 use crate::viewer::notice::{
-    self, Tickets, WarningList, error_text, export_text, progress_text, readonly_text, warning_list,
+    self, NoteKind, Tickets, WarningList, error_text, export_kind, export_text, progress_text,
+    readonly_text, warning_list,
 };
 use crate::viewer::open::{OpenedBoard, open_board};
 use crate::viewer::{
@@ -113,9 +114,9 @@ pub struct MainView {
     save_warning: Option<SharedString>,
     /// The export in flight, from the key press until its write ends.
     exporting: Option<Exporting>,
-    /// Why the last export failed or went unconfirmed, until an export succeeds or it is
-    /// dismissed.
-    export_note: Option<SharedString>,
+    /// Why the last export failed or went unconfirmed and how to show it, until an export
+    /// succeeds, a board replaces the shown one or it is dismissed.
+    export_note: Option<(NoteKind, SharedString)>,
     /// What happened to the board's file outside Placemat, until a newer fact replaces it, a
     /// save writes the file again or a board replaces it.
     file_note: Option<FileNote>,
@@ -297,8 +298,9 @@ impl MainView {
         .detach();
     }
 
-    /// Shows `opened` in place of the shown board, with its file and notes; clears the error
-    /// and the last save's failure and warning, which belonged to the board it replaces.
+    /// Shows `opened` in place of the shown board, with its file and notes; clears the error,
+    /// the last save's failure and warning and the export note, which belonged to the board it
+    /// replaces.
     fn show(
         &mut self,
         opened: OpenedBoard,
@@ -313,6 +315,7 @@ impl MainView {
             .map(|(path, stamp)| FileState::new(path, stamp));
         self.save_error = None;
         self.save_warning = None;
+        self.export_note = None;
         self.set_file_note(None, cx);
         self.warnings = warning_list(&opened.loaded.warnings);
         self.readonly = match opened.loaded.access {
@@ -569,7 +572,8 @@ impl MainView {
         let name = default_name(file.as_deref(), format);
         if board.is_empty() {
             let empty = Err(Failure::Export(ExportError::Empty));
-            self.export_note = export_text(Path::new(&name), format, &empty).map(Into::into);
+            self.export_note = export_text(Path::new(&name), format, &empty)
+                .map(|text| (export_kind(&empty), text.into()));
             cx.notify();
             return;
         }
@@ -587,7 +591,7 @@ impl MainView {
                     let text = notice::clean(&format!("Could not show the save dialog: {e}"));
                     let _ = this.update(cx, |view, cx| {
                         view.exporting = None;
-                        view.export_note = Some(text.into());
+                        view.export_note = Some((NoteKind::Failure, text.into()));
                         cx.notify();
                     });
                     return;
@@ -610,10 +614,11 @@ impl MainView {
                 .background_executor()
                 .spawn(async move { export::run(&board, format, &target) })
                 .await;
-            let text = export_text(&path, format, &outcome);
+            let note = export_text(&path, format, &outcome)
+                .map(|text| (export_kind(&outcome), SharedString::from(text)));
             let _ = this.update(cx, |view, cx| {
                 view.exporting = None;
-                view.export_note = text.map(Into::into);
+                view.export_note = note;
                 cx.notify();
             });
         })
@@ -1029,35 +1034,34 @@ impl MainView {
         Some(row.test_support().into_any_element())
     }
 
-    /// Why the last export failed or went unconfirmed, until an export succeeds or it is
-    /// dismissed.
+    /// Why the last export failed or went unconfirmed, until an export succeeds, a board
+    /// replaces the shown one or it is dismissed.
     fn export_note_banner(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        let text = self.export_note.clone()?;
+        let (kind, text) = self.export_note.clone()?;
         let theme = cx.theme();
-        let row = banner(
-            "board-export-note",
-            Role::Alert,
-            &text,
-            theme.danger,
-            theme.danger_foreground,
-        )
-        .flex()
-        .items_start()
-        .justify_between()
-        .gap_2()
-        .child(
-            div().flex_none().child(
-                named_button("board-export-note-dismiss")
-                    .ghost()
-                    .small()
-                    .label("Dismiss")
-                    .text_color(theme.danger_foreground)
-                    .on_click(cx.listener(|view, _, _, cx| {
-                        view.export_note = None;
-                        cx.notify();
-                    })),
-            ),
-        );
+        // A warning reads like the unconfirmed save's; only a failed write alerts.
+        let (role, bg, fg) = match kind {
+            NoteKind::Warning => (Role::Status, theme.warning, theme.warning_foreground),
+            NoteKind::Failure => (Role::Alert, theme.danger, theme.danger_foreground),
+        };
+        let row = banner("board-export-note", role, &text, bg, fg)
+            .flex()
+            .items_start()
+            .justify_between()
+            .gap_2()
+            .child(
+                div().flex_none().child(
+                    named_button("board-export-note-dismiss")
+                        .ghost()
+                        .small()
+                        .label("Dismiss")
+                        .text_color(fg)
+                        .on_click(cx.listener(|view, _, _, cx| {
+                            view.export_note = None;
+                            cx.notify();
+                        })),
+                ),
+            );
         Some(row.test_support().into_any_element())
     }
 

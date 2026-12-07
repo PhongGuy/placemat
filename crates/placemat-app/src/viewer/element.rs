@@ -2040,6 +2040,41 @@ mod tests {
     }
 
     #[test]
+    fn path_of_traces_a_set_from_its_own_origin() {
+        let text = "placemat-board version=0\n\narrow \"aHead002\" {\n    from 0 0\n    seed 7\n    \
+                    to 100 100\n    head start=none end=arrow\n    stroke \"#1e1e1e\" width=2 roughness=1 dash=solid\n    \
+                    z \"a1\"\n}\n";
+        let board = placemat_core::board::load(text.as_bytes()).unwrap().board;
+        let scene = Scene::build(&board, &MEASURE);
+        let v = scene.visible(scene.bounds().unwrap()).next().unwrap();
+        let stroke = board.get(v.id).unwrap().stroke;
+        let head = v.geometry.rough.last().unwrap();
+        assert_ne!(head.at, (0.0, 0.0), "the end head sits at the shaft end");
+        // The head traced from the element must land where its ops traced from its own origin do.
+        let mut home = head.clone();
+        home.at = (0.0, 0.0);
+        let view = fitted(&scene);
+        let trace_at = |set: &OpSet, origin: (f64, f64)| {
+            let path = path_of(
+                set,
+                None,
+                &stroke,
+                None,
+                origin,
+                view.camera,
+                (0.0, 0.0),
+                view.scale,
+            );
+            format!("{:?}", path.unwrap())
+        };
+        assert_eq!(
+            trace_at(head, v.origin),
+            trace_at(&home, head.origin_in(v.origin)),
+            "path_of traces the head from its own origin"
+        );
+    }
+
+    #[test]
     fn thin_ink_paints_its_spine_from_the_spine_origin() {
         let board = freedraw_board();
         let scene = Scene::build(&board, &MEASURE);

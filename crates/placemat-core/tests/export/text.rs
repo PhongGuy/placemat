@@ -90,6 +90,48 @@ fn normal_and_code_draw_inter_glyphs() {
     }
 }
 
+/// A def's path data, by its id.
+fn def<'a>(svg: &'a str, id: &str) -> Option<&'a str> {
+    let at = format!("<path id=\"{id}\" d=\"");
+    let rest = svg.lines().find_map(|l| l.strip_prefix(at.as_str()))?;
+    rest.split('"').next()
+}
+
+#[test]
+fn two_faces_sharing_a_glyph_id_each_get_their_own_def() {
+    // Two printable chars, one per face, that the faces map to the same glyph id.
+    let printable = || ('!'..='~').chain('\u{a1}'..='\u{17f}');
+    let (hand, inter, g) = printable()
+        .filter_map(|h| Some((h, M.glyph(h, FontFamily::Hand)?)))
+        .filter(|&(_, g)| M.outline(FontFamily::Hand, g).is_some())
+        .find_map(|(h, g)| {
+            let i = printable().find(|&i| {
+                M.glyph(i, FontFamily::Normal) == Some(g)
+                    && M.outline(FontFamily::Normal, g).is_some()
+            })?;
+            Some((h, i, g))
+        })
+        .expect("a glyph id both faces use");
+    let mut b = text(&hand.to_string(), FontFamily::Hand, Align::Left);
+    let mut t = Text::new(Point::new(0, 400), inter.to_string());
+    t.font.family = FontFamily::Normal;
+    b.insert(Element::new(
+        ElementId::new("u").unwrap(),
+        Seed::new(1).unwrap(),
+        ZKey::new("a2").unwrap(),
+        Kind::Text(t),
+    ))
+    .unwrap();
+    let svg = svg_of(&b);
+    let (h, i) = (format!("h{g}"), format!("i{g}"));
+    let hrefs: Vec<String> = uses(&svg).into_iter().map(|u| u.0).collect();
+    assert_eq!(hrefs, [format!("#{h}"), format!("#{i}")], "{svg}");
+    let (hd, id) = (def(&svg, &h).unwrap(), def(&svg, &i).unwrap());
+    assert_ne!(hd, id, "each face keeps its own outline");
+    clean(&svg);
+    parses(&svg);
+}
+
 #[test]
 fn glyphs_advance_by_the_measure_and_sit_on_its_baseline() {
     let u = uses(&svg_of(&text("Wa", FontFamily::Hand, Align::Left)));

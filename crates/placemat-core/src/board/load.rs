@@ -92,6 +92,11 @@ pub enum Warning {
         /// The element.
         id: ElementId,
     },
+    /// The board holds data this build does not understand, kept so a save writes it back.
+    NewerData {
+        /// Elements holding such data plus unknown top-level nodes; 0 when only the header has it.
+        elements: usize,
+    },
     /// The file is larger than [`LIMITS`]`.team_bytes`, too large to share comfortably.
     OverTeamLimit {
         /// The file's size.
@@ -148,6 +153,7 @@ pub enum LoadError {
 /// a malformed z key is replaced by the empty key (written `z ""`, painted last), each with a
 /// warning. Later duplicate ids are renamed deterministically, and an arrow end bound to a
 /// missing id becomes a free end at the arrow's other end, clamped to ±2^24, each with a warning.
+/// A load that keeps unknown data reports one [`Warning::NewerData`] first.
 ///
 /// # Errors
 ///
@@ -190,6 +196,9 @@ pub fn load(bytes: &[u8]) -> Result<Loaded, LoadError> {
             }),
     );
     let board = assemble(text, board, mapped)?;
+    if let Some(newer) = newer_data(&board) {
+        warnings.insert(0, newer);
+    }
     if bytes.len() > LIMITS.team_bytes {
         warnings.push(Warning::OverTeamLimit { bytes: bytes.len() });
     }
@@ -203,6 +212,19 @@ pub fn load(bytes: &[u8]) -> Result<Loaded, LoadError> {
         warnings,
         access,
     })
+}
+
+/// One warning for whatever unknown data the assembled board still holds, so entries a repair
+/// dropped are not counted; `None` when it holds none.
+fn newer_data(board: &Board) -> Option<Warning> {
+    let elements = board
+        .elements
+        .values()
+        .filter(|e| !e.unknown.is_empty())
+        .count()
+        + board.keyed.values().map(Vec::len).sum::<usize>()
+        + board.unkeyed.len();
+    (elements > 0 || !board.header.is_empty()).then_some(Warning::NewerData { elements })
 }
 
 /// The reader's bounds for a board: an element block holds lines, so depth 4 leaves room for
@@ -747,15 +769,31 @@ fn arrow_end(line: &Node, x: &mut Extra) -> Result<ArrowEnd, Bad> {
         Some(Value::String(_))
     ) {
         known_key_in_wrong_form(line, &["x", "y"])?;
-        return point(line, x).map(ArrowEnd::Free);
+        let at = point(line, x)?;
+        canonical_end_entries(line, x);
+        return Ok(ArrowEnd::Free(at));
     }
     let ([target], [ax, ay]) = fixed_split(line, ["x", "y"], x)?;
+    canonical_end_entries(line, x);
     let id = ElementId::new(string(target)?).ok_or_else(|| bad(target.start, "expected an id"))?;
     let fraction = |e: &Entry| number(e, 4, 0, ANCHOR_MAX.into());
     Ok(ArrowEnd::Bound {
         target: id,
         anchor: Anchor::new(fraction(ax)?, fraction(ay)?),
     })
+}
+
+/// Orders an end line's kept unknown entries as a newer build writes them: `float`, then
+/// `port`, then the rest, each group in source order, so the model only holds canonical form.
+fn canonical_end_entries(line: &Node, x: &mut Extra) {
+    let rank = |entry: &String| match entry {
+        e if e.starts_with("float=") => 0,
+        e if e.starts_with("port=") => 1,
+        _ => 2,
+    };
+    if let Some(entries) = x.get_mut(&line.name) {
+        entries.sort_by_key(rank);
+    }
 }
 
 fn heads(line: &Node, x: &mut Extra) -> Result<Heads, Bad> {

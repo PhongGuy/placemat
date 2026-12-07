@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
-use super::ZKey;
+use super::{End, ZKey};
 
 /// Longest element id, in characters.
 const MAX_ID_LEN: usize = 32;
@@ -552,6 +552,15 @@ impl Element {
             kind,
             unknown: Unknown::default(),
         }
+    }
+
+    /// Forgets the unknown entries kept on `end`'s line, for an edit that rebinds or frees it.
+    pub(crate) fn clear_end_entries(&mut self, end: End) {
+        let line = match end {
+            End::From => "from",
+            End::To => "to",
+        };
+        self.unknown.entries.remove(line);
     }
 
     /// A rough heap and inline size: a fixed per-element overhead, 8 B per path point, and the

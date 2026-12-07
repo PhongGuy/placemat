@@ -4,7 +4,7 @@ use placemat_core::board::{
     Access, Board, Kind, LIMITS, LoadError, Loaded, Seed, Warning, WriteError, load, write,
 };
 
-use crate::fixtures::CANONICAL;
+use crate::fixtures::{CANONICAL, newer_data};
 use crate::util::{ALL_KINDS, all_kinds_board, fixture, id, labelled};
 
 const HEAD: &str = "placemat-board version=0\n\n";
@@ -302,7 +302,7 @@ fn every_canonical_board_loads_the_same_with_crlf_line_endings() {
         let crlf = lf.replace('\n', "\r\n");
         let loaded = load(crlf.as_bytes()).unwrap_or_else(|e| panic!("{name}: {e:?}"));
         assert_eq!(loaded.access, Access::ReadWrite, "{name}");
-        assert!(loaded.warnings.is_empty(), "{name}: {:?}", loaded.warnings);
+        assert_eq!(loaded.warnings, newer_data(name), "{name}");
         assert_eq!(loaded.board, ok(&lf).board, "{name}");
         assert_eq!(write(&loaded.board).unwrap(), lf, "{name}");
     }

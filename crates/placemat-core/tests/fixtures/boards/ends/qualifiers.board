@@ -1,0 +1,55 @@
+placemat-board version=0
+
+arrow "e1" {
+    from "r1" x=1 y=0.5
+    seed 1
+    to "r2" x=0 y=0.5
+    head start=none end=arrow
+    stroke "#1e1e1e" width=2 roughness=1 dash=solid
+    z "a3"
+}
+
+arrow "e2" {
+    from "r1" x=1 y=0.25
+    seed 2
+    to "r2" x=0 y=0.25 float=#true
+    head start=none end=arrow
+    stroke "#1e1e1e" width=2 roughness=1 dash=solid
+    z "a4"
+}
+
+arrow "e3" {
+    from "r1" x=1 y=0.75
+    seed 3
+    to "r2" x=0 y=0.42 port="user_id"
+    head start=none end=arrow
+    stroke "#1e1e1e" width=2 roughness=1 dash=solid
+    z "a5"
+}
+
+arrow "e4" {
+    from "r1" x=1 y=1 float=#true port="id"
+    seed 4
+    to "r2" x=0 y=1 float=#true port="user_id"
+    head start=none end=arrow
+    stroke "#1e1e1e" width=2 roughness=1 dash=solid
+    z "a6"
+}
+
+rect "r1" {
+    at 0 0
+    seed 5
+    size 200 100
+    fill none
+    stroke "#1e1e1e" width=2 roughness=1 dash=solid
+    z "a1"
+}
+
+rect "r2" {
+    at 400 0
+    seed 6
+    size 200 100
+    fill none
+    stroke "#1e1e1e" width=2 roughness=1 dash=solid
+    z "a2"
+}

@@ -14,6 +14,7 @@ mod defaults;
 mod delete;
 mod document;
 mod empty_text;
+mod end_entries;
 mod fill;
 mod flip;
 mod handles;

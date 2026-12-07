@@ -704,8 +704,12 @@ mod tests {
     // leftover work directory blocks every later install of that version.
     #[test]
     fn bundle_cleans_up_read_only_directories() {
-        let dir = tempfile::tempdir().unwrap();
+        // The tempdir sits in a parent the test owns, so the test can see its own cleanup.
+        let parent = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir_in(parent.path()).unwrap();
         let bundle = bundle_in(dir.path());
+        // Gives the installed read-only `ro/` write back before `dir` is removed, panic or not.
+        let writable = ModeGuard(bundle.join("ro"));
         let ro = |tail: &[E<'static>]| {
             let mut entries = vec![
                 TOP,
@@ -728,6 +732,9 @@ mod tests {
             assert_eq!(leftovers(dir.path()), ["Placemat.app"]);
         }
         assert_eq!(mode(&bundle.join("ro")) & 0o777, 0o555);
+        drop(writable);
+        drop(dir);
+        assert!(leftovers(parent.path()).is_empty());
     }
 
     // A directory its owner cannot open could not be emptied by a cleanup that never changes

@@ -872,3 +872,20 @@ fn a_set_with_a_non_finite_origin_falls_back_to_the_box() {
         assert!(checked(g, 10.0, 5.0).fallback, "{at:?} is rejected");
     }
 }
+
+#[test]
+fn bounds_place_each_set_at_its_own_origin() {
+    let g = Geometry {
+        rough: vec![OpSet {
+            kind: SetKind::Stroke,
+            ops: vec![Op::Move(0.0, 0.0), Op::Line(10.0, 5.0)],
+            at: (1000.0, 2000.0),
+        }],
+        ..Geometry::default()
+    };
+    assert_eq!(
+        super::ops_bounds((1.0, 1.0), &g, 2.0),
+        Some(Rect::new(1000.0, 2000.0, 1012.0, 2007.0)),
+        "origin + at + op, padded by half the stroke width"
+    );
+}

@@ -34,17 +34,20 @@ pub(super) fn touches(
 
 /// Every outline subpath as world-space polyline vertices, cubics split into straight steps.
 fn flatten(g: &Geometry, origin: (f64, f64)) -> Vec<Vec<(f64, f64)>> {
-    let world = |x: f32, y: f32| (origin.0 + f64::from(x), origin.1 + f64::from(y));
     let mut paths: Vec<Vec<(f64, f64)>> = Vec::new();
     for set in &g.outline {
+        // Each set's ops are local to its own origin, the element origin plus its offset.
+        let at = set.origin_in(origin);
+        let world = |x: f32, y: f32| (at.0 + f64::from(x), at.1 + f64::from(y));
         for op in &set.ops {
             if let Op::Move(x, y) = *op {
                 paths.push(vec![world(x, y)]);
                 continue;
             }
-            // A set that starts without a move draws from the origin.
+            // A set that starts without a move continues the previous path, or with none
+            // yet, draws from its own origin.
             if paths.is_empty() {
-                paths.push(vec![origin]);
+                paths.push(vec![at]);
             }
             let Some(path) = paths.last_mut() else {
                 continue;
@@ -52,7 +55,7 @@ fn flatten(g: &Geometry, origin: (f64, f64)) -> Vec<Vec<(f64, f64)>> {
             match *op {
                 Op::Line(x, y) => path.push(world(x, y)),
                 Op::Cubic([c1x, c1y, c2x, c2y, x, y]) => {
-                    let p0 = path.last().copied().unwrap_or(origin);
+                    let p0 = path.last().copied().unwrap_or(at);
                     let (p1, p2, p3) = (world(c1x, c1y), world(c2x, c2y), world(x, y));
                     for i in 1..=CUBIC_STEPS {
                         let t = f64::from(i) / f64::from(CUBIC_STEPS);
@@ -187,6 +190,27 @@ mod tests {
         assert!(
             touches(&solid, (0.0, 0.0), (0.0, -7.0), 0.01, true),
             "a tip, solid"
+        );
+    }
+
+    #[test]
+    fn an_outline_set_is_hit_at_its_own_origin() {
+        use super::super::{Geometry, Op, OpSet, SetKind};
+        let g = Geometry {
+            outline: vec![OpSet {
+                kind: SetKind::Stroke,
+                ops: vec![Op::Move(0.0, 0.0), Op::Line(10.0, 0.0)],
+                at: (1000.0, 0.0),
+            }],
+            ..Geometry::default()
+        };
+        assert!(
+            touches(&g, (0.0, 0.0), (1005.0, 0.2), 0.5, false),
+            "on the moved segment"
+        );
+        assert!(
+            !touches(&g, (0.0, 0.0), (5.0, 0.2), 0.5, false),
+            "not where it would be without at"
         );
     }
 }

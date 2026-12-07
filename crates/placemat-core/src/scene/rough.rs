@@ -765,29 +765,28 @@ fn bounds(origin: (f64, f64), g: &Geometry, stroke_width: f32, block: (f32, f32)
 }
 
 fn ops_bounds(origin: (f64, f64), g: &Geometry, stroke_width: f32) -> Option<Rect> {
-    let all = g.rough.iter().chain(&g.outline).flat_map(|s| &s.ops);
-    let (x0, y0, x1, y1) = all.flat_map(points).fold(
+    // Each set's points are local to its own origin, so place them in world space before folding.
+    let all = g.rough.iter().chain(&g.outline).flat_map(|s| {
+        let o = s.origin_in(origin);
+        s.ops
+            .iter()
+            .flat_map(points)
+            .map(move |(x, y)| (o.0 + f64::from(x), o.1 + f64::from(y)))
+    });
+    let (x0, y0, x1, y1) = all.fold(
         (
             f64::INFINITY,
             f64::INFINITY,
             f64::NEG_INFINITY,
             f64::NEG_INFINITY,
         ),
-        |(a, b, c, d), (x, y)| {
-            let (x, y) = (f64::from(x), f64::from(y));
-            (a.min(x), b.min(y), c.max(x), d.max(y))
-        },
+        |(a, b, c, d), (x, y)| (a.min(x), b.min(y), c.max(x), d.max(y)),
     );
     if x0 > x1 {
         return None;
     }
     let pad = f64::from(stroke_width) / 2.0;
-    Some(Rect::new(
-        origin.0 + x0 - pad,
-        origin.1 + y0 - pad,
-        origin.0 + x1 + pad,
-        origin.1 + y1 + pad,
-    ))
+    Some(Rect::new(x0 - pad, y0 - pad, x1 + pad, y1 + pad))
 }
 
 #[cfg(test)]

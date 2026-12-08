@@ -4,7 +4,15 @@
 
 ## Status
 
-Early, with the first piece of boards in place. You can make a new board or open a `.board` file, draw rectangles, ellipses, diamonds, lines and arrows from the toolbar or by key (V, R, D, O, A, L or 1 to 6, with Shift for squares and 15 degree angles), select, move and delete shapes, undo and redo, and save. The window asks before discarding unsaved changes and reloads a board that git or another program changed on disk. Text, freehand drawing, styling, connectors, ERDs and pages are not built yet. The plan lives in the [issue tracker](https://github.com/PhongGuy/placemat/issues).
+Boards work; the rest is still to come. You can make a new board or open a `.board` file, pan and zoom around it, and draw rectangles, ellipses, diamonds, lines, arrows, text and freehand ink from the toolbar or by key (V, R, D, O, A, L, T, P or 1 to 8, with Shift for squares and 15 degree angles). Arrows attach to the shapes they point at and stay attached while you move them; hold Ctrl (Cmd on macOS) to drop an end without attaching it. Double-click a shape or arrow to label it, or empty canvas to add text; Enter edits the text of the selected one. You can select, move, resize and delete shapes, restyle them from the style card (stroke and fill colour, fill pattern, width, roughness, dash and arrowheads), copy, cut, paste and duplicate them (Ctrl+C, X, V and D), undo and redo, save, and export a board as SVG (Ctrl+E) or PNG (Ctrl+Shift+E). Ctrl+0 fits the board to the window.
+
+The window asks before discarding unsaved changes and reloads a board that git or another program changed on disk. A board made by a newer Placemat opens read-only rather than losing what this version does not understand. The file format is frozen at version 1 and described in [FORMAT.md](crates/placemat-core/FORMAT.md).
+
+Diagrams with snapping connectors, ERD tables from DBML, markdown pages and syncing through Potluck are not built yet. The plan lives in the [issue tracker](https://github.com/PhongGuy/placemat/issues).
+
+## Install
+
+Download Placemat for Linux, macOS or Windows from the [latest release](https://github.com/PhongGuy/placemat/releases/latest). The release notes say which file to pick and what to do the first time you open it.
 
 ## Build and run
 
@@ -18,7 +26,7 @@ That installs `placemat` in `~/.cargo/bin` (or `PREFIX=<dir>` for `<dir>/bin`) a
 
 ## Updates
 
-A release build checks GitHub for a newer release at launch and then every 24 hours while it runs. Each check fetches `latest.json` and its signature from the project's GitHub releases. The request sends your IP address and the User-Agent `placemat/<version>`, with only the `accept`, `accept-encoding` and `host` headers besides and no query string. Nothing else is sent. When a newer release exists, the app shows a notice; the release itself is downloaded only when you click Install. For an install the updater manages, it replaces the app when you quit; otherwise the notice links to the release page.
+A release build checks GitHub for a newer release at launch and then every 24 hours while it runs. Each check fetches `latest.json` and its signature from the project's GitHub releases. The request sends your IP address and the User-Agent `placemat/<version>`, with only the `accept`, `accept-encoding` and `host` headers besides and no query string. Nothing else is sent. When a newer release exists, the app shows a notice; the release itself is downloaded only when you click Install. Before anything is installed, the manifest's signature is checked and the download must match the SHA-256 digest the manifest lists. When you quit, the AppImage or the macOS app is replaced in place and the Windows installer runs; a `.deb` install is left to your package manager, so its notice links to the release page instead.
 
 A download is staged as `placemat-update-*` files beside the AppImage or app bundle, or in the temp directory for the Windows installer, and each launch cleans up what an earlier run left there. On a filesystem that refuses file locks, such as some NFS mounts, that cleanup keeps the files rather than deleting them; they are safe to delete by hand while Placemat is not running.
 

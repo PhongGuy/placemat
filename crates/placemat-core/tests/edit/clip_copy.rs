@@ -102,7 +102,7 @@ fn an_end_that_stays_bound_keeps_its_qualifiers() {
     assert!(text.contains(QUALIFIED_TO), "{text}");
 }
 
-/// (#171) A freed end is a fixed end, so a newer build's qualifiers go with the binding.
+/// A freed end is a fixed end, so a newer build's qualifiers go with the binding.
 #[test]
 fn an_end_freed_by_the_copy_drops_its_qualifiers() {
     let d = doc_from_text(&qualified());

@@ -68,7 +68,15 @@ actions!(
         /// Picks the pen tool.
         PickPen,
         /// Opens the text editor on the one selected text, box or arrow.
-        EditSelection
+        EditSelection,
+        /// Copies the selected shapes to the clipboard as board text.
+        CopySelection,
+        /// Copies the selected shapes to the clipboard, then deletes them.
+        CutSelection,
+        /// Adds the shapes on the clipboard to the board, offset into view.
+        Paste,
+        /// Adds a copy of the selected shapes beside them, leaving the clipboard alone.
+        DuplicateSelection
     ]
 );
 
@@ -190,6 +198,10 @@ pub fn board_bindings() -> Vec<(&'static str, Box<dyn Action>)> {
         ("ctrl-y", Box::new(Redo)),
         ("escape", Box::new(Cancel)),
         ("enter", Box::new(EditSelection)),
+        ("secondary-c", Box::new(CopySelection)),
+        ("secondary-x", Box::new(CutSelection)),
+        ("secondary-v", Box::new(Paste)),
+        ("secondary-d", Box::new(DuplicateSelection)),
     ]
 }
 

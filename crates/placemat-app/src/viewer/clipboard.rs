@@ -1,6 +1,6 @@
 //! Where pasted shapes land and the words a refused copy, cut, paste or duplicate shows.
 
-use placemat_core::board::WriteError;
+use placemat_core::board::{LoadError, WriteError};
 use placemat_core::edit::EditError;
 use placemat_core::edit::clip::PasteError;
 use placemat_core::scene::{Camera, Rect};
@@ -16,6 +16,8 @@ pub const READ_ONLY: &str =
 pub const TOO_FAR: &str = "Those shapes would land too far from the middle of the board";
 /// The banner text when the copied shapes would pass the board size limit.
 pub const TOO_LARGE: &str = "Those shapes are too large to copy";
+/// The banner text when the pasted board is over the size or a load limit.
+pub const TOO_LARGE_TO_PASTE: &str = "Those shapes are too large to paste";
 
 /// The screen distance in logical pixels between one paste and the next.
 const STEP_PX: f64 = 20.0;
@@ -92,12 +94,17 @@ pub fn copy_notice(err: &WriteError) -> &'static str {
 /// The banner text for a refused paste or duplicate.
 pub fn paste_notice(err: &PasteError) -> String {
     match err {
+        // A board the loader refuses for its size is still shapes, just too many of them.
+        PasteError::NotABoard(LoadError::TooLarge | LoadError::OverLimit { .. }) => {
+            TOO_LARGE_TO_PASTE.to_owned()
+        }
         PasteError::NotABoard(_) | PasteError::Empty => NOT_SHAPES.to_owned(),
         PasteError::Newer { found } => format!(
             "Those shapes come from a newer Placemat (board version {found}), so they cannot be pasted"
         ),
         PasteError::Limit(r) => refusal(r).to_owned(),
         PasteError::Edit(EditError::OutOfRange { .. }) => TOO_FAR.to_owned(),
-        PasteError::Write(_) | PasteError::Edit(_) | _ => NOT_ADDED.to_owned(),
+        PasteError::Write(e) => copy_notice(e).to_owned(),
+        PasteError::Edit(_) | _ => NOT_ADDED.to_owned(),
     }
 }

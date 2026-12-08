@@ -97,7 +97,7 @@ fn an_invalid_z_key_paints_last() {
 #[test]
 fn a_rename_skips_ids_used_later_in_the_file() {
     let text = format!(
-        "placemat-board version=0\n\n{}\n{}\n{}",
+        "placemat-board version=1\n\n{}\n{}\n{}",
         rect_block("a1Xq"),
         rect_block("a1Xq"),
         rect_block("8nZl40fQKON")
@@ -117,7 +117,7 @@ fn a_rename_skips_ids_used_later_in_the_file() {
 #[test]
 fn an_unknown_node_claims_its_id_first() {
     let unknown_first = format!(
-        "placemat-board version=0\n\nwidget \"a1Xq\"\n\n{}",
+        "placemat-board version=1\n\nwidget \"a1Xq\"\n\n{}",
         rect_block("a1Xq")
     );
     let loaded = load(unknown_first.as_bytes()).unwrap();
@@ -132,7 +132,7 @@ fn an_unknown_node_claims_its_id_first() {
         ]
     );
     let element_first = format!(
-        "placemat-board version=0\n\n{}\nwidget \"a1Xq\"\n",
+        "placemat-board version=1\n\n{}\nwidget \"a1Xq\"\n",
         rect_block("a1Xq")
     );
     let loaded = load(element_first.as_bytes()).unwrap();
@@ -142,7 +142,7 @@ fn an_unknown_node_claims_its_id_first() {
 
 #[test]
 fn a_collapsed_end_is_clamped_into_the_coordinate_range() {
-    let text = "placemat-board version=0\n\nrect \"big\" {\n    at 16777216 10\n    seed 1\n    size 16777216 -3\n    fill none\n    stroke \"#000000\" width=1 roughness=0 dash=solid\n    z \"a1\"\n}\n\narrow \"k\" {\n    from \"big\" x=1 y=0.5\n    seed 2\n    to \"gone\" x=0 y=0\n    head start=none end=arrow\n    stroke \"#000000\" width=1 roughness=0 dash=solid\n    z \"a2\"\n}\n";
+    let text = "placemat-board version=1\n\nrect \"big\" {\n    at 16777216 10\n    seed 1\n    size 16777216 -3\n    fill none\n    stroke \"#000000\" width=1 roughness=0 dash=solid\n    z \"a1\"\n}\n\narrow \"k\" {\n    from \"big\" x=1 y=0.5\n    seed 2\n    to \"gone\" x=0 y=0\n    head start=none end=arrow\n    stroke \"#000000\" width=1 roughness=0 dash=solid\n    z \"a2\"\n}\n";
     let written = write(&load(text.as_bytes()).unwrap().board).unwrap();
     // x: 2^24 + 2^24 clamps to 2^24; y: 10 + floor(-3 * 0.5) = 8.
     assert!(written.contains("\n    to 16777216 8\n"), "{written}");

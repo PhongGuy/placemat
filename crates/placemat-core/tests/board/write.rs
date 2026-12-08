@@ -11,7 +11,7 @@ fn writes_every_kind_in_canonical_form() {
 
 #[test]
 fn an_empty_board_is_one_header_line() {
-    assert_eq!(write(&Board::new()).unwrap(), "placemat-board version=0\n");
+    assert_eq!(write(&Board::new()).unwrap(), "placemat-board version=1\n");
 }
 
 #[test]

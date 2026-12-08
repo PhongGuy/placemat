@@ -3,6 +3,7 @@
 use std::io::Read;
 use std::path::Path;
 
+use super::load::{SNIFF_BYTES, newer_than_build};
 use super::{DiskStamp, LIMITS, LoadError, Loaded, load};
 
 /// Why a board file could not be opened.
@@ -25,34 +26,50 @@ pub enum OpenError {
 
 /// Reads and loads the board at `path`, following symlinks. Refuses a path that is not a regular
 /// file, before or after opening it, and a board over [`LIMITS`]`.hard_bytes` whether that shows
-/// in its metadata or only while reading; fails on I/O or load errors.
+/// in its metadata or only while reading; fails on I/O or load errors. A file over the cap whose
+/// header names a newer version is `OpenError::Load(LoadError::Newer)`.
 pub fn read_file(path: &Path) -> Result<Loaded, OpenError> {
     Ok(read_file_stamped(path)?.0)
 }
 
 /// [`read_file`], also returning the stamp of the file as read: its resolved path, the opened
-/// handle's metadata and the hash of the bytes loaded.
+/// handle's metadata and the hash of the bytes loaded. A file over the cap whose header names a
+/// newer version is `OpenError::Load(LoadError::Newer)`.
 pub fn read_file_stamped(path: &Path) -> Result<(Loaded, DiskStamp), OpenError> {
     let max = u64::try_from(LIMITS.hard_bytes).unwrap_or(u64::MAX);
     // The open never blocks, so a FIFO swapped in after the stat is caught by the fstat; the
     // capped read then catches a file that grew past the limit after both checks.
     let (file, meta) = crate::fsx::open_regular(path)?.ok_or(OpenError::NotAFile)?;
     if meta.len() > max {
-        return Err(OpenError::TooLarge);
+        // Only the header is read, so a too-big newer board can still say it is newer.
+        let mut prefix = Vec::with_capacity(SNIFF_BYTES);
+        (&file)
+            .take(u64::try_from(SNIFF_BYTES).unwrap_or(u64::MAX))
+            .read_to_end(&mut prefix)?;
+        return Err(too_large(&prefix));
     }
     let bytes = read_capped(file, max)?;
     let stamp = DiskStamp::new(std::fs::canonicalize(path)?, &meta, &bytes);
     Ok((load(&bytes)?, stamp))
 }
 
-/// Reads all of `r`, refusing it as [`OpenError::TooLarge`] once more than `max` bytes come back.
+/// Reads all of `r`, refusing it through [`too_large`] once more than `max` bytes come back.
 fn read_capped(r: impl Read, max: u64) -> Result<Vec<u8>, OpenError> {
     let mut bytes = Vec::new();
     r.take(max.saturating_add(1)).read_to_end(&mut bytes)?;
     if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > max {
-        return Err(OpenError::TooLarge);
+        return Err(too_large(&bytes));
     }
     Ok(bytes)
+}
+
+/// The error for a board over the cap: [`LoadError::Newer`] when `prefix` holds a header naming
+/// a newer version, else [`OpenError::TooLarge`].
+fn too_large(prefix: &[u8]) -> OpenError {
+    match newer_than_build(prefix) {
+        Some(found) => OpenError::Load(LoadError::Newer { found }),
+        None => OpenError::TooLarge,
+    }
 }
 
 #[cfg(test)]
@@ -60,6 +77,7 @@ mod tests {
     use std::io::{Cursor, Read as _};
 
     use super::{OpenError, read_capped};
+    use crate::board::{LoadError, VERSION};
 
     #[test]
     fn one_byte_over_the_cap_is_too_large() {
@@ -77,5 +95,16 @@ mod tests {
     fn a_short_read_is_read() {
         let got = read_capped(Cursor::new(b"abc"), 8).unwrap();
         assert_eq!(got, b"abc", "bytes read");
+    }
+
+    #[test]
+    fn a_capped_read_past_the_cap_with_a_newer_header_is_newer() {
+        let mut bytes = format!("placemat-board version={}\n", VERSION + 1).into_bytes();
+        bytes.resize(41, b'\n');
+        let got = read_capped(Cursor::new(bytes), 40);
+        assert!(
+            matches!(&got, Err(OpenError::Load(LoadError::Newer { found })) if *found == VERSION + 1),
+            "{got:?}"
+        );
     }
 }

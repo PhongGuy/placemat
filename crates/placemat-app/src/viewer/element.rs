@@ -1198,7 +1198,7 @@ mod tests {
     #[test]
     fn ink_fills_nonzero_in_the_stroke_colour_and_never_dashes() {
         // A short dashed stroke, so a stroke of its outline would fit under the dash cap.
-        let text = "placemat-board version=0\n\nfreedraw \"f7Hj2kLm\" {\n    at 0 0\n    seed 1\n    \
+        let text = "placemat-board version=1\n\nfreedraw \"f7Hj2kLm\" {\n    at 0 0\n    seed 1\n    \
                     points 0 0 100 0 100 60\n    stroke \"#1e1e1e\" width=2 roughness=1 dash=dashed\n    \
                     z \"a8\"\n}\n";
         let board = placemat_core::board::load(text.as_bytes()).unwrap().board;
@@ -2168,7 +2168,7 @@ mod tests {
 
     #[test]
     fn a_set_paints_from_its_own_origin_exactly_at_any_distance() {
-        let text = "placemat-board version=0\n\narrow \"aHead001\" {\n    from 0 0\n    seed 7\n    \
+        let text = "placemat-board version=1\n\narrow \"aHead001\" {\n    from 0 0\n    seed 7\n    \
                     to 100 100\n    head start=none end=arrow\n    stroke \"#1e1e1e\" width=2 roughness=1 dash=solid\n    \
                     z \"a1\"\n}\n";
         let board = placemat_core::board::load(text.as_bytes()).unwrap().board;
@@ -2203,7 +2203,7 @@ mod tests {
 
     #[test]
     fn path_of_traces_a_set_from_its_own_origin() {
-        let text = "placemat-board version=0\n\narrow \"aHead002\" {\n    from 0 0\n    seed 7\n    \
+        let text = "placemat-board version=1\n\narrow \"aHead002\" {\n    from 0 0\n    seed 7\n    \
                     to 100 100\n    head start=none end=arrow\n    stroke \"#1e1e1e\" width=2 roughness=1 dash=solid\n    \
                     z \"a1\"\n}\n";
         let board = placemat_core::board::load(text.as_bytes()).unwrap().board;
@@ -2296,7 +2296,7 @@ mod tests {
 
     #[test]
     fn a_far_vertex_paints_within_half_a_pixel_at_full_zoom() {
-        let text = "placemat-board version=0\n\nline \"farLine1\" {\n    at 0 0\n    seed 7\n    \
+        let text = "placemat-board version=1\n\nline \"farLine1\" {\n    at 0 0\n    seed 7\n    \
                     points 0 0 16777214.7 0 16777216 5\n    stroke \"#1e1e1e\" width=2 roughness=0 dash=solid\n    \
                     z \"a1\"\n}\n";
         let board = placemat_core::board::load(text.as_bytes()).unwrap().board;

@@ -133,7 +133,7 @@ fn broken(dir: &Path) -> (PathBuf, String) {
     let path = dir.join("broken.board");
     std::fs::write(
         &path,
-        "placemat-board version=0\n\nrect \"a\" {\n    at 0 0\n",
+        "placemat-board version=1\n\nrect \"a\" {\n    at 0 0\n",
     )
     .unwrap();
     let at = match read_file(&path) {

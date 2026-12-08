@@ -12,7 +12,7 @@ fn round(text: &str) -> String {
 /// A board of one arrow "e" whose `to` line is `to`, beside a rect "r" it may bind to.
 fn with_to(to: &str) -> String {
     format!(
-        "placemat-board version=0\n\narrow \"e\" {{\n    from 0 0\n    seed 1\n    {to}\n    head start=none end=arrow\n    stroke \"#1e1e1e\" width=2 roughness=1 dash=solid\n    z \"a2\"\n}}\n\nrect \"r\" {{\n    at 100 0\n    seed 2\n    size 200 100\n    fill none\n    stroke \"#1e1e1e\" width=2 roughness=1 dash=solid\n    z \"a1\"\n}}\n"
+        "placemat-board version=1\n\narrow \"e\" {{\n    from 0 0\n    seed 1\n    {to}\n    head start=none end=arrow\n    stroke \"#1e1e1e\" width=2 roughness=1 dash=solid\n    z \"a2\"\n}}\n\nrect \"r\" {{\n    at 100 0\n    seed 2\n    size 200 100\n    fill none\n    stroke \"#1e1e1e\" width=2 roughness=1 dash=solid\n    z \"a1\"\n}}\n"
     )
 }
 
@@ -115,7 +115,7 @@ fn ports_past_the_unknown_budget_are_refused_like_any_unknown_data() {
 }
 
 /// Rect "a" and arrow "x" from a, qualified at both ends, its `to` bound to a missing id.
-pub(crate) const DANGLING_QUALIFIED: &str = r##"placemat-board version=0
+pub(crate) const DANGLING_QUALIFIED: &str = r##"placemat-board version=1
 
 rect "a" {
     at 0 0

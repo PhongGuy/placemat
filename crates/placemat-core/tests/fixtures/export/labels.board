@@ -1,4 +1,4 @@
-placemat-board version=0
+placemat-board version=1
 
 text "lHand001" {
     at 0 0

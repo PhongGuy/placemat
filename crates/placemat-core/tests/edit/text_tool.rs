@@ -3,6 +3,7 @@
 use placemat_core::board::{Boxed, Element, Kind, Limit, Path, Point, Size, Stroke, Text, write};
 use placemat_core::edit::{Document, Effect, TextTarget, ToolKind};
 
+use crate::board_util::newer_board;
 use crate::create::{empty, feed, left, tools, up};
 use crate::util::{STUB, arrow, board_of, doc, doc_from_text, el, filled, free, id, rect, sel};
 
@@ -50,9 +51,7 @@ fn mixed() -> Document {
 
 /// `mixed` from a newer format, which loads read-only.
 fn read_only() -> Document {
-    let text = write(mixed().board())
-        .unwrap()
-        .replacen("version=0", "version=1", 1);
+    let text = newer_board(&write(mixed().board()).unwrap());
     let d = doc_from_text(&text);
     assert!(d.is_read_only(), "a newer format loads read-only");
     d

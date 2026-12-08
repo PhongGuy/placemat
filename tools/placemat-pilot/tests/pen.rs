@@ -143,9 +143,7 @@ async fn escape_mid_stroke_draws_nothing_and_keeps_the_pen() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_pen_button_names_its_keys_and_a_read_only_board_disables_it() {
-    let text = write(&Board::new())
-        .unwrap()
-        .replacen("version=0", "version=1", 1);
+    let text = common::newer_board(&write(&Board::new()).unwrap());
     let (pilot, _dir, _path) = open(&text, "light").await;
     let t = tree(&pilot).await;
     let n = node(&t, "tool-pen");

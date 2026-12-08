@@ -153,7 +153,14 @@ pub fn parse(
     rng: &mut Rng,
     m: &dyn TextMeasure,
 ) -> Result<Clip, PasteError> {
-    let loaded = load(text.as_bytes()).map_err(PasteError::NotABoard)?;
+    // A newer board that fails to load still names its version rather than its error.
+    let loaded = load(text.as_bytes()).map_err(|e| {
+        if let LoadError::Newer { found } = e {
+            PasteError::Newer { found }
+        } else {
+            PasteError::NotABoard(e)
+        }
+    })?;
     if let Access::ReadOnly { found } = loaded.access {
         return Err(PasteError::Newer { found });
     }

@@ -112,3 +112,20 @@ fn a_board_with_no_room_on_top_refuses_the_paste() {
         "the refusal drew no id"
     );
 }
+
+#[test]
+fn a_newer_board_that_does_not_load_is_still_refused_as_newer() {
+    let found = VERSION + 1;
+    let broken = |v: u32| format!("placemat-board version={v}\n\nw {{\n    corner 0 = 1\n}}\n");
+    assert!(
+        matches!(refused(&broken(found), &Board::new()), PasteError::Newer { found: f } if f == found),
+        "a newer board names its version"
+    );
+    assert!(
+        matches!(
+            refused(&broken(VERSION), &Board::new()),
+            PasteError::NotABoard(LoadError::Syntax { .. })
+        ),
+        "the current version keeps its syntax error"
+    );
+}

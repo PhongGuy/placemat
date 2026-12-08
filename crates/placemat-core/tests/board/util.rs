@@ -2,8 +2,8 @@
 
 use placemat_core::board::{
     Align, Anchor, Arrow, ArrowEnd, Board, Boxed, Colour, Dash, Element, ElementId, Fill,
-    FillStyle, FontFamily, Head, Kind, LIMITS, LimitReached, Path, Point, Seed, Size, Text, ZKey,
-    load,
+    FillStyle, FontFamily, Head, Kind, LIMITS, LimitReached, Path, Point, Seed, Size, Text,
+    VERSION, ZKey, load,
 };
 
 pub fn id(s: &str) -> ElementId {
@@ -42,8 +42,19 @@ pub fn limit(r: Result<(), LimitReached>) -> Result<(), &'static str> {
     r.map_err(|e| e.limit.as_str())
 }
 
+/// `text` with its header moved one version past this build, so it loads read-only.
+pub fn newer_board(text: &str) -> String {
+    let now = format!("placemat-board version={VERSION}");
+    assert!(
+        text.starts_with(&now),
+        "not a board at VERSION: {:?}",
+        text.lines().next()
+    );
+    text.replacen(&now, &format!("placemat-board version={}", VERSION + 1), 1)
+}
+
 /// Every kind in canonical form; `all_kinds_board` is its model.
-pub const ALL_KINDS: &str = r##"placemat-board version=0
+pub const ALL_KINDS: &str = r##"placemat-board version=1
 
 rect "3kTq8wZp" {
     at 80 120
@@ -236,7 +247,7 @@ fn widest(e: &mut Element) {
 /// A board filled to every limit: the unknown-bytes, point, element and string budgets.
 pub fn limits_board() -> Board {
     let blob = "a".repeat(LIMITS.unknown_bytes_total - 64);
-    let start = format!("placemat-board version=0\n\nwidget \"w\" blob=\"{blob}\"\n");
+    let start = format!("placemat-board version=1\n\nwidget \"w\" blob=\"{blob}\"\n");
     let mut b = load(start.as_bytes()).unwrap().board;
     let wid = |i: usize| id(&format!("{i:0>32}"));
     let zmax = z(&"z".repeat(64));

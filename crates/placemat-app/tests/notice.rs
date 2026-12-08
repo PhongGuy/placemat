@@ -462,3 +462,12 @@ fn newer_data_is_one_line_naming_how_many_elements_hold_it() {
     );
     assert_eq!(line(0), "Data from a newer Placemat is kept as it is");
 }
+
+#[test]
+fn a_board_too_new_to_read_says_a_newer_placemat_made_it() {
+    let e = OpenError::Load(LoadError::Newer { found: 2 });
+    assert_eq!(
+        error_text(Path::new("/repo/plan.board"), &e),
+        "Could not open plan.board: board was made by a newer Placemat (version 2)"
+    );
+}

@@ -5,6 +5,7 @@ use placemat_core::edit::{
     Button, Document, Edit, EditError, Effect, Pointer, Selection, ToolKind, Tools,
 };
 
+use crate::board_util::newer_board;
 use crate::util::{STUB, board_of, doc, doc_from_text, filled, rect, sel};
 
 pub fn left(x: f64, y: f64) -> Pointer {
@@ -354,9 +355,7 @@ fn picking_a_creation_tool_clears_the_selection_and_select_redraws() {
 }
 
 fn read_only() -> Document {
-    let text = write(&board_of(vec![filled("a", "a1", 0, 0)]))
-        .unwrap()
-        .replacen("version=0", "version=1", 1);
+    let text = newer_board(&write(&board_of(vec![filled("a", "a1", 0, 0)])).unwrap());
     let d = doc_from_text(&text);
     assert!(d.is_read_only(), "a newer format version loads read-only");
     d

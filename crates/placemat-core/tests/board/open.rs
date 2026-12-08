@@ -3,7 +3,7 @@
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-use placemat_core::board::{LIMITS, LoadError, OpenError, Warning, load, read_file};
+use placemat_core::board::{LIMITS, LoadError, OpenError, VERSION, Warning, load, read_file};
 
 use crate::util::fixture;
 
@@ -14,7 +14,7 @@ fn canonical(name: &str) -> PathBuf {
 
 /// A valid board padded with newlines to exactly `len` bytes.
 fn padded(len: usize) -> Vec<u8> {
-    let mut bytes = b"placemat-board version=0\n".to_vec();
+    let mut bytes = b"placemat-board version=1\n".to_vec();
     bytes.resize(len, b'\n');
     bytes
 }
@@ -112,4 +112,18 @@ mod unix {
         std::os::unix::fs::symlink(canonical("rect"), &link).unwrap();
         assert!(read_or_hang(link).is_ok(), "the link was not followed");
     }
+}
+
+#[test]
+fn a_newer_board_over_the_cap_opens_as_newer() {
+    let dir = tempfile::tempdir().unwrap();
+    let at = dir.path().join("big.board");
+    let mut bytes = format!("placemat-board version={}\n", VERSION + 1).into_bytes();
+    bytes.resize(LIMITS.hard_bytes + 1, b'\n');
+    std::fs::write(&at, &bytes).unwrap();
+    let got = read_file(&at);
+    assert!(
+        matches!(&got, Err(OpenError::Load(LoadError::Newer { found })) if *found == VERSION + 1),
+        "{got:?}"
+    );
 }

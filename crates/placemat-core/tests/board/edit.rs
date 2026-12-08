@@ -29,7 +29,7 @@ fn limits_match_the_spec() {
     assert_eq!(LIMITS.string_bytes_total, 1 << 20);
     assert_eq!(LIMITS.string_bytes_each, 64 << 10);
     assert_eq!(LIMITS.unknown_bytes_total, 1 << 20);
-    assert_eq!(VERSION, 0);
+    assert_eq!(VERSION, 1);
 }
 
 #[test]

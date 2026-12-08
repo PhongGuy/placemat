@@ -1,13 +1,13 @@
 //! The loader on known data: canonical and loose input, every error kind, the limits and read-only.
 
 use placemat_core::board::{
-    Access, Board, Kind, LIMITS, LoadError, Loaded, Seed, Warning, WriteError, load, write,
+    Access, Board, Kind, LIMITS, LoadError, Loaded, Seed, VERSION, Warning, WriteError, load, write,
 };
 
 use crate::fixtures::{CANONICAL, newer_data};
-use crate::util::{ALL_KINDS, all_kinds_board, fixture, id, labelled};
+use crate::util::{ALL_KINDS, all_kinds_board, fixture, id, labelled, newer_board};
 
-const HEAD: &str = "placemat-board version=0\n\n";
+const HEAD: &str = "placemat-board version=1\n\n";
 const RECT: &str = "rect \"a\" {\n    at 0 0\n    seed 1\n    size 1 1\n    fill none\n    stroke \"#000000\" width=1 roughness=0 dash=solid\n    z \"a1\"\n}\n";
 
 fn ok(text: &str) -> Loaded {
@@ -43,10 +43,10 @@ fn the_canonical_board_loads_to_its_model() {
 
 #[test]
 fn loose_input_is_written_canonically() {
-    let loose = "\u{feff}placemat-board version=0 // header\r\n\
+    let loose = "\u{feff}placemat-board version=1 // header\r\n\
         text \"t\" { z \"a1\"; stroke \"#1E1E1E\" dash=solid roughness=1.0 width=2; font align=left size=20 family=hand\n\
         content \"hi\" /* drop me */; seed +5; at 007 -0 }\n";
-    let want = "placemat-board version=0\n\ntext \"t\" {\n    at 7 0\n    seed 5\n    content \"hi\"\n    font family=hand size=20 align=left\n    stroke \"#1e1e1e\" width=2 roughness=1 dash=solid\n    z \"a1\"\n}\n";
+    let want = "placemat-board version=1\n\ntext \"t\" {\n    at 7 0\n    seed 5\n    content \"hi\"\n    font family=hand size=20 align=left\n    stroke \"#1e1e1e\" width=2 roughness=1 dash=solid\n    z \"a1\"\n}\n";
     assert_eq!(write(&ok(loose).board).unwrap(), want);
 }
 
@@ -61,7 +61,7 @@ fn byte_level_failures() {
         Err(LoadError::NotABoard)
     );
     assert_eq!(
-        load(b"placemat-board version=0\n\xff"),
+        load(b"placemat-board version=1\n\xff"),
         Err(LoadError::NotUtf8)
     );
 }
@@ -78,8 +78,8 @@ fn a_missing_or_malformed_header_is_not_a_board() {
         "placemat-board version=0.5",
         "placemat-board version=99999999999",
         "other version=0",
-        "placemat-board version=0 version=0",
-        "placemat-board version=0 { x }",
+        "placemat-board version=1 version=0",
+        "placemat-board version=1 { x }",
     ] {
         assert_eq!(err(text), LoadError::NotABoard, "{text:?}");
     }
@@ -283,12 +283,31 @@ fn out_of_range_seeds_clamp_and_bad_z_keys_sort_last() {
 
 #[test]
 fn a_newer_version_opens_read_only() {
-    let newer = ALL_KINDS.replacen("version=0", "version=1", 1);
+    let newer = newer_board(ALL_KINDS);
     let loaded = ok(&newer);
-    assert_eq!(loaded.access, Access::ReadOnly { found: 1 });
-    assert_eq!(loaded.board.version(), 1);
-    assert_eq!(write(&loaded.board), Err(WriteError::ReadOnly { found: 1 }));
-    assert!(invalid_at(err(&newer.replacen("seed 0", "seed #nan", 1))).is_some());
+    assert_eq!(loaded.access, Access::ReadOnly { found: VERSION + 1 });
+    assert_eq!(loaded.board.version(), VERSION + 1);
+    assert_eq!(
+        write(&loaded.board),
+        Err(WriteError::ReadOnly { found: VERSION + 1 })
+    );
+    // A newer board this build cannot map still fails, and says it is newer.
+    assert_eq!(
+        err(&newer.replacen("seed 0", "seed #nan", 1)),
+        LoadError::Newer { found: VERSION + 1 }
+    );
+}
+
+#[test]
+fn the_newer_helper_moves_only_the_header_one_version_up() {
+    let newer = newer_board(ALL_KINDS);
+    let (head, rest) = newer.split_once('\n').unwrap();
+    assert_eq!(head, format!("placemat-board version={}", VERSION + 1));
+    assert_eq!(
+        rest,
+        ALL_KINDS.split_once('\n').unwrap().1,
+        "the body is untouched"
+    );
 }
 
 #[test]
@@ -313,7 +332,7 @@ fn a_multi_line_content_with_crlf_breaks_loads_with_lf_breaks() {
     // A multi-line string's own line breaks become content, so CRLF there must not leak a '\r'.
     let board = |eol: &str| {
         format!(
-            "placemat-board version=0{eol}{eol}text \"t\" {{{eol}    at 0 0{eol}    seed 1{eol}    \
+            "placemat-board version=1{eol}{eol}text \"t\" {{{eol}    at 0 0{eol}    seed 1{eol}    \
              content \"\"\"{eol}        Sketch of the v1 request path.{eol}        Not to scale.{eol}        \
              \"\"\"{eol}    font family=normal size=20 align=left{eol}    \
              stroke \"#1e1e1e\" width=2 roughness=1 dash=solid{eol}    z \"a1\"{eol}}}{eol}"

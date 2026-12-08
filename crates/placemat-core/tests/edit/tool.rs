@@ -5,6 +5,7 @@ use placemat_core::scene::Rect;
 
 use placemat_core::board::write;
 
+use crate::board_util::newer_board;
 use crate::util::{STUB, board_of, doc, doc_from_text, filled, id, rect, sel};
 
 fn down(x: f64, y: f64, shift: bool) -> Pointer {
@@ -245,12 +246,13 @@ fn releasing_on_a_selected_shape_without_dragging_selects_only_it() {
 
 /// The two filled shapes on a board from a newer format, which loads read-only.
 fn read_only() -> Document {
-    let text = write(&board_of(vec![
-        filled("a", "a1", 0, 0),
-        filled("b", "a2", 300, 0),
-    ]))
-    .unwrap()
-    .replacen("version=0", "version=1", 1);
+    let text = newer_board(
+        &write(&board_of(vec![
+            filled("a", "a1", 0, 0),
+            filled("b", "a2", 300, 0),
+        ]))
+        .unwrap(),
+    );
     let d = doc_from_text(&text);
     assert!(d.is_read_only(), "a newer format must load read-only");
     d

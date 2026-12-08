@@ -1,4 +1,4 @@
-placemat-board version=1 shiny=#true
+placemat-board version=2 shiny=#true
 
 rect "a" {
     at 0 0

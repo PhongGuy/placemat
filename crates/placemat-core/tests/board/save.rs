@@ -4,7 +4,7 @@ use std::fs;
 
 use placemat_core::board::{SaveError, load, save, save_bytes, write};
 
-use crate::util::rect;
+use crate::util::{newer_board, rect};
 
 fn board() -> placemat_core::board::Board {
     let mut b = placemat_core::board::Board::new();
@@ -25,7 +25,7 @@ fn names(dir: &std::path::Path) -> Vec<String> {
 fn save_writes_the_canonical_text() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("x.board");
-    fs::write(&path, "placemat-board version=0\n").unwrap();
+    fs::write(&path, "placemat-board version=1\n").unwrap();
     save(&path, &board()).unwrap();
     assert_eq!(fs::read_to_string(&path).unwrap(), write(&board()).unwrap());
     assert_eq!(names(dir.path()), ["x.board"]);
@@ -35,9 +35,7 @@ fn save_writes_the_canonical_text() {
 fn a_read_only_board_is_refused_and_the_file_kept() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("x.board");
-    let newer = write(&board())
-        .unwrap()
-        .replacen("version=0", "version=1", 1);
+    let newer = newer_board(&write(&board()).unwrap());
     fs::write(&path, &newer).unwrap();
     let loaded = load(newer.as_bytes()).unwrap();
     assert!(matches!(
@@ -54,7 +52,7 @@ fn saving_through_a_symlink_updates_the_target_and_keeps_the_link() {
     let dir = tempfile::tempdir().unwrap();
     let target = dir.path().join("real.board");
     let link = dir.path().join("link.board");
-    fs::write(&target, "placemat-board version=0\n").unwrap();
+    fs::write(&target, "placemat-board version=1\n").unwrap();
     std::os::unix::fs::symlink(&target, &link).unwrap();
     save(&link, &board()).unwrap();
     assert!(
@@ -76,7 +74,7 @@ fn saving_keeps_the_file_mode() {
     use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("x.board");
-    fs::write(&path, "placemat-board version=0\n").unwrap();
+    fs::write(&path, "placemat-board version=1\n").unwrap();
     fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
     save(&path, &board()).unwrap();
     assert_eq!(
@@ -91,7 +89,7 @@ fn a_failed_save_leaves_the_original_and_no_temp_file() {
     use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("x.board");
-    fs::write(&path, "placemat-board version=0\n").unwrap();
+    fs::write(&path, "placemat-board version=1\n").unwrap();
     fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o500)).unwrap();
     let r = save(&path, &board());
     fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
@@ -101,7 +99,7 @@ fn a_failed_save_leaves_the_original_and_no_temp_file() {
     );
     assert_eq!(
         fs::read_to_string(&path).unwrap(),
-        "placemat-board version=0\n"
+        "placemat-board version=1\n"
     );
     assert_eq!(names(dir.path()), ["x.board"]);
 }
@@ -155,8 +153,8 @@ fn the_write_target_follows_a_link_and_moves_with_it() {
         dir.path().join("two.board"),
         dir.path().join("link.board"),
     );
-    fs::write(&one, "placemat-board version=0\n").unwrap();
-    fs::write(&two, "placemat-board version=0\n").unwrap();
+    fs::write(&one, "placemat-board version=1\n").unwrap();
+    fs::write(&two, "placemat-board version=1\n").unwrap();
     std::os::unix::fs::symlink(&one, &link).unwrap();
     assert_eq!(
         write_target(&link).unwrap(),
@@ -201,7 +199,7 @@ fn an_empty_loaded_board_writes_and_loads_back() {
 fn save_refuses_read_only_target() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("x.board");
-    fs::write(&path, "placemat-board version=0\n").unwrap();
+    fs::write(&path, "placemat-board version=1\n").unwrap();
     let mut permissions = fs::metadata(&path).unwrap().permissions();
     permissions.set_readonly(true);
     fs::set_permissions(&path, permissions).unwrap();
@@ -212,7 +210,7 @@ fn save_refuses_read_only_target() {
     );
     assert_eq!(
         fs::read_to_string(&path).unwrap(),
-        "placemat-board version=0\n"
+        "placemat-board version=1\n"
     );
     assert_eq!(names(dir.path()), ["x.board"]);
 }
@@ -223,7 +221,7 @@ fn save_replaces_read_only_target_and_keeps_mode() {
     use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("x.board");
-    fs::write(&path, "placemat-board version=0\n").unwrap();
+    fs::write(&path, "placemat-board version=1\n").unwrap();
     fs::set_permissions(&path, fs::Permissions::from_mode(0o444)).unwrap();
     save(&path, &board()).unwrap();
     assert_eq!(fs::read_to_string(&path).unwrap(), write(&board()).unwrap());

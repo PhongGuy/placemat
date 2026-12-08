@@ -147,6 +147,30 @@ pub enum LoadError {
         /// What is wrong.
         msg: String,
     },
+    /// The bytes do not load and their header names a version above [`VERSION`].
+    #[error("board was made by a newer Placemat (version {found})")]
+    Newer {
+        /// The version the header names.
+        found: u32,
+    },
+}
+
+/// How many leading bytes the header sniff reads, whatever the file's size.
+pub(crate) const SNIFF_BYTES: usize = 64;
+
+/// The version a raw board's header names when it is above [`VERSION`], by the frozen rule:
+/// exactly `placemat-board version=`, 1 to 9 ASCII digits, then a space, tab, CR, LF or `;`.
+pub(crate) fn newer_than_build(bytes: &[u8]) -> Option<u32> {
+    let head = bytes.get(..SNIFF_BYTES).unwrap_or(bytes);
+    let rest = head.strip_prefix(b"placemat-board version=")?;
+    let digits = rest.iter().take_while(|b| b.is_ascii_digit()).count();
+    let (number, after) = rest.split_at_checked(digits)?;
+    let ends = matches!(after.first(), Some(b' ' | b'\t' | b'\r' | b'\n' | b';'));
+    if !(1..=9).contains(&digits) || !ends {
+        return None;
+    }
+    let found: u32 = std::str::from_utf8(number).ok()?.parse().ok()?;
+    (found > VERSION).then_some(found)
 }
 
 /// Loads board bytes into the model, never panicking. A seed past [`Seed::MAX`] is clamped and
@@ -157,8 +181,18 @@ pub enum LoadError {
 ///
 /// # Errors
 ///
-/// Returns a [`LoadError`] for oversized, non-UTF-8, malformed or over-limit input.
+/// Returns a [`LoadError`] for oversized, non-UTF-8, malformed or over-limit input, or
+/// [`LoadError::Newer`] when such input's header names a version above [`VERSION`].
 pub fn load(bytes: &[u8]) -> Result<Loaded, LoadError> {
+    // A newer board that this build cannot read says so; one it can read is never touched.
+    load_unsniffed(bytes).map_err(|e| match newer_than_build(bytes) {
+        Some(found) => LoadError::Newer { found },
+        None => e,
+    })
+}
+
+/// The load itself, before a failure is checked against the header sniff.
+fn load_unsniffed(bytes: &[u8]) -> Result<Loaded, LoadError> {
     if bytes.len() > LIMITS.hard_bytes {
         return Err(LoadError::TooLarge);
     }
@@ -172,7 +206,7 @@ pub fn load(bytes: &[u8]) -> Result<Loaded, LoadError> {
         .filter(|e| e.key.as_deref() != Some("version"))
         .map(entry_text)
         .collect();
-    let (mut mapped, unknown_keys, keyed, unkeyed) = map(text, body)?;
+    let (mut mapped, unknown_keys, keyed, unkeyed) = map(text, body, version)?;
     let board =
         Board::with_unknown(version, header, keyed, unkeyed).ok_or(LoadError::OverLimit {
             limit: Limit::UnknownBytesTotal.as_str(),
@@ -229,7 +263,7 @@ fn newer_data(board: &Board) -> Option<Warning> {
 
 /// The reader's bounds for a board: an element block holds lines, so depth 4 leaves room for
 /// unknown nesting while the counts stay well above a board at its limits.
-fn read_limits() -> ReadLimits {
+pub(super) fn read_limits() -> ReadLimits {
     ReadLimits::default()
         .with_max_depth(4)
         .with_max_nodes(1_000_000)
@@ -321,7 +355,7 @@ type Mapping = (
 /// Maps every top-level node after the header in file order, stopping at the first element
 /// past the count limit so a huge file is not mapped in full first. Unknown nodes are kept in
 /// normal form.
-fn map(text: &str, body: &[Node]) -> Result<Mapping, LoadError> {
+fn map(text: &str, body: &[Node], version: u32) -> Result<Mapping, LoadError> {
     let mut mapped = Vec::new();
     let (mut keyed, mut unkeyed) = (BTreeMap::<String, Vec<String>>::new(), Vec::new());
     let mut unknown_keys = Vec::new();
@@ -347,7 +381,8 @@ fn map(text: &str, body: &[Node]) -> Result<Mapping, LoadError> {
             });
         }
         let id = element_id(node).map_err(|b| invalid(text, None, b))?;
-        let mut m = element(node, id.clone(), lines).map_err(|b| invalid(text, Some(id), b))?;
+        let mut m =
+            element(node, id.clone(), lines, version).map_err(|b| invalid(text, Some(id), b))?;
         m.index = index;
         mapped.push(m);
     }
@@ -407,19 +442,24 @@ fn element_id(node: &Node) -> Result<ElementId, Bad> {
 
 /// One element node mapped onto the model, its lines found by name and each read in turn.
 /// Entries after the id, unknown lines and unknown entries on known lines are kept.
-fn element(node: &Node, id: ElementId, names: &'static [&'static str]) -> Result<Mapped, Bad> {
+fn element(
+    node: &Node,
+    id: ElementId,
+    names: &'static [&'static str],
+    version: u32,
+) -> Result<Mapped, Bad> {
     if node.ty.is_some() {
         return Err(bad(node.start, "type annotation on an element"));
     }
     let lines = Lines::find(node, names)?;
     let x = &mut Extra::new();
     let (seed, seed_clamped) = seed(lines.need("seed")?, x)?;
-    let stroke = stroke(lines.need("stroke")?, x)?;
+    let stroke = stroke(lines.need("stroke")?, x, version)?;
     let (z, z_invalid) = z(lines.need("z")?, x)?;
     let label = lines.get("label").map(|l| label(l, x)).transpose()?;
     let boxed = |x: &mut Extra| -> Result<Boxed, Bad> {
         let mut b = Boxed::new(point(lines.need("at")?, x)?, size(lines.need("size")?, x)?);
-        b.fill = fill(lines.need("fill")?, x)?;
+        b.fill = fill(lines.need("fill")?, x, version)?;
         b.label = label.clone();
         Ok(b)
     };
@@ -440,7 +480,7 @@ fn element(node: &Node, id: ElementId, names: &'static [&'static str]) -> Result
                 arrow_end(lines.need("from")?, x)?,
                 arrow_end(lines.need("to")?, x)?,
             );
-            a.heads = heads(lines.need("head")?, x)?;
+            a.heads = heads(lines.need("head")?, x, version)?;
             a.label = label;
             Kind::Arrow(a)
         }
@@ -449,7 +489,7 @@ fn element(node: &Node, id: ElementId, names: &'static [&'static str]) -> Result
                 point(lines.need("at")?, x)?,
                 content(lines.need("content")?, x)?,
             );
-            t.font = font(lines.need("font")?, x)?;
+            t.font = font(lines.need("font")?, x, version)?;
             Kind::Text(t)
         }
     };
@@ -661,15 +701,46 @@ fn colour(e: &Entry) -> Result<Colour, Bad> {
     Colour::parse(string(e)?).ok_or_else(|| bad(e.start, "expected a colour"))
 }
 
-/// The entry as one of a closed set of words.
-fn word<T: Copy>(e: &Entry, table: &[(&str, T)]) -> Result<T, Bad> {
+/// The entry as one of a closed set of words. In a board above [`VERSION`] an unknown word
+/// reads as `default`; at or below it the word is refused. A non-string is always refused.
+fn word<T: Copy>(e: &Entry, table: &[(&str, T)], version: u32, default: T) -> Result<T, Bad> {
     let s = string(e)?;
-    table
-        .iter()
-        .find(|(w, _)| *w == s)
-        .map(|(_, v)| *v)
-        .ok_or_else(|| bad(e.start, format!("unknown value `{s}`")))
+    match table.iter().find(|(w, _)| *w == s) {
+        Some((_, v)) => Ok(*v),
+        None if version > VERSION => Ok(default),
+        None => Err(bad(e.start, format!("unknown value `{s}`"))),
+    }
 }
+
+/// The closed word sets of the enum fields, in the order the format lists them.
+pub(super) const DASHES: [(&str, Dash); 3] = [
+    ("solid", Dash::Solid),
+    ("dashed", Dash::Dashed),
+    ("dotted", Dash::Dotted),
+];
+pub(super) const FILL_STYLES: [(&str, FillStyle); 4] = [
+    ("hachure", FillStyle::Hachure),
+    ("cross-hatch", FillStyle::CrossHatch),
+    ("solid", FillStyle::Solid),
+    ("zigzag", FillStyle::Zigzag),
+];
+pub(super) const HEADS: [(&str, Head); 5] = [
+    ("none", Head::None),
+    ("arrow", Head::Arrow),
+    ("triangle", Head::Triangle),
+    ("bar", Head::Bar),
+    ("dot", Head::Dot),
+];
+pub(super) const FAMILIES: [(&str, FontFamily); 3] = [
+    ("hand", FontFamily::Hand),
+    ("normal", FontFamily::Normal),
+    ("code", FontFamily::Code),
+];
+pub(super) const ALIGNS: [(&str, Align); 3] = [
+    ("left", Align::Left),
+    ("center", Align::Center),
+    ("right", Align::Right),
+];
 
 fn point(line: &Node, x: &mut Extra) -> Result<Point, Bad> {
     let ([px, py], []) = fixed_split(line, [], x)?;
@@ -690,18 +761,13 @@ fn seed(line: &Node, x: &mut Extra) -> Result<(Seed, bool), Bad> {
     Ok((seed, u64::from(seed.get()) != n))
 }
 
-fn stroke(line: &Node, x: &mut Extra) -> Result<Stroke, Bad> {
+fn stroke(line: &Node, x: &mut Extra, version: u32) -> Result<Stroke, Bad> {
     let ([c], [width, roughness, dash]) = fixed_split(line, ["width", "roughness", "dash"], x)?;
-    let dashes = [
-        ("solid", Dash::Solid),
-        ("dashed", Dash::Dashed),
-        ("dotted", Dash::Dotted),
-    ];
     Ok(Stroke {
         colour: colour(c)?,
         width: tenths(width, TENTHS_MAX)?,
         roughness: tenths(roughness, ROUGHNESS_MAX)?,
-        dash: word(dash, &dashes)?,
+        dash: word(dash, &DASHES, version, Stroke::default().dash)?,
     })
 }
 
@@ -724,7 +790,7 @@ fn content(line: &Node, x: &mut Extra) -> Result<String, Bad> {
 }
 
 /// `fill none`, or a colour with its style.
-fn fill(line: &Node, x: &mut Extra) -> Result<Fill, Bad> {
+fn fill(line: &Node, x: &mut Extra, version: u32) -> Result<Fill, Bad> {
     if let Some(Entry {
         key: None,
         value: Value::String(s),
@@ -737,15 +803,10 @@ fn fill(line: &Node, x: &mut Extra) -> Result<Fill, Bad> {
         return Ok(Fill::None);
     }
     let ([c], [style]) = fixed_split(line, ["style"], x)?;
-    let styles = [
-        ("hachure", FillStyle::Hachure),
-        ("cross-hatch", FillStyle::CrossHatch),
-        ("solid", FillStyle::Solid),
-        ("zigzag", FillStyle::Zigzag),
-    ];
     Ok(Fill::Colour {
         colour: colour(c)?,
-        style: word(style, &styles)?,
+        // FillStyle has no Default; hachure is the style a new shape gets.
+        style: word(style, &FILL_STYLES, version, FillStyle::Hachure)?,
     })
 }
 
@@ -796,36 +857,21 @@ fn canonical_end_entries(line: &Node, x: &mut Extra) {
     }
 }
 
-fn heads(line: &Node, x: &mut Extra) -> Result<Heads, Bad> {
+fn heads(line: &Node, x: &mut Extra, version: u32) -> Result<Heads, Bad> {
     let ([], [start, end]) = fixed_split(line, ["start", "end"], x)?;
-    let table = [
-        ("none", Head::None),
-        ("arrow", Head::Arrow),
-        ("triangle", Head::Triangle),
-        ("bar", Head::Bar),
-        ("dot", Head::Dot),
-    ];
+    let default = Heads::default();
     Ok(Heads {
-        start: word(start, &table)?,
-        end: word(end, &table)?,
+        start: word(start, &HEADS, version, default.start)?,
+        end: word(end, &HEADS, version, default.end)?,
     })
 }
 
-fn font(line: &Node, x: &mut Extra) -> Result<Font, Bad> {
+fn font(line: &Node, x: &mut Extra, version: u32) -> Result<Font, Bad> {
     let ([], [family, size, align]) = fixed_split(line, ["family", "size", "align"], x)?;
-    let families = [
-        ("hand", FontFamily::Hand),
-        ("normal", FontFamily::Normal),
-        ("code", FontFamily::Code),
-    ];
-    let aligns = [
-        ("left", Align::Left),
-        ("center", Align::Center),
-        ("right", Align::Right),
-    ];
+    let default = Font::default();
     Ok(Font {
-        family: word(family, &families)?,
+        family: word(family, &FAMILIES, version, default.family)?,
         size: tenths(size, TENTHS_MAX)?,
-        align: word(align, &aligns)?,
+        align: word(align, &ALIGNS, version, default.align)?,
     })
 }

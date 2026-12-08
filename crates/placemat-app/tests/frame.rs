@@ -164,7 +164,7 @@ fn a_long_label_names_its_leaf_by_its_first_256_chars() {
 }
 
 /// Three overlapping rects whose paint order (z) is the reverse of their top-to-bottom order.
-const STACKED: &str = r##"placemat-board version=0
+const STACKED: &str = r##"placemat-board version=1
 
 rect "low" {
     at 0 100
@@ -323,7 +323,7 @@ fn a_zero_area_point_on_the_canvas_gets_a_one_pixel_leaf() {
 }
 
 /// A smooth hairline: no stroke width or roughness to give it any height.
-const FLAT: &str = r##"placemat-board version=0
+const FLAT: &str = r##"placemat-board version=1
 
 line "flat" {
     at 100 100

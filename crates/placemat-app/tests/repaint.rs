@@ -14,7 +14,8 @@ use gpui_kit::{
 use placemat_app::viewer::editor::BoardEditor;
 use placemat_app::viewer::open::open_board;
 use placemat_core::board::{
-    Board, Boxed, Colour, Element, ElementId, Fill, FillStyle, Kind, Point, Seed, Size, ZKey, write,
+    Board, Boxed, Colour, Element, ElementId, Fill, FillStyle, Kind, Point, Seed, Size, VERSION,
+    ZKey, write,
 };
 use placemat_core::scene::{FixedAdvance, TextMeasure};
 
@@ -149,9 +150,11 @@ fn box_at(cx: &mut TestAppContext, rig: &Rig) -> Point {
 #[gpui_kit::test]
 fn a_delete_refused_by_a_read_only_board_asks_for_no_repaint(cx: &mut TestAppContext) {
     // A format version newer than this build writes opens the board read-only.
-    let text = write(&one_box(0))
-        .unwrap()
-        .replacen("version=0", "version=1", 1);
+    let text = write(&one_box(0)).unwrap().replacen(
+        &format!("version={VERSION}"),
+        &format!("version={}", VERSION + 1),
+        1,
+    );
     let rig = rig(cx, &text);
     let at = middle(cx, &rig);
     send(cx, &rig, down(at));

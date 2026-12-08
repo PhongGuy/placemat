@@ -10,6 +10,7 @@ use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+use placemat_core::board::VERSION;
 use rmcp::model::{CallToolRequestParams, CallToolResult};
 use rmcp::service::RunningService;
 use rmcp::transport::TokioChildProcess;
@@ -17,6 +18,17 @@ use rmcp::{RoleClient, ServiceExt};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::process::Command;
+
+/// `text` with its header moved one version past this build, so it loads read-only.
+pub fn newer_board(text: &str) -> String {
+    let now = format!("placemat-board version={VERSION}");
+    assert!(
+        text.starts_with(&now),
+        "not a board at VERSION: {:?}",
+        text.lines().next()
+    );
+    text.replacen(&now, &format!("placemat-board version={}", VERSION + 1), 1)
+}
 
 /// The server binary: `GPUI_PILOT_BIN`, else `gpui-pilot` on `PATH`.
 pub fn server_bin() -> PathBuf {

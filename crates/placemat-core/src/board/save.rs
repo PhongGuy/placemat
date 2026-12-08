@@ -228,14 +228,14 @@ mod tests {
     fn fails_cleanly_at(step: Step) {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("x.board");
-        fs::write(&path, "placemat-board version=0\n").unwrap();
+        fs::write(&path, "placemat-board version=1\n").unwrap();
         FAIL_AT.set(Some(step));
         let r = save_bytes_with(&path, write(&one_box()).unwrap().as_bytes(), |_| Ok(()));
         FAIL_AT.set(None);
         assert!(matches!(r, Err(SaveError::Io(_))), "{step:?}: {r:?}");
         assert_eq!(
             fs::read_to_string(&path).unwrap(),
-            "placemat-board version=0\n",
+            "placemat-board version=1\n",
             "{step:?}: the original is untouched"
         );
         assert_eq!(
@@ -263,7 +263,7 @@ mod tests {
     fn a_failed_directory_sync_still_saves_and_says_it_is_unconfirmed() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("x.board");
-        fs::write(&path, "placemat-board version=0\n").unwrap();
+        fs::write(&path, "placemat-board version=1\n").unwrap();
         let saved = save_bytes_with(&path, write(&one_box()).unwrap().as_bytes(), eio).unwrap();
         assert_eq!(
             fs::read_to_string(&path).unwrap(),

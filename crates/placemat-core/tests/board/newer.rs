@@ -37,7 +37,7 @@ fn every_kind_of_unknown_data_is_counted_in_one_warning() {
 #[test]
 fn header_data_alone_warns_with_no_elements() {
     assert_eq!(
-        warnings("placemat-board version=0 future=1\n"),
+        warnings("placemat-board version=1 future=1\n"),
         [Warning::NewerData { elements: 0 }]
     );
 }

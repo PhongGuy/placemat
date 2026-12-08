@@ -203,7 +203,7 @@ async fn cut_removes_the_shape_and_paste_brings_back_a_copy() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_read_only_board_refuses_copy_and_paste_and_says_why() {
+async fn a_read_only_board_refuses_copy_cut_and_paste_and_says_why() {
     let dir = tempfile::TempDir::new().unwrap();
     let path = dir.path().join("newer.board");
     let newer = write(&board()).unwrap().replacen(
@@ -218,6 +218,12 @@ async fn a_read_only_board_refuses_copy_and_paste_and_says_why() {
         .ok("tree", json!({"wait_for": {"id": ["board"]}}))
         .await;
     select(&pilot, "shape-a").await;
+    let selected = |list: Vec<(String, Bx, bool)>| {
+        list.into_iter()
+            .find(|(s, _, _)| s == "shape-a")
+            .is_some_and(|(_, _, sel)| sel)
+    };
+    assert!(selected(shapes(&pilot).await), "shape-a is selected");
     pilot.ok("clipboard", json!({"set": "keep"})).await;
     pilot.ok("key", json!({"keys": "ctrl-c"})).await;
     let tree = pilot
@@ -225,11 +231,39 @@ async fn a_read_only_board_refuses_copy_and_paste_and_says_why() {
         .await;
     assert_eq!(node(&tree, "board-edit-error")["name"], READ_ONLY);
     assert_eq!(pilot.ok("clipboard", json!({})).await["text"], "keep");
+
+    dismiss(&pilot).await;
+    assert!(selected(shapes(&pilot).await), "shape-a is still selected");
+    pilot.ok("key", json!({"keys": "ctrl-x"})).await;
+    let tree = pilot
+        .ok("tree", json!({"wait_for": {"id": ["board-edit-error"]}}))
+        .await;
+    assert_eq!(node(&tree, "board-edit-error")["name"], READ_ONLY);
+    assert_eq!(shapes(&pilot).await.len(), 3, "nothing cut");
+    assert_eq!(pilot.ok("clipboard", json!({})).await["text"], "keep");
+
+    dismiss(&pilot).await;
     pilot
         .ok("clipboard", json!({"set": write(&board()).unwrap()}))
         .await;
     pilot.ok("key", json!({"keys": "ctrl-v"})).await;
+    let tree = pilot
+        .ok("tree", json!({"wait_for": {"id": ["board-edit-error"]}}))
+        .await;
+    assert_eq!(node(&tree, "board-edit-error")["name"], READ_ONLY);
     assert_eq!(shapes(&pilot).await.len(), 3, "nothing pasted");
+}
+
+/// Closes the refusal banner and checks it is gone, so the next refusal shows afresh.
+async fn dismiss(pilot: &Pilot) {
+    pilot
+        .ok(
+            "click",
+            json!({"target": {"id": ["board-edit-error-dismiss"]}}),
+        )
+        .await;
+    let tree = pilot.ok("tree", json!({})).await;
+    assert!(find_node(&tree, "board-edit-error").is_none());
 }
 
 #[tokio::test(flavor = "multi_thread")]

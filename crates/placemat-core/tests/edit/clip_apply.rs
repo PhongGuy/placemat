@@ -6,9 +6,10 @@ use placemat_core::edit::clip::{PasteError, copy, duplicate, parse};
 use placemat_core::edit::{Edit, EditError, Selection};
 use placemat_core::scene::Scene;
 
+use crate::clip_bind::bound_to_unknown;
 use crate::clip_copy::linked;
 use crate::clip_paste::elements;
-use crate::util::{STUB, board_of, doc, doc_from_text, rect, sel, text};
+use crate::util::{STUB, arrow, board_of, bound, doc, doc_from_text, rect, sel, text};
 
 #[test]
 fn bounds_are_the_scene_bounds_of_the_shapes() {
@@ -24,6 +25,44 @@ fn bounds_are_the_scene_bounds_of_the_shapes() {
         clip.bounds(&STUB),
         Scene::build(&src, &STUB).bounds().unwrap()
     );
+}
+
+#[test]
+fn bounds_include_kept_and_freed_arrow_ends() {
+    let src = linked_pair();
+    let kept = parse(
+        &write(&src).unwrap(),
+        &Board::new(),
+        &mut Rng::seeded(5),
+        &STUB,
+    )
+    .unwrap();
+    assert_eq!(
+        kept.bounds(&STUB),
+        Scene::build(&src, &STUB).bounds().unwrap()
+    );
+
+    // The freed end sits at the origin, so the bounds must reach it rather than the lost node.
+    let freed = parse(
+        &bound_to_unknown(),
+        &Board::new(),
+        &mut Rng::seeded(5),
+        &STUB,
+    )
+    .unwrap();
+    let want = freed.bounds(&STUB);
+    let mut d = doc(&Board::new());
+    assert!(d.apply(freed.into_insert(0, 0).unwrap(), &STUB).unwrap());
+    assert_eq!(want, d.scene().bounds().unwrap());
+}
+
+/// Two rects and an arrow bound from one to the other.
+fn linked_pair() -> Board {
+    board_of(vec![
+        rect("a", "a1", 0, 0),
+        rect("b", "a2", 400, 0),
+        arrow("x", "a3", bound("a", 10_000, 5_000), bound("b", 0, 5_000)),
+    ])
 }
 
 #[test]

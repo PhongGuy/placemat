@@ -49,9 +49,9 @@ fn an_arrow_bound_to_copied_shapes_stays_bound_to_their_new_ids() {
     );
 }
 
-#[test]
-fn an_end_bound_to_an_unknown_node_is_freed_at_the_origin() {
-    let text = format!(
+/// Arrow x bound from a keyed node no Placemat knows to a free point.
+pub(crate) fn bound_to_unknown() -> String {
+    format!(
         "placemat-board version={VERSION}\n\nwidget \"w\" {{\n    x 1\n}}\n\n{}",
         write(&board_of(vec![arrow(
             "x",
@@ -64,8 +64,12 @@ fn an_end_bound_to_an_unknown_node_is_freed_at_the_origin() {
         .unwrap()
         .1
         .trim_start()
-    );
-    let list = pasted(&text, &Board::new());
+    )
+}
+
+#[test]
+fn an_end_bound_to_an_unknown_node_is_freed_at_the_origin() {
+    let list = pasted(&bound_to_unknown(), &Board::new());
     assert_eq!(list.len(), 1, "the unknown node is not pasted");
     assert_eq!(
         arrow_ends(&list),

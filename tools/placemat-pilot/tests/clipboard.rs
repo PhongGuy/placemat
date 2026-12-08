@@ -5,7 +5,7 @@ mod common;
 use common::{Pilot, find_node, launch_with, leaves, node, rect, segment};
 use placemat_core::board::{
     Anchor, Arrow, ArrowEnd, Board, Boxed, Colour, Element, ElementId, Fill, FillStyle, Kind,
-    Point, Seed, Size, VERSION, ZKey, write,
+    Point, Seed, Size, VERSION, ZKey, load, write,
 };
 use serde_json::{Value, json};
 
@@ -264,6 +264,61 @@ async fn dismiss(pilot: &Pilot) {
         .await;
     let tree = pilot.ok("tree", json!({})).await;
     assert!(find_node(&tree, "board-edit-error").is_none());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bound_arrow_copied_with_its_targets_pastes_bound_to_the_copies() {
+    let (pilot, _dir) = opened().await;
+    let before = shapes(&pilot).await;
+    let at = |leaf: &str| before.iter().find(|(s, _, _)| s == leaf).unwrap().1;
+    let (a, b) = (at("shape-a"), at("shape-b"));
+    // A marquee from empty canvas around both rects takes the arrow between them too.
+    pilot
+        .ok(
+            "drag",
+            json!({
+                "from": {"x": a.0 - 10.0, "y": a.1 - 10.0},
+                "to": {"x": b.0 + b.2 + 10.0, "y": b.1 + b.3 + 10.0},
+            }),
+        )
+        .await;
+    let marked = shapes(&pilot).await;
+    assert!(marked.iter().all(|(_, _, sel)| *sel), "{marked:?}");
+    pilot.ok("key", json!({"keys": "ctrl-c"})).await;
+    pilot.ok("key", json!({"keys": "ctrl-n"})).await;
+    pilot.ok("key", json!({"keys": "ctrl-v"})).await;
+    let pasted = shapes(&pilot).await;
+    assert_eq!(pasted.len(), 3, "{pasted:?}");
+
+    // A copy frees every end whose target is left out, so bound ends here prove the paste
+    // kept the binding to its own copies.
+    pilot.ok("key", json!({"keys": "ctrl-c"})).await;
+    let clip = pilot.ok("clipboard", json!({})).await;
+    let text = clip["text"].as_str().unwrap();
+    let loaded = load(text.as_bytes()).unwrap().board;
+    let all: Vec<&Element> = loaded.paint_order().collect();
+    assert_eq!(all.len(), 3, "{text}");
+    let old = [id("a"), id("b"), id("x")];
+    assert!(all.iter().all(|e| !old.contains(&e.id)), "{text}");
+    let rects: Vec<&ElementId> = all
+        .iter()
+        .filter(|e| matches!(e.kind, Kind::Rect(_)))
+        .map(|e| &e.id)
+        .collect();
+    let arrow = all
+        .iter()
+        .find_map(|e| match &e.kind {
+            Kind::Arrow(a) => Some(a),
+            _ => None,
+        })
+        .unwrap();
+    let target = |end: &ArrowEnd| match end {
+        ArrowEnd::Bound { target, .. } => Some(target.clone()),
+        _ => None,
+    };
+    let (from, to) = (target(&arrow.from).unwrap(), target(&arrow.to).unwrap());
+    assert_ne!(from, to, "{text}");
+    assert!(rects.contains(&&from) && rects.contains(&&to), "{text}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

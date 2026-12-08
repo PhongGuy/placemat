@@ -3,7 +3,7 @@
 use placemat_core::board::{Arrow, Kind};
 use placemat_core::edit::{Document, Effect, Pointer, ToolKind, Tools};
 
-use crate::board_util::ALL_KINDS;
+use crate::board_util::{ALL_KINDS, newer_board};
 use crate::create::{apply, feed, left, left_unbound, mv, mv_unbound, tools, up};
 use crate::util::{board_of, bound, doc, doc_from_text, free, id, rect, text};
 
@@ -147,7 +147,7 @@ fn a_hover_repaints_only_when_the_hint_changes() {
 fn a_read_only_board_starts_no_binding() {
     // `set` refuses a creation tool on a read-only board, so the tool is picked on a writable
     // one and then fed a read-only one: only the tool's own read-only guard can stop it.
-    let newer = ALL_KINDS.replacen("version=0", "version=1", 1);
+    let newer = newer_board(ALL_KINDS);
     let (writable, mut ro) = (doc_from_text(ALL_KINDS), doc_from_text(&newer));
     let before = ro.board().clone();
     let mut t = tools();

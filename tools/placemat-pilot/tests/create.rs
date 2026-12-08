@@ -122,9 +122,7 @@ async fn the_toolbar_shows_the_active_tool_and_names_its_keys() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_read_only_board_disables_the_creation_tools() {
-    let text = write(&Board::new())
-        .unwrap()
-        .replacen("version=0", "version=1", 1);
+    let text = common::newer_board(&write(&Board::new()).unwrap());
     let (pilot, _dir, _path) = open_text(&text).await;
     let tree = pilot.ok("tree", json!({})).await;
     assert_ne!(node(&tree, "tool-select")["disabled"].as_bool(), Some(true));

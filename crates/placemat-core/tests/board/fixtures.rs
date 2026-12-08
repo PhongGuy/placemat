@@ -66,14 +66,15 @@ fn the_kind_fixtures_are_the_all_kinds_board() {
 
 #[test]
 fn a_newer_fixture_opens_read_only_and_refuses_to_save() {
+    // The fixture is pinned at 2, one past the frozen format, so it stays newer after the bump.
     let loaded = load(fixture("readonly/newer.board").as_bytes()).unwrap();
-    assert_eq!(loaded.access, Access::ReadOnly { found: 1 });
-    assert_eq!((loaded.board.version(), loaded.board.len()), (1, 1));
+    assert_eq!(loaded.access, Access::ReadOnly { found: 2 });
+    assert_eq!((loaded.board.version(), loaded.board.len()), (2, 1));
     assert!(
         loaded.board.contains_id("h"),
         "the unknown hologram lost its key"
     );
-    assert_eq!(write(&loaded.board), Err(WriteError::ReadOnly { found: 1 }));
+    assert_eq!(write(&loaded.board), Err(WriteError::ReadOnly { found: 2 }));
 }
 
 #[test]

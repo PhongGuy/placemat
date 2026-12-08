@@ -3,7 +3,7 @@
 use placemat_core::board::{Limit, Point, Size};
 use placemat_core::edit::{Edit, EditError, Geometry, LineEnd};
 
-use crate::board_util::ALL_KINDS;
+use crate::board_util::{ALL_KINDS, newer_board};
 use crate::util::{STUB, doc_from_text, id, text};
 
 /// The second rect of `ALL_KINDS`: at 480 120, size 200 100; arrow `9rLm2xQe` ends on its left side.
@@ -149,7 +149,7 @@ fn a_resize_past_the_coordinate_range_is_refused() {
 
 #[test]
 fn a_read_only_board_refuses_a_resize() {
-    let mut d = doc_from_text(&ALL_KINDS.replacen("version=0", "version=1", 1));
+    let mut d = doc_from_text(&newer_board(ALL_KINDS));
     assert!(matches!(
         d.apply(resize(RECT, boxed((0, 0), (10, 10))), &STUB),
         Err(EditError::ReadOnly)

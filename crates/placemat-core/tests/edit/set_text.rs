@@ -3,6 +3,7 @@
 use placemat_core::board::{Kind, Limit, Path, Point, Text, load, write};
 use placemat_core::edit::{Edit, EditError, editable_text};
 
+use crate::board_util::newer_board;
 use crate::style::{WEB, canonical};
 use crate::util::{STUB, arrow, doc_from_text, el, filled, free, id, in_block, rect, text};
 
@@ -247,7 +248,7 @@ fn a_loaded_label_past_the_caps_commits_back_unchanged() {
 
 #[test]
 fn a_read_only_board_refuses_set_text() {
-    let board = canonical("rect").replacen("version=0", "version=1", 1);
+    let board = newer_board(&canonical("rect"));
     let mut d = doc_from_text(&board);
     assert!(d.is_read_only());
     assert!(matches!(

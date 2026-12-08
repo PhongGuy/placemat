@@ -236,7 +236,7 @@ async fn a_read_only_board_shows_no_handles() {
         "a writable board shows handles"
     );
     drop(pilot);
-    let (pilot, _dir, _path) = open(&text.replacen("version=0", "version=1", 1)).await;
+    let (pilot, _dir, _path) = open(&common::newer_board(&text)).await;
     let read_only = select(&pilot, "a").await;
     assert_eq!(handle_ids(&read_only), Vec::<String>::new());
     // A drag from where the SE handle would sit, the outline gap past the shape's corner,

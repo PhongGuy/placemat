@@ -4,7 +4,7 @@ use placemat_core::board::{load, write};
 use placemat_core::edit::EditError;
 use placemat_core::scene::Scene;
 
-use crate::board_util::ALL_KINDS;
+use crate::board_util::{ALL_KINDS, newer_board};
 use crate::document::{delete, translate};
 use crate::util::{STUB, arrow, board_of, bound, doc, doc_from_text, free, id, rect, sel, text};
 
@@ -52,9 +52,7 @@ fn a_deleted_target_frees_the_end_at_its_painted_tip() {
 
 #[test]
 fn a_read_only_board_refuses_every_edit() {
-    let newer = write(&board_of(vec![rect("a", "a1", 0, 0)]))
-        .unwrap()
-        .replacen("version=0", "version=1", 1);
+    let newer = newer_board(&write(&board_of(vec![rect("a", "a1", 0, 0)])).unwrap());
     assert!(load(newer.as_bytes()).is_ok());
     let mut d = doc_from_text(&newer);
     let before = d.board().clone();

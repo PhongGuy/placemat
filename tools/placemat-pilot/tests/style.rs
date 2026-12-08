@@ -191,9 +191,7 @@ async fn the_card_follows_the_tool_and_sits_left_below_the_toolbar() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_read_only_board_shows_the_card_disabled() {
-    let text = write(&style_board(BLACK))
-        .unwrap()
-        .replacen("version=0", "version=1", 1);
+    let text = common::newer_board(&write(&style_board(BLACK)).unwrap());
     let (pilot, _dir, _path) = open(&text, DEFAULT, "light").await;
     click_shape(&pilot, "a", false).await;
     let all = toggles(&tree(&pilot).await);

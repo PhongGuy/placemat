@@ -1053,7 +1053,7 @@ mod tests {
 
     use placemat_core::board::{
         Anchor, Arrow, ArrowEnd, Board, Boxed, Colour, Element, ElementId, Kind, LIMITS, Limit,
-        Path, Point, Rng, Seed, Size, ZKey, load, write,
+        Path, Point, Rng, Seed, Size, VERSION, ZKey, load, write,
     };
     use placemat_core::edit::{
         Button, Document, Edit, EditError, Effect, Geometry, Handle, Pointer, Selection,
@@ -1123,7 +1123,7 @@ mod tests {
 
     #[test]
     fn a_resize_refused_for_range_says_why() {
-        let mut doc = doc_with_a(0);
+        let mut doc = doc_with_a(false);
         let resize = Edit::Resize {
             id: ElementId::new("a").unwrap(),
             geometry: Geometry::Box {
@@ -1166,14 +1166,17 @@ mod tests {
         assert_eq!(banner(shift, &limit), None);
     }
 
-    /// A document over the 200 x 100 box `a` at the origin, selected; `version` 1 makes the
-    /// board read-only.
-    fn doc_with_a(version: u32) -> Document {
+    /// A document over the 200 x 100 box `a` at the origin, selected; `read_only` writes the
+    /// header one version past this build, so the board opens read-only.
+    fn doc_with_a(read_only: bool) -> Document {
         let mut board = Board::new();
         board.insert(boxed("a", "a1", 200)).unwrap();
-        let text = write(&board)
-            .unwrap()
-            .replacen("version=0", &format!("version={version}"), 1);
+        let version = VERSION + u32::from(read_only);
+        let text = write(&board).unwrap().replacen(
+            &format!("version={VERSION}"),
+            &format!("version={version}"),
+            1,
+        );
         let loaded = load(text.as_bytes()).unwrap();
         let scene = Scene::build(&loaded.board, &MEASURE);
         let mut doc = Document::new(loaded, scene);
@@ -1183,7 +1186,7 @@ mod tests {
 
     #[test]
     fn a_resize_in_progress_is_the_painted_draft() {
-        let doc = doc_with_a(0);
+        let doc = doc_with_a(false);
         let mut tools = Tools::new(Rng::seeded(7));
         assert!(painted_draft(&tools).is_none());
         // The south-east handle sits 4 px outside (200, 100) at zoom 1.
@@ -1211,7 +1214,7 @@ mod tests {
 
     #[test]
     fn the_hovered_handle_follows_the_press_hit_rule() {
-        let doc = doc_with_a(0);
+        let doc = doc_with_a(false);
         let tools = Tools::new(Rng::seeded(7));
         assert_eq!(
             hovered(&tools, &doc, (204.0, 104.0), 1.0, &MEASURE),
@@ -1227,7 +1230,7 @@ mod tests {
             None,
             "the body is not a handle"
         );
-        let read_only = doc_with_a(1);
+        let read_only = doc_with_a(true);
         assert_eq!(
             hovered(&tools, &read_only, (204.0, 104.0), 1.0, &MEASURE),
             None
@@ -1236,7 +1239,7 @@ mod tests {
 
     #[test]
     fn the_hovered_handle_latches_through_a_gesture_and_drops_when_it_ends() {
-        let doc = doc_with_a(0);
+        let doc = doc_with_a(false);
         let mut tools = Tools::new(Rng::seeded(7));
         let se = (204.0, 104.0);
         let mut hover = hovered(&tools, &doc, se, 1.0, &MEASURE);
@@ -1280,7 +1283,7 @@ mod tests {
 
     #[test]
     fn a_creation_tool_shows_no_resize_cursor_over_a_selected_handle() {
-        let doc = doc_with_a(0);
+        let doc = doc_with_a(false);
         let mut tools = Tools::new(Rng::seeded(7));
         tools.set(ToolKind::Rect, &doc);
         assert_eq!(doc.selection().len(), 1, "a stays selected");
@@ -1295,7 +1298,7 @@ mod tests {
 
     #[test]
     fn a_style_pick_restyles_the_selection_as_one_edit() {
-        let mut doc = doc_with_a(0);
+        let mut doc = doc_with_a(false);
         let edit = style_edit(&doc, red_stroke()).expect("a selection gets an edit");
         assert_eq!(says(&edit), Says::Style);
         assert!(doc.apply(edit, &MEASURE).unwrap(), "the stroke changed");
@@ -1317,7 +1320,7 @@ mod tests {
 
     #[test]
     fn a_restyle_waits_for_the_gesture_and_needs_a_writable_board() {
-        let doc = doc_with_a(0);
+        let doc = doc_with_a(false);
         let mut tools = Tools::new(Rng::seeded(7));
         assert!(may_restyle(&tools, &doc));
         let down = Pointer::Down {
@@ -1336,14 +1339,14 @@ mod tests {
         tools.pointer(&doc, drag, 1.0, &MEASURE);
         assert!(!may_restyle(&tools, &doc), "a resize is running");
         assert!(
-            !may_restyle(&Tools::new(Rng::seeded(7)), &doc_with_a(1)),
+            !may_restyle(&Tools::new(Rng::seeded(7)), &doc_with_a(true)),
             "read-only"
         );
     }
 
     #[test]
     fn a_style_refused_by_a_limit_says_why_and_read_only_stays_silent() {
-        let mut doc = doc_with_a(0);
+        let mut doc = doc_with_a(false);
         let mut wide = StylePatch::default();
         wide.width = Some(1001);
         let edit = style_edit(&doc, wide).unwrap();
@@ -1426,7 +1429,7 @@ mod tests {
 
     /// `doc_with_a` with `kind` picked and its selection cleared.
     fn picked(kind: ToolKind) -> (Tools, Document) {
-        let mut doc = doc_with_a(0);
+        let mut doc = doc_with_a(false);
         let mut tools = Tools::new(Rng::seeded(7));
         if let Effect::Select(s) = tools.set(kind, &doc) {
             doc.select(s);
@@ -1592,7 +1595,7 @@ mod tests {
 
     #[test]
     fn a_middle_press_drops_the_arrow_tools_hover_hint_and_a_left_press_keeps_it() {
-        let doc = doc_with_a(0);
+        let doc = doc_with_a(false);
         let mut tools = Tools::new(Rng::seeded(7));
         tools.set(ToolKind::Arrow, &doc);
         let hover = Pointer::Move {

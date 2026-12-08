@@ -5,7 +5,7 @@ use placemat_core::edit::{
     Button, Document, Edit, Effect, Geometry, Handle, LineEnd, Pointer, ToolKind, Tools, handles,
 };
 
-use crate::board_util::ALL_KINDS;
+use crate::board_util::{ALL_KINDS, newer_board};
 use crate::create::{feed, left, mv, mv_unbound, tools, up};
 use crate::util::{
     STUB, arrow, board_of, bound, doc, doc_from_text, el, free, id, rect, sel, text,
@@ -203,7 +203,7 @@ fn handles_need_exactly_one_selected_element_on_a_writable_board() {
     assert!(t.handle_target(&selected(&[RECT, "3kTq8wZp"])).is_none());
     let d = selected(&[RECT]);
     assert_eq!(t.handle_target(&d).map(|e| e.id.clone()), Some(id(RECT)));
-    let mut ro = doc_from_text(&ALL_KINDS.replacen("version=0", "version=1", 1));
+    let mut ro = doc_from_text(&newer_board(ALL_KINDS));
     ro.select(sel(&[RECT]));
     assert!(ro.is_read_only());
     assert!(t.handle_target(&ro).is_none());
@@ -288,7 +288,7 @@ fn escape_before_the_threshold_just_ends_the_press() {
 
 #[test]
 fn a_press_where_a_handle_would_be_does_not_resize_without_handles() {
-    let mut ro = doc_from_text(&ALL_KINDS.replacen("version=0", "version=1", 1));
+    let mut ro = doc_from_text(&newer_board(ALL_KINDS));
     ro.select(sel(&[RECT]));
     for mut d in [ro, selected(&[RECT, "3kTq8wZp"])] {
         let e = d.board().get(&id(RECT)).unwrap();

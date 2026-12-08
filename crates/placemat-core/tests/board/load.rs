@@ -1,11 +1,11 @@
 //! The loader on known data: canonical and loose input, every error kind, the limits and read-only.
 
 use placemat_core::board::{
-    Access, Board, Kind, LIMITS, LoadError, Loaded, Seed, Warning, WriteError, load, write,
+    Access, Board, Kind, LIMITS, LoadError, Loaded, Seed, VERSION, Warning, WriteError, load, write,
 };
 
 use crate::fixtures::{CANONICAL, newer_data};
-use crate::util::{ALL_KINDS, all_kinds_board, fixture, id, labelled};
+use crate::util::{ALL_KINDS, all_kinds_board, fixture, id, labelled, newer_board};
 
 const HEAD: &str = "placemat-board version=0\n\n";
 const RECT: &str = "rect \"a\" {\n    at 0 0\n    seed 1\n    size 1 1\n    fill none\n    stroke \"#000000\" width=1 roughness=0 dash=solid\n    z \"a1\"\n}\n";
@@ -283,12 +283,27 @@ fn out_of_range_seeds_clamp_and_bad_z_keys_sort_last() {
 
 #[test]
 fn a_newer_version_opens_read_only() {
-    let newer = ALL_KINDS.replacen("version=0", "version=1", 1);
+    let newer = newer_board(ALL_KINDS);
     let loaded = ok(&newer);
-    assert_eq!(loaded.access, Access::ReadOnly { found: 1 });
-    assert_eq!(loaded.board.version(), 1);
-    assert_eq!(write(&loaded.board), Err(WriteError::ReadOnly { found: 1 }));
+    assert_eq!(loaded.access, Access::ReadOnly { found: VERSION + 1 });
+    assert_eq!(loaded.board.version(), VERSION + 1);
+    assert_eq!(
+        write(&loaded.board),
+        Err(WriteError::ReadOnly { found: VERSION + 1 })
+    );
     assert!(invalid_at(err(&newer.replacen("seed 0", "seed #nan", 1))).is_some());
+}
+
+#[test]
+fn the_newer_helper_moves_only_the_header_one_version_up() {
+    let newer = newer_board(ALL_KINDS);
+    let (head, rest) = newer.split_once('\n').unwrap();
+    assert_eq!(head, format!("placemat-board version={}", VERSION + 1));
+    assert_eq!(
+        rest,
+        ALL_KINDS.split_once('\n').unwrap().1,
+        "the body is untouched"
+    );
 }
 
 #[test]

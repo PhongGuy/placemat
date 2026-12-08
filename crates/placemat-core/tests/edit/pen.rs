@@ -4,6 +4,7 @@
 use placemat_core::board::{Colour, Dash, Element, Kind, Path, Point, Stroke, write};
 use placemat_core::edit::{Document, Edit, Effect, Pointer, StylePatch, ToolKind, Tools};
 
+use crate::board_util::newer_board;
 use crate::create::{apply, empty, feed, left, mv, tools, up};
 use crate::util::{board_of, doc, doc_from_text, filled};
 
@@ -182,9 +183,7 @@ fn picking_another_tool_mid_stroke_is_refused() {
 
 #[test]
 fn a_read_only_board_has_no_pen() {
-    let text = write(empty().board())
-        .unwrap()
-        .replacen("version=0", "version=1", 1);
+    let text = newer_board(&write(empty().board()).unwrap());
     let d = doc_from_text(&text);
     assert!(d.is_read_only());
     let mut t = tools();

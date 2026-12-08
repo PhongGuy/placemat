@@ -4,7 +4,7 @@ use std::fs;
 
 use placemat_core::board::{SaveError, load, save, save_bytes, write};
 
-use crate::util::rect;
+use crate::util::{newer_board, rect};
 
 fn board() -> placemat_core::board::Board {
     let mut b = placemat_core::board::Board::new();
@@ -35,9 +35,7 @@ fn save_writes_the_canonical_text() {
 fn a_read_only_board_is_refused_and_the_file_kept() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("x.board");
-    let newer = write(&board())
-        .unwrap()
-        .replacen("version=0", "version=1", 1);
+    let newer = newer_board(&write(&board()).unwrap());
     fs::write(&path, &newer).unwrap();
     let loaded = load(newer.as_bytes()).unwrap();
     assert!(matches!(

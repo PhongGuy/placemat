@@ -2,8 +2,8 @@
 
 use placemat_core::board::{
     Align, Anchor, Arrow, ArrowEnd, Board, Boxed, Colour, Dash, Element, ElementId, Fill,
-    FillStyle, FontFamily, Head, Kind, LIMITS, LimitReached, Path, Point, Seed, Size, Text, ZKey,
-    load,
+    FillStyle, FontFamily, Head, Kind, LIMITS, LimitReached, Path, Point, Seed, Size, Text,
+    VERSION, ZKey, load,
 };
 
 pub fn id(s: &str) -> ElementId {
@@ -40,6 +40,17 @@ pub fn labelled(i: &str, label: String) -> Element {
 /// `LimitReached` is non-exhaustive, so tests compare the limit's name.
 pub fn limit(r: Result<(), LimitReached>) -> Result<(), &'static str> {
     r.map_err(|e| e.limit.as_str())
+}
+
+/// `text` with its header moved one version past this build, so it loads read-only.
+pub fn newer_board(text: &str) -> String {
+    let now = format!("placemat-board version={VERSION}");
+    assert!(
+        text.starts_with(&now),
+        "not a board at VERSION: {:?}",
+        text.lines().next()
+    );
+    text.replacen(&now, &format!("placemat-board version={}", VERSION + 1), 1)
 }
 
 /// Every kind in canonical form; `all_kinds_board` is its model.

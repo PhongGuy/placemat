@@ -3,6 +3,7 @@
 use placemat_core::board::{Board, Boxed, Kind, Point, Size, load, write};
 use placemat_core::edit::{Edit, EditError};
 
+use crate::board_util::newer_board;
 use crate::util::{STUB, board_of, doc, doc_from_text, el, id, rect, sel, text};
 
 #[test]
@@ -95,9 +96,7 @@ fn an_out_of_range_element_is_refused_as_a_limit() {
 
 #[test]
 fn a_read_only_board_refuses_an_insert() {
-    let newer = write(&board_of(vec![rect("a", "a1", 0, 0)]))
-        .unwrap()
-        .replacen("version=0", "version=1", 1);
+    let newer = newer_board(&write(&board_of(vec![rect("a", "a1", 0, 0)])).unwrap());
     assert!(load(newer.as_bytes()).is_ok());
     let mut d = doc_from_text(&newer);
     let err = d

@@ -39,8 +39,8 @@ fn flatten(g: &Geometry, origin: (f64, f64)) -> Vec<Vec<(f64, f64)>> {
         // Each set's ops are local to its own origin, the element origin plus its offset.
         let at = set.origin_in(origin);
         let world = |x: f64, y: f64| (at.0 + x, at.1 + y);
-        for op in &set.ops {
-            if let Op::Move(x, y) = *op {
+        for op in set.ops() {
+            if let Op::Move(x, y) = op {
                 paths.push(vec![world(x, y)]);
                 continue;
             }
@@ -52,7 +52,7 @@ fn flatten(g: &Geometry, origin: (f64, f64)) -> Vec<Vec<(f64, f64)>> {
             let Some(path) = paths.last_mut() else {
                 continue;
             };
-            match *op {
+            match op {
                 Op::Line(x, y) => path.push(world(x, y)),
                 Op::Cubic([c1x, c1y, c2x, c2y, x, y]) => {
                     let p0 = path.last().copied().unwrap_or(at);
@@ -135,11 +135,7 @@ mod tests {
             Op::Line(0.0, 0.0),
         ];
         let g = Geometry {
-            outline: vec![OpSet {
-                kind: SetKind::Stroke,
-                ops: square,
-                at: (0.0, 0.0),
-            }],
+            outline: vec![OpSet::new(SetKind::Stroke, square)],
             fallback: true,
             ..Geometry::default()
         };
@@ -170,11 +166,7 @@ mod tests {
             })
             .collect();
         let star_of = |kind| Geometry {
-            outline: vec![OpSet {
-                kind,
-                ops: star.clone(),
-                at: (0.0, 0.0),
-            }],
+            outline: vec![OpSet::new(kind, star.clone())],
             ..Geometry::default()
         };
         let (ink, solid) = (star_of(SetKind::Ink), star_of(SetKind::Solid));
@@ -199,12 +191,13 @@ mod tests {
     #[test]
     fn an_outline_set_is_hit_at_its_own_origin() {
         use super::super::{Geometry, Op, OpSet, SetKind};
+        let mut set = OpSet::new(
+            SetKind::Stroke,
+            vec![Op::Move(0.0, 0.0), Op::Line(10.0, 0.0)],
+        );
+        set.at = (1000.0, 0.0);
         let g = Geometry {
-            outline: vec![OpSet {
-                kind: SetKind::Stroke,
-                ops: vec![Op::Move(0.0, 0.0), Op::Line(10.0, 0.0)],
-                at: (1000.0, 0.0),
-            }],
+            outline: vec![set],
             ..Geometry::default()
         };
         assert!(
@@ -220,12 +213,10 @@ mod tests {
     #[test]
     fn a_set_with_no_leading_move_draws_from_its_own_origin() {
         use super::super::{Geometry, Op, OpSet, SetKind};
+        let mut set = OpSet::new(SetKind::Stroke, vec![Op::Line(10.0, 0.0)]);
+        set.at = (1000.0, 0.0);
         let g = Geometry {
-            outline: vec![OpSet {
-                kind: SetKind::Stroke,
-                ops: vec![Op::Line(10.0, 0.0)],
-                at: (1000.0, 0.0),
-            }],
+            outline: vec![set],
             ..Geometry::default()
         };
         assert!(

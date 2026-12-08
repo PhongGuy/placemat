@@ -22,8 +22,8 @@ fn element(board: &str, id: &str) -> Geometry {
 fn fill_points(g: &Geometry) -> Vec<(f64, f64)> {
     let fills = g.rough.iter().filter(|s| s.kind == SetKind::Sketch);
     let points: Vec<(f64, f64)> = fills
-        .flat_map(|s| &s.ops)
-        .flat_map(|op| match *op {
+        .flat_map(|s| s.ops())
+        .flat_map(|op| match op {
             Op::Move(x, y) | Op::Line(x, y) => vec![(x, y)],
             Op::Cubic([a, b, c, d, e, f]) => vec![(a, b), (c, d), (e, f)],
             _ => panic!("an op this test does not know"),

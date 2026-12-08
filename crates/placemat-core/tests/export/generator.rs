@@ -145,8 +145,8 @@ fn run(case: &str, board: &Board) {
         );
         for set in &v.geometry.rough {
             svg.push_str(r#"<path d=""#);
-            for op in &set.ops {
-                match *op {
+            for op in set.ops() {
+                match op {
                     Op::Move(px, py) => {
                         let _ = write!(svg, "M{} {}", num(px), num(py));
                     }

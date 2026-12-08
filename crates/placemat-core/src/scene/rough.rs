@@ -141,7 +141,7 @@ pub(crate) fn checked(g: Geometry, w: f64, h: f64) -> Geometry {
     let finite = g.rough.iter().chain(&g.outline).chain(&g.spine).all(|s| {
         s.at.0.is_finite()
             && s.at.1.is_finite()
-            && s.ops.iter().all(|op| {
+            && s.ops().all(|op| {
                 points(op)
                     .iter()
                     .all(|(x, y)| x.is_finite() && y.is_finite())
@@ -389,16 +389,12 @@ fn filled_head(style: &Style, roughness_cap: f32, preserve_vertices: bool) -> Op
 /// from the outline rather than roughr's fill so the two match and no random draws are added.
 fn solid_then_outline<F: Coord>(d: Drawable<F>) -> Vec<OpSet> {
     let outline = sets(d);
-    let solid = outline.iter().flat_map(|s| &s.ops).enumerate();
-    let solid = solid.map(|(i, op)| match *op {
+    let solid = outline.iter().flat_map(OpSet::ops).enumerate();
+    let solid = solid.map(|(i, op)| match op {
         Op::Move(x, y) if i > 0 => Op::Line(x, y),
-        Op::Move(..) | Op::Line(..) | Op::Cubic(_) => *op,
+        Op::Move(..) | Op::Line(..) | Op::Cubic(_) => op,
     });
-    let solid = OpSet {
-        kind: SetKind::Solid,
-        ops: solid.collect(),
-        at: (0.0, 0.0),
-    };
+    let solid = OpSet::new(SetKind::Solid, solid.collect());
     std::iter::once(solid).chain(outline).collect()
 }
 
@@ -642,11 +638,7 @@ fn ink(p: &Path, style: &Style) -> ((f64, f64), Geometry) {
             .into_iter()
             .map(|(x, y)| (p.round(x), p.round(y)))
             .collect();
-        let set = OpSet {
-            kind: SetKind::Ink,
-            ops: traced(&polygon),
-            at: (0.0, 0.0),
-        };
+        let set = OpSet::new(SetKind::Ink, traced(&polygon));
         // Thin ink strokes its centreline instead, so keep it beside the polygon.
         let spine = (v.len() >= 2).then(|| stroke(traced(v)));
         Geometry {
@@ -716,14 +708,13 @@ fn sets<F: Coord>(d: Drawable<F>) -> Vec<OpSet> {
 
 fn op_sets<F: Coord>(sets: impl IntoIterator<Item = RoughOpSet<F>>) -> Vec<OpSet> {
     sets.into_iter()
-        .map(|s| OpSet {
-            kind: match s.op_set_type {
+        .map(|s| {
+            let kind = match s.op_set_type {
                 OpSetType::Path => SetKind::Stroke,
                 OpSetType::FillPath => SetKind::Fill,
                 OpSetType::FillSketch => SetKind::Sketch,
-            },
-            ops: s.ops.iter().map(op).collect(),
-            at: (0.0, 0.0),
+            };
+            OpSet::new(kind, s.ops.iter().map(op).collect())
         })
         .collect()
 }
@@ -739,11 +730,7 @@ fn op<F: Coord>(o: &RoughOp<F>) -> Op {
 }
 
 fn stroke(ops: Vec<Op>) -> OpSet {
-    OpSet {
-        kind: SetKind::Stroke,
-        ops,
-        at: (0.0, 0.0),
-    }
+    OpSet::new(SetKind::Stroke, ops)
 }
 
 /// The closed `w` x `h` box from (0, 0), clockwise.
@@ -794,8 +781,8 @@ fn plain_box(w: f64, h: f64, label: Option<super::Label>) -> Geometry {
 }
 
 /// The coordinate pairs an op touches, control points included.
-fn points(op: &Op) -> Vec<(f64, f64)> {
-    match *op {
+fn points(op: Op) -> Vec<(f64, f64)> {
+    match op {
         Op::Move(x, y) | Op::Line(x, y) => vec![(x, y)],
         Op::Cubic([a, b, c, d, e, f]) => vec![(a, b), (c, d), (e, f)],
     }
@@ -804,21 +791,23 @@ fn points(op: &Op) -> Vec<(f64, f64)> {
 fn shifted(mut g: Geometry, dx: f64, dy: f64, p: Precision) -> Geometry {
     // Each sum is held at the element's precision, so a Single fallback box keeps f32 values.
     let by = |v: f64, d: f64| p.round(v + d);
+    // Each set is rebuilt from its moved ops, keeping its kind and its own origin.
     for set in g.rough.iter_mut().chain(&mut g.outline) {
-        for op in &mut set.ops {
-            *op = match *op {
-                Op::Move(x, y) => Op::Move(by(x, dx), by(y, dy)),
-                Op::Line(x, y) => Op::Line(by(x, dx), by(y, dy)),
-                Op::Cubic([a, b, c, d, e, f]) => Op::Cubic([
-                    by(a, dx),
-                    by(b, dy),
-                    by(c, dx),
-                    by(d, dy),
-                    by(e, dx),
-                    by(f, dy),
-                ]),
-            };
-        }
+        let moved = set.ops().map(|op| match op {
+            Op::Move(x, y) => Op::Move(by(x, dx), by(y, dy)),
+            Op::Line(x, y) => Op::Line(by(x, dx), by(y, dy)),
+            Op::Cubic([a, b, c, d, e, f]) => Op::Cubic([
+                by(a, dx),
+                by(b, dy),
+                by(c, dx),
+                by(d, dy),
+                by(e, dx),
+                by(f, dy),
+            ]),
+        });
+        let at = set.at;
+        *set = OpSet::new(set.kind, moved.collect());
+        set.at = at;
     }
     g
 }
@@ -842,8 +831,7 @@ fn ops_bounds(origin: (f64, f64), g: &Geometry, stroke_width: f32) -> Option<Rec
     // Each set's points are local to its own origin, so place them in world space before folding.
     let all = g.rough.iter().chain(&g.outline).flat_map(|s| {
         let o = s.origin_in(origin);
-        s.ops
-            .iter()
+        s.ops()
             .flat_map(points)
             .map(move |(x, y)| (o.0 + x, o.1 + y))
     });

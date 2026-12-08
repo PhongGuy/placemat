@@ -41,7 +41,12 @@ pub struct Walk {
 
 /// Walks `ops` once in f64 screen space at device `scale`; a Move starts a new subpath
 /// without adding length.
-pub fn walk(ops: &[Op], origin: (f64, f64), camera: Camera, scale: f64) -> Walk {
+pub fn walk(
+    ops: impl IntoIterator<Item = Op>,
+    origin: (f64, f64),
+    camera: Camera,
+    scale: f64,
+) -> Walk {
     let mut w = Walk {
         len: 0.0,
         l1: 0.0,
@@ -63,7 +68,7 @@ pub fn walk(ops: &[Op], origin: (f64, f64), camera: Camera, scale: f64) -> Walk 
         d
     };
     for op in ops {
-        match *op {
+        match op {
             Op::Move(x, y) => {
                 at = to_screen((x, y), origin, camera);
                 visit(at, &mut w);

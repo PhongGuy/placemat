@@ -24,6 +24,7 @@ mod repair;
 mod rng;
 mod save;
 mod shown;
+mod sniff;
 mod text_caps;
 mod unknown;
 mod util;

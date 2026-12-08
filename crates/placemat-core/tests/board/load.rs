@@ -291,7 +291,11 @@ fn a_newer_version_opens_read_only() {
         write(&loaded.board),
         Err(WriteError::ReadOnly { found: VERSION + 1 })
     );
-    assert!(invalid_at(err(&newer.replacen("seed 0", "seed #nan", 1))).is_some());
+    // A newer board this build cannot map still fails, and says it is newer.
+    assert_eq!(
+        err(&newer.replacen("seed 0", "seed #nan", 1)),
+        LoadError::Newer { found: VERSION + 1 }
+    );
 }
 
 #[test]

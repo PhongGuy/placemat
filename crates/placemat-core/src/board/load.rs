@@ -147,6 +147,30 @@ pub enum LoadError {
         /// What is wrong.
         msg: String,
     },
+    /// The bytes do not load and their header names a version above [`VERSION`].
+    #[error("board was made by a newer Placemat (version {found})")]
+    Newer {
+        /// The version the header names.
+        found: u32,
+    },
+}
+
+/// How many leading bytes the header sniff reads, whatever the file's size.
+pub(crate) const SNIFF_BYTES: usize = 64;
+
+/// The version a raw board's header names when it is above [`VERSION`], by the frozen rule:
+/// exactly `placemat-board version=`, 1 to 9 ASCII digits, then a space, tab, CR, LF or `;`.
+pub(crate) fn newer_than_build(bytes: &[u8]) -> Option<u32> {
+    let head = bytes.get(..SNIFF_BYTES).unwrap_or(bytes);
+    let rest = head.strip_prefix(b"placemat-board version=")?;
+    let digits = rest.iter().take_while(|b| b.is_ascii_digit()).count();
+    let (number, after) = rest.split_at_checked(digits)?;
+    let ends = matches!(after.first(), Some(b' ' | b'\t' | b'\r' | b'\n' | b';'));
+    if !(1..=9).contains(&digits) || !ends {
+        return None;
+    }
+    let found: u32 = std::str::from_utf8(number).ok()?.parse().ok()?;
+    (found > VERSION).then_some(found)
 }
 
 /// Loads board bytes into the model, never panicking. A seed past [`Seed::MAX`] is clamped and
@@ -157,8 +181,18 @@ pub enum LoadError {
 ///
 /// # Errors
 ///
-/// Returns a [`LoadError`] for oversized, non-UTF-8, malformed or over-limit input.
+/// Returns a [`LoadError`] for oversized, non-UTF-8, malformed or over-limit input, or
+/// [`LoadError::Newer`] when such input's header names a version above [`VERSION`].
 pub fn load(bytes: &[u8]) -> Result<Loaded, LoadError> {
+    // A newer board that this build cannot read says so; one it can read is never touched.
+    load_unsniffed(bytes).map_err(|e| match newer_than_build(bytes) {
+        Some(found) => LoadError::Newer { found },
+        None => e,
+    })
+}
+
+/// The load itself, before a failure is checked against the header sniff.
+fn load_unsniffed(bytes: &[u8]) -> Result<Loaded, LoadError> {
     if bytes.len() > LIMITS.hard_bytes {
         return Err(LoadError::TooLarge);
     }

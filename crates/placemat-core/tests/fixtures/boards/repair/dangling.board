@@ -1,4 +1,4 @@
-placemat-board version=0
+placemat-board version=1
 
 rect "a1Xq" {
     at 100 100

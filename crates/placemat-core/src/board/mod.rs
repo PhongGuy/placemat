@@ -30,7 +30,8 @@ pub use write::{WriteError, write};
 pub use zkey::ZKey;
 
 /// The board format version this build reads and writes.
-pub const VERSION: u32 = 0;
+/// Version 0 is read as an alias of 1 and never written.
+pub const VERSION: u32 = 1;
 
 /// The bounds every board stays within, so a hostile or runaway file cannot exhaust memory.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -14,7 +14,7 @@ fn canonical(name: &str) -> PathBuf {
 
 /// A valid board padded with newlines to exactly `len` bytes.
 fn padded(len: usize) -> Vec<u8> {
-    let mut bytes = b"placemat-board version=0\n".to_vec();
+    let mut bytes = b"placemat-board version=1\n".to_vec();
     bytes.resize(len, b'\n');
     bytes
 }

@@ -54,7 +54,7 @@ pub fn newer_board(text: &str) -> String {
 }
 
 /// Every kind in canonical form; `all_kinds_board` is its model.
-pub const ALL_KINDS: &str = r##"placemat-board version=0
+pub const ALL_KINDS: &str = r##"placemat-board version=1
 
 rect "3kTq8wZp" {
     at 80 120
@@ -247,7 +247,7 @@ fn widest(e: &mut Element) {
 /// A board filled to every limit: the unknown-bytes, point, element and string budgets.
 pub fn limits_board() -> Board {
     let blob = "a".repeat(LIMITS.unknown_bytes_total - 64);
-    let start = format!("placemat-board version=0\n\nwidget \"w\" blob=\"{blob}\"\n");
+    let start = format!("placemat-board version=1\n\nwidget \"w\" blob=\"{blob}\"\n");
     let mut b = load(start.as_bytes()).unwrap().board;
     let wid = |i: usize| id(&format!("{i:0>32}"));
     let zmax = z(&"z".repeat(64));

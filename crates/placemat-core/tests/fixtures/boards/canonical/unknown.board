@@ -1,4 +1,4 @@
-placemat-board version=0 future=1 "pos"
+placemat-board version=1 future=1 "pos"
 
 widget "a" {
     x 1

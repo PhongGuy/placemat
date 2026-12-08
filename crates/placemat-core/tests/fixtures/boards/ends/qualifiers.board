@@ -1,4 +1,4 @@
-placemat-board version=0
+placemat-board version=1
 
 arrow "e1" {
     from "r1" x=1 y=0.5

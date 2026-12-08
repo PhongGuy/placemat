@@ -28,5 +28,6 @@ mod sniff;
 mod text_caps;
 mod unknown;
 mod util;
+mod v0;
 mod words;
 mod write;

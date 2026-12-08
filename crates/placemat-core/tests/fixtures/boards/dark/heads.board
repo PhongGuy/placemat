@@ -1,4 +1,4 @@
-placemat-board version=0
+placemat-board version=1
 
 arrow "darkDot1" {
     from 0 0

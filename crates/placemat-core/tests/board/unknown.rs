@@ -5,7 +5,7 @@ use placemat_core::board::{LIMITS, LoadError, Warning, load, write};
 use crate::util::id;
 
 /// Canonical form of every unknown-data position; also the `canonical/unknown.board` fixture.
-pub const WANT: &str = r##"placemat-board version=0 future=1 "pos"
+pub const WANT: &str = r##"placemat-board version=1 future=1 "pos"
 
 widget "a" {
     x 1
@@ -38,7 +38,7 @@ rect "d" {
 loose 1
 "##;
 
-const LOOSE: &str = r##"placemat-board version=0 future=1 "pos"
+const LOOSE: &str = r##"placemat-board version=1 future=1 "pos"
 zeta "b" size=2
 rect "c" hint=1 {
     future-line 1 { nested #true; }
@@ -85,7 +85,7 @@ fn unknown_keys_share_the_id_namespace() {
 
 #[test]
 fn numbers_in_unknown_data_keep_their_source_text() {
-    let text = "placemat-board version=0\n\nw \"k\" 0x1F 1_000 12345678901234567890123456789012345678901234567890 1e400 #nan\n";
+    let text = "placemat-board version=1\n\nw \"k\" 0x1F 1_000 12345678901234567890123456789012345678901234567890 1e400 #nan\n";
     assert_eq!(write(&load(text.as_bytes()).unwrap().board).unwrap(), text);
 }
 
@@ -93,7 +93,7 @@ fn numbers_in_unknown_data_keep_their_source_text() {
 fn unknown_content_past_its_limit_is_refused() {
     let blob = "a".repeat(600 << 10);
     let text =
-        format!("placemat-board version=0\n\nw \"one\" b=\"{blob}\"\n\nw \"two\" b=\"{blob}\"\n");
+        format!("placemat-board version=1\n\nw \"one\" b=\"{blob}\"\n\nw \"two\" b=\"{blob}\"\n");
     assert_eq!(
         load(text.as_bytes()),
         Err(LoadError::OverLimit {
@@ -109,7 +109,7 @@ fn unknown_bytes_count_as_written() {
     let max = LIMITS.unknown_bytes_total / 6;
     let with = |n: usize| {
         format!(
-            "placemat-board version=0\n\nrect \"a\" {{\n    at 0 0\n    seed 1\n    size 1 1\n    fill none\n    stroke \"#000000\" width=1 roughness=0 dash=solid\n{}    z \"a1\"\n}}\n",
+            "placemat-board version=1\n\nrect \"a\" {{\n    at 0 0\n    seed 1\n    size 1 1\n    fill none\n    stroke \"#000000\" width=1 roughness=0 dash=solid\n{}    z \"a1\"\n}}\n",
             "    x\n".repeat(n)
         )
     };

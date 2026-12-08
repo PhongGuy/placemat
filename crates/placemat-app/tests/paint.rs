@@ -37,13 +37,13 @@ fn local_points_land_on_the_canvas_through_the_camera() {
 fn screen_length_sums_the_control_polygon() {
     let camera = Camera::new((0.0, 0.0), 2.0);
     let ops = [Op::Move(0.0, 0.0), Op::Line(3.0, 4.0), Op::Line(3.0, 8.0)];
-    assert_eq!(walk(&ops, (0.0, 0.0), camera, 1.0).len, 18.0);
+    assert_eq!(walk(ops, (0.0, 0.0), camera, 1.0).len, 18.0);
     let curve = [
         Op::Move(0.0, 0.0),
         Op::Cubic([0.0, 0.0, 0.0, 0.0, 3.0, 4.0]),
     ];
     assert_eq!(
-        walk(&curve, (0.0, 0.0), Camera::new((0.0, 0.0), 1.0), 1.0).len,
+        walk(curve, (0.0, 0.0), Camera::new((0.0, 0.0), 1.0), 1.0).len,
         5.0
     );
     let two = [
@@ -53,7 +53,7 @@ fn screen_length_sums_the_control_polygon() {
         Op::Line(11.0, 0.0),
     ];
     assert_eq!(
-        walk(&two, (0.0, 0.0), Camera::new((0.0, 0.0), 1.0), 1.0).len,
+        walk(two, (0.0, 0.0), Camera::new((0.0, 0.0), 1.0), 1.0).len,
         2.0,
         "a Move does not count"
     );
@@ -98,10 +98,12 @@ fn simple_paints_the_outline_strokes_not_the_rough_ones() {
     let strokes = |sets: &[OpSet]| -> Vec<Vec<Op>> {
         sets.iter()
             .filter(|s| s.kind == SetKind::Stroke)
-            .map(|s| s.ops.clone())
+            .map(|s| s.ops().collect::<Vec<_>>())
             .collect()
     };
-    let simple: Vec<Vec<Op>> = painted(g, Detail::Simple).map(|s| s.ops.clone()).collect();
+    let simple: Vec<Vec<Op>> = painted(g, Detail::Simple)
+        .map(|s| s.ops().collect::<Vec<_>>())
+        .collect();
     assert_eq!(simple, strokes(&g.outline));
     assert_ne!(simple, strokes(&g.rough));
 }

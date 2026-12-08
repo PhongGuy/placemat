@@ -11,7 +11,7 @@ use crate::board::{
     FillStyle, Head, Kind, Path, Point, Seed, Size, Text, ZKey,
 };
 use crate::scene::freehand::SIZE_FACTOR;
-use crate::scene::{FixedAdvance, Geometry, Op, OpSet, Rect, SetKind};
+use crate::scene::{FixedAdvance, Geometry, Op, Op32, OpSet, Rect, SetKind};
 
 const M: i32 = 1 << 24;
 /// Ops one element may hold at the edge of every range, outline included.
@@ -48,8 +48,8 @@ fn built(e: &Element) -> Built {
 
 fn values(g: &Geometry) -> Vec<f64> {
     let sets = g.rough.iter().chain(&g.outline);
-    sets.flat_map(|s| &s.ops)
-        .flat_map(|op| match *op {
+    sets.flat_map(OpSet::ops)
+        .flat_map(|op| match op {
             Op::Move(x, y) | Op::Line(x, y) => vec![x, y],
             Op::Cubic(c) => c.to_vec(),
         })
@@ -57,12 +57,16 @@ fn values(g: &Geometry) -> Vec<f64> {
 }
 
 fn op_count(g: &Geometry) -> usize {
-    g.rough.iter().chain(&g.outline).map(|s| s.ops.len()).sum()
+    g.rough
+        .iter()
+        .chain(&g.outline)
+        .map(|s| s.ops().len())
+        .sum()
 }
 
 fn is_dot(sets: &[OpSet]) -> bool {
     matches!(sets, [s] if s.kind == SetKind::Stroke
-        && matches!(s.ops.as_slice(), [Op::Move(..), Op::Cubic(_), Op::Cubic(_), Op::Cubic(_), Op::Cubic(_)]))
+        && matches!(s.ops().collect::<Vec<_>>().as_slice(), [Op::Move(..), Op::Cubic(_), Op::Cubic(_), Op::Cubic(_), Op::Cubic(_)]))
 }
 
 fn within_caps(g: &Geometry) -> bool {
@@ -95,7 +99,7 @@ fn ops_are_local_to_the_normalised_box() {
 fn a_rect_outline_is_its_plain_closed_box() {
     let g = built(&el(7, Kind::Rect(boxed((0, 0), (10, 5), None)))).geometry;
     assert!(
-        matches!(g.outline.as_slice(), [s] if s.ops == PLAIN),
+        matches!(g.outline.as_slice(), [s] if s.ops().eq(PLAIN)),
         "{g:?}"
     );
 }
@@ -114,7 +118,7 @@ fn a_flat_box_draws_one_unfilled_line() {
             "{g:?}"
         );
         assert!(
-            matches!(g.outline.as_slice(), [s] if matches!(s.ops.as_slice(), [Op::Move(..), Op::Line(..)])),
+            matches!(g.outline.as_slice(), [s] if matches!(s.ops().collect::<Vec<_>>().as_slice(), [Op::Move(..), Op::Line(..)])),
             "{g:?}"
         );
     }
@@ -216,9 +220,9 @@ fn a_freedraw_is_one_ink_polygon_painted_and_outlined_alike() {
         };
         assert_eq!(set.kind, SetKind::Ink);
         assert_eq!(g.rough, g.outline, "Simple and hit see the painted ink");
-        assert!(matches!(set.ops.first(), Some(Op::Move(..))), "{set:?}");
+        assert!(matches!(set.ops().next(), Some(Op::Move(..))), "{set:?}");
         assert!(
-            set.ops.iter().skip(1).all(|op| matches!(op, Op::Line(..))),
+            set.ops().skip(1).all(|op| matches!(op, Op::Line(..))),
             "{set:?}"
         );
         assert!(within_caps(&g), "{g:?}");
@@ -236,7 +240,7 @@ fn a_freedraw_keeps_its_deduped_points_as_a_spine_stroke() {
     };
     assert_eq!(spine.kind, SetKind::Stroke);
     assert_eq!(
-        spine.ops,
+        spine.ops().collect::<Vec<_>>(),
         [
             Op::Move(0.0, 0.0),
             Op::Line(20.0, 0.0),
@@ -272,7 +276,7 @@ fn ink_is_as_wide_as_the_stroke_width_times_the_size_factor() {
         let mut e = el(7, flat.clone());
         e.stroke.width = width;
         let g = built(&e).geometry;
-        let reach = g.outline.iter().flat_map(|s| &s.ops).flat_map(points);
+        let reach = g.outline.iter().flat_map(|s| s.ops().flat_map(points));
         let reach = reach.map(|(_, y)| y.abs()).fold(0.0_f64, f64::max);
         let half = f64::from(f32::from(width) / 10.0 * SIZE_FACTOR / 2.0);
         assert!(
@@ -299,7 +303,7 @@ fn the_longest_freedraw_inks_within_its_outline_bound() {
     );
     // Deliberately above OPS_MAX: ink's bound is the outline cap, `4n + 128`, for rough and outline.
     assert!(op_count(&g) <= 2 * (4 * n + 128), "{} ops", op_count(&g));
-    let spine = g.spine.as_ref().map_or(0, |s| s.ops.len());
+    let spine = g.spine.as_ref().map_or(0, |s| s.ops().len());
     assert!(spine <= n, "the spine is one op per point: {spine}");
 }
 
@@ -307,16 +311,15 @@ fn the_longest_freedraw_inks_within_its_outline_bound() {
 fn non_finite_geometry_falls_back_to_the_plain_box() {
     let ops = vec![Op::Move(0.0, 0.0), Op::Line(f64::NAN, 1.0)];
     let bad = Geometry {
-        rough: vec![OpSet {
-            kind: SetKind::Stroke,
-            ops,
-            at: (0.0, 0.0),
-        }],
+        rough: vec![OpSet::new(SetKind::Stroke, ops)],
         ..Geometry::default()
     };
     let g = checked(bad, 10.0, 5.0);
     assert!(g.fallback && g.rough == g.outline, "{g:?}");
-    assert!(matches!(g.rough.as_slice(), [s] if s.ops == PLAIN), "{g:?}");
+    assert!(
+        matches!(g.rough.as_slice(), [s] if s.ops().eq(PLAIN)),
+        "{g:?}"
+    );
     let good = built(&el(7, Kind::Rect(boxed((0, 0), (10, 5), None)))).geometry;
     assert_eq!(checked(good.clone(), 10.0, 5.0), good);
 }
@@ -325,7 +328,10 @@ fn non_finite_geometry_falls_back_to_the_plain_box() {
 fn a_panic_in_generation_falls_back_to_the_plain_box() {
     let g = guarded(|| panic!("a roughr bug"), 10.0, 5.0);
     assert!(g.fallback && g.rough == g.outline, "{g:?}");
-    assert!(matches!(g.rough.as_slice(), [s] if s.ops == PLAIN), "{g:?}");
+    assert!(
+        matches!(g.rough.as_slice(), [s] if s.ops().eq(PLAIN)),
+        "{g:?}"
+    );
     let good = built(&el(7, Kind::Rect(boxed((0, 0), (10, 5), None)))).geometry;
     assert_eq!(guarded(|| good.clone(), 10.0, 5.0), good);
 }
@@ -350,11 +356,10 @@ fn straight(from: ArrowEnd, to: ArrowEnd) -> Element {
 }
 
 fn shaft(dx: f64, dy: f64) -> Vec<OpSet> {
-    vec![OpSet {
-        kind: SetKind::Stroke,
-        ops: vec![Op::Move(0.0, 0.0), Op::Line(dx, dy)],
-        at: (0.0, 0.0),
-    }]
+    vec![OpSet::new(
+        SetKind::Stroke,
+        vec![Op::Move(0.0, 0.0), Op::Line(dx, dy)],
+    )]
 }
 
 fn named(id: &str, kind: Kind) -> Element {
@@ -537,15 +542,14 @@ fn a_solid_head_traces_its_outline_as_one_closed_path() {
             let (solid, outline) = (pair.first().unwrap(), pair.last().unwrap());
             // The fill keeps every outline point; only a later subpath's Move joins as a Line.
             let joined: Vec<Op> = outline
-                .ops
-                .iter()
+                .ops()
                 .enumerate()
-                .map(|(i, op)| match *op {
+                .map(|(i, op)| match op {
                     Op::Move(x, y) if i > 0 => Op::Line(x, y),
-                    Op::Move(..) | Op::Line(..) | Op::Cubic(_) => *op,
+                    Op::Move(..) | Op::Line(..) | Op::Cubic(_) => op,
                 })
                 .collect();
-            assert_eq!(solid.ops, joined, "{head:?}");
+            assert_eq!(solid.ops().collect::<Vec<_>>(), joined, "{head:?}");
         }
     }
 }
@@ -564,7 +568,7 @@ fn a_triangle_head_keeps_its_tip_and_wings_exact() {
     );
     let head = g.rough.get(2).unwrap();
     assert_eq!(head.at, (300.0, 0.0), "the head sits at the shaft's end");
-    let outline = &head.ops;
+    let outline: Vec<Op> = head.ops().collect();
     let ends: Vec<(f64, f64)> = outline
         .iter()
         .map(|op| match *op {
@@ -615,8 +619,8 @@ fn a_dot_head_is_a_filled_circle_as_wide_as_the_chevron() {
     assert!(!is_dot(head.get(1..).unwrap()), "{head:?}");
     let reach = head
         .iter()
-        .flat_map(|s| &s.ops)
-        .flat_map(|op| match *op {
+        .flat_map(OpSet::ops)
+        .flat_map(|op| match op {
             Op::Move(x, y) | Op::Line(x, y) => vec![(x, y)],
             Op::Cubic([a, b, c, d, e, f]) => vec![(a, b), (c, d), (e, f)],
         })
@@ -709,11 +713,7 @@ fn every_line_fill_is_deterministic() {
 fn failing() -> Geometry {
     let ops = vec![Op::Move(f64::NAN, 0.0)];
     Geometry {
-        rough: vec![OpSet {
-            kind: SetKind::Stroke,
-            ops,
-            at: (0.0, 0.0),
-        }],
+        rough: vec![OpSet::new(SetKind::Stroke, ops)],
         ..Geometry::default()
     }
 }
@@ -735,11 +735,7 @@ fn closed_box(x0: f64, y0: f64, x1: f64, y1: f64) -> Vec<OpSet> {
         Op::Line(x0, y1),
         Op::Line(x0, y0),
     ];
-    vec![OpSet {
-        kind: SetKind::Stroke,
-        ops,
-        at: (0.0, 0.0),
-    }]
+    vec![OpSet::new(SetKind::Stroke, ops)]
 }
 
 #[test]
@@ -854,7 +850,7 @@ fn heads_at_extreme_spans_keep_their_shape_in_their_own_frame() {
                 assert_eq!(g.rough.len(), 1 + 2 * count, "{case}");
                 // The start head points at (0, 0), the end head at the far end of the span.
                 let (start, end) = g.rough.get(1..).unwrap().split_at(count);
-                let outline_end = g.outline.first().and_then(|s| s.ops.last()).map(end_of);
+                let outline_end = g.outline.first().and_then(|s| s.ops().last()).map(end_of);
                 assert_eq!(outline_end, Some((f64::from(dx), f64::from(dy))), "{case}");
                 for (sets, tip) in [(start, (0.0, 0.0)), (end, (dx, dy))] {
                     let at = (f64::from(tip.0), f64::from(tip.1));
@@ -862,7 +858,7 @@ fn heads_at_extreme_spans_keep_their_shape_in_their_own_frame() {
                     let ulp = |v: f32| f32::from_bits(v.abs().to_bits() + 1) - v.abs();
                     // Each head is drawn around (0, 0), so only the size's rounding is slack.
                     let slack = 2.0 * ulp(size);
-                    for (x, y) in sets.iter().flat_map(|s| &s.ops).flat_map(super::points) {
+                    for (x, y) in sets.iter().flat_map(|s| s.ops().flat_map(super::points)) {
                         // Single-precision ops, so the reach is measured as f32 measured it.
                         let (x, y) = (x as f32, y as f32);
                         let off = x.hypot(y);
@@ -872,8 +868,9 @@ fn heads_at_extreme_spans_keep_their_shape_in_their_own_frame() {
                         );
                     }
                     if head == Head::Triangle {
-                        let outline = &sets.get(1).unwrap().ops;
-                        let ends = [outline.first(), outline.last()].map(|op| op.map(end_of));
+                        let outline = sets.get(1).unwrap();
+                        let ends =
+                            [outline.ops().next(), outline.ops().last()].map(|op| op.map(end_of));
                         assert_eq!(ends, [Some((0.0, 0.0)); 2], "{case}");
                     }
                 }
@@ -882,8 +879,8 @@ fn heads_at_extreme_spans_keep_their_shape_in_their_own_frame() {
     }
 }
 
-fn end_of(op: &Op) -> (f64, f64) {
-    match *op {
+fn end_of(op: Op) -> (f64, f64) {
+    match op {
         Op::Move(x, y) | Op::Line(x, y) | Op::Cubic([.., x, y]) => (x, y),
     }
 }
@@ -891,12 +888,13 @@ fn end_of(op: &Op) -> (f64, f64) {
 #[test]
 fn a_set_with_a_non_finite_origin_falls_back_to_the_box() {
     for at in [(f64::NAN, 0.0), (0.0, f64::INFINITY)] {
+        let mut set = OpSet::new(
+            SetKind::Stroke,
+            vec![Op::Move(0.0, 0.0), Op::Line(1.0, 1.0)],
+        );
+        set.at = at;
         let g = Geometry {
-            rough: vec![OpSet {
-                kind: SetKind::Stroke,
-                ops: vec![Op::Move(0.0, 0.0), Op::Line(1.0, 1.0)],
-                at,
-            }],
+            rough: vec![set],
             ..Geometry::default()
         };
         assert!(checked(g, 10.0, 5.0).fallback, "{at:?} is rejected");
@@ -907,17 +905,11 @@ fn a_set_with_a_non_finite_origin_falls_back_to_the_box() {
 fn an_outline_set_with_a_non_finite_origin_falls_back_to_the_box() {
     let line = vec![Op::Move(0.0, 0.0), Op::Line(1.0, 1.0)];
     for at in [(f64::NAN, 0.0), (0.0, f64::NEG_INFINITY)] {
+        let mut outline = OpSet::new(SetKind::Stroke, line.clone());
+        outline.at = at;
         let g = Geometry {
-            rough: vec![OpSet {
-                kind: SetKind::Stroke,
-                ops: line.clone(),
-                at: (0.0, 0.0),
-            }],
-            outline: vec![OpSet {
-                kind: SetKind::Stroke,
-                ops: line.clone(),
-                at,
-            }],
+            rough: vec![OpSet::new(SetKind::Stroke, line.clone())],
+            outline: vec![outline],
             ..Geometry::default()
         };
         assert!(checked(g, 10.0, 5.0).fallback, "outline {at:?} is rejected");
@@ -928,19 +920,13 @@ fn an_outline_set_with_a_non_finite_origin_falls_back_to_the_box() {
 fn a_spine_with_a_non_finite_origin_falls_back_to_the_box() {
     let line = vec![Op::Move(0.0, 0.0), Op::Line(1.0, 1.0)];
     for at in [(f64::INFINITY, 0.0), (0.0, f64::NAN)] {
-        let ink = OpSet {
-            kind: SetKind::Ink,
-            ops: line.clone(),
-            at: (0.0, 0.0),
-        };
+        let ink = OpSet::new(SetKind::Ink, line.clone());
+        let mut spine = OpSet::new(SetKind::Stroke, line.clone());
+        spine.at = at;
         let g = Geometry {
             rough: vec![ink.clone()],
             outline: vec![ink],
-            spine: Some(OpSet {
-                kind: SetKind::Stroke,
-                ops: line.clone(),
-                at,
-            }),
+            spine: Some(spine),
             ..Geometry::default()
         };
         assert!(checked(g, 10.0, 5.0).fallback, "spine {at:?} is rejected");
@@ -949,12 +935,13 @@ fn a_spine_with_a_non_finite_origin_falls_back_to_the_box() {
 
 #[test]
 fn bounds_place_each_set_at_its_own_origin() {
+    let mut set = OpSet::new(
+        SetKind::Stroke,
+        vec![Op::Move(0.0, 0.0), Op::Line(10.0, 5.0)],
+    );
+    set.at = (1000.0, 2000.0);
     let g = Geometry {
-        rough: vec![OpSet {
-            kind: SetKind::Stroke,
-            ops: vec![Op::Move(0.0, 0.0), Op::Line(10.0, 5.0)],
-            at: (1000.0, 2000.0),
-        }],
+        rough: vec![set],
         ..Geometry::default()
     };
     assert_eq!(
@@ -967,15 +954,16 @@ fn bounds_place_each_set_at_its_own_origin() {
 #[test]
 fn bounds_place_a_cubic_set_at_its_own_origin() {
     // The control points count too, so the curve's whole hull moves with its origin.
+    let mut set = OpSet::new(
+        SetKind::Stroke,
+        vec![
+            Op::Move(0.0, 0.0),
+            Op::Cubic([0.0, 10.0, 20.0, 10.0, 20.0, 0.0]),
+        ],
+    );
+    set.at = (500.0, -300.0);
     let g = Geometry {
-        rough: vec![OpSet {
-            kind: SetKind::Stroke,
-            ops: vec![
-                Op::Move(0.0, 0.0),
-                Op::Cubic([0.0, 10.0, 20.0, 10.0, 20.0, 0.0]),
-            ],
-            at: (500.0, -300.0),
-        }],
+        rough: vec![set],
         ..Geometry::default()
     };
     assert_eq!(
@@ -986,12 +974,13 @@ fn bounds_place_a_cubic_set_at_its_own_origin() {
 
 #[test]
 fn bounds_place_an_outline_set_at_its_own_origin() {
+    let mut set = OpSet::new(
+        SetKind::Stroke,
+        vec![Op::Move(0.0, 0.0), Op::Line(10.0, 5.0)],
+    );
+    set.at = (-40.0, 70.0);
     let g = Geometry {
-        outline: vec![OpSet {
-            kind: SetKind::Stroke,
-            ops: vec![Op::Move(0.0, 0.0), Op::Line(10.0, 5.0)],
-            at: (-40.0, 70.0),
-        }],
+        outline: vec![set],
         ..Geometry::default()
     };
     assert_eq!(
@@ -1008,12 +997,11 @@ fn a_head_drawn_at_the_origin_is_the_head_at_its_tip_moved_there() {
         let at_zero = super::head_sets(kind, (0.0, 0.0), (0.6, 0.8), 10.0, &style);
         assert_eq!(kinds(&at_tip), kinds(&at_zero), "{kind:?}");
         for (a, b) in at_tip.iter().zip(&at_zero) {
-            assert_eq!(a.ops.len(), b.ops.len(), "{kind:?}");
+            assert_eq!(a.ops().len(), b.ops().len(), "{kind:?}");
             let pairs = a
-                .ops
-                .iter()
+                .ops()
                 .flat_map(super::points)
-                .zip(b.ops.iter().flat_map(super::points));
+                .zip(b.ops().flat_map(super::points));
             for ((x, y), (u, v)) in pairs {
                 assert!(
                     (x - (u + 300.0)).abs() <= 1e-3 && (y - (v + 40.0)).abs() <= 1e-3,
@@ -1073,7 +1061,7 @@ fn a_box_wider_than_f32_holds_keeps_its_corners_exact() {
         .rough
         .iter()
         .chain(&g.outline)
-        .flat_map(|set| set.ops.iter().map(end_of))
+        .flat_map(|set| set.ops().map(end_of))
         .collect();
     assert!(!ends.is_empty(), "the box has ops");
     for (x, y) in ends {
@@ -1094,8 +1082,7 @@ fn a_far_box_corner_matches_the_box_drawn_around_it() {
     let ours: Vec<(f64, f64)> = g
         .rough
         .iter()
-        .flat_map(|set| &set.ops)
-        .flat_map(points)
+        .flat_map(|set| set.ops().flat_map(points))
         .collect();
     let theirs: Vec<(f64, f64)> = reference
         .sets
@@ -1168,7 +1155,7 @@ fn a_far_box_built_from_its_element_keeps_its_corners_exact() {
     let ends: Vec<(f64, f64)> = g
         .outline
         .iter()
-        .flat_map(|set| set.ops.iter().map(end_of))
+        .flat_map(|set| set.ops().map(end_of))
         .collect();
     assert!(!ends.is_empty(), "the box has an outline");
     for (x, y) in ends {
@@ -1206,7 +1193,7 @@ fn a_far_bound_arrow_ends_exactly_where_its_tip_resolves() {
     let ends: Vec<(f64, f64)> = shaft_sets
         .flat_map(|s| {
             let o = s.origin_in(b.origin);
-            s.ops.iter().map(move |op| {
+            s.ops().map(move |op| {
                 let (x, y) = end_of(op);
                 (o.0 + x, o.1 + y)
             })
@@ -1247,8 +1234,7 @@ fn a_far_shaft_end_matches_the_shaft_drawn_around_it() {
         .rough
         .first()
         .unwrap()
-        .ops
-        .iter()
+        .ops()
         .flat_map(points)
         .collect();
     let theirs: Vec<(f64, f64)> = reference
@@ -1299,8 +1285,7 @@ fn world_points(b: &Built) -> Vec<(f64, f64)> {
     let sets = b.geometry.rough.iter().chain(&b.geometry.outline);
     sets.flat_map(|s| {
         let o = s.origin_in(b.origin);
-        s.ops
-            .iter()
+        s.ops()
             .flat_map(points)
             .map(move |(x, y)| (o.0 + x, o.1 + y))
             .collect::<Vec<_>>()
@@ -1325,7 +1310,7 @@ fn a_line_wider_than_f32_holds_keeps_every_vertex_exact() {
         .chain(&b.geometry.outline)
         .flat_map(|s| {
             let o = s.origin_in(b.origin);
-            s.ops.iter().map(move |op| {
+            s.ops().map(move |op| {
                 let (x, y) = end_of(op);
                 (o.0 + x, o.1 + y)
             })
@@ -1435,4 +1420,56 @@ fn an_element_within_the_precise_extent_stores_only_f32_values() {
             );
         }
     }
+}
+
+/// Whether every rough, outline and spine set of `b` is stored in f32.
+fn all_single(b: &Built) -> bool {
+    let g = &b.geometry;
+    g.rough
+        .iter()
+        .chain(&g.outline)
+        .chain(&g.spine)
+        .all(|s| s.stored_bytes() == s.ops().len() * std::mem::size_of::<Op32>())
+}
+
+#[test]
+fn ordinary_shapes_store_every_set_in_single_precision() {
+    let line = |ink| far_path((5, 5), &[(0, 0), (3_000, 1_200), (6_000, 0)], 10, ink);
+    let elements = [
+        el(
+            1,
+            Kind::Rect(boxed((0, 0), (200, 100), Some(FillStyle::Hachure))),
+        ),
+        el(
+            2,
+            Kind::Ellipse(boxed((0, 0), (200, 100), Some(FillStyle::Solid))),
+        ),
+        el(3, Kind::Diamond(boxed((0, 0), (200, 100), None))),
+        el(4, Kind::Rect(boxed((0, 0), (200, 0), None))),
+        line(false),
+        line(true),
+        headed(Head::Triangle, Head::Arrow),
+        headed(Head::Dot, Head::Bar),
+    ];
+    for e in &elements {
+        let b = built(e);
+        assert!(!b.geometry.fallback, "{e:?}");
+        assert!(all_single(&b), "{e:?}: {:?}", b.geometry);
+    }
+}
+
+#[test]
+fn a_line_wider_than_f32_holds_stores_its_far_sets_in_double() {
+    let e = far_path(
+        (0, 0),
+        &[(0, 0), (167_772_147, 0), (167_772_160, 50)],
+        0,
+        false,
+    );
+    let b = built(&e);
+    assert!(
+        !all_single(&b),
+        "the far vertex needs f64: {:?}",
+        b.geometry
+    );
 }

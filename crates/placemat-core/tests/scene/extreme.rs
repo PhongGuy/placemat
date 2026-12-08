@@ -19,7 +19,12 @@ fn check(name: &str, board: &Board) {
     );
     for v in scene.visible(everything()) {
         let g = v.geometry;
-        let ops: usize = g.rough.iter().chain(&g.outline).map(|s| s.ops.len()).sum();
+        let ops: usize = g
+            .rough
+            .iter()
+            .chain(&g.outline)
+            .map(|s| s.ops().len())
+            .sum();
         assert!(!g.fallback, "{name} {}: the box fallback was taken", v.id);
         // Ink is bounded by the outline cap, `4n + 128` per pass, deliberately above OPS_MAX.
         let cap = match board.get(v.id).map(|e| &e.kind) {

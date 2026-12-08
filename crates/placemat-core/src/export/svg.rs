@@ -232,13 +232,14 @@ fn document<W: Write>(
             };
             // Thin ink paints its spine as a hairline, as the screen does; the origin comes from
             // whichever set is painted.
-            let (ops, at) = match (&geometry.spine, style.spine) {
-                (Some(spine), true) => (&spine.ops, spine.at),
-                _ => (&set.ops, set.at),
+            let painted = match (&geometry.spine, style.spine) {
+                (Some(spine), true) => spine,
+                _ => set,
             };
+            let at = painted.at;
             w.node()?;
             write!(w, r#"<path d=""#)?;
-            path_data(w, ops)?;
+            path_data(w, painted.ops())?;
             write!(w, "\"")?;
             if at != (0.0, 0.0) {
                 write!(w, r#" transform="translate({} {})""#, Num(at.0), Num(at.1))?;
@@ -258,7 +259,9 @@ fn document<W: Write>(
                         Num(f64::from(width))
                     )?;
                     let dash = dashed
-                        .then(|| dash_array(e.stroke.dash, width, polygon_length(ops) as f32))
+                        .then(|| {
+                            dash_array(e.stroke.dash, width, polygon_length(painted.ops()) as f32)
+                        })
                         .flatten();
                     if let Some([on, off]) = dash {
                         let (on, off) = (Num(f64::from(on)), Num(f64::from(off)));
@@ -492,11 +495,11 @@ fn paint_colour(w: &mut impl Write, attr: &str, colour: Colour) -> io::Result<()
     Ok(())
 }
 
-fn path_data(w: &mut impl Write, ops: &[Op]) -> io::Result<()> {
+fn path_data(w: &mut impl Write, ops: impl IntoIterator<Item = Op>) -> io::Result<()> {
     let n = Num;
-    for (i, op) in ops.iter().enumerate() {
+    for (i, op) in ops.into_iter().enumerate() {
         let gap = if i == 0 { "" } else { " " };
-        match *op {
+        match op {
             Op::Move(x, y) => write!(w, "{gap}M{} {}", n(x), n(y))?,
             Op::Line(x, y) => write!(w, "{gap}L{} {}", n(x), n(y))?,
             Op::Cubic([x1, y1, x2, y2, x, y]) => write!(
@@ -515,7 +518,7 @@ fn path_data(w: &mut impl Write, ops: &[Op]) -> io::Result<()> {
 }
 
 /// The length of the ops' control polygon in world units, which sizes the dash pattern.
-fn polygon_length(ops: &[Op]) -> f64 {
+fn polygon_length(ops: impl IntoIterator<Item = Op>) -> f64 {
     let mut at = (0.0_f64, 0.0_f64);
     let mut len = 0.0;
     let mut step = |p: (f64, f64), at: &mut (f64, f64)| {
@@ -523,7 +526,7 @@ fn polygon_length(ops: &[Op]) -> f64 {
         *at = p;
     };
     for op in ops {
-        match *op {
+        match op {
             Op::Move(x, y) => at = (x, y),
             Op::Line(x, y) => step((x, y), &mut at),
             Op::Cubic([x1, y1, x2, y2, x, y]) => {

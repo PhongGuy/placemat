@@ -170,11 +170,11 @@ pub enum SetKind {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Op {
     /// Start a new subpath at `(x, y)`.
-    Move(f32, f32),
+    Move(f64, f64),
     /// A straight segment to `(x, y)`.
-    Line(f32, f32),
+    Line(f64, f64),
     /// A cubic Bezier: control points `[c1x, c1y, c2x, c2y]`, then the end `[x, y]`.
-    Cubic([f32; 6]),
+    Cubic([f64; 6]),
 }
 
 /// A run of path commands painted one way.
@@ -211,7 +211,7 @@ pub struct Label {
     /// The face the text is set in.
     pub family: FontFamily,
     /// Top-left corner of the text block, local to the element's origin.
-    pub at: (f32, f32),
+    pub at: (f64, f64),
     /// How each line sits within the block's widest line.
     pub align: Align,
 }

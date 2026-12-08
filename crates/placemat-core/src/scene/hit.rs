@@ -38,7 +38,7 @@ fn flatten(g: &Geometry, origin: (f64, f64)) -> Vec<Vec<(f64, f64)>> {
     for set in &g.outline {
         // Each set's ops are local to its own origin, the element origin plus its offset.
         let at = set.origin_in(origin);
-        let world = |x: f32, y: f32| (at.0 + f64::from(x), at.1 + f64::from(y));
+        let world = |x: f64, y: f64| (at.0 + x, at.1 + y);
         for op in &set.ops {
             if let Op::Move(x, y) = *op {
                 paths.push(vec![world(x, y)]);
@@ -155,7 +155,10 @@ mod tests {
             .map(|k: i32| {
                 let a = std::f64::consts::TAU * f64::from(k * 2 % 5) / 5.0
                     - std::f64::consts::FRAC_PI_2;
-                ((10.0 * a.cos()) as f32, (10.0 * a.sin()) as f32)
+                (
+                    f64::from((10.0 * a.cos()) as f32),
+                    f64::from((10.0 * a.sin()) as f32),
+                )
             })
             .enumerate()
             .map(|(i, (x, y))| {

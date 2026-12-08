@@ -14,7 +14,7 @@ pub fn rgba(c: Colour) -> Rgba {
 }
 
 /// A local op point to canvas pixels: (origin + local - camera.origin) * zoom, computed in f64.
-pub fn to_px(local: (f32, f32), origin: (f64, f64), camera: Camera) -> (f32, f32) {
+pub fn to_px(local: (f64, f64), origin: (f64, f64), camera: Camera) -> (f32, f32) {
     let (x, y) = to_screen(local, origin, camera);
     (x as f32, y as f32)
 }
@@ -136,6 +136,6 @@ pub(crate) fn simple_paints(kind: SetKind) -> bool {
     }
 }
 
-fn to_screen(local: (f32, f32), origin: (f64, f64), camera: Camera) -> (f64, f64) {
-    camera.to_screen((origin.0 + f64::from(local.0), origin.1 + f64::from(local.1)))
+fn to_screen(local: (f64, f64), origin: (f64, f64), camera: Camera) -> (f64, f64) {
+    camera.to_screen((origin.0 + local.0, origin.1 + local.1))
 }

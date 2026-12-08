@@ -148,13 +148,13 @@ fn run(case: &str, board: &Board) {
             for op in &set.ops {
                 match *op {
                     Op::Move(px, py) => {
-                        let _ = write!(svg, "M{} {}", num(px.into()), num(py.into()));
+                        let _ = write!(svg, "M{} {}", num(px), num(py));
                     }
                     Op::Line(px, py) => {
-                        let _ = write!(svg, "L{} {}", num(px.into()), num(py.into()));
+                        let _ = write!(svg, "L{} {}", num(px), num(py));
                     }
                     Op::Cubic(c) => {
-                        let p = c.map(|v| num(v.into()));
+                        let p = c.map(num);
                         let _ = write!(
                             svg,
                             "C{} {} {} {} {} {}",
@@ -171,7 +171,7 @@ fn run(case: &str, board: &Board) {
         if let Some(label) = &v.geometry.label {
             let size = f64::from(label.world_size);
             let s = sig8(size / upem);
-            let (lx, ly) = (f64::from(label.at.0), f64::from(label.at.1));
+            let (lx, ly) = (label.at.0, label.at.1);
             for (i, line) in label.lines.iter().enumerate() {
                 let top = ly + i as f64 * f64::from(LINE_HEIGHT_EM) * size;
                 // Tag bands sit under their glyphs, placed by char counts as the layout does.

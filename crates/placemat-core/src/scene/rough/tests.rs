@@ -1,6 +1,11 @@
 //! roughr behind Placemat's op type: determinism, local coordinates, degenerate shapes, the caps.
 
-use super::{Built, Style, arrow, build, checked, guarded, hachure_gap, path, points, resolve};
+use roughr::generator::Generator;
+
+use super::coord::{PRECISE_EXTENT, Precision, local_extent};
+use super::{
+    Built, Style, arrow, build, checked, guarded, hachure_gap, path, points, resolve, tips,
+};
 use crate::board::{
     Anchor, Arrow, ArrowEnd, Board, Boxed, COORD_MAX, Colour, Dash, Element, ElementId, Fill,
     FillStyle, Head, Kind, Path, Point, Seed, Size, Text, ZKey,
@@ -41,7 +46,7 @@ fn built(e: &Element) -> Built {
     build(e, &Board::new(), &STUB)
 }
 
-fn values(g: &Geometry) -> Vec<f32> {
+fn values(g: &Geometry) -> Vec<f64> {
     let sets = g.rough.iter().chain(&g.outline);
     sets.flat_map(|s| &s.ops)
         .flat_map(|op| match *op {
@@ -268,8 +273,8 @@ fn ink_is_as_wide_as_the_stroke_width_times_the_size_factor() {
         e.stroke.width = width;
         let g = built(&e).geometry;
         let reach = g.outline.iter().flat_map(|s| &s.ops).flat_map(points);
-        let reach = reach.map(|(_, y)| y.abs()).fold(0.0_f32, f32::max);
-        let half = f32::from(width) / 10.0 * SIZE_FACTOR / 2.0;
+        let reach = reach.map(|(_, y)| y.abs()).fold(0.0_f64, f64::max);
+        let half = f64::from(f32::from(width) / 10.0 * SIZE_FACTOR / 2.0);
         assert!(
             (reach - half).abs() < 1e-3,
             "width {width}: reach {reach}, want {half}"
@@ -300,7 +305,7 @@ fn the_longest_freedraw_inks_within_its_outline_bound() {
 
 #[test]
 fn non_finite_geometry_falls_back_to_the_plain_box() {
-    let ops = vec![Op::Move(0.0, 0.0), Op::Line(f32::NAN, 1.0)];
+    let ops = vec![Op::Move(0.0, 0.0), Op::Line(f64::NAN, 1.0)];
     let bad = Geometry {
         rough: vec![OpSet {
             kind: SetKind::Stroke,
@@ -344,7 +349,7 @@ fn straight(from: ArrowEnd, to: ArrowEnd) -> Element {
     e
 }
 
-fn shaft(dx: f32, dy: f32) -> Vec<OpSet> {
+fn shaft(dx: f64, dy: f64) -> Vec<OpSet> {
     vec![OpSet {
         kind: SetKind::Stroke,
         ops: vec![Op::Move(0.0, 0.0), Op::Line(dx, dy)],
@@ -560,13 +565,15 @@ fn a_triangle_head_keeps_its_tip_and_wings_exact() {
     let head = g.rough.get(2).unwrap();
     assert_eq!(head.at, (300.0, 0.0), "the head sits at the shaft's end");
     let outline = &head.ops;
-    let ends: Vec<(f32, f32)> = outline
+    let ends: Vec<(f64, f64)> = outline
         .iter()
         .map(|op| match *op {
             Op::Move(x, y) | Op::Line(x, y) | Op::Cubic([.., x, y]) => (x, y),
         })
         .collect();
-    assert_eq!(ends, [tip, left, left, right, right, tip], "{outline:?}");
+    let want =
+        [tip, left, left, right, right, tip].map(|(x, y): (f32, f32)| (f64::from(x), f64::from(y)));
+    assert_eq!(ends, want, "{outline:?}");
 }
 
 #[test]
@@ -614,9 +621,9 @@ fn a_dot_head_is_a_filled_circle_as_wide_as_the_chevron() {
             Op::Cubic([a, b, c, d, e, f]) => vec![(a, b), (c, d), (e, f)],
         })
         .map(|(x, y)| x.hypot(y))
-        .fold(0.0, f32::max);
+        .fold(0.0, f64::max);
     assert!(
-        (0.9 * r..=1.2 * r).contains(&reach),
+        (f64::from(0.9 * r)..=f64::from(1.2 * r)).contains(&reach),
         "reach {reach}, radius {r}"
     );
     assert!(b.bounds.x1 >= f64::from(300.0 + 0.9 * r), "{:?}", b.bounds);
@@ -700,7 +707,7 @@ fn every_line_fill_is_deterministic() {
 
 /// A generator whose output is never finite, so the builder must take its fallback.
 fn failing() -> Geometry {
-    let ops = vec![Op::Move(f32::NAN, 0.0)];
+    let ops = vec![Op::Move(f64::NAN, 0.0)];
     Geometry {
         rough: vec![OpSet {
             kind: SetKind::Stroke,
@@ -720,7 +727,7 @@ fn flat(roughness: f32) -> Style {
 }
 
 /// The plain closed box from `(x0, y0)` to `(x1, y1)`, drawn rough and as the outline.
-fn closed_box(x0: f32, y0: f32, x1: f32, y1: f32) -> Vec<OpSet> {
+fn closed_box(x0: f64, y0: f64, x1: f64, y1: f64) -> Vec<OpSet> {
     let ops = vec![
         Op::Move(x0, y0),
         Op::Line(x1, y0),
@@ -739,7 +746,7 @@ fn closed_box(x0: f32, y0: f32, x1: f32, y1: f32) -> Vec<OpSet> {
 fn a_failed_path_falls_back_to_the_box_over_its_vertices() {
     let points = [(-50, 30), (200, -100), (70, 80)].map(|(x, y)| Point::new(x, y));
     let p = Path::new(Point::new(9, 9), points.to_vec());
-    let (origin, g) = path(&p, &flat(1.0), |_| failing());
+    let (origin, g) = path(&p, &flat(1.0), |_, _| failing());
     assert_eq!(origin, (9.0, 9.0));
     assert!(g.fallback, "{g:?}");
     let expected = closed_box(-5.0, -10.0, 20.0, 8.0);
@@ -753,10 +760,12 @@ fn a_failed_arrow_falls_back_to_the_box_over_its_span_in_any_direction() {
             ArrowEnd::Free(Point::new(10, 20)),
             ArrowEnd::Free(Point::new(10 + dx, 20 + dy)),
         );
-        let (origin, g, _) = arrow(&a, 10, &Board::new(), &flat(1.0), &STUB, |_, _| failing());
+        let (origin, g, _) = arrow(&a, 10, &Board::new(), &flat(1.0), &STUB, |_, _, _| {
+            failing()
+        });
         assert_eq!(origin, (10.0, 20.0));
         assert!(g.fallback, "{g:?}");
-        let (dx, dy) = (dx as f32, dy as f32);
+        let (dx, dy) = (f64::from(dx), f64::from(dy));
         let expected = closed_box(dx.min(0.0), dy.min(0.0), dx.max(0.0), dy.max(0.0));
         assert_eq!((&g.rough, &g.outline), (&expected, &expected), "{dx} {dy}");
     }
@@ -789,8 +798,21 @@ fn the_widest_arrow_a_board_holds_spans_both_extreme_corners() {
     let near = |v: f64| (v - o).abs() < 1e-6;
     assert!(near(b.origin.0) && near(b.origin.1), "{:?}", b.origin);
     assert!(within_caps(&b.geometry), "{:?}", b.geometry);
-    let w = (widest - 2.0 * inset) as f32;
-    assert_eq!(b.geometry.outline, shaft(w, w));
+    let Kind::Arrow(a) = &e.kind else {
+        panic!("not an arrow")
+    };
+    let (s, t) = tips(a, e.stroke.width, &board, &STUB);
+    let w = widest - 2.0 * inset;
+    let span = (t.0 - s.0, t.1 - s.1);
+    assert!(
+        (span.0 - w).abs() < 1e-6 && (span.1 - w).abs() < 1e-6,
+        "the span is the widest less both gaps: {span:?}"
+    );
+    assert_eq!(
+        b.geometry.outline,
+        shaft(span.0, span.1),
+        "the outline ends exactly at the far tip"
+    );
 }
 
 #[test]
@@ -821,8 +843,8 @@ fn heads_at_extreme_spans_keep_their_shape_in_their_own_frame() {
             for (head, count) in heads {
                 let g = guarded(
                     || super::shaft(dx, dy, head, head, &style),
-                    dx.abs(),
-                    dy.abs(),
+                    f64::from(dx.abs()),
+                    f64::from(dy.abs()),
                 );
                 let case = format!("{head:?} over ({dx}, {dy})");
                 assert!(
@@ -833,7 +855,7 @@ fn heads_at_extreme_spans_keep_their_shape_in_their_own_frame() {
                 // The start head points at (0, 0), the end head at the far end of the span.
                 let (start, end) = g.rough.get(1..).unwrap().split_at(count);
                 let outline_end = g.outline.first().and_then(|s| s.ops.last()).map(end_of);
-                assert_eq!(outline_end, Some((dx, dy)), "{case}");
+                assert_eq!(outline_end, Some((f64::from(dx), f64::from(dy))), "{case}");
                 for (sets, tip) in [(start, (0.0, 0.0)), (end, (dx, dy))] {
                     let at = (f64::from(tip.0), f64::from(tip.1));
                     assert!(sets.iter().all(|s| s.at == at), "{case}: head at {at:?}");
@@ -841,6 +863,8 @@ fn heads_at_extreme_spans_keep_their_shape_in_their_own_frame() {
                     // Each head is drawn around (0, 0), so only the size's rounding is slack.
                     let slack = 2.0 * ulp(size);
                     for (x, y) in sets.iter().flat_map(|s| &s.ops).flat_map(super::points) {
+                        // Single-precision ops, so the reach is measured as f32 measured it.
+                        let (x, y) = (x as f32, y as f32);
                         let off = x.hypot(y);
                         assert!(
                             off <= size + slack,
@@ -858,7 +882,7 @@ fn heads_at_extreme_spans_keep_their_shape_in_their_own_frame() {
     }
 }
 
-fn end_of(op: &Op) -> (f32, f32) {
+fn end_of(op: &Op) -> (f64, f64) {
     match *op {
         Op::Move(x, y) | Op::Line(x, y) | Op::Cubic([.., x, y]) => (x, y),
     }
@@ -996,6 +1020,419 @@ fn a_head_drawn_at_the_origin_is_the_head_at_its_tip_moved_there() {
                     "{kind:?}: ({x}, {y}) vs ({u}, {v}) moved"
                 );
             }
+        }
+    }
+}
+
+#[test]
+fn the_extent_is_the_largest_local_coordinate_plus_the_stroke_width() {
+    assert_eq!(
+        local_extent([(3.0, -7.5), (-2.0, 1.0)], 0.5),
+        8.0,
+        "|-7.5| plus 0.5"
+    );
+    assert_eq!(
+        local_extent(std::iter::empty(), 2.0),
+        2.0,
+        "no points leaves the width"
+    );
+}
+
+#[test]
+fn generation_runs_in_f32_up_to_the_precise_extent_and_in_f64_above() {
+    assert_eq!(PRECISE_EXTENT, 65_536.0, "2^16");
+    assert_eq!(
+        Precision::of(PRECISE_EXTENT),
+        Precision::Single,
+        "the bound is f32"
+    );
+    assert_eq!(
+        Precision::of(PRECISE_EXTENT + 0.1),
+        Precision::Double,
+        "above it is f64"
+    );
+    assert_eq!(
+        Precision::Single.round(0.1),
+        f64::from(0.1_f32),
+        "Single rounds through f32"
+    );
+    assert_eq!(Precision::Double.round(0.1), 0.1, "Double keeps the value");
+}
+
+#[test]
+fn a_box_wider_than_f32_holds_keeps_its_corners_exact() {
+    let s = 16_777_217.0_f64;
+    let corners = [(0.0, 0.0), (s, 0.0), (s, s), (0.0, s)];
+    let g = super::full_box::<f64>(
+        super::Shape::Rect,
+        s,
+        s,
+        super::options(&flat(0.0), None, 0.0),
+    );
+    let ends: Vec<(f64, f64)> = g
+        .rough
+        .iter()
+        .chain(&g.outline)
+        .flat_map(|set| set.ops.iter().map(end_of))
+        .collect();
+    assert!(!ends.is_empty(), "the box has ops");
+    for (x, y) in ends {
+        let off = corners
+            .iter()
+            .map(|&(cx, cy)| (x - cx).hypot(y - cy))
+            .fold(f64::INFINITY, f64::min);
+        assert!(off <= 1.0 / 60.0, "({x}, {y}) is {off} from every corner");
+    }
+}
+
+#[test]
+fn a_far_box_corner_matches_the_box_drawn_around_it() {
+    let s = 16_777_216.0_f64;
+    let o = super::options(&flat(1.0), None, 0.0);
+    let g = super::full_box::<f64>(super::Shape::Rect, s, s, o.clone());
+    let reference = Generator::default().rectangle(-s, -s, s, s, &Some(o));
+    let ours: Vec<(f64, f64)> = g
+        .rough
+        .iter()
+        .flat_map(|set| &set.ops)
+        .flat_map(points)
+        .collect();
+    let theirs: Vec<(f64, f64)> = reference
+        .sets
+        .iter()
+        .flat_map(|set| &set.ops)
+        .flat_map(|op| {
+            op.data
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|&[x, y]| (x + s, y + s))
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    assert_eq!(ours.len(), theirs.len(), "the same draws");
+    let near: Vec<_> = ours
+        .iter()
+        .zip(&theirs)
+        .filter(|(p, _)| (p.0 - s).abs().max((p.1 - s).abs()) <= 1000.0)
+        .collect();
+    assert!(!near.is_empty(), "some points lie near the far corner");
+    for (p, q) in near {
+        let d = (p.0 - q.0).hypot(p.1 - q.1);
+        assert!(d <= 1.0 / 60.0, "{p:?} is {d} from {q:?}");
+    }
+}
+
+#[test]
+fn every_box_draws_the_same_ops_in_f32_and_f64_to_within_a_hair() {
+    let shapes = [
+        ("rect", super::Shape::Rect),
+        ("ellipse", super::Shape::Ellipse),
+        ("diamond", super::Shape::Diamond),
+    ];
+    let fills = [
+        None,
+        Some(FillStyle::Hachure),
+        Some(FillStyle::CrossHatch),
+        Some(FillStyle::Zigzag),
+        Some(FillStyle::Solid),
+    ];
+    for (name, shape) in shapes {
+        for fill in fills {
+            let o = super::options(&flat(1.0), fill, 200.0);
+            let narrow = super::full_box::<f32>(shape, 200.0, 100.0, o.clone());
+            let broad = super::full_box::<f64>(shape, 200.0, 100.0, o);
+            let case = format!("{name} {fill:?}");
+            assert_eq!(
+                kinds(&narrow.rough),
+                kinds(&broad.rough),
+                "{case}: set kinds"
+            );
+            assert_eq!(op_count(&narrow), op_count(&broad), "{case}: op counts");
+            let worst = values(&narrow)
+                .iter()
+                .zip(values(&broad))
+                .map(|(a, b)| (a - b).abs())
+                .fold(0.0, f64::max);
+            assert!(worst <= 1e-3, "{case}: values differ by {worst}");
+        }
+    }
+}
+
+#[test]
+fn a_far_box_built_from_its_element_keeps_its_corners_exact() {
+    let s = 16_777_217;
+    let g = built(&el(7, Kind::Rect(boxed((0, 0), (s, s), None)))).geometry;
+    let s = f64::from(s);
+    let corners = [(0.0, 0.0), (s, 0.0), (s, s), (0.0, s)];
+    let ends: Vec<(f64, f64)> = g
+        .outline
+        .iter()
+        .flat_map(|set| set.ops.iter().map(end_of))
+        .collect();
+    assert!(!ends.is_empty(), "the box has an outline");
+    for (x, y) in ends {
+        let off = corners
+            .iter()
+            .map(|&(cx, cy)| (x - cx).hypot(y - cy))
+            .fold(f64::INFINITY, f64::min);
+        assert!(off <= 1.0 / 60.0, "({x}, {y}) is {off} from every corner");
+    }
+}
+
+#[test]
+fn a_far_bound_arrow_ends_exactly_where_its_tip_resolves() {
+    let mut board = Board::new();
+    board
+        .insert(named(
+            "t",
+            Kind::Rect(boxed((M - 100, 0), (100, 100), None)),
+        ))
+        .unwrap();
+    // Anchor x = 0.3333 puts the end 0.33 off the f32 grid.
+    let e = straight(ArrowEnd::Free(Point::new(0, 0)), bound("t", 3_333, 5_000));
+    let Kind::Arrow(a) = &e.kind else {
+        panic!("not an arrow")
+    };
+    let (start, end) = tips(a, e.stroke.width, &board, &STUB);
+    let b = build(&e, &board, &STUB);
+    assert_eq!(b.origin, start, "an arrow's origin is its start");
+    let shaft_sets = b
+        .geometry
+        .rough
+        .first()
+        .into_iter()
+        .chain(&b.geometry.outline);
+    let ends: Vec<(f64, f64)> = shaft_sets
+        .flat_map(|s| {
+            let o = s.origin_in(b.origin);
+            s.ops.iter().map(move |op| {
+                let (x, y) = end_of(op);
+                (o.0 + x, o.1 + y)
+            })
+        })
+        .collect();
+    assert!(!ends.is_empty(), "the shaft has ops");
+    for (x, y) in ends {
+        let off = (x - start.0)
+            .hypot(y - start.1)
+            .min((x - end.0).hypot(y - end.1));
+        assert!(
+            off <= 1.0 / 60.0,
+            "({x}, {y}) is {off} from both ends {start:?} {end:?}"
+        );
+    }
+}
+
+#[test]
+fn a_far_shaft_end_matches_the_shaft_drawn_around_it() {
+    let (l, h) = (16_777_216.0_f64, 5.0_f64);
+    let mut a = Arrow::new(
+        ArrowEnd::Free(Point::new(0, 0)),
+        ArrowEnd::Free(Point::new(16_777_216, 5)),
+    );
+    (a.heads.start, a.heads.end) = (Head::None, Head::None);
+    let mut e = el(7, Kind::Arrow(a));
+    e.stroke.roughness = 10;
+    let b = built(&e);
+    let style = Style {
+        seed: u64::from(e.seed.get()),
+        width: f32::from(e.stroke.width) / 10.0,
+        roughness: f32::from(e.stroke.roughness) / 10.0,
+    };
+    let options = Some(super::options(&style, None, 0.0));
+    let reference = Generator::default().line(-l, -h, 0.0, 0.0, &options);
+    let ours: Vec<(f64, f64)> = b
+        .geometry
+        .rough
+        .first()
+        .unwrap()
+        .ops
+        .iter()
+        .flat_map(points)
+        .collect();
+    let theirs: Vec<(f64, f64)> = reference
+        .sets
+        .iter()
+        .flat_map(|set| &set.ops)
+        .flat_map(|op| {
+            op.data
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|&[x, y]| (x + l, y + h))
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    assert_eq!(ours.len(), theirs.len(), "the same draws");
+    let near: Vec<_> = ours
+        .iter()
+        .zip(&theirs)
+        .filter(|(p, _)| (p.0 - l).abs().max((p.1 - h).abs()) <= 1000.0)
+        .collect();
+    assert!(!near.is_empty(), "some points lie near the far end");
+    for (p, q) in near {
+        let d = (p.0 - q.0).hypot(p.1 - q.1);
+        assert!(d <= 1.0 / 60.0, "{p:?} is {d} from {q:?}");
+    }
+}
+
+/// A path element of `points` (tenths) at `at` (units), seed 7, width 2, `roughness` tenths.
+fn far_path(at: (i32, i32), points: &[(i32, i32)], roughness: u16, ink: bool) -> Element {
+    let points = points.iter().map(|&(x, y)| Point::new(x, y)).collect();
+    let p = Path::new(Point::new(at.0, at.1), points);
+    let mut e = el(
+        7,
+        if ink {
+            Kind::Freedraw(p)
+        } else {
+            Kind::Line(p)
+        },
+    );
+    e.stroke.roughness = roughness;
+    e.stroke.width = 20;
+    e
+}
+
+/// Every op point of the rough and outline sets in world space, in set and op order.
+fn world_points(b: &Built) -> Vec<(f64, f64)> {
+    let sets = b.geometry.rough.iter().chain(&b.geometry.outline);
+    sets.flat_map(|s| {
+        let o = s.origin_in(b.origin);
+        s.ops
+            .iter()
+            .flat_map(points)
+            .map(move |(x, y)| (o.0 + x, o.1 + y))
+            .collect::<Vec<_>>()
+    })
+    .collect()
+}
+
+#[test]
+fn a_line_wider_than_f32_holds_keeps_every_vertex_exact() {
+    let vertices = [(0.0, 0.0), (16_777_214.7, 0.0), (16_777_216.0, 5.0)];
+    let e = far_path(
+        (0, 0),
+        &[(0, 0), (167_772_147, 0), (167_772_160, 50)],
+        0,
+        false,
+    );
+    let b = built(&e);
+    let ends: Vec<(f64, f64)> = b
+        .geometry
+        .rough
+        .iter()
+        .chain(&b.geometry.outline)
+        .flat_map(|s| {
+            let o = s.origin_in(b.origin);
+            s.ops.iter().map(move |op| {
+                let (x, y) = end_of(op);
+                (o.0 + x, o.1 + y)
+            })
+        })
+        .collect();
+    assert!(!ends.is_empty(), "the line has ops");
+    for (x, y) in ends {
+        let off = vertices
+            .iter()
+            .map(|&(vx, vy)| (x - vx).hypot(y - vy))
+            .fold(f64::INFINITY, f64::min);
+        assert!(off <= 1.0 / 60.0, "({x}, {y}) is {off} from every vertex");
+    }
+}
+
+#[test]
+fn far_lines_and_ink_match_their_copies_drawn_around_the_far_vertex() {
+    let far = (16_777_216.0, 5.0);
+    for ink in [false, true] {
+        let here = built(&far_path((0, 0), &[(0, 0), (167_772_160, 50)], 10, ink));
+        let there = built(&far_path(
+            (16_777_216, 5),
+            &[(-167_772_160, -50), (0, 0)],
+            10,
+            ink,
+        ));
+        let (a, b) = (world_points(&here), world_points(&there));
+        assert_eq!(a.len(), b.len(), "ink {ink}: the same draws");
+        let near: Vec<_> = a
+            .iter()
+            .zip(&b)
+            .filter(|(p, _)| (p.0 - far.0).abs().max((p.1 - far.1).abs()) <= 1000.0)
+            .collect();
+        assert!(
+            !near.is_empty(),
+            "ink {ink}: some points lie near the far vertex"
+        );
+        for (p, q) in near {
+            let d = (p.0 - q.0).hypot(p.1 - q.1);
+            assert!(d <= 1.0 / 60.0, "ink {ink}: {p:?} is {d} from {q:?}");
+        }
+    }
+}
+
+#[test]
+fn a_failed_far_path_falls_back_to_the_exact_vertex_box() {
+    let p = Path::new(
+        Point::new(0, 0),
+        vec![Point::new(0, 0), Point::new(167_772_147, 3)],
+    );
+    let (origin, g) = path(&p, &flat(1.0), |_, _| failing());
+    assert_eq!(origin, (0.0, 0.0), "the origin is the path's");
+    assert!(g.fallback, "{g:?}");
+    let expected = closed_box(0.0, 0.0, 16_777_214.7, 0.3);
+    assert_eq!(
+        (&g.rough, &g.outline),
+        (&expected, &expected),
+        "the box spans the exact vertices"
+    );
+}
+
+#[test]
+fn an_element_within_the_precise_extent_stores_only_f32_values() {
+    let mut labelled = boxed((10, 20), (6_000, 4_000), Some(FillStyle::Hachure));
+    labelled.label = Some("label".to_owned());
+    let cases = [
+        Kind::Rect(labelled),
+        Kind::Ellipse(boxed((0, 0), (300, 200), Some(FillStyle::Zigzag))),
+        Kind::Diamond(boxed((0, 0), (300, 200), Some(FillStyle::CrossHatch))),
+        Kind::Line(Path::new(
+            Point::new(5, 5),
+            vec![
+                Point::new(0, 0),
+                Point::new(6_553, 1),
+                Point::new(-3, 655_300),
+            ],
+        )),
+        Kind::Freedraw(Path::new(
+            Point::new(5, 5),
+            vec![Point::new(1, 2), Point::new(654_321, -7), Point::new(3, 3)],
+        )),
+        Kind::Arrow(Arrow::new(
+            ArrowEnd::Free(Point::new(0, 0)),
+            ArrowEnd::Free(Point::new(60_000, -1_234)),
+        )),
+    ];
+    let narrow = |v: f64| f64::from(v as f32) == v;
+    for (i, kind) in cases.into_iter().enumerate() {
+        let mut e = el(7, kind);
+        (e.stroke.roughness, e.stroke.width) = (20, 20);
+        let b = built(&e);
+        let g = &b.geometry;
+        assert!(!g.fallback, "kind {i}: fell back");
+        assert!(
+            values(g).into_iter().all(narrow),
+            "kind {i}: an op value f32 cannot hold"
+        );
+        let mut origins = g.rough.iter().chain(&g.outline).chain(&g.spine);
+        assert!(
+            origins.all(|s| narrow(s.at.0) && narrow(s.at.1)),
+            "kind {i}: a set origin f32 cannot hold"
+        );
+        if let Some(l) = &g.label {
+            assert!(
+                narrow(l.at.0) && narrow(l.at.1),
+                "kind {i}: a label corner f32 cannot hold"
+            );
         }
     }
 }

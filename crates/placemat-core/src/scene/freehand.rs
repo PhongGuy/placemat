@@ -60,14 +60,20 @@ struct StrokePoint {
 /// The closed polygon around `points`, upstream's `getStroke` with its sharp-corner joins
 /// capped: empty for no points or a size of zero or less, never more than
 /// `4 * points.len().max(1) + 128` points.
+pub(crate) fn outline_f64(points: &[Vec2], options: &StrokeOptions) -> Vec<Vec2> {
+    let stroke = stroke_points(points, options);
+    let join_budget = 2 * points.len().max(1) + 64;
+    outline_points(&stroke, options, join_budget)
+}
+
+/// [`outline_f64`] over f32 points, each result narrowed to f32, as the port's goldens pin it.
+#[cfg(test)]
 pub(crate) fn outline(points: &[(f32, f32)], options: &StrokeOptions) -> Vec<(f32, f32)> {
     let input: Vec<Vec2> = points
         .iter()
         .map(|p| (f64::from(p.0), f64::from(p.1)))
         .collect();
-    let stroke = stroke_points(&input, options);
-    let join_budget = 2 * points.len().max(1) + 64;
-    outline_points(&stroke, options, join_budget)
+    outline_f64(&input, options)
         .into_iter()
         .map(|p| (p.0 as f32, p.1 as f32))
         .collect()

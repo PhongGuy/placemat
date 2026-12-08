@@ -214,12 +214,23 @@ fn box_and_arrow_labels_measure_in_the_label_font() {
 }
 
 #[test]
+fn a_new_set_sits_at_its_element_origin_and_yields_its_ops_in_order() {
+    let ops = vec![
+        Op::Move(1.0, 2.0),
+        Op::Line(3.5, -4.0),
+        Op::Cubic([0.0, 1.0, 2.0, 3.0, 4.0, 5.0]),
+    ];
+    let set = OpSet::new(SetKind::Sketch, ops.clone());
+    assert_eq!(set.kind, SetKind::Sketch);
+    assert_eq!(set.at, (0.0, 0.0));
+    assert_eq!(set.ops().len(), 3);
+    assert_eq!(set.ops().collect::<Vec<_>>(), ops);
+}
+
+#[test]
 fn a_set_origin_is_the_element_origin_plus_its_offset_in_f64() {
-    let set = OpSet {
-        kind: SetKind::Stroke,
-        ops: vec![Op::Move(0.0, 0.0)],
-        at: (67_108_864.0, -3.0),
-    };
+    let mut set = OpSet::new(SetKind::Stroke, vec![Op::Move(0.0, 0.0)]);
+    set.at = (67_108_864.0, -3.0);
     assert_eq!(
         set.origin_in((0.25, 1e9)),
         (67_108_864.25, 1e9 - 3.0),

@@ -190,6 +190,21 @@ pub struct OpSet {
 }
 
 impl OpSet {
+    /// A set painted as `kind` at its element's origin, holding `ops` in order.
+    #[must_use]
+    pub fn new(kind: SetKind, ops: Vec<Op>) -> Self {
+        Self {
+            kind,
+            ops,
+            at: (0.0, 0.0),
+        }
+    }
+
+    /// The ops in order, each as an f64 `Op`.
+    pub fn ops(&self) -> impl ExactSizeIterator<Item = Op> + Clone + '_ {
+        self.ops.iter().copied()
+    }
+
     /// The world point this set's ops are local to, given the element's world origin.
     ///
     /// The sum stays in f64, so a set far from its element keeps full precision.

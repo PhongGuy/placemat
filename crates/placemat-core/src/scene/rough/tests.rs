@@ -272,7 +272,7 @@ fn ink_is_as_wide_as_the_stroke_width_times_the_size_factor() {
         let mut e = el(7, flat.clone());
         e.stroke.width = width;
         let g = built(&e).geometry;
-        let reach = g.outline.iter().flat_map(|s| &s.ops).flat_map(points);
+        let reach = g.outline.iter().flat_map(|s| s.ops().flat_map(points));
         let reach = reach.map(|(_, y)| y.abs()).fold(0.0_f64, f64::max);
         let half = f64::from(f32::from(width) / 10.0 * SIZE_FACTOR / 2.0);
         assert!(
@@ -862,7 +862,7 @@ fn heads_at_extreme_spans_keep_their_shape_in_their_own_frame() {
                     let ulp = |v: f32| f32::from_bits(v.abs().to_bits() + 1) - v.abs();
                     // Each head is drawn around (0, 0), so only the size's rounding is slack.
                     let slack = 2.0 * ulp(size);
-                    for (x, y) in sets.iter().flat_map(|s| &s.ops).flat_map(super::points) {
+                    for (x, y) in sets.iter().flat_map(|s| s.ops().flat_map(super::points)) {
                         // Single-precision ops, so the reach is measured as f32 measured it.
                         let (x, y) = (x as f32, y as f32);
                         let off = x.hypot(y);
@@ -1010,10 +1010,9 @@ fn a_head_drawn_at_the_origin_is_the_head_at_its_tip_moved_there() {
         for (a, b) in at_tip.iter().zip(&at_zero) {
             assert_eq!(a.ops.len(), b.ops.len(), "{kind:?}");
             let pairs = a
-                .ops
-                .iter()
+                .ops()
                 .flat_map(super::points)
-                .zip(b.ops.iter().flat_map(super::points));
+                .zip(b.ops().flat_map(super::points));
             for ((x, y), (u, v)) in pairs {
                 assert!(
                     (x - (u + 300.0)).abs() <= 1e-3 && (y - (v + 40.0)).abs() <= 1e-3,
@@ -1094,8 +1093,7 @@ fn a_far_box_corner_matches_the_box_drawn_around_it() {
     let ours: Vec<(f64, f64)> = g
         .rough
         .iter()
-        .flat_map(|set| &set.ops)
-        .flat_map(points)
+        .flat_map(|set| set.ops().flat_map(points))
         .collect();
     let theirs: Vec<(f64, f64)> = reference
         .sets
@@ -1247,8 +1245,7 @@ fn a_far_shaft_end_matches_the_shaft_drawn_around_it() {
         .rough
         .first()
         .unwrap()
-        .ops
-        .iter()
+        .ops()
         .flat_map(points)
         .collect();
     let theirs: Vec<(f64, f64)> = reference
@@ -1299,8 +1296,7 @@ fn world_points(b: &Built) -> Vec<(f64, f64)> {
     let sets = b.geometry.rough.iter().chain(&b.geometry.outline);
     sets.flat_map(|s| {
         let o = s.origin_in(b.origin);
-        s.ops
-            .iter()
+        s.ops()
             .flat_map(points)
             .map(move |(x, y)| (o.0 + x, o.1 + y))
             .collect::<Vec<_>>()

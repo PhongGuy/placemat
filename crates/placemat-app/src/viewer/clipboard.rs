@@ -71,6 +71,12 @@ pub fn placement(bounds: Rect, n: u32, step: i32, view: Rect) -> (i32, i32) {
     (dx.round() as i32, dy.round() as i32)
 }
 
+/// The duplicate offset in board units: one step at the camera's zoom, or 20 before the first
+/// frame has fitted a camera.
+pub fn duplicate_step(view: Option<(Camera, (f64, f64))>) -> i32 {
+    view.map_or(STEP_PX as i32, |(camera, _)| step(camera.zoom))
+}
+
 /// The offset for paste `n` given the camera and viewport size, or `(n * 20, n * 20)` before
 /// the first frame has fitted a camera.
 pub fn paste_offset(bounds: Rect, n: u32, view: Option<(Camera, (f64, f64))>) -> (i32, i32) {

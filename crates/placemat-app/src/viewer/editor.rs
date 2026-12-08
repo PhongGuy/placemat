@@ -29,7 +29,9 @@ use placemat_core::edit::{
 };
 use placemat_core::scene::{Camera, Draft, Framing, SETTLE, Scene, Settle, TextMeasure};
 
-use crate::viewer::clipboard::{Pastes, READ_ONLY, copy_notice, paste_notice, paste_offset, step};
+use crate::viewer::clipboard::{
+    Pastes, READ_ONLY, copy_notice, duplicate_step, paste_notice, paste_offset,
+};
 use crate::viewer::element::{BoardElement, appearance};
 use crate::viewer::input::{Wheel, move_pointer, no_bind, tool_button, wheel, window_px, world_at};
 use crate::viewer::measure::Faces;
@@ -756,7 +758,7 @@ impl BoardEditor {
         if self.clip_held(cx) {
             return;
         }
-        let s = self.view_now().map_or(20, |(camera, _)| step(camera.zoom));
+        let s = duplicate_step(self.view_now());
         let m = &*self.measure;
         match duplicate(&self.doc, self.doc.selection(), m, &mut self.rng, s, s) {
             Ok(Some(edit)) => self.effect(Effect::Commit(edit), cx),

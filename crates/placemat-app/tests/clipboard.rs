@@ -2,7 +2,7 @@
 
 use placemat_app::viewer::clipboard::{
     NOT_SHAPES, Pastes, READ_ONLY, TOO_FAR, TOO_LARGE, TOO_LARGE_TO_PASTE, copy_notice,
-    paste_notice, paste_offset, placement, step,
+    duplicate_step, paste_notice, paste_offset, placement, step,
 };
 use placemat_core::board::{
     Board, Boxed, Element, ElementId, Kind, LoadError, Point, Rng, Seed, Size, Text, VERSION,
@@ -187,4 +187,11 @@ fn with_a_camera_the_offset_is_the_placement_in_its_view() {
         placement(shapes, 2, step(2.0), camera.view(viewport))
     );
     assert_eq!(paste_offset(shapes, 2, Some((camera, viewport))), (20, 20));
+}
+
+#[test]
+fn a_duplicate_steps_twenty_pixels_at_the_camera_zoom_or_twenty_units_before_a_frame() {
+    assert_eq!(duplicate_step(None), 20);
+    let camera = Camera::new((0.0, 0.0), 2.0);
+    assert_eq!(duplicate_step(Some((camera, (1000.0, 800.0)))), 10);
 }

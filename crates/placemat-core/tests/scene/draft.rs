@@ -73,8 +73,8 @@ fn a_zero_length_line_or_arrow_draft_stays_finite() {
             .rough
             .iter()
             .chain(&draft.geometry.outline)
-            .flat_map(|set| &set.ops)
-            .flat_map(|op| match *op {
+            .flat_map(|set| set.ops())
+            .flat_map(|op| match op {
                 Op::Move(x, y) | Op::Line(x, y) => vec![x, y],
                 Op::Cubic(c) => c.to_vec(),
                 _ => vec![],

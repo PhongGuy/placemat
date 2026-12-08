@@ -53,8 +53,8 @@ fn hash(g: &Geometry) -> u64 {
                 h = fnv(h, &set.at.0.to_bits().to_le_bytes());
                 h = fnv(h, &set.at.1.to_bits().to_le_bytes());
             }
-            for op in &set.ops {
-                let (tag, values) = match *op {
+            for op in set.ops() {
+                let (tag, values) = match op {
                     Op::Move(x, y) => (b'm', vec![x, y]),
                     Op::Line(x, y) => (b'l', vec![x, y]),
                     Op::Cubic(c) => (b'c', c.to_vec()),

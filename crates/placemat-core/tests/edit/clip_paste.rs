@@ -103,6 +103,12 @@ fn a_board_with_no_room_on_top_refuses_the_paste() {
     let top = "z".repeat(64);
     let onto = board_of(vec![rect("q", &top, 0, 0)]);
     assert!(ZKey::new(&top).unwrap().after().is_none());
-    let err = refused(&write(&linked()).unwrap(), &onto);
+    let mut rng = Rng::seeded(7);
+    let err = parse(&write(&linked()).unwrap(), &onto, &mut rng, &STUB).unwrap_err();
     assert!(matches!(err, PasteError::Limit(r) if r.limit == Limit::Order));
+    assert_eq!(
+        rng.element_id(&Board::new()),
+        Rng::seeded(7).element_id(&Board::new()),
+        "the refusal drew no id"
+    );
 }

@@ -202,8 +202,8 @@ fn label_centre(
     let half_w = m.line_width("x", world_size, LABEL_FONT.family) / 2.0;
     let half_h = m.line_height(world_size, LABEL_FONT.family) / 2.0;
     Some((
-        draft.origin.0 + f64::from(label.at.0 + half_w),
-        draft.origin.1 + f64::from(label.at.1 + half_h),
+        draft.origin.0 + f64::from(label.at.0 as f32 + half_w),
+        draft.origin.1 + f64::from(label.at.1 as f32 + half_h),
     ))
 }
 

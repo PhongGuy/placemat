@@ -816,7 +816,7 @@ fn trace(
     scale: f64,
 ) -> Option<Path> {
     // paint_path ignores the element's offset, so every point carries the canvas corner.
-    let local = |x: f32, y: f32| paint::to_px((x, y), origin, camera);
+    let local = |x: f64, y: f64| paint::to_px((x, y), origin, camera);
     let at = |(x, y): (f32, f32)| point(px(corner.0 + x), px(corner.1 + y));
     let mut current = (0.0_f32, 0.0_f32);
     for op in ops {
@@ -2281,6 +2281,42 @@ mod tests {
             wide_at,
             set.origin_in(v.origin),
             "wide ink paints its own set"
+        );
+    }
+
+    #[test]
+    fn a_far_vertex_paints_within_half_a_pixel_at_full_zoom() {
+        let text = "placemat-board version=0\n\nline \"farLine1\" {\n    at 0 0\n    seed 7\n    \
+                    points 0 0 16777214.7 0 16777216 5\n    stroke \"#1e1e1e\" width=2 roughness=0 dash=solid\n    \
+                    z \"a1\"\n}\n";
+        let board = placemat_core::board::load(text.as_bytes()).unwrap().board;
+        let scene = Scene::build(&board, &MEASURE);
+        let v = scene.visible(scene.bounds().unwrap()).next().unwrap();
+        let stroke = board.get(v.id).unwrap().stroke;
+        // 16777214.7 lies 0.3 from the nearest f32: nine pixels at zoom 30.
+        let vertex = (16_777_214.7, 0.0);
+        let camera = Camera::new((vertex.0 - 10.0, vertex.1 - 10.0), Camera::MAX_ZOOM);
+        let want = camera.to_screen(vertex);
+        let nearest = v
+            .geometry
+            .rough
+            .iter()
+            .chain(&v.geometry.outline)
+            .flat_map(|set| {
+                let (ops, at, _) = painted_ops(set, None, &stroke, v.origin, camera.zoom);
+                ops.iter()
+                    .flat_map(|op| match *op {
+                        Op::Move(x, y) | Op::Line(x, y) | Op::Cubic([.., x, y]) => vec![(x, y)],
+                        _ => Vec::new(),
+                    })
+                    .map(move |p| paint::to_px(p, at, camera))
+                    .collect::<Vec<_>>()
+            })
+            .map(|(x, y)| (f64::from(x) - want.0).hypot(f64::from(y) - want.1))
+            .fold(f64::INFINITY, f64::min);
+        assert!(
+            nearest <= 0.5,
+            "the far vertex paints {nearest} px from its exact place"
         );
     }
 }

@@ -382,9 +382,9 @@ fn label_glyphs<W: Write>(
             Align::Center => (widest - width) / 2.0,
             Align::Right => widest - width,
         };
-        let top = f64::from(label.at.1) + i as f64 * line_h;
+        let top = label.at.1 + i as f64 * line_h;
         // Each char's byte offset, left edge and advance, so bands and glyphs share one walk.
-        let mut x = f64::from(label.at.0) + f64::from(offset);
+        let mut x = label.at.0 + f64::from(offset);
         let chars: Vec<(usize, char, f64, f64)> = line
             .text
             .char_indices()
@@ -493,7 +493,7 @@ fn paint_colour(w: &mut impl Write, attr: &str, colour: Colour) -> io::Result<()
 }
 
 fn path_data(w: &mut impl Write, ops: &[Op]) -> io::Result<()> {
-    let n = |v: f32| Num(f64::from(v));
+    let n = Num;
     for (i, op) in ops.iter().enumerate() {
         let gap = if i == 0 { "" } else { " " };
         match *op {
@@ -518,14 +518,13 @@ fn path_data(w: &mut impl Write, ops: &[Op]) -> io::Result<()> {
 fn polygon_length(ops: &[Op]) -> f64 {
     let mut at = (0.0_f64, 0.0_f64);
     let mut len = 0.0;
-    let mut step = |p: (f32, f32), at: &mut (f64, f64)| {
-        let p = (f64::from(p.0), f64::from(p.1));
+    let mut step = |p: (f64, f64), at: &mut (f64, f64)| {
         len += (p.0 - at.0).hypot(p.1 - at.1);
         *at = p;
     };
     for op in ops {
         match *op {
-            Op::Move(x, y) => at = (f64::from(x), f64::from(y)),
+            Op::Move(x, y) => at = (x, y),
             Op::Line(x, y) => step((x, y), &mut at),
             Op::Cubic([x1, y1, x2, y2, x, y]) => {
                 step((x1, y1), &mut at);

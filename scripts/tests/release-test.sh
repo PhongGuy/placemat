@@ -103,6 +103,17 @@ test_write_manifest_lists_every_app_target() {
   [[ ! -e $WORK/update/latest.json ]] || fail "a failed manifest left latest.json"
 }
 
+test_linux_container_trusts_its_checkout_before_packaging() {
+  # The container runs as root over a checkout the runner user owns, so git refuses the repo
+  # until it is marked safe, and packaging then has no commit date for SOURCE_DATE_EPOCH.
+  local wf=$RELEASE_SH
+  wf=${wf%/scripts/release.sh}/.github/workflows/release.yml
+  local trust pkg
+  trust=$(grep -n 'safe.directory' "$wf" | head -1 | cut -d: -f1 || true)
+  pkg=$(grep -n 'run: make package' "$wf" | head -1 | cut -d: -f1 || true)
+  [[ -n $trust && -n $pkg && $trust -lt $pkg ]] || fail "release.yml packages Linux before trusting the checkout"
+}
+
 for t in $(declare -F | awk '{print $3}' | grep '^test_'); do "$t"; done
 if ((FAILS > 0)); then echo "$FAILS failure(s)" >&2; exit 1; fi
 echo "release-test: ok"

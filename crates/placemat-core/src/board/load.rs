@@ -263,7 +263,7 @@ fn newer_data(board: &Board) -> Option<Warning> {
 
 /// The reader's bounds for a board: an element block holds lines, so depth 4 leaves room for
 /// unknown nesting while the counts stay well above a board at its limits.
-fn read_limits() -> ReadLimits {
+pub(super) fn read_limits() -> ReadLimits {
     ReadLimits::default()
         .with_max_depth(4)
         .with_max_nodes(1_000_000)
@@ -713,30 +713,30 @@ fn word<T: Copy>(e: &Entry, table: &[(&str, T)], version: u32, default: T) -> Re
 }
 
 /// The closed word sets of the enum fields, in the order the format lists them.
-const DASHES: [(&str, Dash); 3] = [
+pub(super) const DASHES: [(&str, Dash); 3] = [
     ("solid", Dash::Solid),
     ("dashed", Dash::Dashed),
     ("dotted", Dash::Dotted),
 ];
-const FILL_STYLES: [(&str, FillStyle); 4] = [
+pub(super) const FILL_STYLES: [(&str, FillStyle); 4] = [
     ("hachure", FillStyle::Hachure),
     ("cross-hatch", FillStyle::CrossHatch),
     ("solid", FillStyle::Solid),
     ("zigzag", FillStyle::Zigzag),
 ];
-const HEADS: [(&str, Head); 5] = [
+pub(super) const HEADS: [(&str, Head); 5] = [
     ("none", Head::None),
     ("arrow", Head::Arrow),
     ("triangle", Head::Triangle),
     ("bar", Head::Bar),
     ("dot", Head::Dot),
 ];
-const FAMILIES: [(&str, FontFamily); 3] = [
+pub(super) const FAMILIES: [(&str, FontFamily); 3] = [
     ("hand", FontFamily::Hand),
     ("normal", FontFamily::Normal),
     ("code", FontFamily::Code),
 ];
-const ALIGNS: [(&str, Align); 3] = [
+pub(super) const ALIGNS: [(&str, Align); 3] = [
     ("left", Align::Left),
     ("center", Align::Center),
     ("right", Align::Right),

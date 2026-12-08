@@ -5,6 +5,8 @@
 
 pub mod disk;
 mod escape;
+#[cfg(test)]
+mod format_doc;
 mod load;
 mod model;
 mod open;

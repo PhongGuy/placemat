@@ -444,3 +444,21 @@ fn a_late_failure_note_still_shows_and_names_its_file() {
         );
     }
 }
+
+#[test]
+fn newer_data_is_one_line_naming_how_many_elements_hold_it() {
+    let line = |elements| {
+        warning_list(&[Warning::NewerData { elements }])
+            .map(|l| l.label())
+            .unwrap()
+    };
+    assert_eq!(
+        line(3),
+        "Data from a newer Placemat on 3 elements is kept as it is"
+    );
+    assert_eq!(
+        line(1),
+        "Data from a newer Placemat on 1 element is kept as it is"
+    );
+    assert_eq!(line(0), "Data from a newer Placemat is kept as it is");
+}

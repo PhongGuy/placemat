@@ -25,7 +25,7 @@ pub use tool::*;
 pub use tools::{ToolKind, Tools};
 
 use crate::board::{
-    Access, ArrowEnd, Board, COORD_MAX, Element, ElementId, Kind, LimitReached, Loaded, Point,
+    Access, ArrowEnd, Board, COORD_MAX, Element, ElementId, End, Kind, LimitReached, Loaded, Point,
 };
 use crate::scene::{Scene, TextMeasure, anchor, tips};
 
@@ -354,17 +354,25 @@ impl Document {
                 .ok_or_else(|| EditError::OutOfRange { id: id.clone() })?;
             // An end whose target stays behind is freed at its painted tip plus the offset,
             // resolved on the board before the move, so the arrow keeps its look.
-            if let (Kind::Arrow(a), Kind::Arrow(f)) = (&e.kind, &mut moved.kind) {
-                let behind = |end: &ArrowEnd| match end {
-                    ArrowEnd::Bound { target, .. } => !listed.contains(target),
-                    ArrowEnd::Free(_) => false,
-                };
-                if behind(&a.from) || behind(&a.to) {
-                    let (from, to) = tips(a, e.stroke.width, &self.board, m);
-                    for (end, (x, y)) in [(&mut f.from, from), (&mut f.to, to)] {
-                        if behind(end) {
-                            *end = ArrowEnd::Free(snapped((x + f64::from(dx), y + f64::from(dy))));
-                        }
+            let behind = |end: &ArrowEnd| match end {
+                ArrowEnd::Bound { target, .. } => !listed.contains(target),
+                ArrowEnd::Free(_) => false,
+            };
+            if let (Kind::Arrow(a), Kind::Arrow(f)) = (&e.kind, &mut moved.kind)
+                && (behind(&a.from) || behind(&a.to))
+            {
+                let (from, to) = tips(a, e.stroke.width, &self.board, m);
+                for (end, (x, y)) in [(&mut f.from, from), (&mut f.to, to)] {
+                    if behind(end) {
+                        *end = ArrowEnd::Free(snapped((x + f64::from(dx), y + f64::from(dy))));
+                    }
+                }
+            }
+            // A freed end no longer has the target its qualifiers described.
+            if let Kind::Arrow(a) = &e.kind {
+                for (end, side) in [(&a.from, End::From), (&a.to, End::To)] {
+                    if behind(end) {
+                        moved.clear_end_entries(side);
                     }
                 }
             }
@@ -513,6 +521,11 @@ impl Document {
                     if gone(end) {
                         *end = ArrowEnd::Free(snapped(tip));
                     }
+                }
+            }
+            for (end, side) in [(&a.from, End::From), (&a.to, End::To)] {
+                if gone(end) {
+                    freed.clear_end_entries(side);
                 }
             }
             let change = Change {

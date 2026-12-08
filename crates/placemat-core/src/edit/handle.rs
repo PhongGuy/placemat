@@ -2,7 +2,7 @@
 //! an element, and the rule for writing it.
 
 use super::tool::HIT_MARGIN_PX;
-use crate::board::{Anchor, ArrowEnd, Board, Element, ElementId, Kind, Point, Size};
+use crate::board::{Anchor, ArrowEnd, Board, Element, ElementId, End, Kind, Point, Size};
 use crate::scene::{TextMeasure, resolve};
 
 /// How far a selection outline sits outside its element's box, in screen pixels.
@@ -220,6 +220,16 @@ pub(crate) fn reshaped(e: &Element, g: &Geometry) -> Option<Element> {
         | (Kind::Arrow(_), Geometry::Box { .. })
         | (Kind::Text(_) | Kind::Freedraw(_), _) => {
             return None;
+        }
+    }
+    // An end placed or bound by hand is fixed there, so a newer build's qualifiers on it go.
+    if let (Kind::Arrow(old), Kind::Arrow(new)) = (&e.kind, &copy.kind) {
+        let (from, to) = (old.from != new.from, old.to != new.to);
+        if from {
+            copy.clear_end_entries(End::From);
+        }
+        if to {
+            copy.clear_end_entries(End::To);
         }
     }
     Some(copy)

@@ -1,6 +1,6 @@
 //! Unknown header entries, line entries, lines and nodes survive a load and land in canonical places.
 
-use placemat_core::board::{LIMITS, LoadError, load, write};
+use placemat_core::board::{LIMITS, LoadError, Warning, load, write};
 
 use crate::util::id;
 
@@ -65,7 +65,7 @@ rect "d" {
 #[test]
 fn unknown_data_is_written_in_canonical_places() {
     let loaded = load(LOOSE.as_bytes()).unwrap();
-    assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+    assert_eq!(loaded.warnings, [Warning::NewerData { elements: 5 }]);
     assert_eq!(write(&loaded.board).unwrap(), WANT);
     let again = load(WANT.as_bytes()).unwrap();
     assert_eq!(again.board, loaded.board);

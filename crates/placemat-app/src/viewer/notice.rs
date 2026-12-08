@@ -143,6 +143,17 @@ fn warning_line(w: &Warning) -> String {
             bytes.div_ceil(1024),
             LIMITS.team_bytes / 1024
         ),
+        Warning::NewerData { elements: 0 } => {
+            "Data from a newer Placemat is kept as it is".to_owned()
+        }
+        Warning::NewerData { elements } => {
+            let noun = if *elements == 1 {
+                "element"
+            } else {
+                "elements"
+            };
+            format!("Data from a newer Placemat on {elements} {noun} is kept as it is")
+        }
         _ => "The board was repaired while loading".to_owned(),
     }
 }

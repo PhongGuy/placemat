@@ -13,6 +13,14 @@ pub(crate) const CANONICAL: [&str; 12] = [
     "text", "unknown",
 ];
 
+/// The warnings a canonical fixture loads with: only `unknown` holds newer data.
+pub(crate) fn newer_data(name: &str) -> Vec<Warning> {
+    match name {
+        "unknown" => vec![Warning::NewerData { elements: 5 }],
+        _ => Vec::new(),
+    }
+}
+
 #[test]
 fn canonical_fixtures_round_trip_byte_identically() {
     let dir =
@@ -34,7 +42,7 @@ fn canonical_fixtures_round_trip_byte_identically() {
         assert!(!text.contains('\r'), "{name} has CR line endings");
         let loaded = load(text.as_bytes()).unwrap();
         assert_eq!(loaded.access, Access::ReadWrite, "{name}");
-        assert!(loaded.warnings.is_empty(), "{name}: {:?}", loaded.warnings);
+        assert_eq!(loaded.warnings, newer_data(name), "{name}");
         assert_eq!(write(&loaded.board).unwrap(), text, "{name}");
     }
 }
@@ -96,9 +104,13 @@ fn a_board_at_every_limit_stays_under_the_hard_cap_and_reopens() {
     );
     assert!(text.len() <= LIMITS.hard_bytes, "{} bytes", text.len());
     let again = load(text.as_bytes()).unwrap();
+    // The unknown `widget` node that fills the unknown-bytes budget is newer data.
     assert_eq!(
         again.warnings,
-        [Warning::OverTeamLimit { bytes: text.len() }]
+        [
+            Warning::NewerData { elements: 1 },
+            Warning::OverTeamLimit { bytes: text.len() }
+        ]
     );
     assert_eq!(again.board, b);
 }

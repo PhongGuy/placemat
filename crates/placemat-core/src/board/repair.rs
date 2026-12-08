@@ -102,6 +102,8 @@ fn free_dangling_ends(mapped: &mut [Mapped], unknown_keys: &[(String, usize)]) -
                 End::To => a.to = ArrowEnd::Free(at),
             }
         }
+        // A freed end no longer names its target, so its qualifiers no longer mean anything.
+        m.element.clear_end_entries(end);
         warnings.push(Warning::DanglingBinding {
             arrow: m.element.id.clone(),
             end,

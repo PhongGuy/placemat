@@ -58,6 +58,8 @@ fn dangling_ends_collapse_onto_the_surviving_end() {
     assert_eq!(
         repaired("dangling"),
         [
+            // The keyed `widget "w1"` node is newer data.
+            Warning::NewerData { elements: 1 },
             Warning::DanglingBinding {
                 arrow: id("k4Ar"),
                 end: End::From,
@@ -121,17 +123,20 @@ fn an_unknown_node_claims_its_id_first() {
     let loaded = load(unknown_first.as_bytes()).unwrap();
     assert_eq!(
         loaded.warnings,
-        [Warning::DuplicateId {
-            original: id("a1Xq"),
-            renamed: id("8nZl40fQKON")
-        }]
+        [
+            Warning::NewerData { elements: 1 },
+            Warning::DuplicateId {
+                original: id("a1Xq"),
+                renamed: id("8nZl40fQKON")
+            }
+        ]
     );
     let element_first = format!(
         "placemat-board version=0\n\n{}\nwidget \"a1Xq\"\n",
         rect_block("a1Xq")
     );
     let loaded = load(element_first.as_bytes()).unwrap();
-    assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+    assert_eq!(loaded.warnings, [Warning::NewerData { elements: 1 }]);
     assert_eq!(write(&loaded.board).unwrap(), element_first);
 }
 

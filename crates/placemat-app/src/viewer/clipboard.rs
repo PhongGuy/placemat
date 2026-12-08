@@ -1,5 +1,7 @@
 //! Where pasted shapes land and the words a refused copy, cut, paste or duplicate shows.
 
+use std::hash::{DefaultHasher, Hash, Hasher};
+
 use placemat_core::board::{LoadError, WriteError};
 use placemat_core::edit::EditError;
 use placemat_core::edit::clip::PasteError;
@@ -25,17 +27,22 @@ const STEP_PX: f64 = 20.0;
 /// Counts consecutive pastes of the same text: 1 for new text, one more for each repeat.
 #[derive(Debug, Default)]
 pub struct Pastes {
-    last: Option<String>,
+    /// The last text's hash and byte length, so a large clipboard is not held twice.
+    last: Option<(u64, usize)>,
     count: u32,
 }
 
 impl Pastes {
     /// The number of this paste of `text`: one more than the last when the text repeats, else 1.
     pub fn next(&mut self, text: &str) -> u32 {
-        if self.last.as_deref() == Some(text) {
+        // A hash collision only mis-numbers one paste's step, so no full comparison is kept.
+        let mut h = DefaultHasher::new();
+        text.hash(&mut h);
+        let key = Some((h.finish(), text.len()));
+        if self.last == key {
             self.count = self.count.saturating_add(1);
         } else {
-            self.last = Some(text.to_owned());
+            self.last = key;
             self.count = 1;
         }
         self.count

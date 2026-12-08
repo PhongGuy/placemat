@@ -25,6 +25,14 @@ fn the_same_text_steps_further_and_new_text_starts_over() {
 }
 
 #[test]
+fn texts_of_one_length_but_different_content_start_over() {
+    let mut p = Pastes::default();
+    assert_eq!(p.next("ab"), 1);
+    assert_eq!(p.next("ba"), 1);
+    assert_eq!(p.next("ba"), 2);
+}
+
+#[test]
 fn a_step_is_twenty_screen_pixels_and_never_below_one_unit() {
     assert_eq!(step(1.0), 20);
     assert_eq!(step(2.0), 10);

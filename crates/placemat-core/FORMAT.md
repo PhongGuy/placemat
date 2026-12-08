@@ -99,11 +99,16 @@ KIND "ID" {
 | `font` | `font family=FAMILY size=TENTHS align=ALIGN` |
 | `z` | `z ZKEY` |
 
-- An arrow end whose first argument is a string is bound; otherwise it is free. A bound end's
-  target need not exist (see Tolerance and repair).
+- An arrow end is bound when the line's first entry, positional or property, holds a string;
+  otherwise it is free. The form is chosen by that entry alone, so `to k="s" 5 6` reads as a bound
+  end (and is refused for its missing `x`), and `from k=1 "a" x=0 y=0` reads as a free end (and is
+  refused for its `x`). A bound end's target need not exist (see Tolerance and repair).
+- `fill` is `fill none` when the line's first entry is the positional string `none`; otherwise it
+  is the colour form, so `fill k=1 none` is refused for its missing `style`.
 - On a known line: no type annotation, no block, no type annotation on a known value, no known
   property twice and no missing property. A property of the other form of the same line
-  (`style` on `fill none`, `x` or `y` on a free end) is refused. Properties may come in any order.
+  (`style` on `fill none`, `x` or `y` on a free end) is refused. Properties may come in any order,
+  except that on `from`, `to` and `fill` the first entry decides the form, as above.
 - Positional values beyond a line's own and properties it does not know are unknown entries:
   kept, and written after the known entries in source order. On `from` and `to`, unknown entries
   named `float` come first, then `port`, then the rest, each group in source order. `float` and
@@ -157,7 +162,8 @@ The writer produces exactly one text for a board:
 - Every later top-level node follows one blank line.
 - Elements come in id order, comparing bytes. A keyed unknown node goes before the first element
   whose id is greater than its key, so an element comes first when id and key are equal; nodes
-  sharing a key keep source order. Unkeyed unknown nodes come last, in source order.
+  sharing a key keep source order. Keyed unknown nodes keep key order among themselves, comparing
+  bytes. Unkeyed unknown nodes come last, in source order.
 - An element is `KIND "ID"`, its unknown opener entries, ` {`, its lines each indented four
   spaces, then `}`.
 - Entries are separated by one space. Property values for words are bare (`dash=solid`), and
@@ -196,7 +202,9 @@ A reader loads these cases, repairs them as stated and warns; it never refuses t
   `z ""`, which paints last. A z value that is not a string is refused.
 - **Duplicate ids.** Ids are claimed in file order by elements and by keyed unknown nodes; the
   first claimant keeps an id. A later element repeating a claimed id is renamed; an unknown node
-  is never renamed. The rename tries `n = 1, 2, 3, ...` and takes the first candidate that no
+  is never renamed. So when an element and a later keyed unknown node share an id, the element
+  keeps it and the node is kept unchanged under its key; when the node comes first, the element is
+  renamed. The rename tries `n = 1, 2, 3, ...` and takes the first candidate that no
   element or keyed unknown node anywhere in the file holds and no earlier rename took. The
   candidate is FNV-1a-64 (offset basis `0xcbf29ce484222325`, prime `0x100000001b3`) over the
   original id's bytes, one `0x00` byte and `n` in decimal ASCII, written in base62 with the digits

@@ -290,7 +290,8 @@ impl OpSet {
         }
     }
 
-    /// Bytes the op list holds: 28 per op in single storage, 56 in double.
+    /// Bytes of the stored op values: the op count times 28 in single storage or 56 in
+    /// double. Allocation slack beyond the count is not included.
     #[must_use]
     pub fn stored_bytes(&self) -> usize {
         match &self.ops {

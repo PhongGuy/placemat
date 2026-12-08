@@ -1173,10 +1173,18 @@ mod tests {
                 } else {
                     PathBuilder::fill()
                 };
-                let ops = if thin_ok { spine } else { set };
+                let drawn = if thin_ok { spine } else { set };
                 let (camera, scale) = (view.camera, view.scale);
-                let built =
-                    trace(b, ops.ops(), !thin_ok, v.origin, camera, (0.0, 0.0), scale).unwrap();
+                let built = trace(
+                    b,
+                    drawn.ops(),
+                    !thin_ok,
+                    v.origin,
+                    camera,
+                    (0.0, 0.0),
+                    scale,
+                )
+                .unwrap();
                 format!("{built:?}").replace("even_odd: true", "even_odd: false")
             };
             assert_eq!(

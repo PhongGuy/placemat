@@ -321,6 +321,23 @@ fn one_value_f32_cannot_hold_keeps_the_whole_set_double() {
 }
 
 #[test]
+fn an_f32_subnormal_value_is_stored_single_and_widens_exactly() {
+    let tiny = f64::from(f32::from_bits(1));
+    let ops = vec![Op::Move(tiny, -tiny), Op::Line(0.0, tiny)];
+    let set = OpSet::new(SetKind::Stroke, ops.clone());
+    assert_eq!(set.stored_bytes(), 2 * std::mem::size_of::<Op32>());
+    assert_eq!(bits(&set.ops().collect::<Vec<_>>()), bits(&ops));
+}
+
+#[test]
+fn a_value_below_the_smallest_f32_subnormal_keeps_the_set_double() {
+    let ops = vec![Op::Move(0.0, 0.0), Op::Line(1e-50, 1.0)];
+    let set = OpSet::new(SetKind::Stroke, ops.clone());
+    assert_eq!(set.stored_bytes(), 2 * std::mem::size_of::<Op>());
+    assert_eq!(bits(&set.ops().collect::<Vec<_>>()), bits(&ops));
+}
+
+#[test]
 fn a_nan_value_stays_nan_in_single_storage() {
     let set = OpSet::new(SetKind::Stroke, vec![Op::Move(f64::NAN, 1.0)]);
     assert_eq!(set.stored_bytes(), std::mem::size_of::<Op32>());

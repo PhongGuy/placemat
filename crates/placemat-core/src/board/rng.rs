@@ -1,5 +1,7 @@
 //! Fresh element ids and jitter seeds.
 
+use std::collections::BTreeSet;
+
 use super::{Board, ElementId, Seed};
 
 /// Length of a generated element id.
@@ -24,11 +26,18 @@ impl Rng {
 
     /// A new id of 8 base62 characters that `board` does not already use.
     pub fn element_id(&mut self, board: &Board) -> ElementId {
-        // 62^8 ids make a redraw rare; a draw is only kept once it is free on the board.
+        self.element_id_avoiding(board, &BTreeSet::new())
+    }
+
+    /// A new id of 8 base62 characters that `board` does not use and `drawn` does not hold.
+    pub fn element_id_avoiding(&mut self, board: &Board, drawn: &BTreeSet<ElementId>) -> ElementId {
+        // 62^8 ids make a redraw rare; a draw is only kept once it is free on the board and
+        // not yet handed out to the batch being built.
         loop {
             let text: String = (0..ID_LEN).map(|_| self.0.alphanumeric()).collect();
             if let Some(id) = ElementId::new(&text)
                 && !board.contains_id(&text)
+                && !drawn.contains(&id)
             {
                 return id;
             }

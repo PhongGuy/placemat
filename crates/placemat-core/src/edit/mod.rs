@@ -2,6 +2,7 @@
 //! [`Edit`]s as single undo steps, and tracks whether the board differs from its saved state.
 
 mod bind;
+pub mod clip;
 mod create;
 mod handle;
 mod history;

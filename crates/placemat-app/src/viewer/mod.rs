@@ -8,6 +8,7 @@ use gpui_kit::{Action, App, KeyBinding, KeyBindingContextPredicate, actions};
 use placemat_core::edit::ToolKind;
 
 pub mod budget;
+pub mod clipboard;
 pub mod editor;
 pub mod element;
 pub mod frame;

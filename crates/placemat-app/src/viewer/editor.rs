@@ -44,7 +44,7 @@ use crate::viewer::{
 };
 
 /// The edit error for an insert refused for any other reason.
-const NOT_ADDED: &str = "Could not add the shape";
+pub(crate) const NOT_ADDED: &str = "Could not add the shape";
 /// The edit error when the element being edited left the board before its session ended.
 const GONE: &str = "The shape being edited is gone, so its text was not kept";
 

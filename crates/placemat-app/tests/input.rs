@@ -91,6 +91,10 @@ fn the_board_keys_dispatch_the_edit_actions() {
             ("ctrl-y", "placemat::Redo"),
             ("escape", "placemat::Cancel"),
             ("enter", "placemat::EditSelection"),
+            ("secondary-c", "placemat::CopySelection"),
+            ("secondary-x", "placemat::CutSelection"),
+            ("secondary-v", "placemat::Paste"),
+            ("secondary-d", "placemat::DuplicateSelection"),
         ]
     );
 }

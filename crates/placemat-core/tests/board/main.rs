@@ -21,6 +21,7 @@ mod next_z;
 mod open;
 mod order;
 mod repair;
+mod rng;
 mod save;
 mod shown;
 mod text_caps;

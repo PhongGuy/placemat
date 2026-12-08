@@ -11,22 +11,27 @@ use gpui_kit::base::input::{
 };
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Bounds, Context, Entity, EntityInputHandler as _,
-    FocusHandle, Focusable as _, HitboxBehavior, Hsla, InteractiveElement as _, IntoElement,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Render,
-    ScrollEvent, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
-    TestSupportExt as _, TextRun, WeakEntity, Window, canvas, div, font, px,
+    AnyElement, App, AppContext as _, Bounds, ClipboardItem, Context, Entity,
+    EntityInputHandler as _, FocusHandle, Focusable as _, HitboxBehavior, Hsla,
+    InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, ParentElement as _, Pixels, Render, ScrollEvent, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task, TestSupportExt as _, TextRun,
+    WeakEntity, Window, canvas, div, font, px,
 };
 use placemat_core::board::{
     ArrowEnd, Board, Element, ElementId, Kind, Limit, LimitReached, Point, Rng, SaveError, Saved,
     TEXT_LINES_MAX, save,
 };
+use placemat_core::edit::clip::{PasteError, copy, duplicate, parse};
 use placemat_core::edit::{
     Button, Document, Edit, EditError, Effect, Handle, Pointer, Selection, StylePatch, TextTarget,
     ToolKind, Tools,
 };
 use placemat_core::scene::{Camera, Draft, Framing, SETTLE, Scene, Settle, TextMeasure};
 
+use crate::viewer::clipboard::{
+    Pastes, READ_ONLY, copy_notice, duplicate_step, paste_notice, paste_offset,
+};
 use crate::viewer::element::{BoardElement, appearance};
 use crate::viewer::input::{Wheel, move_pointer, no_bind, tool_button, wheel, window_px, world_at};
 use crate::viewer::measure::Faces;
@@ -39,12 +44,13 @@ use crate::viewer::text_edit::{
 };
 use crate::viewer::toolbar::toolbar;
 use crate::viewer::{
-    Cancel, DeleteSelection, EDITOR_CONTEXT, EditSelection, PickArrow, PickDiamond, PickEllipse,
-    PickLine, PickPen, PickRect, PickSelect, PickText, Redo, Undo,
+    Cancel, CopySelection, CutSelection, DeleteSelection, DuplicateSelection, EDITOR_CONTEXT,
+    EditSelection, Paste, PickArrow, PickDiamond, PickEllipse, PickLine, PickPen, PickRect,
+    PickSelect, PickText, Redo, Undo,
 };
 
 /// The edit error for an insert refused for any other reason.
-const NOT_ADDED: &str = "Could not add the shape";
+pub(crate) const NOT_ADDED: &str = "Could not add the shape";
 /// The edit error when the element being edited left the board before its session ended.
 const GONE: &str = "The shape being edited is gone, so its text was not kept";
 
@@ -151,6 +157,10 @@ pub struct BoardEditor {
     settle_task: Option<Task<()>>,
     /// The text editor open over the canvas, if any.
     text: Option<TextSession>,
+    /// Draws the fresh ids of pasted and duplicated shapes.
+    rng: Rng,
+    /// Counts repeated pastes of the same text, so each lands one step further on.
+    pastes: Pastes,
 }
 
 impl BoardEditor {
@@ -167,6 +177,8 @@ impl BoardEditor {
             hover: None,
             settle_task: None,
             text: None,
+            rng: Rng::from_entropy(),
+            pastes: Pastes::default(),
         }
     }
 
@@ -667,6 +679,102 @@ impl BoardEditor {
         self.effect(Effect::Commit(Edit::Delete { ids }), cx);
     }
 
+    /// Whether a clipboard key must stand down: a text session or gesture holds it off
+    /// silently, and a read-only board refuses it with the banner.
+    fn clip_held(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.text.is_some() || !self.tools.is_idle() {
+            return true;
+        }
+        if self.doc.is_read_only() {
+            self.refuse(READ_ONLY, cx);
+            return true;
+        }
+        false
+    }
+
+    /// Shows `why` in the edit banner.
+    fn refuse(&mut self, why: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.edit_error = Some(why.into());
+        cx.notify();
+    }
+
+    /// Writes the selection to the clipboard as board text; true only when it was written.
+    fn copy_out(&mut self, cx: &mut Context<Self>) -> bool {
+        match copy(&self.doc, self.doc.selection(), &*self.measure) {
+            Ok(Some(text)) => {
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+                true
+            }
+            Ok(None) => false,
+            Err(e) => {
+                self.refuse(copy_notice(&e), cx);
+                false
+            }
+        }
+    }
+
+    /// Copies the selected shapes to the clipboard; nothing selected does nothing.
+    pub fn copy_selection(&mut self, cx: &mut Context<Self>) {
+        if !self.clip_held(cx) {
+            self.copy_out(cx);
+        }
+    }
+
+    /// Copies the selected shapes, then deletes them as one undo step; a refused copy deletes
+    /// nothing.
+    pub fn cut_selection(&mut self, cx: &mut Context<Self>) {
+        if self.clip_held(cx) || !self.copy_out(cx) {
+            return;
+        }
+        let ids = self.doc.selection().iter().cloned().collect();
+        self.effect(Effect::Commit(Edit::Delete { ids }), cx);
+    }
+
+    /// Adds the clipboard's shapes as one undo step, each repeat one step further on, or
+    /// centred in view when that would land off screen. Text that is not shapes this board
+    /// can take changes nothing and says why; an empty clipboard does nothing.
+    pub fn paste(&mut self, cx: &mut Context<Self>) {
+        if self.clip_held(cx) {
+            return;
+        }
+        let Some(text) = cx.read_from_clipboard().and_then(|i| i.text()) else {
+            return;
+        };
+        let n = self.pastes.next(&text);
+        let m = &*self.measure;
+        let landed = parse(&text, self.doc.board(), &mut self.rng, m).and_then(|clip| {
+            let (dx, dy) = paste_offset(clip.bounds(m), n, self.view_now());
+            clip.into_insert(dx, dy).map_err(PasteError::Edit)
+        });
+        match landed {
+            Ok(edit) => self.effect(Effect::Commit(edit), cx),
+            Err(e) => self.refuse(paste_notice(&e), cx),
+        }
+    }
+
+    /// Adds a copy of the selection one step down and right as one undo step, leaving the
+    /// clipboard alone.
+    pub fn duplicate_selection(&mut self, cx: &mut Context<Self>) {
+        if self.clip_held(cx) {
+            return;
+        }
+        let s = duplicate_step(self.view_now());
+        let m = &*self.measure;
+        match duplicate(&self.doc, self.doc.selection(), m, &mut self.rng, s, s) {
+            Ok(Some(edit)) => self.effect(Effect::Commit(edit), cx),
+            Ok(None) => {}
+            Err(e) => self.refuse(paste_notice(&e), cx),
+        }
+    }
+
+    /// The camera and the canvas size in logical pixels, or None before the first frame.
+    fn view_now(&self) -> Option<(Camera, (f64, f64))> {
+        let canvas = self.view.canvas.get()?;
+        let camera = self.view.framing.get().camera()?;
+        let (w, h) = window_px(gpui_kit::Point::new(canvas.size.width, canvas.size.height));
+        Some((camera, (w, h)))
+    }
+
     /// Takes back the newest edit, or reapplies the newest undone one, while no gesture runs.
     /// A step that changes the board clears the refusal banner, which no longer applies. An
     /// open text session holds it off, so the edited text cannot change under the overlay.
@@ -897,6 +1005,12 @@ impl Render for BoardEditor {
             .on_action(cx.listener(|this, _: &PickText, w, cx| this.pick(ToolKind::Text, w, cx)))
             .on_action(cx.listener(|this, _: &PickPen, w, cx| this.pick(ToolKind::Pen, w, cx)))
             .on_action(cx.listener(|this, _: &EditSelection, w, cx| this.enter_text(w, cx)))
+            .on_action(cx.listener(|this, _: &CopySelection, _, cx| this.copy_selection(cx)))
+            .on_action(cx.listener(|this, _: &CutSelection, _, cx| this.cut_selection(cx)))
+            .on_action(cx.listener(|this, _: &Paste, _, cx| this.paste(cx)))
+            .on_action(cx.listener(|this, _: &DuplicateSelection, _, cx| {
+                this.duplicate_selection(cx);
+            }))
             .relative()
             .size_full()
             .on_mouse_down(MouseButton::Left, cx.listener(Self::press))

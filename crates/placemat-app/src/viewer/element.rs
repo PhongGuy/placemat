@@ -555,18 +555,18 @@ struct Shape {
 }
 
 /// What `set` paints, from which origin, and how: thin ink strokes its `spine` (or its polygon
-/// when it has none); every other set paints its own ops. The origin is that of the set whose
-/// ops are returned, placed in the element's `origin`.
+/// when it has none); every other set paints its own ops. The origin is that of the returned
+/// set, placed in the element's `origin`.
 fn painted_ops<'a>(
     set: &'a OpSet,
     spine: Option<&'a OpSet>,
     stroke: &Stroke,
     origin: (f64, f64),
     zoom: f64,
-) -> (&'a [Op], (f64, f64), Paint) {
+) -> (&'a OpSet, (f64, f64), Paint) {
     let (paint, thin) = set_paint(set.kind, stroke, zoom);
     let painted = if thin { spine.unwrap_or(set) } else { set };
-    (&painted.ops, painted.origin_in(origin), paint)
+    (painted, painted.origin_in(origin), paint)
 }
 
 /// Prices `set` as `path_of` builds it; `spine` is its geometry's, which thin ink paints.
@@ -578,8 +578,8 @@ fn shape(
     view: View,
 ) -> Shape {
     let zoom = view.camera.zoom;
-    let (ops, at, painted) = painted_ops(set, spine, stroke, origin, zoom);
-    let w = paint::walk(ops, at, view.camera, view.scale);
+    let (drawn, at, painted) = painted_ops(set, spine, stroke, origin, zoom);
+    let w = paint::walk(drawn.ops(), at, view.camera, view.scale);
     let len = w.len as f32;
     let (width, filled) = match painted {
         Paint::Stroke { width, .. } => (width, false),
@@ -774,7 +774,7 @@ fn path_of(
     scale: f64,
 ) -> Option<Path> {
     let zoom = camera.zoom;
-    let (ops, at, painted) = painted_ops(set, spine, stroke, origin, zoom);
+    let (drawn, at, painted) = painted_ops(set, spine, stroke, origin, zoom);
     let (mut b, filled) = match painted {
         Paint::Stroke { width, .. } => (stroked(width), false),
         Paint::Fill { nonzero: true } => (
@@ -786,11 +786,11 @@ fn path_of(
         Paint::Fill { .. } | _ => (PathBuilder::fill(), true),
     };
     // The dash needs the path's screen length, so only a dashed stroke walks its ops for it.
-    let len = || paint::walk(ops, at, camera, scale).len as f32;
+    let len = || paint::walk(drawn.ops(), at, camera, scale).len as f32;
     if let Some([on, off]) = dash_of(painted, stroke, len) {
         b = b.dash_array(&[px(on), px(off)]);
     }
-    trace(b, ops, filled, at, camera, corner, scale)
+    trace(b, drawn.ops(), filled, at, camera, corner, scale)
 }
 
 /// A stroke builder `width` px wide. Strokes join with bevels and arrive as lines: tiny-skia's
@@ -808,7 +808,7 @@ fn stroked(width: f32) -> PathBuilder {
 /// gets each cubic flattened into lines.
 fn trace(
     mut b: PathBuilder,
-    ops: &[Op],
+    ops: impl IntoIterator<Item = Op>,
     filled: bool,
     origin: (f64, f64),
     camera: Camera,
@@ -820,7 +820,7 @@ fn trace(
     let at = |(x, y): (f32, f32)| point(px(corner.0 + x), px(corner.1 + y));
     let mut current = (0.0_f32, 0.0_f32);
     for op in ops {
-        match *op {
+        match op {
             Op::Move(x, y) => {
                 current = local(x, y);
                 b.move_to(at(current));
@@ -1028,9 +1028,9 @@ mod tests {
         origin: (f64, f64),
         view: View,
     ) -> Option<[f32; 2]> {
-        let (ops, at, painted) = painted_ops(set, spine, stroke, origin, view.camera.zoom);
+        let (drawn, at, painted) = painted_ops(set, spine, stroke, origin, view.camera.zoom);
         dash_of(painted, stroke, || {
-            paint::walk(ops, at, view.camera, view.scale).len as f32
+            paint::walk(drawn.ops(), at, view.camera, view.scale).len as f32
         })
     }
 
@@ -1153,10 +1153,10 @@ mod tests {
             view.camera = Camera::new((0.0, 0.0), zoom);
             assert_eq!(ink_thin(e.stroke.width, zoom), thin, "zoom {zoom}");
             let want = if thin {
-                let w = paint::walk(&spine.ops, v.origin, view.camera, view.scale);
+                let w = paint::walk(spine.ops(), v.origin, view.camera, view.scale);
                 stroke_curves(w.segments, w.subpaths, 0.0)
             } else {
-                paint::walk(&set.ops, v.origin, view.camera, view.scale).fill_curves
+                paint::walk(set.ops(), v.origin, view.camera, view.scale).fill_curves
             };
             let priced = shape(set, Some(spine), &e.stroke, v.origin, view).curves;
             assert_eq!(
@@ -1173,9 +1173,10 @@ mod tests {
                 } else {
                     PathBuilder::fill()
                 };
-                let ops = if thin_ok { &spine.ops } else { &set.ops };
+                let ops = if thin_ok { spine } else { set };
                 let (camera, scale) = (view.camera, view.scale);
-                let built = trace(b, ops, !thin_ok, v.origin, camera, (0.0, 0.0), scale).unwrap();
+                let built =
+                    trace(b, ops.ops(), !thin_ok, v.origin, camera, (0.0, 0.0), scale).unwrap();
                 format!("{built:?}").replace("even_odd: true", "even_odd: false")
             };
             assert_eq!(
@@ -1199,7 +1200,7 @@ mod tests {
         let stroke = board.get(v.id).unwrap().stroke;
         let set = v.geometry.rough.first().unwrap();
         assert_eq!(set.kind, SetKind::Ink);
-        let len = paint::walk(&set.ops, v.origin, view.camera, view.scale).len as f32;
+        let len = paint::walk(set.ops(), v.origin, view.camera, view.scale).len as f32;
         let width = stroke_px(stroke.width, view.camera.zoom);
         assert!(
             dash_array(stroke.dash, width, len).is_some(),
@@ -1579,7 +1580,7 @@ mod tests {
                     p.item.id,
                     set.kind,
                     sh.curves,
-                    set.ops.len(),
+                    set.ops().len(),
                     drawn_dash(
                         set,
                         p.v.geometry.spine.as_ref(),
@@ -1622,7 +1623,7 @@ mod tests {
             .collect();
         let ops = |p: &Planned<'_>| -> usize {
             paint::painted(p.v.geometry, p.cost.natural)
-                .map(|s| s.ops.len())
+                .map(|s| s.ops().len())
                 .sum()
         };
         items.sort_by_key(|&(_, p)| std::cmp::Reverse(ops(p)));
@@ -2236,9 +2237,10 @@ mod tests {
         // gpui's Path keeps its points private, so compare the screen points path_of traces:
         // the ops and origin painted_ops hands it, placed by the camera.
         let traced = |set: &OpSet, origin: (f64, f64)| -> Vec<(f32, f32)> {
-            let (ops, at, _) = painted_ops(set, None, &stroke, origin, view.camera.zoom);
-            ops.iter()
-                .flat_map(|op| match *op {
+            let (drawn, at, _) = painted_ops(set, None, &stroke, origin, view.camera.zoom);
+            drawn
+                .ops()
+                .flat_map(|op| match op {
                     Op::Move(x, y) | Op::Line(x, y) => vec![(x, y)],
                     Op::Cubic([a, b, c, d, x, y]) => vec![(a, b), (c, d), (x, y)],
                     _ => Vec::new(),
@@ -2303,9 +2305,10 @@ mod tests {
             .iter()
             .chain(&v.geometry.outline)
             .flat_map(|set| {
-                let (ops, at, _) = painted_ops(set, None, &stroke, v.origin, camera.zoom);
-                ops.iter()
-                    .flat_map(|op| match *op {
+                let (drawn, at, _) = painted_ops(set, None, &stroke, v.origin, camera.zoom);
+                drawn
+                    .ops()
+                    .flat_map(|op| match op {
                         Op::Move(x, y) | Op::Line(x, y) | Op::Cubic([.., x, y]) => vec![(x, y)],
                         _ => Vec::new(),
                     })

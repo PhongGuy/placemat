@@ -177,14 +177,90 @@ pub enum Op {
     Cubic([f64; 6]),
 }
 
+/// `Op` held in f32, for a set whose every value f32 holds exactly.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Op32 {
+    Move(f32, f32),
+    Line(f32, f32),
+    Cubic([f32; 6]),
+}
+
+/// A set's op list: f32 when every value round-trips through it, else f64. Storage is a
+/// function of the values, so equal sets always share a variant and derived equality holds.
+#[derive(Clone, Debug, PartialEq)]
+enum Ops {
+    Single(Vec<Op32>),
+    Double(Vec<Op>),
+}
+
+/// Whether f32 holds `v` exactly; NaN counts, so a malformed op stays NaN and still falls back.
+fn f32_exact(v: f64) -> bool {
+    v.is_nan() || f64::from(v as f32) == v
+}
+
+impl Op32 {
+    /// Whether every value of `op` survives the trip through f32.
+    fn holds(op: &Op) -> bool {
+        match op {
+            Op::Move(x, y) | Op::Line(x, y) => f32_exact(*x) && f32_exact(*y),
+            Op::Cubic(c) => c.iter().all(|&v| f32_exact(v)),
+        }
+    }
+
+    /// `op` in f32; exact only when [`Op32::holds`] says so.
+    fn narrow(op: &Op) -> Self {
+        match *op {
+            Op::Move(x, y) => Self::Move(x as f32, y as f32),
+            Op::Line(x, y) => Self::Line(x as f32, y as f32),
+            Op::Cubic(c) => Self::Cubic(c.map(|v| v as f32)),
+        }
+    }
+
+    /// This op back in f64, value for value.
+    fn widen(self) -> Op {
+        match self {
+            Self::Move(x, y) => Op::Move(x.into(), y.into()),
+            Self::Line(x, y) => Op::Line(x.into(), y.into()),
+            Self::Cubic(c) => Op::Cubic(c.map(f64::from)),
+        }
+    }
+}
+
+/// Reads either storage as f64 ops with an exact length, which a `Chain` of both would lose.
+#[derive(Clone)]
+enum Widen<'a> {
+    Single(std::slice::Iter<'a, Op32>),
+    Double(std::slice::Iter<'a, Op>),
+}
+
+impl Iterator for Widen<'_> {
+    type Item = Op;
+
+    fn next(&mut self) -> Option<Op> {
+        match self {
+            Self::Single(it) => it.next().map(|op| op.widen()),
+            Self::Double(it) => it.next().copied(),
+        }
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        match self {
+            Self::Single(it) => it.size_hint(),
+            Self::Double(it) => it.size_hint(),
+        }
+    }
+}
+
+impl ExactSizeIterator for Widen<'_> {}
+
 /// A run of path commands painted one way.
 #[non_exhaustive]
 #[derive(Clone, Debug, PartialEq)]
 pub struct OpSet {
     /// How the set is painted.
     pub kind: SetKind,
-    /// The path commands, in order.
-    pub ops: Vec<Op>,
+    /// The path commands, in order, read through [`OpSet::ops`].
+    ops: Ops,
     /// This set's own origin relative to the element origin; `ops` are local to it.
     pub at: (f64, f64),
 }
@@ -193,6 +269,12 @@ impl OpSet {
     /// A set painted as `kind` at its element's origin, holding `ops` in order.
     #[must_use]
     pub fn new(kind: SetKind, ops: Vec<Op>) -> Self {
+        // Halve the memory when f32 loses nothing; one far value keeps the whole set in f64.
+        let ops = if ops.iter().all(Op32::holds) {
+            Ops::Single(ops.iter().map(Op32::narrow).collect())
+        } else {
+            Ops::Double(ops)
+        };
         Self {
             kind,
             ops,
@@ -202,7 +284,19 @@ impl OpSet {
 
     /// The ops in order, each as an f64 `Op`.
     pub fn ops(&self) -> impl ExactSizeIterator<Item = Op> + Clone + '_ {
-        self.ops.iter().copied()
+        match &self.ops {
+            Ops::Single(ops) => Widen::Single(ops.iter()),
+            Ops::Double(ops) => Widen::Double(ops.iter()),
+        }
+    }
+
+    /// Bytes the op list holds: 28 per op in single storage, 56 in double.
+    #[must_use]
+    pub fn stored_bytes(&self) -> usize {
+        match &self.ops {
+            Ops::Single(ops) => std::mem::size_of_val(ops.as_slice()),
+            Ops::Double(ops) => std::mem::size_of_val(ops.as_slice()),
+        }
     }
 
     /// The world point this set's ops are local to, given the element's world origin.

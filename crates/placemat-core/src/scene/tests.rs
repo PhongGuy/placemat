@@ -1,6 +1,6 @@
 //! The value types, and how invalidate keeps the private arrow links current.
 
-use super::{FixedAdvance, Geometry, Op, OpSet, Rect, Scene, SetKind, TextMeasure};
+use super::{FixedAdvance, Geometry, Op, Op32, OpSet, Rect, Scene, SetKind, TextMeasure};
 use crate::board::{
     Align, Anchor, Arrow, ArrowEnd, Board, Boxed, Element, ElementId, Font, FontFamily, Kind,
     LABEL_FONT, Point, Seed, Size, Text, ZKey,
@@ -275,5 +275,71 @@ fn an_op_keeps_a_far_coordinate_that_f32_cannot_hold() {
     assert!(
         matches!(op, Op::Cubic(c) if c[0] == far && c[5] == -far),
         "the op keeps it exactly: {op:?}"
+    );
+}
+
+#[test]
+fn a_single_precision_op_takes_half_the_bytes() {
+    assert_eq!(std::mem::size_of::<Op32>(), 28);
+    assert_eq!(std::mem::size_of::<Op>(), 56);
+}
+
+fn bits(ops: &[Op]) -> Vec<u64> {
+    ops.iter()
+        .flat_map(|op| match *op {
+            Op::Move(x, y) | Op::Line(x, y) => vec![x, y],
+            Op::Cubic(c) => c.to_vec(),
+        })
+        .map(f64::to_bits)
+        .collect()
+}
+
+#[test]
+fn a_set_of_f32_exact_values_is_stored_single_and_widens_exactly() {
+    let ops = vec![
+        Op::Move(f64::from(0.1_f32), -3.0),
+        Op::Line(f64::from(65_536.25_f32), f64::from(1e-3_f32)),
+        Op::Cubic([0.5, -0.0, 7.0, 8.0, f64::from(f32::MAX), f64::INFINITY]),
+    ];
+    let set = OpSet::new(SetKind::Stroke, ops.clone());
+    assert_eq!(set.stored_bytes(), 3 * std::mem::size_of::<Op32>());
+    let back: Vec<Op> = set.ops().collect();
+    assert_eq!(
+        bits(&back),
+        bits(&ops),
+        "every value widens to its own bits"
+    );
+}
+
+#[test]
+fn one_value_f32_cannot_hold_keeps_the_whole_set_double() {
+    let far = 16_777_214.7_f64;
+    let ops = vec![Op::Move(0.0, 0.0), Op::Line(far, 5.0), Op::Line(0.1, 0.0)];
+    let set = OpSet::new(SetKind::Stroke, ops.clone());
+    assert_eq!(set.stored_bytes(), 3 * std::mem::size_of::<Op>());
+    assert_eq!(bits(&set.ops().collect::<Vec<_>>()), bits(&ops));
+}
+
+#[test]
+fn a_nan_value_stays_nan_in_single_storage() {
+    let set = OpSet::new(SetKind::Stroke, vec![Op::Move(f64::NAN, 1.0)]);
+    assert_eq!(set.stored_bytes(), std::mem::size_of::<Op32>());
+    assert!(
+        matches!(set.ops().next(), Some(Op::Move(x, y)) if x.is_nan() && y == 1.0),
+        "{set:?}"
+    );
+}
+
+#[test]
+fn sets_compare_by_their_values() {
+    let a = OpSet::new(SetKind::Stroke, vec![Op::Move(1.0, 2.0)]);
+    assert_eq!(a, OpSet::new(SetKind::Stroke, vec![Op::Move(1.0, 2.0)]));
+    assert_ne!(a, OpSet::new(SetKind::Stroke, vec![Op::Move(1.0, 2.5)]));
+    assert_ne!(a, OpSet::new(SetKind::Fill, vec![Op::Move(1.0, 2.0)]));
+    let far = 16_777_214.7_f64;
+    assert_ne!(
+        OpSet::new(SetKind::Stroke, vec![Op::Move(far, 0.0)]),
+        OpSet::new(SetKind::Stroke, vec![Op::Move(f64::from(far as f32), 0.0)]),
+        "a double set never equals its f32 rounding"
     );
 }

@@ -11,7 +11,7 @@ use crate::board::{
     FillStyle, Head, Kind, Path, Point, Seed, Size, Text, ZKey,
 };
 use crate::scene::freehand::SIZE_FACTOR;
-use crate::scene::{FixedAdvance, Geometry, Op, OpSet, Rect, SetKind};
+use crate::scene::{FixedAdvance, Geometry, Op, Op32, OpSet, Rect, SetKind};
 
 const M: i32 = 1 << 24;
 /// Ops one element may hold at the edge of every range, outline included.
@@ -1420,4 +1420,56 @@ fn an_element_within_the_precise_extent_stores_only_f32_values() {
             );
         }
     }
+}
+
+/// Whether every rough, outline and spine set of `b` is stored in f32.
+fn all_single(b: &Built) -> bool {
+    let g = &b.geometry;
+    g.rough
+        .iter()
+        .chain(&g.outline)
+        .chain(&g.spine)
+        .all(|s| s.stored_bytes() == s.ops().len() * std::mem::size_of::<Op32>())
+}
+
+#[test]
+fn ordinary_shapes_store_every_set_in_single_precision() {
+    let line = |ink| far_path((5, 5), &[(0, 0), (3_000, 1_200), (6_000, 0)], 10, ink);
+    let elements = [
+        el(
+            1,
+            Kind::Rect(boxed((0, 0), (200, 100), Some(FillStyle::Hachure))),
+        ),
+        el(
+            2,
+            Kind::Ellipse(boxed((0, 0), (200, 100), Some(FillStyle::Solid))),
+        ),
+        el(3, Kind::Diamond(boxed((0, 0), (200, 100), None))),
+        el(4, Kind::Rect(boxed((0, 0), (200, 0), None))),
+        line(false),
+        line(true),
+        headed(Head::Triangle, Head::Arrow),
+        headed(Head::Dot, Head::Bar),
+    ];
+    for e in &elements {
+        let b = built(e);
+        assert!(!b.geometry.fallback, "{e:?}");
+        assert!(all_single(&b), "{e:?}: {:?}", b.geometry);
+    }
+}
+
+#[test]
+fn a_line_wider_than_f32_holds_stores_its_far_sets_in_double() {
+    let e = far_path(
+        (0, 0),
+        &[(0, 0), (167_772_147, 0), (167_772_160, 50)],
+        0,
+        false,
+    );
+    let b = built(&e);
+    assert!(
+        !all_single(&b),
+        "the far vertex needs f64: {:?}",
+        b.geometry
+    );
 }

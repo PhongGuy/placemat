@@ -243,6 +243,16 @@ async fn board_render_perf() {
     let (_, at) = open(&pilot, "headless", &large, 1.0).await;
     println!("PERF pan-10000 {}", pan(&pilot, at, None).await);
     println!("PERF zoom-out-10000 {}", zoom_out(&pilot, at).await);
+    // Refit to the view pan-10000 started from; the a11y pan follows 100 px past it.
+    pilot.ok("key", json!({"keys": "ctrl-0"})).await;
+    let large_gate = pan(&pilot, at, None).await;
+    println!("PERF pan-10000-refit {large_gate}");
+    let large_leaves = pan(&pilot, at, Some(true)).await;
+    println!("PERF pan-10000-a11y {large_leaves}");
+    println!(
+        "PERF a11y-delta-10000-ms {}",
+        median(&large_leaves) - median(&large_gate)
+    );
 
     match session_pan(&pilot, &small, 1.0).await {
         Ok(report) => println!("PERF pan-1000-session {report}"),

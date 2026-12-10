@@ -243,7 +243,7 @@ async fn board_render_perf() {
     let (_, at) = open(&pilot, "headless", &large, 1.0).await;
     println!("PERF pan-10000 {}", pan(&pilot, at, None).await);
     println!("PERF zoom-out-10000 {}", zoom_out(&pilot, at).await);
-    // Refit so the a11y pan starts from the view pan-10000 started from.
+    // Refit to the view pan-10000 started from; the a11y pan follows 100 px past it.
     pilot.ok("key", json!({"keys": "ctrl-0"})).await;
     let large_gate = pan(&pilot, at, None).await;
     println!("PERF pan-10000-refit {large_gate}");

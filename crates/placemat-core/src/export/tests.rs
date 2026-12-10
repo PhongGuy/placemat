@@ -1,6 +1,9 @@
+use std::collections::BTreeSet;
+
+use super::png;
 use super::svg::{self, num, sig8};
 use super::{ExportError, Options, render_png, write_svg};
-use crate::board::{Board, Boxed, Element, ElementId, Kind, Path, Point, Seed, Size, ZKey};
+use crate::board::{Board, Boxed, Element, ElementId, Kind, Path, Point, Seed, Size, Text, ZKey};
 
 #[test]
 fn numbers_round_to_hundredths_and_trim() {
@@ -298,4 +301,105 @@ fn thin_ink_translates_its_path_by_the_spine_origin() {
         matches!(home.as_slice(), [p] if !p.contains("transform")),
         "{home:?}"
     );
+}
+
+/// A plain box, a labelled box and a text, in that paint order.
+fn three() -> Board {
+    let mut b = one_box();
+    let mut labelled = Boxed::new(Point::new(300, 0), Size::new(200, 100));
+    labelled.label = Some("ab".into());
+    let text = Text::new(Point::new(0, 300), "bc d".into());
+    for (id, z, kind) in [
+        ("b", "a2", Kind::Rect(labelled)),
+        ("c", "a3", Kind::Text(text)),
+    ] {
+        let e = Element::new(
+            ElementId::new(id).unwrap(),
+            Seed::new(1).unwrap(),
+            ZKey::new(z).unwrap(),
+            kind,
+        );
+        b.insert(e).unwrap();
+    }
+    b
+}
+
+/// Every document `svg::batches` hands out for `board`.
+fn batch_docs(board: &Board, options: &Options, min_bytes: usize) -> Vec<String> {
+    let framed = svg::frame(board, options).unwrap();
+    let mut docs = Vec::new();
+    svg::batches(&framed, board, options, min_bytes, &mut |doc: &[u8]| {
+        docs.push(String::from_utf8(doc.to_vec()).unwrap());
+        Ok::<(), ExportError>(())
+    })
+    .unwrap();
+    docs
+}
+
+fn whole_svg(board: &Board, options: &Options) -> String {
+    let mut out = Vec::new();
+    crate::export::svg(board, options, &mut out).unwrap();
+    String::from_utf8(out).unwrap()
+}
+
+#[test]
+fn one_unbounded_batch_is_the_whole_export_byte_for_byte() {
+    let o = Options::default();
+    assert_eq!(
+        batch_docs(&three(), &o, usize::MAX),
+        [whole_svg(&three(), &o)],
+        "one batch"
+    );
+}
+
+#[test]
+fn single_element_batches_split_the_export_with_the_background_once() {
+    let o = Options::default();
+    let whole = whole_svg(&three(), &o);
+    let docs = batch_docs(&three(), &o, 0);
+    assert_eq!(docs.len(), 3, "{docs:?}");
+    // The element groups: from the first `<g ` line up to the closing `</svg>`.
+    let groups = |doc: &str| -> String {
+        doc.lines()
+            .skip_while(|l| !l.starts_with("<g "))
+            .take_while(|l| *l != "</svg>")
+            .map(|l| format!("{l}\n"))
+            .collect()
+    };
+    let joined: String = docs.iter().map(|d| groups(d)).collect();
+    assert_eq!(
+        joined,
+        groups(&whole),
+        "the groups differ from the export's"
+    );
+    for (i, doc) in docs.iter().enumerate() {
+        assert_eq!(
+            doc.lines().next(),
+            whole.lines().next(),
+            "batch {i}: the header"
+        );
+        let rects = doc.lines().filter(|l| l.starts_with("<rect x=")).count();
+        assert_eq!(
+            rects,
+            usize::from(i == 0),
+            "batch {i}: the background\n{doc}"
+        );
+        assert!(doc.ends_with("</svg>\n"), "batch {i} is not closed");
+        let ids = |marker: &str| -> BTreeSet<String> {
+            doc.split(marker)
+                .skip(1)
+                .map(|s| s.split('"').next().unwrap().to_owned())
+                .collect()
+        };
+        assert_eq!(
+            ids(r##"<use href="#"##),
+            ids(r#"<path id=""#),
+            "batch {i}: defs vs uses\n{doc}"
+        );
+        assert!(
+            png::tree(doc.as_bytes()).is_ok(),
+            "batch {i} does not parse"
+        );
+    }
+    assert!(!docs[0].contains("<defs>"), "the plain box needs no glyphs");
 }

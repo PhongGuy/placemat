@@ -5,21 +5,7 @@ use std::path::{Path, PathBuf};
 use crate::scene_util::bless_or_compare;
 use crate::util::{board, clean, numbers, parses, svg_of};
 
-pub const GOLDENS: &[&str] = &[
-    "boards/canonical/heads.board",
-    "boards/canonical/line.board",
-    "boards/canonical/diamond.board",
-    "export/shapes.board",
-    "export/ink.board",
-    "boards/canonical/rect.board",
-    "boards/canonical/ellipse.board",
-    "boards/canonical/arrow.board",
-    "boards/canonical/text.board",
-    "boards/canonical/escapes.board",
-    "boards/hidden/labels.board",
-    "boards/hand/text.board",
-    "export/labels.board",
-];
+include!("goldens.rs");
 
 fn golden(rel: &str) -> PathBuf {
     let name = rel.trim_end_matches(".board").replace('/', "-");

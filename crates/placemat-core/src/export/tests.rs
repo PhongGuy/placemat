@@ -1,9 +1,14 @@
 use std::collections::BTreeSet;
 
+use resvg::tiny_skia::Pixmap;
+
 use super::png;
 use super::svg::{self, num, sig8};
-use super::{ExportError, Options, render_png, write_svg};
-use crate::board::{Board, Boxed, Element, ElementId, Kind, Path, Point, Seed, Size, Text, ZKey};
+use super::{ExportError, Options, PNG_NODES_MAX, PNG_SVG_BYTES_MAX, render_png, write_svg};
+use crate::board::{
+    Board, Boxed, Colour, Element, ElementId, Fill, FillStyle, Kind, Path, Point, Seed, Size, Text,
+    ZKey,
+};
 
 #[test]
 fn numbers_round_to_hundredths_and_trim() {
@@ -402,4 +407,134 @@ fn single_element_batches_split_the_export_with_the_background_once() {
         );
     }
     assert!(!docs[0].contains("<defs>"), "the plain box needs no glyphs");
+}
+
+include!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/export/goldens.rs"
+));
+
+/// A board under `tests/fixtures/`.
+fn fixture(rel: &str) -> Board {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(rel);
+    crate::board::load(&std::fs::read(&path).unwrap())
+        .unwrap()
+        .board
+}
+
+/// Puts `kind` on top of `b` with a `width`-tenths stroke in `colour`.
+fn add(b: &mut Board, kind: Kind, width: u16, colour: Colour) {
+    let n = u32::try_from(b.len()).unwrap();
+    let mut e = Element::new(
+        ElementId::new(&format!("e{n}")).unwrap(),
+        Seed::new(n + 1).unwrap(),
+        b.next_z().unwrap(),
+        kind,
+    );
+    (e.stroke.width, e.stroke.colour) = (width, colour);
+    b.insert(e).unwrap();
+}
+
+/// Random-walk ink: hairlines that paint their spine and wide translucent strokes, overlapping.
+/// Points are tenths (model.rs:428), so it spans at most 1000 x 1000 units.
+fn ink() -> Board {
+    let mut rng = fastrand::Rng::with_seed(7);
+    let mut b = Board::new();
+    let strokes = [
+        (2, Colour::rgb(0x1e, 0x1e, 0x1e)),
+        (40, Colour::rgba(0xe0, 0x31, 0x31, 0x80)),
+        (2, Colour::rgba(0x2f, 0x9e, 0x44, 0xc0)),
+        (40, Colour::rgba(0x19, 0x71, 0xc2, 0x99)),
+    ];
+    for (width, colour) in strokes {
+        let mut at = (5000, 5000);
+        let points = (0..1500)
+            .map(|_| {
+                at.0 = (at.0 + rng.i32(-300..=300)).clamp(0, 10_000);
+                at.1 = (at.1 + rng.i32(-300..=300)).clamp(0, 10_000);
+                Point::new(at.0, at.1)
+            })
+            .collect();
+        let kind = Kind::Freedraw(Path::new(Point::new(-1234, 567), points));
+        add(&mut b, kind, width, colour);
+    }
+    b
+}
+
+/// Overlapping translucent cross-hatched boxes at an odd origin, one labelled.
+fn hatched() -> Board {
+    let mut b = Board::new();
+    for i in 0..8 {
+        let mut body = Boxed::new(Point::new(-123 + 37 * i, 457 + 29 * i), Size::new(300, 260));
+        body.fill = Fill::Colour {
+            colour: Colour::rgba(0xa5, 0xd8, 0xff, 0x80),
+            style: FillStyle::CrossHatch,
+        };
+        if i == 3 {
+            body.label = Some("Hatch 3".into());
+        }
+        add(
+            &mut b,
+            Kind::Rect(body),
+            10,
+            Colour::rgba(0x1e, 0x1e, 0x1e, 0xb0),
+        );
+    }
+    b
+}
+
+/// The pixmap the PNG export draws, one element per batch.
+fn batched(board: &Board, scale: u8, options: &Options) -> Pixmap {
+    png::pixmap(board, scale, options, PNG_SVG_BYTES_MAX, PNG_NODES_MAX, 0).unwrap()
+}
+
+/// Asserts the one-element batches give the single render's pixmap at 1x and 2x.
+fn same_pixels(name: &str, board: &Board, options: &Options) {
+    for scale in [1, 2] {
+        let want = png::single(board, scale, options).unwrap();
+        let got = batched(board, scale, options);
+        let size = |p: &Pixmap| (p.width(), p.height());
+        assert_eq!(
+            size(&got),
+            size(&want),
+            "{name} at {scale}x: the size differs"
+        );
+        let differ = got
+            .data()
+            .iter()
+            .zip(want.data())
+            .filter(|(a, b)| a != b)
+            .count();
+        assert_eq!(differ, 0, "{name} at {scale}x: {differ} bytes differ");
+    }
+}
+
+#[test]
+fn batched_pixels_equal_the_single_render_on_every_golden_board() {
+    for rel in GOLDENS {
+        same_pixels(rel, &fixture(rel), &Options::default());
+    }
+}
+
+#[test]
+fn batched_pixels_equal_the_single_render_on_ink_and_hatched_boxes() {
+    same_pixels("ink", &ink(), &Options::default());
+    let mut bare = Options::default();
+    (bare.background, bare.margin) = (None, 7.37);
+    for options in [Options::default(), bare] {
+        same_pixels(&format!("hatched {options:?}"), &hatched(), &options);
+    }
+}
+
+#[test]
+fn the_production_batches_encode_the_single_render_s_png() {
+    let o = Options::default();
+    let want = png::single(&hatched(), 2, &o)
+        .unwrap()
+        .encode_png()
+        .unwrap();
+    let got = render_png(&hatched(), 2, &o, PNG_SVG_BYTES_MAX, PNG_NODES_MAX).unwrap();
+    assert!(got == want, "the PNG changed");
 }

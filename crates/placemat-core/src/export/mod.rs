@@ -119,5 +119,5 @@ pub(crate) fn render_png(
     cap: usize,
     nodes: usize,
 ) -> Result<Vec<u8>, ExportError> {
-    png::render(board, scale, options, cap, nodes)
+    png::render(board, scale, options, cap, nodes, png::BATCH_BYTES_MIN)
 }

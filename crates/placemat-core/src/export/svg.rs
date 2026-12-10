@@ -215,7 +215,6 @@ fn document<W: Write>(
 /// closed once its elements' bytes reach `min_bytes` (0: one element each), and hands each to
 /// `each`. Every document has the export's header and viewBox and only the glyph defs its own
 /// labels use; the background rect is in the first only.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn batches(
     framed: &Framed,
     board: &Board,

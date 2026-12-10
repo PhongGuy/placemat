@@ -31,6 +31,8 @@ fn one_box_file(dir: &Path) -> std::path::PathBuf {
 /// docs/research/2026-12-10-png-export-cancel.md so a 2x export far outlasts the click.
 const CANCEL_BOXES: usize = 16; // see the research note
 const CANCEL_SIDE: i32 = 1000; // see the research note
+/// How long a stop may take: two boxes' render plus slack for a loaded machine.
+const STOP_WITHIN: Duration = Duration::from_secs(15);
 
 /// `n` cross-hatched boxes stacked at the origin with hairline strokes, each a slow batch.
 fn hatched_file(dir: &Path, n: usize) -> PathBuf {
@@ -267,4 +269,49 @@ async fn the_cancel_fixture_exports_slowly() {
         "{n} boxes of {CANCEL_SIDE}: png_s {:.1}",
         start.elapsed().as_secs_f64()
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cancel_stops_a_long_png_export_and_writes_nothing() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let pilot = launched(&hatched_file(dir.path(), CANCEL_BOXES)).await;
+    pilot.ok("key", json!({"keys": "ctrl-shift-e"})).await;
+    pilot
+        .ok("pick_file", json!({"paths": [&dir.path().join("a.png")]}))
+        .await;
+    let tree = pilot
+        .ok("tree", json!({"wait_for": {"id": ["board-export-cancel"]}}))
+        .await;
+    let progress = find_node(&tree, "board-export-progress").unwrap();
+    let name = progress["name"].as_str().unwrap_or_default();
+    assert!(name.starts_with("Exporting a.png"), "{progress}");
+    // Headless settling waits out background work, which would let the worker stop unseen.
+    let quick = json!({"target": {"id": ["board-export-cancel"]}, "settle_ms": 0});
+    pilot.ok("click", quick).await;
+    let start = Instant::now();
+    let tree = pilot.ok("tree", json!({"settle_ms": 0})).await;
+    let stopping =
+        find_node(&tree, "board-export-progress").expect("the banner left before it said Stopping");
+    assert_eq!(stopping["name"], json!("Stopping\u{2026}"), "{stopping}");
+    assert!(
+        find_node(&tree, "board-export-cancel").is_none(),
+        "Cancel stayed: {tree}"
+    );
+    while find_node(&pilot.ok("tree", json!({})).await, "board-export-progress").is_some() {
+        assert!(
+            start.elapsed() < STOP_WITHIN,
+            "the export did not stop within {STOP_WITHIN:?}"
+        );
+        pilot.ok("wait", json!({"ms": 250})).await;
+    }
+    let tree = pilot.ok("tree", json!({})).await;
+    assert!(
+        find_node(&tree, "board-export-note").is_none(),
+        "a cancel left a note: {tree}"
+    );
+    let names: Vec<_> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(names, ["a.board"], "an export file was written");
 }

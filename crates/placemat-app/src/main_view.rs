@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -97,8 +97,13 @@ enum Then {
 enum Exporting {
     /// The save dialog is open; nothing is shown.
     Picking,
-    /// A path was picked and the file is being written; the text names it.
-    Writing(SharedString),
+    /// The file is being written; `cancel` is Some for a PNG, whose banner offers Cancel.
+    Writing {
+        text: SharedString,
+        cancel: Option<Arc<AtomicBool>>,
+    },
+    /// Cancel was pressed; the banner says so until the worker returns.
+    Stopping,
 }
 
 /// The window's only view, which also keeps the theme on the OS appearance.
@@ -608,20 +613,27 @@ impl MainView {
                     return;
                 }
             };
-            let progress = progress_text(&path);
+            // Only a PNG renders long enough to be worth stopping, so only its banner gets the flag.
+            let flag = Arc::new(AtomicBool::new(false));
+            let writing = Exporting::Writing {
+                text: progress_text(&path).into(),
+                cancel: (format == Format::Png).then(|| Arc::clone(&flag)),
+            };
             let _ = this.update(cx, |view, cx| {
-                view.exporting = Some(Exporting::Writing(progress.into()));
+                view.exporting = Some(writing);
                 cx.notify();
             });
             let target = path.clone();
+            let worker_flag = Arc::clone(&flag);
             let outcome = cx
                 .background_executor()
-                .spawn(async move { export::run(&board, format, &target, &AtomicBool::new(false)) })
+                .spawn(async move { export::run(&board, format, &target, &worker_flag) })
                 .await;
+            let stopping = flag.load(Ordering::Relaxed);
             let _ = this.update(cx, |view, cx| {
                 let same_board = view.board.as_ref().map(Entity::entity_id) == Some(shown);
                 view.exporting = None;
-                view.export_note = export_note(&path, format, &outcome, same_board, false)
+                view.export_note = export_note(&path, format, &outcome, same_board, stopping)
                     .map(|(kind, text)| (kind, text.into()));
                 cx.notify();
             });
@@ -1013,19 +1025,45 @@ impl MainView {
         Some(row.test_support().into_any_element())
     }
 
-    /// The non-interactive notice naming the file an export is writing, while it writes.
+    /// Asks the PNG render in flight to stop at its next batch; the banner says so until the
+    /// worker returns. Does nothing unless a cancellable export is writing.
+    fn cancel_export(&mut self, cx: &mut Context<Self>) {
+        let Some(Exporting::Writing {
+            cancel: Some(flag), ..
+        }) = &self.exporting
+        else {
+            return;
+        };
+        flag.store(true, Ordering::Relaxed);
+        self.exporting = Some(Exporting::Stopping);
+        cx.notify();
+    }
+
+    /// The notice naming the file an export is writing, with Cancel for a PNG, or saying the
+    /// export is stopping once Cancel was pressed.
     fn export_progress_banner(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        let Some(Exporting::Writing(text)) = &self.exporting else {
-            return None;
+        let (text, cancellable): (SharedString, bool) = match &self.exporting {
+            Some(Exporting::Writing { text, cancel }) => (text.clone(), cancel.is_some()),
+            Some(Exporting::Stopping) => ("Stopping\u{2026}".into(), false),
+            Some(Exporting::Picking) | None => return None,
         };
         let theme = cx.theme();
-        let row = banner(
-            "board-export-progress",
-            Role::Status,
-            text,
-            theme.info,
-            theme.info_foreground,
-        );
+        let fg = theme.info_foreground;
+        let row = banner("board-export-progress", Role::Status, &text, theme.info, fg)
+            .flex()
+            .items_start()
+            .justify_between()
+            .gap_2()
+            .children(cancellable.then(|| {
+                div().flex_none().child(
+                    named_button("board-export-cancel")
+                        .ghost()
+                        .small()
+                        .label("Cancel")
+                        .text_color(fg)
+                        .on_click(cx.listener(|view, _, _, cx| view.cancel_export(cx))),
+                )
+            }));
         Some(row.test_support().into_any_element())
     }
 

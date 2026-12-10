@@ -30,6 +30,8 @@ png = "0.18"
 minisign = "=0.10.0"
 base64 = "0.23.1"
 resvg = { version = "=0.49.0", default-features = false }
+sha2 = "0.11"
+hex = "0.4.3"
 
 # Headless frame numbers need an optimised host and app.
 [profile.dev.package."*"]

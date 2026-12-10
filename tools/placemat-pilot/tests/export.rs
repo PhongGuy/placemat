@@ -3,7 +3,8 @@
 
 mod common;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use common::{Pilot, decode, find_node, launch_with, leaves, rect};
 use placemat_core::board::{
@@ -21,6 +22,37 @@ fn one_box_file(dir: &Path) -> std::path::PathBuf {
         Kind::Rect(Boxed::new(Point::new(0, 0), Size::new(200, 100))),
     ))
     .unwrap();
+    let path = dir.join("a.board");
+    std::fs::write(&path, write(&b).unwrap()).unwrap();
+    path
+}
+
+/// The cancel fixture: `CANCEL_BOXES` cross-hatched boxes of `CANCEL_SIDE` units. Each box
+/// renders slowly at 2x, and there are enough that the export far outlasts the click and the
+/// stop bound several times over.
+const CANCEL_BOXES: usize = 16;
+const CANCEL_SIDE: i32 = 1000;
+/// How long a stop may take: two boxes' render plus slack for a loaded machine.
+const STOP_WITHIN: Duration = Duration::from_secs(15);
+
+/// `n` cross-hatched boxes stacked at the origin with hairline strokes, each a slow batch.
+fn hatched_file(dir: &Path, n: usize) -> PathBuf {
+    let mut b = Board::new();
+    for i in 0..n {
+        let mut body = Boxed::new(Point::new(0, 0), Size::new(CANCEL_SIDE, CANCEL_SIDE));
+        body.fill = Fill::Colour {
+            colour: Colour::rgb(0xa5, 0xd8, 0xff),
+            style: FillStyle::CrossHatch,
+        };
+        let mut e = Element::new(
+            ElementId::new(&format!("h{i:03}")).unwrap(),
+            Seed::new(u32::try_from(i).unwrap() + 1).unwrap(),
+            b.next_z().unwrap(),
+            Kind::Rect(body),
+        );
+        e.stroke.width = 1;
+        b.insert(e).unwrap();
+    }
     let path = dir.join("a.board");
     std::fs::write(&path, write(&b).unwrap()).unwrap();
     path
@@ -206,4 +238,81 @@ async fn the_export_note_leaves_when_a_board_replaces_the_shown_one() {
         .ok("tree", json!({"wait_for": {"id": ["shape-a"]}}))
         .await;
     gone(&pilot, "board-export-note").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "measurement: sizes the cancel fixture; run alone"]
+async fn the_cancel_fixture_exports_slowly() {
+    let n = std::env::var("CANCEL_BOXES")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(CANCEL_BOXES);
+    let dir = tempfile::TempDir::new().unwrap();
+    let opened = Instant::now();
+    let pilot = launched(&hatched_file(dir.path(), n)).await;
+    println!(
+        "{n} boxes of {CANCEL_SIDE}: shown_s {:.1}",
+        opened.elapsed().as_secs_f64()
+    );
+    pilot.ok("key", json!({"keys": "ctrl-shift-e"})).await;
+    let out = dir.path().join("a.png");
+    let start = Instant::now();
+    pilot.ok("pick_file", json!({"paths": [&out]})).await;
+    // `save_bytes` renames into place, so the file appears whole.
+    while !out.exists() {
+        assert!(
+            start.elapsed() < Duration::from_secs(1800),
+            "no PNG after 30 minutes"
+        );
+        pilot.ok("wait", json!({"ms": 500})).await;
+    }
+    println!(
+        "{n} boxes of {CANCEL_SIDE}: png_s {:.1}",
+        start.elapsed().as_secs_f64()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cancel_stops_a_long_png_export_and_writes_nothing() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let pilot = launched(&hatched_file(dir.path(), CANCEL_BOXES)).await;
+    pilot.ok("key", json!({"keys": "ctrl-shift-e"})).await;
+    pilot
+        .ok("pick_file", json!({"paths": [&dir.path().join("a.png")]}))
+        .await;
+    let tree = pilot
+        .ok("tree", json!({"wait_for": {"id": ["board-export-cancel"]}}))
+        .await;
+    let progress = find_node(&tree, "board-export-progress").unwrap();
+    let name = progress["name"].as_str().unwrap_or_default();
+    assert!(name.starts_with("Exporting a.png"), "{progress}");
+    // Headless settling waits out background work, which would let the worker stop unseen.
+    let quick = json!({"target": {"id": ["board-export-cancel"]}, "settle_ms": 0});
+    pilot.ok("click", quick).await;
+    let start = Instant::now();
+    let tree = pilot.ok("tree", json!({"settle_ms": 0})).await;
+    let stopping =
+        find_node(&tree, "board-export-progress").expect("the banner left before it said Stopping");
+    assert_eq!(stopping["name"], json!("Stopping\u{2026}"), "{stopping}");
+    assert!(
+        find_node(&tree, "board-export-cancel").is_none(),
+        "Cancel stayed: {tree}"
+    );
+    while find_node(&pilot.ok("tree", json!({})).await, "board-export-progress").is_some() {
+        assert!(
+            start.elapsed() < STOP_WITHIN,
+            "the export did not stop within {STOP_WITHIN:?}"
+        );
+        pilot.ok("wait", json!({"ms": 250})).await;
+    }
+    let tree = pilot.ok("tree", json!({})).await;
+    assert!(
+        find_node(&tree, "board-export-note").is_none(),
+        "a cancel left a note: {tree}"
+    );
+    let names: Vec<_> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(names, ["a.board"], "an export file was written");
 }

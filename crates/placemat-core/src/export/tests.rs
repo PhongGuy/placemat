@@ -1,6 +1,14 @@
+use std::collections::BTreeSet;
+
+use resvg::tiny_skia::Pixmap;
+
+use super::png;
 use super::svg::{self, num, sig8};
-use super::{ExportError, Options, render_png, write_svg};
-use crate::board::{Board, Boxed, Element, ElementId, Kind, Path, Point, Seed, Size, ZKey};
+use super::{ExportError, Options, PNG_NODES_MAX, PNG_SVG_BYTES_MAX, render_png, write_svg};
+use crate::board::{
+    Board, Boxed, Colour, Element, ElementId, Fill, FillStyle, Kind, Path, Point, Seed, Size, Text,
+    ZKey,
+};
 
 #[test]
 fn numbers_round_to_hundredths_and_trim() {
@@ -298,4 +306,286 @@ fn thin_ink_translates_its_path_by_the_spine_origin() {
         matches!(home.as_slice(), [p] if !p.contains("transform")),
         "{home:?}"
     );
+}
+
+/// A plain box, a labelled box and a text, in that paint order.
+fn three() -> Board {
+    let mut b = one_box();
+    let mut labelled = Boxed::new(Point::new(300, 0), Size::new(200, 100));
+    labelled.label = Some("ab".into());
+    let text = Text::new(Point::new(0, 300), "bc d".into());
+    for (id, z, kind) in [
+        ("b", "a2", Kind::Rect(labelled)),
+        ("c", "a3", Kind::Text(text)),
+    ] {
+        let e = Element::new(
+            ElementId::new(id).unwrap(),
+            Seed::new(1).unwrap(),
+            ZKey::new(z).unwrap(),
+            kind,
+        );
+        b.insert(e).unwrap();
+    }
+    b
+}
+
+/// Every document `svg::batches` hands out for `board`.
+fn batch_docs(board: &Board, options: &Options, min_bytes: usize) -> Vec<String> {
+    let framed = svg::frame(board, options).unwrap();
+    let mut docs = Vec::new();
+    svg::batches(&framed, board, options, min_bytes, &mut |doc: &[u8]| {
+        docs.push(String::from_utf8(doc.to_vec()).unwrap());
+        Ok::<(), ExportError>(())
+    })
+    .unwrap();
+    docs
+}
+
+fn whole_svg(board: &Board, options: &Options) -> String {
+    let mut out = Vec::new();
+    crate::export::svg(board, options, &mut out).unwrap();
+    String::from_utf8(out).unwrap()
+}
+
+#[test]
+fn one_unbounded_batch_is_the_whole_export_byte_for_byte() {
+    let o = Options::default();
+    assert_eq!(
+        batch_docs(&three(), &o, usize::MAX),
+        [whole_svg(&three(), &o)],
+        "one batch"
+    );
+}
+
+#[test]
+fn single_element_batches_split_the_export_with_the_background_once() {
+    let o = Options::default();
+    let whole = whole_svg(&three(), &o);
+    let docs = batch_docs(&three(), &o, 0);
+    assert_eq!(docs.len(), 3, "{docs:?}");
+    // The element groups: from the first `<g ` line up to the closing `</svg>`.
+    let groups = |doc: &str| -> String {
+        doc.lines()
+            .skip_while(|l| !l.starts_with("<g "))
+            .take_while(|l| *l != "</svg>")
+            .map(|l| format!("{l}\n"))
+            .collect()
+    };
+    let joined: String = docs.iter().map(|d| groups(d)).collect();
+    assert_eq!(
+        joined,
+        groups(&whole),
+        "the groups differ from the export's"
+    );
+    for (i, doc) in docs.iter().enumerate() {
+        assert_eq!(
+            doc.lines().next(),
+            whole.lines().next(),
+            "batch {i}: the header"
+        );
+        let rects = doc.lines().filter(|l| l.starts_with("<rect x=")).count();
+        assert_eq!(
+            rects,
+            usize::from(i == 0),
+            "batch {i}: the background\n{doc}"
+        );
+        assert!(doc.ends_with("</svg>\n"), "batch {i} is not closed");
+        let ids = |marker: &str| -> BTreeSet<String> {
+            doc.split(marker)
+                .skip(1)
+                .map(|s| s.split('"').next().unwrap().to_owned())
+                .collect()
+        };
+        assert_eq!(
+            ids(r##"<use href="#"##),
+            ids(r#"<path id=""#),
+            "batch {i}: defs vs uses\n{doc}"
+        );
+        assert!(
+            png::tree(doc.as_bytes()).is_ok(),
+            "batch {i} does not parse"
+        );
+    }
+    assert!(!docs[0].contains("<defs>"), "the plain box needs no glyphs");
+}
+
+include!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/export/goldens.rs"
+));
+
+/// A board under `tests/fixtures/`.
+fn fixture(rel: &str) -> Board {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(rel);
+    crate::board::load(&std::fs::read(&path).unwrap())
+        .unwrap()
+        .board
+}
+
+/// Puts `kind` on top of `b` with a `width`-tenths stroke in `colour`.
+fn add(b: &mut Board, kind: Kind, width: u16, colour: Colour) {
+    let n = u32::try_from(b.len()).unwrap();
+    let mut e = Element::new(
+        ElementId::new(&format!("e{n}")).unwrap(),
+        Seed::new(n + 1).unwrap(),
+        b.next_z().unwrap(),
+        kind,
+    );
+    (e.stroke.width, e.stroke.colour) = (width, colour);
+    b.insert(e).unwrap();
+}
+
+/// Random-walk ink: hairlines that paint their spine and wide translucent strokes, overlapping.
+/// Points are tenths of a unit, so it spans at most 1000 x 1000 units.
+fn ink() -> Board {
+    let mut rng = fastrand::Rng::with_seed(7);
+    let mut b = Board::new();
+    let strokes = [
+        (2, Colour::rgb(0x1e, 0x1e, 0x1e)),
+        (40, Colour::rgba(0xe0, 0x31, 0x31, 0x80)),
+        (2, Colour::rgba(0x2f, 0x9e, 0x44, 0xc0)),
+        (40, Colour::rgba(0x19, 0x71, 0xc2, 0x99)),
+    ];
+    for (width, colour) in strokes {
+        let mut at = (5000, 5000);
+        let points = (0..1500)
+            .map(|_| {
+                at.0 = (at.0 + rng.i32(-300..=300)).clamp(0, 10_000);
+                at.1 = (at.1 + rng.i32(-300..=300)).clamp(0, 10_000);
+                Point::new(at.0, at.1)
+            })
+            .collect();
+        let kind = Kind::Freedraw(Path::new(Point::new(-1234, 567), points));
+        add(&mut b, kind, width, colour);
+    }
+    b
+}
+
+/// Overlapping translucent cross-hatched boxes at an odd origin, one labelled.
+fn hatched() -> Board {
+    let mut b = Board::new();
+    for i in 0..8 {
+        let mut body = Boxed::new(Point::new(-123 + 37 * i, 457 + 29 * i), Size::new(300, 260));
+        body.fill = Fill::Colour {
+            colour: Colour::rgba(0xa5, 0xd8, 0xff, 0x80),
+            style: FillStyle::CrossHatch,
+        };
+        if i == 3 {
+            body.label = Some("Hatch 3".into());
+        }
+        add(
+            &mut b,
+            Kind::Rect(body),
+            10,
+            Colour::rgba(0x1e, 0x1e, 0x1e, 0xb0),
+        );
+    }
+    b
+}
+
+/// The pixmap the PNG export draws, one element per batch.
+fn batched(board: &Board, scale: u8, options: &Options) -> Pixmap {
+    png::pixmap(
+        board,
+        scale,
+        options,
+        PNG_SVG_BYTES_MAX,
+        PNG_NODES_MAX,
+        0,
+        &|| false,
+    )
+    .unwrap()
+}
+
+/// Asserts the one-element batches give the single render's pixmap at 1x and 2x.
+fn same_pixels(name: &str, board: &Board, options: &Options) {
+    for scale in [1, 2] {
+        let want = png::single(board, scale, options).unwrap();
+        let got = batched(board, scale, options);
+        let size = |p: &Pixmap| (p.width(), p.height());
+        assert_eq!(
+            size(&got),
+            size(&want),
+            "{name} at {scale}x: the size differs"
+        );
+        let differ = got
+            .data()
+            .iter()
+            .zip(want.data())
+            .filter(|(a, b)| a != b)
+            .count();
+        assert_eq!(differ, 0, "{name} at {scale}x: {differ} bytes differ");
+    }
+}
+
+#[test]
+fn batched_pixels_equal_the_single_render_on_every_golden_board() {
+    for rel in GOLDENS {
+        same_pixels(rel, &fixture(rel), &Options::default());
+    }
+}
+
+#[test]
+fn batched_pixels_equal_the_single_render_on_ink_and_hatched_boxes() {
+    same_pixels("ink", &ink(), &Options::default());
+    let mut bare = Options::default();
+    (bare.background, bare.margin) = (None, 7.37);
+    for options in [Options::default(), bare] {
+        same_pixels(&format!("hatched {options:?}"), &hatched(), &options);
+    }
+}
+
+#[test]
+fn the_production_batches_encode_the_single_render_s_png() {
+    let o = Options::default();
+    let want = png::single(&hatched(), 2, &o)
+        .unwrap()
+        .encode_png()
+        .unwrap();
+    let got = render_png(&hatched(), 2, &o, PNG_SVG_BYTES_MAX, PNG_NODES_MAX).unwrap();
+    assert!(got == want, "the PNG changed");
+}
+
+/// `png::render` of [`three`] one element per batch, with a stop that says yes on its `k`th
+/// ask (never, for 0); the result and how often it was asked.
+fn stopped_at(k: usize) -> (Result<Vec<u8>, ExportError>, usize) {
+    let asked = std::cell::Cell::new(0);
+    let stop = || {
+        asked.set(asked.get() + 1);
+        asked.get() == k
+    };
+    let o = Options::default();
+    let r = png::render(&three(), 1, &o, PNG_SVG_BYTES_MAX, PNG_NODES_MAX, 0, &stop);
+    (r, asked.get())
+}
+
+#[test]
+fn a_stop_at_any_stop_point_cancels_and_nothing_runs_past_it() {
+    // One ask after the cap pass, one before each of the three batches, one before encoding.
+    let (whole, asked) = stopped_at(0);
+    assert_eq!(asked, 5, "the stop points");
+    let want = crate::export::png(&three(), 1, &Options::default()).unwrap();
+    assert!(whole.unwrap() == want, "an unstopped render is the PNG");
+    for k in [1, 3, 5] {
+        let (r, asked) = stopped_at(k);
+        assert!(matches!(r, Err(ExportError::Cancelled)), "stop {k}: {r:?}");
+        assert_eq!(asked, k, "stop {k}: asked again after a yes");
+    }
+}
+
+#[test]
+fn every_cap_is_decided_before_the_first_stop() {
+    let yes = || true;
+    let o = Options::default();
+    let r = png::render(&one_box(), 2, &o, 100, 1 << 20, 0, &yes);
+    assert!(
+        matches!(r, Err(ExportError::TooLarge { .. })),
+        "byte cap: {r:?}"
+    );
+    let r = png::render(&Board::new(), 2, &o, 1 << 20, 1 << 20, 0, &yes);
+    assert!(matches!(r, Err(ExportError::Empty)), "empty: {r:?}");
+    let r = crate::export::png_until(&one_box(), 1, &o, &yes);
+    assert!(matches!(r, Err(ExportError::Cancelled)), "png_until: {r:?}");
 }

@@ -10,7 +10,8 @@ use super::{ExportError, Options, Stats};
 use crate::board::{Align, Board, Colour, FontFamily};
 use crate::font::{BundledMeasure, GlyphOp, MISSING_ADVANCE_EM};
 use crate::scene::{
-    LINE_HEIGHT_EM, Label, Op, Paint, Rect, Scene, TextMeasure, dash_array, fill_of, set_style,
+    LINE_HEIGHT_EM, Label, Op, Paint, Rect, Scene, TextMeasure, Visible, dash_array, fill_of,
+    set_style,
 };
 
 const M: BundledMeasure = BundledMeasure;
@@ -194,15 +195,97 @@ fn document<W: Write>(
     scene: &Scene,
     bounds: Rect,
     options: &Options,
-    [x, y, width, height]: [f64; 4],
+    frame: [f64; 4],
 ) -> io::Result<usize> {
+    header(w, options.background, frame)?;
+    let mut glyphs = Glyphs::new();
+    for v in scene.visible(bounds) {
+        add_glyphs(&mut glyphs, &v);
+    }
+    glyph_defs(w, &glyphs)?;
+    let mut missing = 0;
+    for v in scene.visible(bounds) {
+        missing += element(w, board, &v, &glyphs)?;
+    }
+    writeln!(w, "</svg>")?;
+    Ok(missing)
+}
+
+/// Writes the framed scene as complete SVG documents of whole elements in scene order, each
+/// closed once its elements' bytes reach `min_bytes` (0: one element each), and hands each to
+/// `each`. Every document has the export's header and viewBox and only the glyph defs its own
+/// labels use; the background rect is in the first only.
+pub(super) fn batches(
+    framed: &Framed,
+    board: &Board,
+    options: &Options,
+    min_bytes: usize,
+    each: &mut dyn FnMut(&[u8]) -> Result<(), ExportError>,
+) -> Result<(), ExportError> {
+    let Framed {
+        scene,
+        bounds,
+        frame,
+    } = framed;
+    // One linear cull, then one walk: each element's group goes into the body and its glyphs
+    // into the batch's set, and a full body is wrapped in its own header and defs.
+    let visible: Vec<Visible<'_>> = scene.visible(*bounds).collect();
+    let mut body = uncapped(Vec::new());
+    let mut glyphs = Glyphs::new();
+    let mut background = options.background;
+    let mut emitted = false;
+    let mut emit = |body: &mut Capped<Vec<u8>>, glyphs: &mut Glyphs| -> io::Result<Vec<u8>> {
+        let mut doc = uncapped(Vec::new());
+        header(&mut doc, background.take(), *frame)?;
+        glyph_defs(&mut doc, glyphs)?;
+        doc.write_all(&body.inner)?;
+        writeln!(doc, "</svg>")?;
+        body.inner.clear();
+        glyphs.clear();
+        Ok(doc.inner)
+    };
+    for (i, v) in visible.iter().enumerate() {
+        add_glyphs(&mut glyphs, v);
+        element(&mut body, board, v, &glyphs).map_err(ExportError::Io)?;
+        let last = i + 1 == visible.len();
+        // A skipped element writes nothing, so an empty body never makes a document of its own.
+        if !body.inner.is_empty() && (body.inner.len() >= min_bytes || last) {
+            each(&emit(&mut body, &mut glyphs).map_err(ExportError::Io)?)?;
+            emitted = true;
+        }
+    }
+    // With no element written, one document still paints the background.
+    if !emitted {
+        each(&emit(&mut body, &mut glyphs).map_err(ExportError::Io)?)?;
+    }
+    Ok(())
+}
+
+/// A writer that counts but never refuses, for documents whose whole the cap pass accepted.
+fn uncapped<W: Write>(inner: W) -> Capped<W> {
+    Capped {
+        inner,
+        bytes: 0,
+        bytes_max: usize::MAX,
+        nodes: 1,
+        nodes_max: usize::MAX,
+        over: false,
+    }
+}
+
+/// The opening `<svg>` tag with the viewBox, then the background rect when there is one.
+fn header<W: Write>(
+    w: &mut Capped<W>,
+    background: Option<Colour>,
+    [x, y, width, height]: [f64; 4],
+) -> io::Result<()> {
     let (x, y, width, height) = (Num(x), Num(y), Num(width), Num(height));
     w.node()?;
     writeln!(
         w,
         r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="{x} {y} {width} {height}" width="{width}" height="{height}">"#
     )?;
-    if let Some(bg) = options.background {
+    if let Some(bg) = background {
         w.node()?;
         write!(
             w,
@@ -211,72 +294,76 @@ fn document<W: Write>(
         paint_colour(w, "fill", bg)?;
         writeln!(w, "/>")?;
     }
-    let glyphs = glyph_set(scene, bounds);
-    glyph_defs(w, &glyphs)?;
+    Ok(())
+}
+
+/// One element's group: a path per painted op set, then its label. Returns the boxes drawn
+/// for chars the face lacks; `glyphs` must hold every glyph the label uses.
+fn element<W: Write>(
+    w: &mut Capped<W>,
+    board: &Board,
+    v: &Visible<'_>,
+    glyphs: &Glyphs,
+) -> io::Result<usize> {
+    let Some(e) = board.get(v.id) else {
+        return Ok(0);
+    };
     let mut missing = 0;
-    for v in scene.visible(bounds) {
-        let Some(e) = board.get(v.id) else {
+    w.node()?;
+    writeln!(
+        w,
+        r#"<g transform="translate({} {})">"#,
+        Num(v.origin.0),
+        Num(v.origin.1)
+    )?;
+    let geometry = v.geometry;
+    for set in &geometry.rough {
+        let Some(style) = set_style(set.kind, &e.stroke, fill_of(&e.kind), 1.0) else {
             continue;
         };
+        // Thin ink paints its spine as a hairline, as the screen does; the origin comes from
+        // whichever set is painted.
+        let painted = match (&geometry.spine, style.spine) {
+            (Some(spine), true) => spine,
+            _ => set,
+        };
+        let at = painted.at;
         w.node()?;
-        writeln!(
-            w,
-            r#"<g transform="translate({} {})">"#,
-            Num(v.origin.0),
-            Num(v.origin.1)
-        )?;
-        let geometry = v.geometry;
-        for set in &geometry.rough {
-            let Some(style) = set_style(set.kind, &e.stroke, fill_of(&e.kind), 1.0) else {
-                continue;
-            };
-            // Thin ink paints its spine as a hairline, as the screen does; the origin comes from
-            // whichever set is painted.
-            let painted = match (&geometry.spine, style.spine) {
-                (Some(spine), true) => spine,
-                _ => set,
-            };
-            let at = painted.at;
-            w.node()?;
-            write!(w, r#"<path d=""#)?;
-            path_data(w, painted.ops())?;
-            write!(w, "\"")?;
-            if at != (0.0, 0.0) {
-                write!(w, r#" transform="translate({} {})""#, Num(at.0), Num(at.1))?;
+        write!(w, r#"<path d=""#)?;
+        path_data(w, painted.ops())?;
+        write!(w, "\"")?;
+        if at != (0.0, 0.0) {
+            write!(w, r#" transform="translate({} {})""#, Num(at.0), Num(at.1))?;
+        }
+        match style.paint {
+            Paint::Fill { nonzero } => {
+                paint_colour(w, "fill", style.colour)?;
+                let rule = if nonzero { "nonzero" } else { "evenodd" };
+                write!(w, r#" fill-rule="{rule}""#)?;
             }
-            match style.paint {
-                Paint::Fill { nonzero } => {
-                    paint_colour(w, "fill", style.colour)?;
-                    let rule = if nonzero { "nonzero" } else { "evenodd" };
-                    write!(w, r#" fill-rule="{rule}""#)?;
-                }
-                Paint::Stroke { width, dashed } => {
-                    write!(w, r#" fill="none""#)?;
-                    paint_colour(w, "stroke", style.colour)?;
-                    write!(
-                        w,
-                        r#" stroke-width="{}" stroke-linecap="butt" stroke-linejoin="bevel""#,
-                        Num(f64::from(width))
-                    )?;
-                    let dash = dashed
-                        .then(|| {
-                            dash_array(e.stroke.dash, width, polygon_length(painted.ops()) as f32)
-                        })
-                        .flatten();
-                    if let Some([on, off]) = dash {
-                        let (on, off) = (Num(f64::from(on)), Num(f64::from(off)));
-                        write!(w, r#" stroke-dasharray="{on} {off}""#)?;
-                    }
+            Paint::Stroke { width, dashed } => {
+                write!(w, r#" fill="none""#)?;
+                paint_colour(w, "stroke", style.colour)?;
+                write!(
+                    w,
+                    r#" stroke-width="{}" stroke-linecap="butt" stroke-linejoin="bevel""#,
+                    Num(f64::from(width))
+                )?;
+                let dash = dashed
+                    .then(|| dash_array(e.stroke.dash, width, polygon_length(painted.ops()) as f32))
+                    .flatten();
+                if let Some([on, off]) = dash {
+                    let (on, off) = (Num(f64::from(on)), Num(f64::from(off)));
+                    write!(w, r#" stroke-dasharray="{on} {off}""#)?;
                 }
             }
-            writeln!(w, "/>")?;
         }
-        if let Some(label) = &geometry.label {
-            missing += label_glyphs(w, label, e.stroke.colour, &glyphs)?;
-        }
-        writeln!(w, "</g>")?;
+        writeln!(w, "/>")?;
     }
-    writeln!(w, "</svg>")?;
+    if let Some(label) = &geometry.label {
+        missing += label_glyphs(w, label, e.stroke.colour, glyphs)?;
+    }
+    writeln!(w, "</g>")?;
     Ok(missing)
 }
 
@@ -313,25 +400,21 @@ impl Face {
 /// such as a space maps to None, so it gets neither a def nor a use.
 type Glyphs = BTreeMap<(Face, u16), Option<Vec<GlyphOp>>>;
 
-/// The [`Glyphs`] of every visible label.
-fn glyph_set(scene: &Scene, bounds: Rect) -> Glyphs {
-    let mut set = Glyphs::new();
-    for v in scene.visible(bounds) {
-        let Some(label) = &v.geometry.label else {
-            continue;
-        };
-        if drawn_size(label).is_none() {
-            continue;
-        }
-        let face = Face::of(label.family);
-        for c in label.lines.iter().flat_map(|l| l.text.chars()) {
-            if let Some(g) = M.glyph(c, label.family) {
-                set.entry((face, g))
-                    .or_insert_with(|| M.outline(label.family, g));
-            }
+/// Adds the [`Glyphs`] of `v`'s label to `set`, parsing only outlines it does not hold yet.
+fn add_glyphs(set: &mut Glyphs, v: &Visible<'_>) {
+    let Some(label) = &v.geometry.label else {
+        return;
+    };
+    if drawn_size(label).is_none() {
+        return;
+    }
+    let face = Face::of(label.family);
+    for c in label.lines.iter().flat_map(|l| l.text.chars()) {
+        if let Some(g) = M.glyph(c, label.family) {
+            set.entry((face, g))
+                .or_insert_with(|| M.outline(label.family, g));
         }
     }
-    set
 }
 
 /// The one `<defs>` block, each glyph's outline in font units, written only when a glyph draws.

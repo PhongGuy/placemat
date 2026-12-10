@@ -421,10 +421,13 @@ fn a_late_success_note_is_dropped_once_another_board_is_shown() {
     let mut saved = save_bytes(&path, b"<svg/>").unwrap();
     saved.unconfirmed = Some(std::sync::Arc::new(std::io::Error::other("no sync")));
     let outcome = Ok((saved, Default::default()));
-    let (kind, text) = export_note(&path, Format::Svg, &outcome, true).unwrap();
+    let (kind, text) = export_note(&path, Format::Svg, &outcome, true, false).unwrap();
     assert_eq!(kind, NoteKind::Warning);
     assert!(text.starts_with("Exported plan.svg"), "{text}");
-    assert_eq!(export_note(&path, Format::Svg, &outcome, false), None);
+    assert_eq!(
+        export_note(&path, Format::Svg, &outcome, false, false),
+        None
+    );
 }
 
 #[test]
@@ -435,7 +438,7 @@ fn a_late_failure_note_still_shows_and_names_its_file() {
     let path = Path::new("/repo/plan.svg");
     for same_board in [true, false] {
         assert_eq!(
-            export_note(path, Format::Svg, &failed, same_board),
+            export_note(path, Format::Svg, &failed, same_board, false),
             Some((
                 NoteKind::Failure,
                 "Could not export plan.svg: disk full".to_owned()
@@ -469,5 +472,82 @@ fn a_board_too_new_to_read_says_a_newer_placemat_made_it() {
     assert_eq!(
         error_text(Path::new("/repo/plan.board"), &e),
         "Could not open plan.board: board was made by a newer Placemat (version 2)"
+    );
+}
+
+#[test]
+fn a_cancelled_export_leaves_no_note() {
+    let p = Path::new("/repo/plan.png");
+    let cancelled = Err(Failure::Export(ExportError::Cancelled));
+    assert_eq!(export_text(p, Format::Png, &cancelled), None, "export_text");
+    for (same_board, stopping) in [(true, true), (true, false), (false, true)] {
+        assert_eq!(
+            export_note(p, Format::Png, &cancelled, same_board, stopping),
+            None,
+            "same board {same_board}, stopping {stopping}"
+        );
+    }
+}
+
+#[test]
+fn an_export_that_finished_before_it_could_stop_warns_that_it_was_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("plan.png");
+    let saved = save_bytes(&path, b"png").unwrap();
+    let outcome = Ok((saved, Default::default()));
+    let warned = Some((
+        NoteKind::Warning,
+        "Export finished before it could stop: plan.png was written.".to_owned(),
+    ));
+    assert_eq!(
+        export_note(&path, Format::Png, &outcome, true, true),
+        warned,
+        "stopping"
+    );
+    assert_eq!(
+        export_note(&path, Format::Png, &outcome, true, false),
+        None,
+        "not stopping"
+    );
+    assert_eq!(
+        export_note(&path, Format::Png, &outcome, false, true),
+        None,
+        "board gone"
+    );
+}
+
+#[test]
+fn the_stop_warning_wins_over_an_unconfirmed_write() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("plan.png");
+    let mut saved = save_bytes(&path, b"png").unwrap();
+    saved.unconfirmed = Some(std::sync::Arc::new(std::io::Error::other("no sync")));
+    let outcome = Ok((saved, Default::default()));
+    let (kind, text) = export_note(&path, Format::Png, &outcome, true, true).unwrap();
+    assert_eq!(kind, NoteKind::Warning, "{text}");
+    assert_eq!(
+        text, "Export finished before it could stop: plan.png was written.",
+        "text"
+    );
+}
+
+#[test]
+fn a_failure_after_a_stop_shows_as_before() {
+    let failed = Err(Failure::Save(SaveError::Io(std::io::Error::other(
+        "disk full",
+    ))));
+    assert_eq!(
+        export_note(
+            Path::new("/repo/plan.png"),
+            Format::Png,
+            &failed,
+            true,
+            true
+        ),
+        Some((
+            NoteKind::Failure,
+            "Could not export plan.png: disk full".to_owned()
+        )),
+        "a failure after a stop"
     );
 }

@@ -3,9 +3,12 @@
 
 use std::time::Instant;
 
-use placemat_core::board::Board;
+use placemat_core::board::{Board, Boxed, Element, ElementId, Kind, Point, Seed, Size};
 use placemat_core::export::{self, Options};
+use resvg::tiny_skia::{Pixmap, Transform};
+use resvg::usvg;
 
+use crate::util::view_box;
 use crate::worst;
 
 fn svg(case: &str, board: &Board) {
@@ -50,7 +53,7 @@ fn png(case: &str, board: &Board) {
     let r = export::png(board, 2, &Options::default()).map(|bytes| bytes.len());
     let secs = start.elapsed().as_secs_f64();
     println!(
-        "{case}: png {r:?} png_s {secs:.1} peak_mib {:.0}",
+        "{case}: png {r:?} png_s {secs:.3} peak_mib {:.0}",
         worst::peak_mib()
     );
 }
@@ -78,4 +81,63 @@ fn ink_png() {
 fn hatched_png() {
     let n = worst::boxes();
     png(&format!("hatched_{n}"), &worst::hatched(n));
+}
+
+/// The PNG drawn as before batching: the whole SVG, one parse, one render at 2x, then encode.
+fn single_png(case: &str, board: &Board) {
+    let start = Instant::now();
+    let mut svg = Vec::new();
+    export::svg(board, &Options::default(), &mut svg).unwrap();
+    let [_, _, w, h] = view_box(std::str::from_utf8(&svg).unwrap());
+    let tree = usvg::Tree::from_data(&svg, &usvg::Options::default()).unwrap();
+    drop(svg);
+    let mut pixmap = Pixmap::new((w * 2.0).ceil() as u32, (h * 2.0).ceil() as u32).unwrap();
+    resvg::render(&tree, Transform::from_scale(2.0, 2.0), &mut pixmap.as_mut());
+    drop(tree);
+    let bytes = pixmap.encode_png().unwrap().len();
+    let secs = start.elapsed().as_secs_f64();
+    println!(
+        "{case}: single png {bytes} png_s {secs:.3} peak_mib {:.0}",
+        worst::peak_mib()
+    );
+}
+
+/// 4,000 plain 40-unit boxes on a grid: many elements, little ink each.
+fn small_boxes() -> Board {
+    let mut b = Board::new();
+    for i in 0..4000 {
+        let at = Point::new((i % 80) * 50, (i / 80) * 50);
+        let e = Element::new(
+            ElementId::new(&format!("s{i:04}")).unwrap(),
+            Seed::new(1).unwrap(),
+            b.next_z().unwrap(),
+            Kind::Rect(Boxed::new(at, Size::new(40, 40))),
+        );
+        b.insert(e).unwrap();
+    }
+    b
+}
+
+#[test]
+#[ignore = "measurement; run alone"]
+fn text_plain_png_single() {
+    single_png("text_plain", &worst::text_plain());
+}
+
+#[test]
+#[ignore = "measurement; run alone"]
+fn ink_png_single() {
+    single_png("ink", &worst::ink());
+}
+
+#[test]
+#[ignore = "measurement; run alone"]
+fn small_boxes_png() {
+    png("small_boxes", &small_boxes());
+}
+
+#[test]
+#[ignore = "measurement; run alone"]
+fn small_boxes_png_single() {
+    single_png("small_boxes", &small_boxes());
 }

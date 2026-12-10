@@ -79,6 +79,9 @@ pub enum ExportError {
     /// Rasterising the SVG failed.
     #[error("rendering the export failed")]
     Render,
+    /// `stop` asked the export to give up; nothing was produced.
+    #[error("the export was cancelled")]
+    Cancelled,
 }
 
 /// Writes `board` as an SVG to `out`, under [`SVG_BYTES_MAX`].
@@ -119,5 +122,35 @@ pub(crate) fn render_png(
     cap: usize,
     nodes: usize,
 ) -> Result<Vec<u8>, ExportError> {
-    png::render(board, scale, options, cap, nodes)
+    png::render(
+        board,
+        scale,
+        options,
+        cap,
+        nodes,
+        png::BATCH_BYTES_MIN,
+        &|| false,
+    )
+}
+
+/// [`png`] that gives up with `Cancelled` once `stop` returns true at a stop point: after the
+/// size caps are checked, before each batch and before encoding.
+///
+/// # Errors
+/// Those of [`png`], every cap decided before `stop` is first asked, and `Cancelled`.
+pub fn png_until(
+    board: &Board,
+    scale: u8,
+    options: &Options,
+    stop: &dyn Fn() -> bool,
+) -> Result<Vec<u8>, ExportError> {
+    png::render(
+        board,
+        scale,
+        options,
+        PNG_SVG_BYTES_MAX,
+        PNG_NODES_MAX,
+        png::BATCH_BYTES_MIN,
+        stop,
+    )
 }

@@ -263,11 +263,16 @@ impl Element for BoardElement {
             .flat_map(|f| &f.squares)
             .map(|(_, r)| on_canvas(*r, corner))
             .collect();
-        // Handle leaves come from the same focus the squares paint from, after the shapes'.
-        let mut leaves = frame::leaves(&items, board, doc.selection(), rect_of(bounds), scale);
-        if let Some(f) = &focus {
-            leaves.extend(frame::handle_leaves(f, rect_of(bounds), scale));
-        }
+        // Leaves are only read when GPUI builds the a11y tree; handle leaves follow the shapes'.
+        let leaves = if window.is_a11y_active() {
+            let mut leaves = frame::leaves(&items, board, doc.selection(), rect_of(bounds), scale);
+            if let Some(f) = &focus {
+                leaves.extend(frame::handle_leaves(f, rect_of(bounds), scale));
+            }
+            leaves
+        } else {
+            Vec::new()
+        };
         let cursor = editor.hover().map(handles::cursor);
         let resizing = tool.resizing().is_some();
         Frame {

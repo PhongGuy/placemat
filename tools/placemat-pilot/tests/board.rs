@@ -341,6 +341,44 @@ async fn a_drag_pans_the_canvas_and_the_fit_key_brings_it_back() {
     }
 }
 
+/// Headless drags draw without accessibility; each `tree` then forces one a11y frame, so
+/// the leaves it reads must already sit where the pan left the camera.
+#[tokio::test(flavor = "multi_thread")]
+async fn leaves_and_handles_follow_pans_drawn_without_accessibility() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let path = dir.path().join("rect.board");
+    std::fs::copy(fixture("canonical/rect.board"), &path).unwrap();
+    let pilot = Pilot::start().await;
+    pilot.ok("launch", launch_with("headless", &[&path])).await;
+    let tree = pilot
+        .ok("tree", json!({"wait_for": {"id": ["board"]}}))
+        .await;
+    let (cx, cy) = centre(rect(node(&tree, "board")));
+    let drag = |dy: f64| json!({"from": {"x": cx, "y": cy}, "to": {"x": cx, "y": cy + dy}, "button": "middle"});
+    let before = rect(node(&tree, "shape-7hWc4nRd"));
+    pilot.ok("drag", drag(100.0)).await;
+    let tree = pilot.ok("tree", json!({})).await;
+    let panned = rect(node(&tree, "shape-7hWc4nRd"));
+    assert!(
+        (panned.0 - before.0).abs() < 0.5 && (panned.1 - before.1 - 100.0).abs() < 0.5,
+        "the leaf moved {before:?} -> {panned:?}, not by the 100 px pan"
+    );
+
+    let (sx, sy) = centre(panned);
+    pilot
+        .ok("click", json!({"target": {"x": sx, "y": sy}}))
+        .await;
+    let tree = pilot.ok("tree", json!({})).await;
+    let nw = rect(node(&tree, "handle-7hWc4nRd-nw"));
+    pilot.ok("drag", drag(-60.0)).await;
+    let tree = pilot.ok("tree", json!({})).await;
+    let moved = rect(node(&tree, "handle-7hWc4nRd-nw"));
+    assert!(
+        (moved.0 - nw.0).abs() < 0.5 && (moved.1 - nw.1 + 60.0).abs() < 0.5,
+        "the handle moved {nw:?} -> {moved:?}, not by the 60 px pan"
+    );
+}
+
 /// Zooms out with the wheel over the canvas until a wide board, which starts at its fit, is
 /// clearly off it. The wheel never focuses the canvas, so the window keeps the focus it had.
 async fn wheel_off_fit(pilot: &Pilot) {

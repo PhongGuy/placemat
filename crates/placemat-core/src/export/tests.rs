@@ -438,7 +438,7 @@ fn add(b: &mut Board, kind: Kind, width: u16, colour: Colour) {
 }
 
 /// Random-walk ink: hairlines that paint their spine and wide translucent strokes, overlapping.
-/// Points are tenths (model.rs:428), so it spans at most 1000 x 1000 units.
+/// Points are tenths of a unit, so it spans at most 1000 x 1000 units.
 fn ink() -> Board {
     let mut rng = fastrand::Rng::with_seed(7);
     let mut b = Board::new();

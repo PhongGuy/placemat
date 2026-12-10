@@ -23,12 +23,19 @@ pub use text::{NoticeButton, notice_buttons, notice_text};
 /// How long the checker waits between feed checks.
 const CHECK_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
 
+// The pilot seam fakes an install kind, so a release binary must never carry it. Kept on one
+// line because the seam's drift guard greps for it.
+#[cfg(feature = "pilot")]
+#[rustfmt::skip]
+const _: () = assert!(!update::RELEASE_BUILD, "the pilot seam is not for release builds");
+
 /// The running updater: the notice model, the config its checks use, the staging claim
 /// from the first Install and the tick loop. It exists only when update checks are enabled.
 pub struct Updater {
     model: UpdateModel<Available, Staged>,
     cfg: UpdateConfig,
     claim: Option<Arc<Claim>>,
+    launcher: Arc<dyn Launcher>,
     _ticks: Task<()>,
 }
 
@@ -79,7 +86,18 @@ pub fn staging_claim(
 /// Sweeps leftovers, then, when checks are enabled, sets the `Updater` global and starts
 /// the checker: once now and every 24 hours, failures logged and retried at the next tick.
 pub fn init(cx: &mut App) {
-    let kind = local_kind();
+    start(cx, local_kind(), Arc::new(SystemLauncher));
+}
+
+/// Starts the updater as if this process were installed as `kind`, relaunching through
+/// `launcher`; otherwise the same as [`init`].
+#[cfg(feature = "pilot")]
+pub fn init_as(cx: &mut App, kind: InstallKind, launcher: Arc<dyn Launcher>) {
+    start(cx, kind, launcher);
+}
+
+/// The body of [`init`], with the install kind and the quit-time launcher supplied.
+fn start(cx: &mut App, kind: InstallKind, launcher: Arc<dyn Launcher>) {
     sweep_at_launch(&kind);
     // Disabled (opt-out, a source build without the test feed, no keys, no target) shows nothing.
     let Ok(cfg) = update::build_config() else {
@@ -90,6 +108,7 @@ pub fn init(cx: &mut App) {
         model: UpdateModel::new(kind),
         cfg,
         claim: None,
+        launcher,
         _ticks: Task::ready(()),
     });
     // Annotated: the loop's type is `!`, and edition 2024 does not fall back to `()`.
@@ -120,13 +139,18 @@ pub fn init(cx: &mut App) {
 /// Installs a staged update synchronously, relaunching when asked; nothing without the
 /// global. Runs from the quit hook's body.
 pub fn quit(cx: &mut App) {
+    // The launcher is cloned out first, so the model below can be borrowed mutably.
+    let launcher = cx
+        .try_global::<Updater>()
+        .map(|u| Arc::clone(&u.launcher))
+        .unwrap_or_else(|| Arc::new(SystemLauncher));
     // `global_mut` panics without the global, so a disabled updater passes no model.
     let model = if cx.has_global::<Updater>() {
         Some(&mut cx.global_mut::<Updater>().model)
     } else {
         None
     };
-    match install_at_quit(model, update::install, &SystemLauncher) {
+    match install_at_quit(model, update::install, launcher.as_ref()) {
         QuitInstall::Nothing | QuitInstall::Installed => {}
         QuitInstall::InstallFailed(e) => eprintln!("placemat: update install failed: {e}"),
         QuitInstall::RelaunchFailed(e) => eprintln!("placemat: relaunch after update failed: {e}"),

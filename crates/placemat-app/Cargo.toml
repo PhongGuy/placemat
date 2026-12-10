@@ -70,3 +70,7 @@ harness = false
 [[test]]
 name = "windows_resources"
 path = "tests/windows_resources.rs"
+
+[features]
+# Turns on `updates::init_as` for the pilot host only; never part of a release build.
+pilot = []

@@ -3,7 +3,8 @@
 
 mod common;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use common::{Pilot, decode, find_node, launch_with, leaves, rect};
 use placemat_core::board::{
@@ -21,6 +22,34 @@ fn one_box_file(dir: &Path) -> std::path::PathBuf {
         Kind::Rect(Boxed::new(Point::new(0, 0), Size::new(200, 100))),
     ))
     .unwrap();
+    let path = dir.join("a.board");
+    std::fs::write(&path, write(&b).unwrap()).unwrap();
+    path
+}
+
+/// The cancel fixture: `CANCEL_BOXES` cross-hatched boxes of `CANCEL_SIDE` units, sized in
+/// docs/research/2026-12-10-png-export-cancel.md so a 2x export far outlasts the click.
+const CANCEL_BOXES: usize = 16; // see the research note
+const CANCEL_SIDE: i32 = 1000; // see the research note
+
+/// `n` cross-hatched boxes stacked at the origin with hairline strokes, each a slow batch.
+fn hatched_file(dir: &Path, n: usize) -> PathBuf {
+    let mut b = Board::new();
+    for i in 0..n {
+        let mut body = Boxed::new(Point::new(0, 0), Size::new(CANCEL_SIDE, CANCEL_SIDE));
+        body.fill = Fill::Colour {
+            colour: Colour::rgb(0xa5, 0xd8, 0xff),
+            style: FillStyle::CrossHatch,
+        };
+        let mut e = Element::new(
+            ElementId::new(&format!("h{i:03}")).unwrap(),
+            Seed::new(u32::try_from(i).unwrap() + 1).unwrap(),
+            b.next_z().unwrap(),
+            Kind::Rect(body),
+        );
+        e.stroke.width = 1;
+        b.insert(e).unwrap();
+    }
     let path = dir.join("a.board");
     std::fs::write(&path, write(&b).unwrap()).unwrap();
     path
@@ -206,4 +235,36 @@ async fn the_export_note_leaves_when_a_board_replaces_the_shown_one() {
         .ok("tree", json!({"wait_for": {"id": ["shape-a"]}}))
         .await;
     gone(&pilot, "board-export-note").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "measurement: sizes the cancel fixture; run alone"]
+async fn the_cancel_fixture_exports_slowly() {
+    let n = std::env::var("CANCEL_BOXES")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(CANCEL_BOXES);
+    let dir = tempfile::TempDir::new().unwrap();
+    let opened = Instant::now();
+    let pilot = launched(&hatched_file(dir.path(), n)).await;
+    println!(
+        "{n} boxes of {CANCEL_SIDE}: shown_s {:.1}",
+        opened.elapsed().as_secs_f64()
+    );
+    pilot.ok("key", json!({"keys": "ctrl-shift-e"})).await;
+    let out = dir.path().join("a.png");
+    let start = Instant::now();
+    pilot.ok("pick_file", json!({"paths": [&out]})).await;
+    // `save_bytes` renames into place, so the file appears whole.
+    while !out.exists() {
+        assert!(
+            start.elapsed() < Duration::from_secs(1800),
+            "no PNG after 30 minutes"
+        );
+        pilot.ok("wait", json!({"ms": 500})).await;
+    }
+    println!(
+        "{n} boxes of {CANCEL_SIDE}: png_s {:.1}",
+        start.elapsed().as_secs_f64()
+    );
 }

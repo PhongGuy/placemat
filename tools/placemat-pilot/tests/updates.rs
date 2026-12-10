@@ -4,10 +4,13 @@
 
 mod common;
 
-use std::io::{BufRead as _, BufReader, Write as _};
+use std::collections::VecDeque;
+use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::os::unix::fs::PermissionsExt as _;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -15,22 +18,39 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use common::{Pilot, find_node, launch_args, node};
 use placemat_core::update::target_id;
+use rmcp::model::CallToolRequestParams;
 use serde_json::{Value, json};
+use sha2::{Digest as _, Sha256};
 
-/// A plain HTTP server on a loopback port that answers `files` (path, body), one request per
-/// connection, any other path a 404, and records each path it is asked for. Dropping it stops
-/// the accept thread and joins it.
+/// A plain HTTP server on a loopback port that answers each route from its reply queue, one
+/// request per connection, any other path a 404, and records each path it is asked for.
+/// Dropping it releases every held reply, stops the accept thread and joins it.
 struct Feed {
     addr: SocketAddr,
     seen: Arc<Mutex<Vec<String>>>,
     stop: Arc<AtomicBool>,
+    gates: Vec<Gate>,
     accept: Option<JoinHandle<()>>,
 }
 
 impl Feed {
-    fn serve(files: Vec<(&'static str, Vec<u8>)>) -> Feed {
+    /// Binds a loopback port, then serves `routes(port)`: each path answers its queue in order,
+    /// the last reply repeating; any other path is a 404. Every request's path is recorded first.
+    fn serve(routes: impl FnOnce(u16) -> Vec<(&'static str, Vec<Reply>)>) -> Feed {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
+        let mut routes: Vec<(&'static str, VecDeque<Reply>)> = routes(addr.port())
+            .into_iter()
+            .map(|(path, replies)| (path, VecDeque::from(replies)))
+            .collect();
+        let gates = routes
+            .iter()
+            .flat_map(|(_, replies)| replies)
+            .filter_map(|reply| match reply {
+                Reply::Held(gate, _) => Some(gate.clone()),
+                _ => None,
+            })
+            .collect();
         let seen: Arc<Mutex<Vec<String>>> = Arc::default();
         let stop: Arc<AtomicBool> = Arc::default();
         let (log, halt) = (Arc::clone(&seen), Arc::clone(&stop));
@@ -39,13 +59,14 @@ impl Feed {
                 if halt.load(Ordering::SeqCst) {
                     break;
                 }
-                answer(stream, &files, &log);
+                answer(stream, &mut routes, &log);
             }
         });
         Feed {
             addr,
             seen,
             stop,
+            gates,
             accept: Some(accept),
         }
     }
@@ -61,10 +82,14 @@ impl Feed {
 }
 
 impl Drop for Feed {
-    // Raise the stop flag, then wake the blocked accept with a connection of our own so the
-    // thread sees it and ends. If that wake cannot connect, the join would hang, so skip it.
+    // Raise the stop flag and open every gate, so a held reply cannot keep the thread from
+    // reaching the wake connection; then wake the blocked accept and join. If that wake
+    // cannot connect, the join would hang, so skip it.
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
+        for gate in &self.gates {
+            gate.open();
+        }
         let woke = TcpStream::connect_timeout(&self.addr, Duration::from_secs(3)).is_ok();
         if let Some(accept) = self.accept.take()
             && woke
@@ -74,9 +99,68 @@ impl Drop for Feed {
     }
 }
 
+/// A gate that holds replies until it is opened; once open it never closes.
+#[derive(Clone, Default)]
+struct Gate(Arc<(Mutex<bool>, Condvar)>);
+
+impl Gate {
+    /// Releases every reply held behind this gate, now and later.
+    fn open(&self) {
+        let (open, changed) = &*self.0;
+        *open.lock().unwrap() = true;
+        changed.notify_all();
+    }
+
+    /// Blocks until the gate is open, at most 60 s, so a forgotten gate cannot hang the suite.
+    fn wait(&self) {
+        let (open, changed) = &*self.0;
+        let guard = open.lock().unwrap();
+        let _ = changed
+            .wait_timeout_while(guard, Duration::from_secs(60), |open| !*open)
+            .unwrap();
+    }
+}
+
+/// One answer a feed route gives.
+#[derive(Clone)]
+enum Reply {
+    /// That status with an empty body.
+    Status(u16),
+    /// 200 with these bytes.
+    Body(Vec<u8>),
+    /// Waits for the gate, then answers the inner reply (not nested).
+    Held(Gate, Box<Reply>),
+}
+
+/// The wire bytes for `reply`, waiting first on a held reply's gate.
+fn encode(reply: Reply) -> Vec<u8> {
+    match reply {
+        Reply::Status(code) => {
+            format!("HTTP/1.1 {code} Status\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                .into_bytes()
+        }
+        Reply::Body(body) => {
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            [head.into_bytes(), body].concat()
+        }
+        Reply::Held(gate, inner) => {
+            gate.wait();
+            encode(*inner)
+        }
+    }
+}
+
 // Reads one request through its blank line, so the client sees a whole exchange, and answers
-// it. Read and write timeouts keep a stalled client from holding the accept thread.
-fn answer(mut stream: TcpStream, files: &[(&str, Vec<u8>)], seen: &Mutex<Vec<String>>) {
+// it from the path's queue: the front reply while more remain, else the last one again. Read
+// and write timeouts keep a stalled client from holding the accept thread.
+fn answer(
+    mut stream: TcpStream,
+    routes: &mut [(&str, VecDeque<Reply>)],
+    seen: &Mutex<Vec<String>>,
+) {
     if stream
         .set_read_timeout(Some(Duration::from_secs(3)))
         .is_err()
@@ -100,19 +184,12 @@ fn answer(mut stream: TcpStream, files: &[(&str, Vec<u8>)], seen: &Mutex<Vec<Str
     }
     let at = request.split_whitespace().nth(1).unwrap_or("");
     seen.lock().unwrap().push(at.to_owned());
-    let reply = match files.iter().find(|(p, _)| *p == at) {
-        Some((_, body)) => {
-            let head = format!(
-                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                body.len()
-            );
-            [head.into_bytes(), body.clone()].concat()
-        }
-        None => {
-            b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec()
-        }
+    let reply = match routes.iter_mut().find(|(p, _)| *p == at) {
+        Some((_, queue)) if queue.len() > 1 => queue.pop_front(),
+        Some((_, queue)) => queue.back().cloned(),
+        None => None,
     };
-    let _ = stream.write_all(&reply);
+    let _ = stream.write_all(&encode(reply.unwrap_or(Reply::Status(404))));
 }
 
 /// Polls the tree until `found` holds or `within` runs out; the tree that matched, or `None`.
@@ -134,30 +211,34 @@ async fn poll_tree(
     }
 }
 
-/// A signed 99.0.0 manifest for this host's target on loopback, and the key line that
-/// verifies it.
-fn feed() -> (Feed, String) {
+/// A signed 99.0.0 manifest whose target lists `listed`'s size and SHA-256 at this feed's
+/// `http://127.0.0.1:<port>/artifact`, which answers `artifact`; and the key line.
+fn feed(listed: &[u8], artifact: Vec<Reply>) -> (Feed, String) {
     let key = minisign::KeyPair::generate_unencrypted_keypair().unwrap();
-    let manifest = format!(
-        r#"{{"version":"99.0.0","targets":{{"{}":{{"url":"http://127.0.0.1:9/artifact","format":"appimage","size":1,"sha256":"{}"}}}}}}"#,
-        target_id().expect("a release target for this host"),
-        "0".repeat(64)
-    );
-    let sig = minisign::sign(
-        Some(&key.pk),
-        &key.sk,
-        std::io::Cursor::new(manifest.as_bytes()),
-        Some("timestamp:0\tfile:latest.json"),
-        None,
-    )
-    .unwrap();
-    let server = Feed::serve(vec![
-        ("/latest.json", manifest.into_bytes()),
-        (
-            "/latest.json.sig",
-            STANDARD.encode(sig.to_string()).into_bytes(),
-        ),
-    ]);
+    let server = Feed::serve(|port| {
+        let manifest = format!(
+            r#"{{"version":"99.0.0","targets":{{"{}":{{"url":"http://127.0.0.1:{port}/artifact","format":"appimage","size":{},"sha256":"{}"}}}}}}"#,
+            target_id().expect("a release target for this host"),
+            listed.len(),
+            hex::encode(Sha256::digest(listed))
+        );
+        let sig = minisign::sign(
+            Some(&key.pk),
+            &key.sk,
+            std::io::Cursor::new(manifest.as_bytes()),
+            Some("timestamp:0\tfile:latest.json"),
+            None,
+        )
+        .unwrap();
+        vec![
+            ("/latest.json", vec![Reply::Body(manifest.into_bytes())]),
+            (
+                "/latest.json.sig",
+                vec![Reply::Body(STANDARD.encode(sig.to_string()).into_bytes())],
+            ),
+            ("/artifact", artifact),
+        ]
+    });
     (
         server,
         STANDARD.encode(key.pk.to_box().unwrap().to_string()),
@@ -166,7 +247,7 @@ fn feed() -> (Feed, String) {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn notice_only_for_unowned() {
-    let (server, key_line) = feed();
+    let (server, key_line) = feed(b"unused", vec![Reply::Status(404)]);
     let pilot = Pilot::start().await;
     let mut args = launch_args("headless");
     args["env"] = json!({
@@ -222,4 +303,299 @@ async fn without_the_test_feed_a_source_build_shows_no_notice() {
     if let Some(tree) = poll_tree(&pilot, Duration::from_secs(1), shown).await {
         panic!("a source build without the test feed showed a notice: {tree}");
     }
+}
+
+const VERSION_AVAILABLE: &str = "Placemat 99.0.0 is available.";
+const BUTTONS: [&str; 5] = [
+    "update-install",
+    "update-retry",
+    "update-restart",
+    "update-download-page",
+    "update-later",
+];
+
+/// Headless launch args for a host that owns a stand-in AppImage and checks `server`.
+fn owned_launch(server: &Feed, key_line: &str) -> Value {
+    let mut args = launch_args("headless");
+    args["env"] = json!({
+        "PLACEMAT_UPDATE_MANIFEST_URL": format!("http://127.0.0.1:{}/latest.json", server.port()),
+        "PLACEMAT_TEST_UPDATE_KEYS": key_line,
+        "PLACEMAT_PILOT_INSTALL": "appimage",
+    });
+    args
+}
+
+/// Polls until the update notice reads `text`; the tree, or a panic with what the feed saw.
+async fn notice_reads(pilot: &Pilot, server: &Feed, text: &str) -> Value {
+    let reads =
+        |tree: &Value| find_node(tree, "update-notice").is_some_and(|n| n["name"] == json!(text));
+    if let Some(tree) = poll_tree(pilot, Duration::from_secs(20), reads).await {
+        return tree;
+    }
+    let last = pilot.ok("tree", json!({})).await;
+    panic!(
+        "the notice never read {text:?}; the feed saw {:?}; last tree {last}",
+        server.seen()
+    );
+}
+
+async fn click(pilot: &Pilot, id: &str) {
+    pilot.ok("click", json!({"target": {"id": [id]}})).await;
+}
+
+fn artifact_requests(server: &Feed) -> usize {
+    server.seen().iter().filter(|p| *p == "/artifact").count()
+}
+
+/// The launch's data dir, from the `launch` result.
+fn data_dir(launched: &Value) -> PathBuf {
+    PathBuf::from(
+        launched["data_dir"]
+            .as_str()
+            .expect("launch reports data_dir"),
+    )
+}
+
+/// Updater files left in `dir` other than claim locks: staged downloads and `.part`s.
+fn staged_leftovers(dir: &Path) -> Vec<String> {
+    std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .filter(|n| n.starts_with("placemat-update-") && !n.ends_with(".lock"))
+        .collect()
+}
+
+fn lock_files(dir: &Path) -> usize {
+    std::fs::read_dir(dir)
+        .unwrap()
+        .filter(|e| {
+            let name = e.as_ref().unwrap().file_name().into_string().unwrap();
+            name.starts_with("placemat-update-") && name.ends_with(".lock")
+        })
+        .count()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn failed_download_then_retry_installs_at_quit() {
+    let artifact = b"placemat 99.0.0 pilot artifact\n".to_vec();
+    let gate = Gate::default();
+    let held = Reply::Held(gate.clone(), Box::new(Reply::Body(artifact.clone())));
+    let (server, key_line) = feed(&artifact, vec![Reply::Status(503), held]);
+    let pilot = Pilot::start().await;
+    let launched = pilot.ok("launch", owned_launch(&server, &key_line)).await;
+    let data = data_dir(&launched);
+    let target = data.join("Placemat.AppImage");
+
+    let tree = notice_reads(&pilot, &server, VERSION_AVAILABLE).await;
+    node(&tree, "update-install");
+    node(&tree, "update-later");
+    assert_eq!(std::fs::read(&target).unwrap(), placemat_pilot::STAND_IN);
+
+    click(&pilot, "update-install").await;
+    let tree = notice_reads(&pilot, &server, "Could not download Placemat 99.0.0.").await;
+    node(&tree, "update-retry");
+    assert_eq!(
+        lock_files(&data),
+        1,
+        "the Install took no claim in {}",
+        data.display()
+    );
+
+    click(&pilot, "update-retry").await;
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while artifact_requests(&server) < 2 {
+        assert!(
+            Instant::now() < deadline,
+            "Retry never reached the feed: {:?}",
+            server.seen()
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let tree = notice_reads(&pilot, &server, "Downloading Placemat 99.0.0\u{2026}").await;
+    for id in BUTTONS {
+        assert!(
+            find_node(&tree, id).is_none(),
+            "{id} offered while downloading: {tree}"
+        );
+    }
+
+    gate.open();
+    let tree = notice_reads(&pilot, &server, "Placemat 99.0.0 installs when you quit.").await;
+    node(&tree, "update-restart");
+
+    let closed = pilot.ok("close", json!({"keep_data": true})).await;
+    let log = &closed["log_tail"];
+    assert_eq!(
+        std::fs::read(&target).unwrap(),
+        artifact,
+        "not installed at quit; log: {log}"
+    );
+    let mode = std::fs::metadata(&target).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o644, "the install changed the stand-in's mode");
+    assert_eq!(artifact_requests(&server), 2, "{:?}", server.seen());
+    assert!(
+        staged_leftovers(&data).is_empty(),
+        "{:?}",
+        staged_leftovers(&data)
+    );
+    assert!(
+        !log.as_str()
+            .unwrap_or("")
+            .contains("cannot write the update"),
+        "{log}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn wrong_bytes_end_in_a_final_failure() {
+    let listed = b"placemat 99.0.0 pilot artifact\n".to_vec();
+    let wrong: Vec<u8> = listed.iter().map(|b| b ^ 0x20).collect();
+    assert_eq!(wrong.len(), listed.len());
+    let (server, key_line) = feed(&listed, vec![Reply::Body(wrong)]);
+    let pilot = Pilot::start().await;
+    let launched = pilot.ok("launch", owned_launch(&server, &key_line)).await;
+    let data = data_dir(&launched);
+
+    notice_reads(&pilot, &server, VERSION_AVAILABLE).await;
+    click(&pilot, "update-install").await;
+    let tree = notice_reads(
+        &pilot,
+        &server,
+        "The Placemat 99.0.0 download failed its check; get it from the download page.",
+    )
+    .await;
+    node(&tree, "update-download-page");
+    node(&tree, "update-later");
+    assert!(
+        find_node(&tree, "update-retry").is_none(),
+        "a final failure offered Retry: {tree}"
+    );
+
+    pilot.ok("close", json!({"keep_data": true})).await;
+    let target = data.join("Placemat.AppImage");
+    assert_eq!(std::fs::read(&target).unwrap(), placemat_pilot::STAND_IN);
+    assert!(
+        staged_leftovers(&data).is_empty(),
+        "{:?}",
+        staged_leftovers(&data)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unknown_install_kind_fails_the_launch() {
+    let pilot = Pilot::start().await;
+    let mut args = launch_args("headless");
+    args["env"] = json!({ "PLACEMAT_PILOT_INSTALL": "dmg" });
+    let Value::Object(args) = args else {
+        panic!("launch args are an object")
+    };
+    let params = CallToolRequestParams::new("launch".to_owned()).with_arguments(args);
+    let text = match pilot.client.call_tool(params).await {
+        Ok(r) => {
+            assert_eq!(
+                r.is_error,
+                Some(true),
+                "an unknown install kind launched: {r:?}"
+            );
+            format!("{:?} {:?}", r.structured_content, r.content)
+        }
+        Err(e) => e.to_string(),
+    };
+    assert!(
+        text.contains("PLACEMAT_PILOT_INSTALL=") && text.contains("dmg"),
+        "{text}"
+    );
+}
+
+/// One GET for `path` on loopback `port`; the whole response.
+fn get(port: u16, path: &str) -> Vec<u8> {
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    write!(stream, "GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").unwrap();
+    let mut response = Vec::new();
+    stream.read_to_end(&mut response).unwrap();
+    response
+}
+
+fn text(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+/// Waits up to 10 s for the feed to record `n` requests.
+fn wait_for_requests(feed: &Feed, n: usize) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while feed.seen().len() < n {
+        assert!(Instant::now() < deadline, "only saw {:?}", feed.seen());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn a_route_answers_its_queue_in_order_then_repeats_the_last() {
+    let feed = Feed::serve(|_| {
+        vec![(
+            "/artifact",
+            vec![Reply::Status(503), Reply::Body(b"ok".to_vec())],
+        )]
+    });
+    let replies: Vec<Vec<u8>> = (0..3).map(|_| get(feed.port(), "/artifact")).collect();
+    assert!(
+        replies[0].starts_with(b"HTTP/1.1 503 "),
+        "{}",
+        text(&replies[0])
+    );
+    for r in &replies[1..] {
+        assert!(
+            r.starts_with(b"HTTP/1.1 200 ") && r.ends_with(b"\r\n\r\nok"),
+            "{}",
+            text(r)
+        );
+    }
+    let other = get(feed.port(), "/other");
+    assert!(other.starts_with(b"HTTP/1.1 404 "), "{}", text(&other));
+    assert_eq!(
+        feed.seen(),
+        ["/artifact", "/artifact", "/artifact", "/other"]
+    );
+}
+
+#[test]
+fn a_held_reply_waits_for_its_gate_and_then_never_again() {
+    let gate = Gate::default();
+    let held = Reply::Held(gate.clone(), Box::new(Reply::Body(b"late".to_vec())));
+    let feed = Feed::serve(|_| vec![("/artifact", vec![Reply::Status(503), held])]);
+    assert!(get(feed.port(), "/artifact").starts_with(b"HTTP/1.1 503 "));
+    let port = feed.port();
+    let client = std::thread::spawn(move || get(port, "/artifact"));
+    wait_for_requests(&feed, 2);
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(
+        !client.is_finished(),
+        "a held reply went out before its gate opened"
+    );
+    gate.open();
+    assert!(client.join().unwrap().ends_with(b"\r\n\r\nlate"));
+    assert!(
+        get(feed.port(), "/artifact").ends_with(b"\r\n\r\nlate"),
+        "the open gate held again"
+    );
+    assert_eq!(feed.seen(), ["/artifact", "/artifact", "/artifact"]);
+}
+
+#[test]
+fn dropping_the_feed_releases_a_held_reply() {
+    let held = Reply::Held(Gate::default(), Box::new(Reply::Body(b"late".to_vec())));
+    let feed = Feed::serve(|_| vec![("/artifact", vec![held])]);
+    let port = feed.port();
+    let client = std::thread::spawn(move || get(port, "/artifact"));
+    wait_for_requests(&feed, 1);
+    let start = Instant::now();
+    drop(feed);
+    assert!(
+        start.elapsed() < Duration::from_secs(5),
+        "drop waited on the hold"
+    );
+    assert!(client.join().unwrap().ends_with(b"\r\n\r\nlate"));
 }

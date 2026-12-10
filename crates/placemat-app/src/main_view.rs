@@ -3,6 +3,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -615,7 +616,7 @@ impl MainView {
             let target = path.clone();
             let outcome = cx
                 .background_executor()
-                .spawn(async move { export::run(&board, format, &target) })
+                .spawn(async move { export::run(&board, format, &target, &AtomicBool::new(false)) })
                 .await;
             let _ = this.update(cx, |view, cx| {
                 let same_board = view.board.as_ref().map(Entity::entity_id) == Some(shown);

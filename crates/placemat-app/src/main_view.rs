@@ -576,7 +576,7 @@ impl MainView {
         let name = default_name(file.as_deref(), format);
         if board.is_empty() {
             let empty = Err(Failure::Export(ExportError::Empty));
-            self.export_note = export_note(Path::new(&name), format, &empty, true)
+            self.export_note = export_note(Path::new(&name), format, &empty, true, false)
                 .map(|(kind, text)| (kind, text.into()));
             cx.notify();
             return;
@@ -621,7 +621,7 @@ impl MainView {
             let _ = this.update(cx, |view, cx| {
                 let same_board = view.board.as_ref().map(Entity::entity_id) == Some(shown);
                 view.exporting = None;
-                view.export_note = export_note(&path, format, &outcome, same_board)
+                view.export_note = export_note(&path, format, &outcome, same_board, false)
                     .map(|(kind, text)| (kind, text.into()));
                 cx.notify();
             });

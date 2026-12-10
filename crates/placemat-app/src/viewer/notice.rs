@@ -199,6 +199,8 @@ pub fn export_text(
         Err(Failure::Export(ExportError::Io(e)) | Failure::Save(SaveError::Io(e))) => {
             format!("Could not export {name}: {e}")
         }
+        // The user asked for the stop, so there is nothing to tell them.
+        Err(Failure::Export(ExportError::Cancelled)) => return None,
         Err(Failure::Export(e)) => format!("Could not export {name}: {e}"),
         Err(Failure::Save(e)) => format!("Could not export {name}: {e}"),
     };
@@ -208,14 +210,24 @@ pub fn export_text(
 /// The note an export's `outcome` leaves: its kind and [`export_text`]. Once another board
 /// replaced the one the export was taken from (`same_board` false), a success says nothing,
 /// as it belonged to the board that is gone; a failure still shows and names its file.
+/// `stopping` means the user asked the export to stop: a success that landed anyway warns
+/// that it was written (over an unconfirmed write's wording), and a cancel says nothing.
 pub fn export_note(
     path: &Path,
     format: Format,
     outcome: &Result<(Saved, Stats), Failure>,
     same_board: bool,
+    stopping: bool,
 ) -> Option<(NoteKind, String)> {
     if !same_board && outcome.is_ok() {
         return None;
+    }
+    if stopping && outcome.is_ok() {
+        let text = format!(
+            "Export finished before it could stop: {} was written.",
+            file_name(path)
+        );
+        return Some((NoteKind::Warning, clean(&text)));
     }
     export_text(path, format, outcome).map(|text| (export_kind(outcome), text))
 }

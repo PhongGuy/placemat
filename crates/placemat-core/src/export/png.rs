@@ -11,7 +11,7 @@ use super::{ExportError, Options, PNG_PIXELS_MAX, PNG_SIDE_MAX};
 use crate::board::Board;
 
 /// The fewest element bytes in one batch: 0 renders each element on its own.
-/// 0 costs under 1% against one whole render; see docs/research/2026-12-10-png-export-cancel.md.
+/// At 0 the batching cost stays within the 10% budget against one whole render.
 pub(super) const BATCH_BYTES_MIN: usize = 0;
 
 /// Renders `board` as described in [`super::render_png`], batches closed at `min_bytes`;

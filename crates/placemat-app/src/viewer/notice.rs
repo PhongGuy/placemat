@@ -232,8 +232,8 @@ pub fn export_note(
     export_text(path, format, outcome).map(|text| (export_kind(outcome), text))
 }
 
-/// How an export note is shown: a warning for an empty board or an unconfirmed write, a
-/// failure for anything else.
+/// How an export note is shown: a warning for an empty board, an unconfirmed write or an export
+/// that finished before Cancel could stop it, a failure for anything else.
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NoteKind {

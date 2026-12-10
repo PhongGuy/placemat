@@ -27,10 +27,11 @@ fn one_box_file(dir: &Path) -> std::path::PathBuf {
     path
 }
 
-/// The cancel fixture: `CANCEL_BOXES` cross-hatched boxes of `CANCEL_SIDE` units, sized in
-/// docs/research/2026-12-10-png-export-cancel.md so a 2x export far outlasts the click.
-const CANCEL_BOXES: usize = 16; // see the research note
-const CANCEL_SIDE: i32 = 1000; // see the research note
+/// The cancel fixture: `CANCEL_BOXES` cross-hatched boxes of `CANCEL_SIDE` units. Each box
+/// renders slowly at 2x, and there are enough that the export far outlasts the click and the
+/// stop bound several times over.
+const CANCEL_BOXES: usize = 16;
+const CANCEL_SIDE: i32 = 1000;
 /// How long a stop may take: two boxes' render plus slack for a loaded machine.
 const STOP_WITHIN: Duration = Duration::from_secs(15);
 

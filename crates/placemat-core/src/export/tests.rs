@@ -487,7 +487,16 @@ fn hatched() -> Board {
 
 /// The pixmap the PNG export draws, one element per batch.
 fn batched(board: &Board, scale: u8, options: &Options) -> Pixmap {
-    png::pixmap(board, scale, options, PNG_SVG_BYTES_MAX, PNG_NODES_MAX, 0).unwrap()
+    png::pixmap(
+        board,
+        scale,
+        options,
+        PNG_SVG_BYTES_MAX,
+        PNG_NODES_MAX,
+        0,
+        &|| false,
+    )
+    .unwrap()
 }
 
 /// Asserts the one-element batches give the single render's pixmap at 1x and 2x.
@@ -537,4 +546,46 @@ fn the_production_batches_encode_the_single_render_s_png() {
         .unwrap();
     let got = render_png(&hatched(), 2, &o, PNG_SVG_BYTES_MAX, PNG_NODES_MAX).unwrap();
     assert!(got == want, "the PNG changed");
+}
+
+/// `png::render` of [`three`] one element per batch, with a stop that says yes on its `k`th
+/// ask (never, for 0); the result and how often it was asked.
+fn stopped_at(k: usize) -> (Result<Vec<u8>, ExportError>, usize) {
+    let asked = std::cell::Cell::new(0);
+    let stop = || {
+        asked.set(asked.get() + 1);
+        asked.get() == k
+    };
+    let o = Options::default();
+    let r = png::render(&three(), 1, &o, PNG_SVG_BYTES_MAX, PNG_NODES_MAX, 0, &stop);
+    (r, asked.get())
+}
+
+#[test]
+fn a_stop_at_any_stop_point_cancels_and_nothing_runs_past_it() {
+    // One ask after the cap pass, one before each of the three batches, one before encoding.
+    let (whole, asked) = stopped_at(0);
+    assert_eq!(asked, 5, "the stop points");
+    let want = crate::export::png(&three(), 1, &Options::default()).unwrap();
+    assert!(whole.unwrap() == want, "an unstopped render is the PNG");
+    for k in [1, 3, 5] {
+        let (r, asked) = stopped_at(k);
+        assert!(matches!(r, Err(ExportError::Cancelled)), "stop {k}: {r:?}");
+        assert_eq!(asked, k, "stop {k}: asked again after a yes");
+    }
+}
+
+#[test]
+fn every_cap_is_decided_before_the_first_stop() {
+    let yes = || true;
+    let o = Options::default();
+    let r = png::render(&one_box(), 2, &o, 100, 1 << 20, 0, &yes);
+    assert!(
+        matches!(r, Err(ExportError::TooLarge { .. })),
+        "byte cap: {r:?}"
+    );
+    let r = png::render(&Board::new(), 2, &o, 1 << 20, 1 << 20, 0, &yes);
+    assert!(matches!(r, Err(ExportError::Empty)), "empty: {r:?}");
+    let r = crate::export::png_until(&one_box(), 1, &o, &yes);
+    assert!(matches!(r, Err(ExportError::Cancelled)), "png_until: {r:?}");
 }

@@ -14,7 +14,8 @@ use crate::board::Board;
 /// 0 costs under 1% against one whole render; see docs/research/2026-12-10-png-export-cancel.md.
 pub(super) const BATCH_BYTES_MIN: usize = 0;
 
-/// Renders `board` as described in [`super::render_png`], batches closed at `min_bytes`.
+/// Renders `board` as described in [`super::render_png`], batches closed at `min_bytes`;
+/// `stop` is asked as in [`pixmap`] and once more before encoding.
 pub(super) fn render(
     board: &Board,
     scale: u8,
@@ -22,14 +23,19 @@ pub(super) fn render(
     cap: usize,
     nodes: usize,
     min_bytes: usize,
+    stop: &dyn Fn() -> bool,
 ) -> Result<Vec<u8>, ExportError> {
-    let pixmap = pixmap(board, scale, options, cap, nodes, min_bytes)?;
+    let pixmap = pixmap(board, scale, options, cap, nodes, min_bytes, stop)?;
+    if stop() {
+        return Err(ExportError::Cancelled);
+    }
     pixmap.encode_png().map_err(|_| ExportError::Render)
 }
 
 /// The board's pixels: the whole SVG is first written into a sink only to hold it to `cap`
 /// and `nodes`, then each batch of whole elements is parsed and drawn onto one pixmap in
-/// paint order, so only one batch's tree is alive at a time.
+/// paint order, so only one batch's tree is alive at a time. `stop` is asked once the caps
+/// hold and before each batch; a yes gives `Cancelled` at once.
 pub(super) fn pixmap(
     board: &Board,
     scale: u8,
@@ -37,6 +43,7 @@ pub(super) fn pixmap(
     cap: usize,
     nodes: usize,
     min_bytes: usize,
+    stop: &dyn Fn() -> bool,
 ) -> Result<Pixmap, ExportError> {
     let (framed, w, h) = sized(board, scale, options)?;
     let too_large = || ExportError::TooLarge {
@@ -48,9 +55,15 @@ pub(super) fn pixmap(
         Err(ExportError::TooLarge { .. }) => return Err(too_large()),
         Err(e) => return Err(e),
     }
+    if stop() {
+        return Err(ExportError::Cancelled);
+    }
     let mut pixmap = Pixmap::new(w, h).ok_or(ExportError::Render)?;
     let s = f32::from(scale.clamp(1, 2));
     svg::batches(&framed, board, options, min_bytes, &mut |doc: &[u8]| {
+        if stop() {
+            return Err(ExportError::Cancelled);
+        }
         let tree = tree(doc)?;
         resvg::render(&tree, Transform::from_scale(s, s), &mut pixmap.as_mut());
         Ok(())

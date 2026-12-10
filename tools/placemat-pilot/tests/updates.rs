@@ -18,6 +18,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use common::{Pilot, find_node, launch_args, node};
 use placemat_core::update::target_id;
+use rmcp::model::CallToolRequestParams;
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 
@@ -442,6 +443,67 @@ async fn failed_download_then_retry_installs_at_quit() {
             .unwrap_or("")
             .contains("cannot write the update"),
         "{log}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn wrong_bytes_end_in_a_final_failure() {
+    let listed = b"placemat 99.0.0 pilot artifact\n".to_vec();
+    let wrong: Vec<u8> = listed.iter().map(|b| b ^ 0x20).collect();
+    assert_eq!(wrong.len(), listed.len());
+    let (server, key_line) = feed(&listed, vec![Reply::Body(wrong)]);
+    let pilot = Pilot::start().await;
+    let launched = pilot.ok("launch", owned_launch(&server, &key_line)).await;
+    let data = data_dir(&launched);
+
+    notice_reads(&pilot, &server, VERSION_AVAILABLE).await;
+    click(&pilot, "update-install").await;
+    let tree = notice_reads(
+        &pilot,
+        &server,
+        "The Placemat 99.0.0 download failed its check; get it from the download page.",
+    )
+    .await;
+    node(&tree, "update-download-page");
+    node(&tree, "update-later");
+    assert!(
+        find_node(&tree, "update-retry").is_none(),
+        "a final failure offered Retry: {tree}"
+    );
+
+    pilot.ok("close", json!({"keep_data": true})).await;
+    let target = data.join("Placemat.AppImage");
+    assert_eq!(std::fs::read(&target).unwrap(), placemat_pilot::STAND_IN);
+    assert!(
+        staged_leftovers(&data).is_empty(),
+        "{:?}",
+        staged_leftovers(&data)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unknown_install_kind_fails_the_launch() {
+    let pilot = Pilot::start().await;
+    let mut args = launch_args("headless");
+    args["env"] = json!({ "PLACEMAT_PILOT_INSTALL": "dmg" });
+    let Value::Object(args) = args else {
+        panic!("launch args are an object")
+    };
+    let params = CallToolRequestParams::new("launch".to_owned()).with_arguments(args);
+    let text = match pilot.client.call_tool(params).await {
+        Ok(r) => {
+            assert_eq!(
+                r.is_error,
+                Some(true),
+                "an unknown install kind launched: {r:?}"
+            );
+            format!("{:?} {:?}", r.structured_content, r.content)
+        }
+        Err(e) => e.to_string(),
+    };
+    assert!(
+        text.contains("PLACEMAT_PILOT_INSTALL=") && text.contains("dmg"),
+        "{text}"
     );
 }
 

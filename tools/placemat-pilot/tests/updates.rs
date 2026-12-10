@@ -7,6 +7,8 @@ mod common;
 use std::collections::VecDeque;
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::os::unix::fs::PermissionsExt as _;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
@@ -300,6 +302,147 @@ async fn without_the_test_feed_a_source_build_shows_no_notice() {
     if let Some(tree) = poll_tree(&pilot, Duration::from_secs(1), shown).await {
         panic!("a source build without the test feed showed a notice: {tree}");
     }
+}
+
+const VERSION_AVAILABLE: &str = "Placemat 99.0.0 is available.";
+const BUTTONS: [&str; 5] = [
+    "update-install",
+    "update-retry",
+    "update-restart",
+    "update-download-page",
+    "update-later",
+];
+
+/// Headless launch args for a host that owns a stand-in AppImage and checks `server`.
+fn owned_launch(server: &Feed, key_line: &str) -> Value {
+    let mut args = launch_args("headless");
+    args["env"] = json!({
+        "PLACEMAT_UPDATE_MANIFEST_URL": format!("http://127.0.0.1:{}/latest.json", server.port()),
+        "PLACEMAT_TEST_UPDATE_KEYS": key_line,
+        "PLACEMAT_PILOT_INSTALL": "appimage",
+    });
+    args
+}
+
+/// Polls until the update notice reads `text`; the tree, or a panic with what the feed saw.
+async fn notice_reads(pilot: &Pilot, server: &Feed, text: &str) -> Value {
+    let reads =
+        |tree: &Value| find_node(tree, "update-notice").is_some_and(|n| n["name"] == json!(text));
+    if let Some(tree) = poll_tree(pilot, Duration::from_secs(20), reads).await {
+        return tree;
+    }
+    let last = pilot.ok("tree", json!({})).await;
+    panic!(
+        "the notice never read {text:?}; the feed saw {:?}; last tree {last}",
+        server.seen()
+    );
+}
+
+async fn click(pilot: &Pilot, id: &str) {
+    pilot.ok("click", json!({"target": {"id": [id]}})).await;
+}
+
+fn artifact_requests(server: &Feed) -> usize {
+    server.seen().iter().filter(|p| *p == "/artifact").count()
+}
+
+/// The launch's data dir, from the `launch` result.
+fn data_dir(launched: &Value) -> PathBuf {
+    PathBuf::from(
+        launched["data_dir"]
+            .as_str()
+            .expect("launch reports data_dir"),
+    )
+}
+
+/// Updater files left in `dir` other than claim locks: staged downloads and `.part`s.
+fn staged_leftovers(dir: &Path) -> Vec<String> {
+    std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .filter(|n| n.starts_with("placemat-update-") && !n.ends_with(".lock"))
+        .collect()
+}
+
+fn lock_files(dir: &Path) -> usize {
+    std::fs::read_dir(dir)
+        .unwrap()
+        .filter(|e| {
+            let name = e.as_ref().unwrap().file_name().into_string().unwrap();
+            name.starts_with("placemat-update-") && name.ends_with(".lock")
+        })
+        .count()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn failed_download_then_retry_installs_at_quit() {
+    let artifact = b"placemat 99.0.0 pilot artifact\n".to_vec();
+    let gate = Gate::default();
+    let held = Reply::Held(gate.clone(), Box::new(Reply::Body(artifact.clone())));
+    let (server, key_line) = feed(&artifact, vec![Reply::Status(503), held]);
+    let pilot = Pilot::start().await;
+    let launched = pilot.ok("launch", owned_launch(&server, &key_line)).await;
+    let data = data_dir(&launched);
+    let target = data.join("Placemat.AppImage");
+
+    let tree = notice_reads(&pilot, &server, VERSION_AVAILABLE).await;
+    node(&tree, "update-install");
+    node(&tree, "update-later");
+    assert_eq!(std::fs::read(&target).unwrap(), placemat_pilot::STAND_IN);
+
+    click(&pilot, "update-install").await;
+    let tree = notice_reads(&pilot, &server, "Could not download Placemat 99.0.0.").await;
+    node(&tree, "update-retry");
+    assert_eq!(
+        lock_files(&data),
+        1,
+        "the Install took no claim in {}",
+        data.display()
+    );
+
+    click(&pilot, "update-retry").await;
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while artifact_requests(&server) < 2 {
+        assert!(
+            Instant::now() < deadline,
+            "Retry never reached the feed: {:?}",
+            server.seen()
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let tree = notice_reads(&pilot, &server, "Downloading Placemat 99.0.0\u{2026}").await;
+    for id in BUTTONS {
+        assert!(
+            find_node(&tree, id).is_none(),
+            "{id} offered while downloading: {tree}"
+        );
+    }
+
+    gate.open();
+    let tree = notice_reads(&pilot, &server, "Placemat 99.0.0 installs when you quit.").await;
+    node(&tree, "update-restart");
+
+    let closed = pilot.ok("close", json!({"keep_data": true})).await;
+    let log = &closed["log_tail"];
+    assert_eq!(
+        std::fs::read(&target).unwrap(),
+        artifact,
+        "not installed at quit; log: {log}"
+    );
+    let mode = std::fs::metadata(&target).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o644, "the install changed the stand-in's mode");
+    assert_eq!(artifact_requests(&server), 2, "{:?}", server.seen());
+    assert!(
+        staged_leftovers(&data).is_empty(),
+        "{:?}",
+        staged_leftovers(&data)
+    );
+    assert!(
+        !log.as_str()
+            .unwrap_or("")
+            .contains("cannot write the update"),
+        "{log}"
+    );
 }
 
 /// One GET for `path` on loopback `port`; the whole response.

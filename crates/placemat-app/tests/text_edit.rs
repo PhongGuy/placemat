@@ -540,6 +540,47 @@ fn a_refused_blur_leaves_the_overlay_waiting(cx: &mut TestAppContext) {
     assert_eq!(text_of(cx, &rig, "t1").as_deref(), Some("two"));
 }
 
+fn selected(cx: &mut TestAppContext, rig: &Rig, i: &str) -> bool {
+    cx.read(|cx| rig.editor.read(cx).document().selection().contains(&id(i)))
+}
+
+/// Selects r1, opens its label editor with Enter and leaves it refused and unfocused, so the
+/// board has the keys while the session waits.
+fn waiting_on_r1(cx: &mut TestAppContext, rig: &Rig) {
+    let at = offset_of(cx, rig, (100.0, 150.0));
+    click_board(cx, rig, at, 1);
+    cx.simulate_keystrokes(rig.win, "enter");
+    replace(cx, rig, &"x".repeat(TEXT_LINE_CHARS_MAX + 1));
+    focus_board(cx, rig);
+    assert!(
+        editing(cx, rig) && !input_focused(cx, rig),
+        "the refused label waits unfocused"
+    );
+}
+
+#[gpui_kit::test]
+fn escape_on_the_board_keeps_the_selection_while_a_session_waits(cx: &mut TestAppContext) {
+    let rig = rig(cx);
+    waiting_on_r1(cx, &rig);
+    cx.simulate_keystrokes(rig.win, "escape");
+    frame(cx, rig.win);
+    assert!(selected(cx, &rig, "r1"), "cancel cleared the selection");
+    assert!(editing(cx, &rig));
+}
+
+#[gpui_kit::test]
+fn delete_on_the_board_keeps_the_shape_while_a_session_waits(cx: &mut TestAppContext) {
+    let rig = rig(cx);
+    waiting_on_r1(cx, &rig);
+    cx.simulate_keystrokes(rig.win, "delete");
+    frame(cx, rig.win);
+    assert!(
+        cx.read(|cx| rig.editor.read(cx).board().get(&id("r1")).is_some()),
+        "delete removed the shape under the session"
+    );
+    assert!(editing(cx, &rig));
+}
+
 #[gpui_kit::test]
 fn picking_a_tool_ends_the_session_first(cx: &mut TestAppContext) {
     let rig = rig(cx);

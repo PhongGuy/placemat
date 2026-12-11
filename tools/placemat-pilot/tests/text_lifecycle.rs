@@ -1,13 +1,14 @@
-//! Leaving a text session through the window: save, new, close, reload and deactivation each
-//! end it first, and a refused commit stops them.
+//! Leaving a text session through the window: save, new, open, close, quit, reload and
+//! deactivation each end it first, and a refused commit stops them.
 
 mod common;
 
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use common::refusals::CAPS;
 use common::text::{boxes, edit, editing, launched, saved};
-use common::{find_node, node};
+use common::{Pilot, find_node, node};
 use placemat_core::board::write;
 use serde_json::json;
 
@@ -23,6 +24,71 @@ async fn saving_while_editing_saves_the_typed_label() {
     pilot.ok("key", json!({"keys": "ctrl-s"})).await;
     assert_eq!(saved(&path, "r1").as_deref(), Some("Plan"));
     assert!(!editing(&pilot).await);
+}
+
+/// Launches on two boxes and types "Plan" into r1's label editor.
+async fn typing_plan(dir: &Path) -> (Pilot, PathBuf) {
+    let (pilot, path) = launched(dir, &boxes(None), None).await;
+    edit(&pilot, "shape-r1").await;
+    pilot.ok("type", json!({"text": "Plan"})).await;
+    (pilot, path)
+}
+
+/// The session has ended and the guard asks about the edit it landed; Save writes the label.
+async fn ended_then_asked(pilot: &Pilot, path: &Path) {
+    assert!(!editing(pilot).await, "the session is still open");
+    let shown = pilot.ok("dialog", json!({})).await;
+    assert_eq!(
+        shown["dialog"]["message"],
+        json!("Save changes to t.board?"),
+        "{shown}"
+    );
+    pilot.ok("dialog", json!({"button": "Save"})).await;
+    let mut label = None;
+    for _ in 0..40 {
+        label = saved(path, "r1");
+        if label.as_deref() == Some("Plan") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    assert_eq!(label.as_deref(), Some("Plan"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn new_ends_the_session_before_asking() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let (pilot, path) = typing_plan(dir.path()).await;
+    pilot.ok("key", json!({"keys": "ctrl-n"})).await;
+    ended_then_asked(&pilot, &path).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn open_ends_the_session_before_its_dialog() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let (pilot, path) = typing_plan(dir.path()).await;
+    pilot.ok("key", json!({"keys": "ctrl-o"})).await;
+    assert!(!editing(&pilot).await, "the session is still open");
+    let answer = pilot.ok("pick_file", json!({"paths": [&path]})).await;
+    assert_eq!(answer["answered"], json!("open"), "{answer}");
+    ended_then_asked(&pilot, &path).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn close_ends_the_session_before_asking() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let (pilot, path) = typing_plan(dir.path()).await;
+    let refused = pilot.ok("close", json!({"mode": "window"})).await;
+    assert_eq!(refused["closed"], json!(false), "{refused}");
+    ended_then_asked(&pilot, &path).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn quit_ends_the_session_before_asking() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let (pilot, path) = typing_plan(dir.path()).await;
+    pilot.ok("key", json!({"keys": "ctrl-q"})).await;
+    ended_then_asked(&pilot, &path).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -18,6 +18,7 @@ mod lifecycle;
 mod notice;
 mod open;
 mod paint;
+mod refusals;
 mod repaint;
 mod text_edit;
 mod text_session;

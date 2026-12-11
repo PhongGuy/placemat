@@ -179,7 +179,7 @@ pub(crate) const EDITOR_CONTEXT: &str = "BoardEditor";
 
 /// Where the board's edit and tool keys bind: inside the board editor, but never while a text
 /// input inside it has the focus, so those keys type there instead.
-pub const EDITOR_KEYS: &str = "BoardEditor && !Input";
+pub(crate) const EDITOR_KEYS: &str = "BoardEditor && !Input";
 
 /// The key that fits the board to the canvas.
 const FIT_KEY: &str = "secondary-0";

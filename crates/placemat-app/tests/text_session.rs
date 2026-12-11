@@ -1,6 +1,7 @@
 //! The text editor's pure parts: where the overlay sits, what a session opens with and what
 //! ending it does.
 
+use crate::refusals::CAPS;
 use placemat_app::viewer::text_edit::{
     Anchor, Ending, Hidden, Placement, ending, land, overlay_rect, session_start, text_banner,
 };
@@ -165,8 +166,6 @@ fn a_missing_element_opens_nothing() {
     let gone = TextTarget::Element(ElementId::new("gone").unwrap());
     assert!(session_start(&Board::new(), &gone, &M).is_none());
 }
-
-const CAPS: &str = "Text can hold at most 16 lines of 256 characters";
 
 fn doc(board: &Board) -> Document {
     let loaded = load(write(board).unwrap().as_bytes()).unwrap();

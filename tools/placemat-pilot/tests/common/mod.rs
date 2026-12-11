@@ -4,6 +4,9 @@
 
 pub mod text;
 
+#[path = "../../../../crates/placemat-app/tests/refusals.rs"]
+pub mod refusals;
+
 use std::fs::File;
 use std::io::BufReader;
 use std::os::unix::net::UnixListener;
@@ -274,6 +277,15 @@ pub fn area(shot: &Shot, b: (f64, f64, f64, f64)) -> usize {
     (x1 - x0) as usize * (y1 - y0) as usize
 }
 
+/// Whether the device pixel at (`x`, `y`) is within `tol` of `want` on every channel.
+fn matches(shot: &Shot, x: u32, y: u32, want: [u8; 3], tol: u8) -> bool {
+    let i = y as usize * shot.line + x as usize * shot.samples;
+    shot.data[i..i + 3]
+        .iter()
+        .zip(want)
+        .all(|(&a, b)| a.abs_diff(b) <= tol)
+}
+
 /// Pixels inside the logical box `b` within `tol` of `want` on every channel. Counting a
 /// whole box, rather than probing one point, keeps glyph ink and antialiasing out of the call.
 pub fn near(shot: &Shot, b: (f64, f64, f64, f64), want: [u8; 3], tol: u8) -> usize {
@@ -281,12 +293,31 @@ pub fn near(shot: &Shot, b: (f64, f64, f64, f64), want: [u8; 3], tol: u8) -> usi
     let mut n = 0;
     for y in y0..y1 {
         for x in x0..x1 {
-            let i = y as usize * shot.line + x as usize * shot.samples;
-            let px = &shot.data[i..i + 3];
-            if px.iter().zip(want).all(|(&a, b)| a.abs_diff(b) <= tol) {
+            if matches(shot, x, y, want, tol) {
                 n += 1;
             }
         }
     }
     n
+}
+
+/// Where `ink` lies inside the logical box `b`: its leftmost column, rightmost column and
+/// lowest row in device px, or None when no pixel is within `tol` of it.
+pub fn ink_extent(
+    shot: &Shot,
+    b: (f64, f64, f64, f64),
+    ink: [u8; 3],
+    tol: u8,
+) -> Option<(u32, u32, u32)> {
+    let (x0, y0, x1, y1) = span(shot, b);
+    let mut e: Option<(u32, u32, u32)> = None;
+    for y in y0..y1 {
+        for x in x0..x1 {
+            if matches(shot, x, y, ink, tol) {
+                let v = e.get_or_insert((x, x, y));
+                *v = (v.0.min(x), v.1.max(x), v.2.max(y));
+            }
+        }
+    }
+    e
 }

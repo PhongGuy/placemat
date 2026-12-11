@@ -3,7 +3,9 @@
 
 mod common;
 
-use common::{Pilot, Shot, WINDOW_W, decode, find_node, fixture, launch_with, node, rect};
+use common::{
+    Pilot, Shot, WINDOW_W, decode, find_node, fixture, ink_extent, launch_with, node, rect,
+};
 use serde_json::{Value, json};
 
 const INK: [u8; 3] = [0x1e, 0x1e, 0x1e];
@@ -21,28 +23,8 @@ type Bx = (f64, f64, f64, f64);
 /// Ink's leftmost column, rightmost column and lowest row (the baseline: no descenders), in
 /// device px, within the left `keep` share of `b` grown by 2 px.
 fn ink(shot: &Shot, b: Bx, keep: f64) -> Option<(u32, u32, u32)> {
-    let s = f64::from(shot.width) / WINDOW_W;
-    let (x0, y0) = (
-        ((b.0 - 2.0) * s).max(0.0) as u32,
-        ((b.1 - 2.0) * s).max(0.0) as u32,
-    );
-    let x1 = (((b.0 + b.2 * keep + 2.0) * s) as u32).min(shot.width);
-    let y1 = (((b.1 + b.3 + 2.0) * s) as u32).min(shot.height);
-    let mut e: Option<(u32, u32, u32)> = None;
-    for y in y0..y1 {
-        for x in x0..x1 {
-            let i = y as usize * shot.line + x as usize * shot.samples;
-            if shot.data[i..i + 3]
-                .iter()
-                .zip(INK)
-                .all(|(&a, b)| a.abs_diff(b) <= INK_TOL)
-            {
-                let v = e.get_or_insert((x, x, y));
-                *v = (v.0.min(x), v.1.max(x), v.2.max(y));
-            }
-        }
-    }
-    e
+    let grown = (b.0 - 2.0, b.1 - 2.0, b.2 * keep + 4.0, b.3 + 4.0);
+    ink_extent(shot, grown, INK, INK_TOL)
 }
 
 struct Step {

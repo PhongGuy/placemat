@@ -7,12 +7,12 @@ mod common;
 
 use std::path::{Path, PathBuf};
 
+use common::refusals::CAPS;
 use common::text::{boxes, centre, edit, editing, empty_spot, launched, saved};
-use common::{Shot, WINDOW_W, decode, find_node, near, node, rect};
+use common::{Shot, WINDOW_W, decode, find_node, ink_extent, near, node, rect};
 use placemat_core::board::{ElementId, Kind, Size, load};
 use serde_json::json;
 
-const CAPS: &str = "Text can hold at most 16 lines of 256 characters";
 const INK: [u8; 3] = [0x1e, 0x1e, 0x1e];
 const INK_DARK: [u8; 3] = [0xd3, 0xd3, 0xd3];
 const INK_TOL: u8 = 8;
@@ -32,25 +32,7 @@ fn texts(path: &std::path::Path) -> Vec<String> {
 /// of `ink`.
 fn ink_span(shot: &Shot, b: (f64, f64, f64, f64), ink: [u8; 3], tol: u8) -> Option<(f64, f64)> {
     let s = f64::from(shot.width) / WINDOW_W;
-    let (x0, x1) = (
-        (b.0 * s).max(0.0) as u32,
-        (((b.0 + b.2) * s) as u32).min(shot.width),
-    );
-    let (y0, y1) = (
-        (b.1 * s).max(0.0) as u32,
-        (((b.1 + b.3) * s) as u32).min(shot.height),
-    );
-    let inked = |x: u32| {
-        (y0..y1).any(|y| {
-            let i = y as usize * shot.line + x as usize * shot.samples;
-            shot.data[i..i + 3]
-                .iter()
-                .zip(ink)
-                .all(|(&a, b)| a.abs_diff(b) <= tol)
-        })
-    };
-    let left = (x0..x1).find(|&x| inked(x))?;
-    let right = (x0..x1).rev().find(|&x| inked(x))?;
+    let (left, right, _) = ink_extent(shot, b, ink, tol)?;
     Some((f64::from(left) / s, f64::from(right) / s))
 }
 
@@ -241,6 +223,23 @@ async fn an_input_method_cancel_keeps_the_editor_and_a_click_away_commits_the_pr
         ["a日本"],
         "the click away made no second text"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_middle_press_on_the_editor_keeps_the_session() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let (pilot, path) = launched(dir.path(), &boxes(None), None).await;
+    edit(&pilot, "shape-r1").await;
+    pilot.ok("type", json!({"text": "Plan"})).await;
+    let tree = pilot.ok("tree", json!({})).await;
+    let inside = centre(rect(node(&tree, "text-editor")));
+    pilot
+        .ok("click", json!({"target": inside, "button": "middle"}))
+        .await;
+    assert!(editing(&pilot).await, "the middle press reached the board");
+    pilot.ok("key", json!({"keys": "escape"})).await;
+    pilot.ok("key", json!({"keys": "ctrl-s"})).await;
+    assert_eq!(saved(&path, "r1").as_deref(), Some("Plan"));
 }
 
 /// At zoom 1 and 2, edits r1's long label down to "Zz": the overlay paints, no canvas ink is

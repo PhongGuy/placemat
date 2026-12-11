@@ -233,7 +233,7 @@ pub fn text_banner(err: &EditError) -> SharedString {
 pub enum Ending {
     /// Apply this edit.
     Apply(Edit),
-    /// Nothing changed, or a new text was left blank.
+    /// Leave the board as it is: the text is unchanged, or a new text was left blank.
     Nothing,
     /// The edited element is no longer on the board.
     Gone,
@@ -241,8 +241,8 @@ pub enum Ending {
     Refused(SharedString),
 }
 
-/// Gone for an Element target not on the board; else TextTarget::commit(value): Err ->
-/// Refused(text_banner), Ok(None) -> Nothing, Ok(Some(edit)) -> Apply(edit).
+/// What ending a session on `target` with `value` does. An element that has left the board
+/// is gone; otherwise the target's commit decides, and a refused commit carries its banner.
 pub fn ending(doc: &Document, target: &TextTarget, value: &str) -> Ending {
     if let TextTarget::Element(id) = target
         && doc.board().get(id).is_none()

@@ -1473,3 +1473,90 @@ fn a_line_wider_than_f32_holds_stores_its_far_sets_in_double() {
         b.geometry
     );
 }
+
+#[test]
+fn every_rough_call_bows_and_offsets_as_far_as_rough_js() {
+    let style = flat(1.0);
+    let plain = super::options(&style, None, 0.0);
+    let filled = super::options(&style, Some(FillStyle::Hachure), 100.0);
+    let head = super::filled_head(&style, 0.5, false);
+    for o in [plain, filled, head] {
+        assert_eq!(o.bowing, Some(1.0));
+        assert_eq!(o.max_randomness_offset, Some(2.0));
+    }
+}
+
+/// The point at `t` on the cubic from `from` through `c`.
+fn on_cubic(from: (f64, f64), c: [f64; 6], t: f64) -> (f64, f64) {
+    let u = 1.0 - t;
+    let (a, b, d, e) = (u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t);
+    (
+        a * from.0 + b * c[0] + d * c[2] + e * c[4],
+        a * from.1 + b * c[1] + d * c[3] + e * c[5],
+    )
+}
+
+/// A rough line's passes, each sampled into a polyline from its move along its cubics.
+fn passes(sets: &[OpSet]) -> Vec<Vec<(f64, f64)>> {
+    let mut out: Vec<Vec<(f64, f64)>> = Vec::new();
+    let mut at = (0.0, 0.0);
+    for op in sets.iter().flat_map(OpSet::ops) {
+        match op {
+            Op::Move(x, y) => {
+                at = (x, y);
+                out.push(vec![at]);
+            }
+            Op::Cubic(c) => {
+                let pass = out.last_mut().unwrap();
+                pass.extend((1..=200).map(|i| on_cubic(at, c, f64::from(i) / 200.0)));
+                at = (c[4], c[5]);
+            }
+            Op::Line(..) => panic!("a rough line draws only cubics"),
+        }
+    }
+    out
+}
+
+/// The polyline's height where it crosses `x`, if it does.
+fn y_at(pass: &[(f64, f64)], x: f64) -> Option<f64> {
+    pass.windows(2).find_map(|w| {
+        let &[(x0, y0), (x1, y1)] = w else {
+            return None;
+        };
+        if (x0 - x) * (x1 - x) > 0.0 {
+            None
+        } else if (x1 - x0).abs() < 1e-12 {
+            Some(y0)
+        } else {
+            Some(y0 + (x - x0) / (x1 - x0) * (y1 - y0))
+        }
+    })
+}
+
+#[test]
+fn a_rough_lines_two_passes_rarely_part_by_more_than_their_width() {
+    // A horizontal line 300 long at width 4 and roughness 1: its passes' widest vertical parting,
+    // less the width, is the gap a 3x display shows between them; past half a pixel it reads.
+    let (len, width, seeds) = (300.0, 4.0, 500);
+    let mut parted = 0;
+    for seed in 1..=seeds {
+        let p = Path::new(
+            Point::new(0, 0),
+            vec![Point::new(0, 0), Point::new(3_000, 0)],
+        );
+        let mut e = el(seed, Kind::Line(p));
+        (e.stroke.width, e.stroke.roughness) = (40, 10);
+        let [one, two] = passes(&built(&e).geometry.rough).try_into().unwrap();
+        let separation = (0..=600)
+            .map(|i| len * (0.02 + 0.96 * f64::from(i) / 600.0))
+            .filter_map(|x| Some((y_at(&one, x)? - y_at(&two, x)?).abs()))
+            .fold(0.0_f64, f64::max);
+        if (separation - width) * 3.0 > 0.5 {
+            parted += 1;
+        }
+    }
+    assert!(
+        parted * 100 <= seeds,
+        "{parted} of {seeds} seeds part by over half a pixel at 3x"
+    );
+}

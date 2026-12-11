@@ -472,6 +472,12 @@ async fn wrong_bytes_end_in_a_final_failure() {
     );
 
     pilot.ok("close", json!({"keep_data": true})).await;
+    assert_eq!(
+        artifact_requests(&server),
+        1,
+        "a final failure fetched again: {:?}",
+        server.seen()
+    );
     let target = data.join("Placemat.AppImage");
     assert_eq!(std::fs::read(&target).unwrap(), placemat_pilot::STAND_IN);
     assert!(

@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use crate::refusals::CAPS;
 use gpui_kit::test::ClickOptions;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
@@ -17,8 +18,6 @@ use placemat_core::board::{
 use placemat_core::edit::{TextTarget, ToolKind, editable_text};
 use placemat_core::scene::Camera;
 use placemat_core::scene::{FixedAdvance, TextMeasure};
-
-const CAPS: &str = "Text can hold at most 16 lines of 256 characters";
 
 struct Rig {
     _dir: tempfile::TempDir,

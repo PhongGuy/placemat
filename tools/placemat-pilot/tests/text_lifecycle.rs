@@ -5,12 +5,12 @@ mod common;
 
 use std::time::Duration;
 
+use common::refusals::CAPS;
 use common::text::{boxes, edit, editing, launched, saved};
 use common::{find_node, node};
 use placemat_core::board::write;
 use serde_json::json;
 
-const CAPS: &str = "Text can hold at most 16 lines of 256 characters";
 /// Past two of the app's 2 s file polls, so a change on disk has been seen.
 const PAST_TWO_POLLS: Duration = Duration::from_millis(4500);
 

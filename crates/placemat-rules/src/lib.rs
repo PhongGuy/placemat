@@ -9,6 +9,7 @@
 use potluck_kind::{Blob, Change, Code, Finding, RuleSet, SeedFile};
 
 mod header;
+mod payload;
 mod text;
 
 /// The rule set for kind `placemat`.
@@ -27,6 +28,7 @@ const BOARD_TOO_LARGE: &str = "board_too_large";
 const BOARD_NOT_TEXT: &str = "board_not_text";
 const BOARD_HEADER: &str = "board_header";
 const BOARD_VERSION: &str = "board_version";
+const ENCODED_PAYLOAD: &str = "encoded_payload";
 
 #[derive(Debug)]
 struct Placemat;
@@ -88,14 +90,20 @@ impl RuleSet for Placemat {
             return vec![finding.with_detail(&at.to_string())];
         }
         // The loader parses the digits as a number, so leading zeros name the same version.
-        match header::version(bytes, BOARD_PREFIX) {
+        let mut findings = match header::version(bytes, BOARD_PREFIX) {
             None => vec![Finding::new(Code::FormatUnsupported, BOARD_HEADER, path)],
             Some(digits) if digits.parse::<u32>() != Ok(1) => {
                 let finding = Finding::new(Code::FormatUnsupported, BOARD_VERSION, path);
                 vec![finding.with_detail(digits)]
             }
             Some(_) => Vec::new(),
+        };
+        // A payload is judged whatever the header says, so a bad header cannot hide one.
+        if let Some(at) = payload::first(bytes) {
+            let finding = Finding::new(Code::SecretValue, ENCODED_PAYLOAD, path);
+            findings.push(finding.with_detail(&at.to_string()));
         }
+        findings
     }
 
     fn seed(&self) -> Vec<SeedFile> {

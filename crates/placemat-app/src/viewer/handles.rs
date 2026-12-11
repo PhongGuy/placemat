@@ -20,18 +20,23 @@ pub struct Focus {
     pub squares: Vec<(Handle, Rect)>,
 }
 
-/// `e` at `camera`; `draft` is the resize draft's world bounds while one is dragged. Bound
+/// `e` at `camera`; `draft` is the resize draft's world bounds while one is dragged, and
+/// `offset` the move preview's world offset, which the canvas paints `e` shifted by. Bound
 /// arrow ends resolve against `board`, measuring text targets with `m`.
 pub fn focus(
     e: &Element,
     board: &Board,
     m: &dyn TextMeasure,
     draft: Option<Rect>,
+    offset: (f64, f64),
     camera: Camera,
 ) -> Focus {
+    // Every world point goes through the preview offset first, so a moved element's
+    // outline and handles land where its shape paints, as `frame::cull_moved` places it.
+    let at = |(x, y): (f64, f64)| camera.to_screen((x + offset.0, y + offset.1));
     let screen = |r: Rect| {
-        let (x0, y0) = camera.to_screen((r.x0, r.y0));
-        let (x1, y1) = camera.to_screen((r.x1, r.y1));
+        let (x0, y0) = at((r.x0, r.y0));
+        let (x1, y1) = at((r.x1, r.y1));
         Rect::new(x0, y0, x1, y1)
     };
     // A box outlines its geometry rather than its rough strokes, and a dragged line or
@@ -54,7 +59,7 @@ pub fn focus(
     let squares = handles(e, board, m, camera.zoom)
         .into_iter()
         .map(|(h, c)| {
-            let (x, y) = camera.to_screen(c);
+            let (x, y) = at(c);
             (h, Rect::new(x - half, y - half, x + half, y + half))
         })
         .collect();
@@ -111,6 +116,7 @@ mod tests {
             &Board::new(),
             &MEASURE,
             None,
+            (0.0, 0.0),
             Camera::new((400.0, 100.0), 2.0),
         );
         assert_eq!(f.outline, Some(Rect::new(156.0, 36.0, 564.0, 244.0)));
@@ -124,6 +130,7 @@ mod tests {
             &Board::new(),
             &MEASURE,
             None,
+            (0.0, 0.0),
             Camera::new((0.0, 0.0), 1.0),
         );
         let se = f
@@ -141,12 +148,25 @@ mod tests {
     }
 
     #[test]
+    fn a_moved_box_carries_its_outline_and_handles_by_the_preview_offset() {
+        let (e, cam) = (boxed(480, 120, 200, 100), Camera::new((400.0, 100.0), 2.0));
+        let idle = focus(&e, &Board::new(), &MEASURE, None, (0.0, 0.0), cam);
+        let moved = focus(&e, &Board::new(), &MEASURE, None, (30.0, -10.0), cam);
+        // Thirty world units right and ten up are 60 px and 20 px at zoom 2.
+        let by = |r: Rect| Rect::new(r.x0 + 60.0, r.y0 - 20.0, r.x1 + 60.0, r.y1 - 20.0);
+        assert_eq!(moved.outline, idle.outline.map(by));
+        let want: Vec<_> = idle.squares.iter().map(|(h, r)| (*h, by(*r))).collect();
+        assert_eq!(moved.squares, want);
+    }
+
+    #[test]
     fn a_negative_size_box_outlines_its_normalised_box() {
         let f = focus(
             &boxed(100, 100, -50, -20),
             &Board::new(),
             &MEASURE,
             None,
+            (0.0, 0.0),
             Camera::new((0.0, 0.0), 1.0),
         );
         assert_eq!(f.outline, Some(Rect::new(46.0, 76.0, 104.0, 104.0)));
@@ -157,7 +177,7 @@ mod tests {
         let points = vec![Point::new(0, 0), Point::new(1000, 0)];
         let line = el(Kind::Line(Path::new(Point::new(10, 20), points)));
         let cam = Camera::new((0.0, 0.0), 1.0);
-        let idle = focus(&line, &Board::new(), &MEASURE, None, cam);
+        let idle = focus(&line, &Board::new(), &MEASURE, None, (0.0, 0.0), cam);
         assert_eq!(idle.outline, None);
         let ends: Vec<Handle> = idle.squares.iter().map(|(h, _)| *h).collect();
         assert_eq!(ends, [Handle::Start, Handle::End]);
@@ -166,6 +186,7 @@ mod tests {
             &Board::new(),
             &MEASURE,
             Some(Rect::new(10.0, 18.0, 110.0, 22.0)),
+            (0.0, 0.0),
             cam,
         );
         assert_eq!(dragged.outline, Some(Rect::new(6.0, 14.0, 114.0, 26.0)));

@@ -293,3 +293,36 @@ async fn escape_mid_resize_leaves_the_board_unchanged() {
         "Escape leaves the file byte for byte as it was"
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_held_move_carries_every_handle_with_the_box() {
+    let (pilot, _dir, _path) = open(&write(&resize_board()).unwrap()).await;
+    let tree = select(&pilot, "a").await;
+    let ids = handle_ids(&tree);
+    assert_eq!(ids.len(), 8, "a selected box shows eight handles: {ids:?}");
+    let from = leaf_centre(&tree, "shape-a");
+    let to = (from.0 + 60.0, from.1 + 40.0);
+    let held = pilot
+        .ok(
+            "drag",
+            json!({"from": at(from), "to": at(to), "hold": true}),
+        )
+        .await;
+    assert_eq!(held["held"], json!(true), "{held}");
+    // Mid-drag, the box has moved, and each handle must have moved by as much.
+    let live = pilot.ok("tree", json!({})).await;
+    let moved = leaf_centre(&live, "shape-a");
+    let by = (moved.0 - from.0, moved.1 - from.1);
+    assert!(
+        (by.0 - 60.0).abs() < 2.0 && (by.1 - 40.0).abs() < 2.0,
+        "the box follows the pointer: {by:?}"
+    );
+    for id in &ids {
+        let (was, now) = (leaf_centre(&tree, id), leaf_centre(&live, id));
+        assert!(
+            (now.0 - was.0 - by.0).abs() < 1.0 && (now.1 - was.1 - by.1).abs() < 1.0,
+            "{id} moves with the box: {was:?} -> {now:?}, box by {by:?}"
+        );
+    }
+    pilot.ok("drag", json!({})).await;
+}

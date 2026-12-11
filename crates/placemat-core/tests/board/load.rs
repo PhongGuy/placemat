@@ -347,3 +347,32 @@ fn a_multi_line_content_with_crlf_breaks_loads_with_lf_breaks() {
     assert_eq!(crlf, content(&board("\n")));
     assert_eq!(crlf, "Sketch of the v1 request path.\nNot to scale.");
 }
+
+/// The message of an `Invalid` refusal.
+fn invalid_msg(e: LoadError) -> String {
+    let LoadError::Invalid { msg, .. } = e else {
+        panic!("not an invalid-board refusal: {e:?}");
+    };
+    msg
+}
+
+#[test]
+fn a_short_line_names_what_is_missing() {
+    assert_eq!(invalid_msg(err(&edited("at 0 0", "at 1"))), "missing value");
+    assert_eq!(
+        invalid_msg(err(&edited("width=1 ", ""))),
+        "missing property `width`"
+    );
+    assert_eq!(
+        invalid_msg(err(&edited("fill none", "fill \"#ff0000\""))),
+        "missing property `style`"
+    );
+    // A line short of both an argument and a property names the property first.
+    assert_eq!(
+        invalid_msg(err(&edited(
+            "\"#000000\" width=1 roughness=0 dash=solid",
+            "width=1 roughness=0"
+        ))),
+        "missing property `dash`"
+    );
+}

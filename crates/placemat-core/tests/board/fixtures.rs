@@ -1,11 +1,13 @@
 //! Fixture round trips, the generator's round trip, and a board filled to every limit.
 
-use placemat_core::board::{Access, Board, LIMITS, Warning, WriteError, load, write};
+use placemat_core::board::{
+    Access, Board, Kind, LIMITS, Path, Point, Warning, WriteError, load, write,
+};
 
 use crate::boardgen;
 use crate::util::{
-    STACKED_BOXES, all_kinds_board, extremes_board, fixture, hachured_box, limit, limits_board,
-    rect, stacked_hachure_board, stacked_hachure_boxes,
+    STACKED_BOXES, all_kinds_board, el, extremes_board, fixture, hachured_box, id, limit,
+    limits_board, rect, stacked_hachure_board, stacked_hachure_boxes,
 };
 
 pub(crate) const CANONICAL: [&str; 12] = [
@@ -97,6 +99,7 @@ fn generated_boards_round_trip_and_write_idempotently() {
 fn a_board_at_every_limit_stays_under_the_hard_cap_and_reopens() {
     let mut b = limits_board();
     assert_eq!(limit(b.insert(rect("over", 0, 0))), Err("elements"));
+    over_every_budget_by_one(&b);
     let text = write(&b).unwrap();
     println!(
         "limits board: {} bytes, {} under the hard cap",
@@ -153,4 +156,62 @@ fn the_extremes_board_is_within_the_limits_and_reopens() {
     let b = extremes_board();
     let again = load(write(&b).unwrap().as_bytes()).unwrap();
     assert_eq!(again.board, b, "it round-trips");
+}
+
+/// Swaps the limits board's first arrow for an element one past each remaining budget, and
+/// shows the same swap one smaller fits; refused edits leave `full` unchanged.
+fn over_every_budget_by_one(full: &Board) {
+    let pens = LIMITS.points_total / LIMITS.points_per_element;
+    let arrows = LIMITS.elements - pens;
+    let arrow = format!("{pens:0>32}");
+    let line = |n: usize| {
+        let path = Path::new(Point::new(0, 0), vec![Point::new(0, 0); n]);
+        el(&arrow, 1, "a1", Kind::Line(path))
+    };
+    let mut b = full.clone();
+    assert_eq!(
+        limit(b.insert(line(1))),
+        Err("points_total"),
+        "one point over"
+    );
+    assert_eq!(limit(b.insert(line(0))), Ok(()), "no point fits");
+
+    // The labels leave a remainder of the string budget unused; the first arrow may take it.
+    let per_label = LIMITS.string_bytes_total / arrows;
+    let room = per_label + LIMITS.string_bytes_total - per_label * arrows;
+    let mut b = full.clone();
+    let label = |n: usize| Some("a".repeat(n));
+    assert_eq!(
+        limit(b.set_label(&id(&arrow), label(room + 1))),
+        Err("string_bytes_total"),
+        "one byte over"
+    );
+    assert_eq!(
+        limit(b.set_label(&id(&arrow), label(room))),
+        Ok(()),
+        "the remainder fits"
+    );
+
+    // The widget leaves 44 bytes: its blob is budget - 64 and its node writes 20 more. An
+    // opener entry ` k=".."` writes its blob plus 5, so a 39-byte blob fills the budget.
+    let with_blob = |n: usize| {
+        let text = format!(
+            "placemat-board version=1\n\nrect \"{arrow}\" k=\"{}\" {{\n    at 0 0\n    seed 1\n    size 1 1\n    fill none\n    stroke \"#000000\" width=1 roughness=0 dash=solid\n    z \"a1\"\n}}\n",
+            "a".repeat(n)
+        );
+        load(text.as_bytes())
+            .unwrap()
+            .board
+            .elements()
+            .next()
+            .unwrap()
+            .clone()
+    };
+    let mut b = full.clone();
+    assert_eq!(
+        limit(b.insert(with_blob(40))),
+        Err("unknown_bytes_total"),
+        "one byte over"
+    );
+    assert_eq!(limit(b.insert(with_blob(39))), Ok(()), "exactly full");
 }

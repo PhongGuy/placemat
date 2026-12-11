@@ -84,7 +84,7 @@ pub enum PasteError {
 /// # Errors
 ///
 /// [`WriteError::ReadOnly`] for a board read at a newer version, and any error of
-/// [`write`] for the copied board.
+/// [`write`](fn@write) for the copied board.
 pub fn copy(
     doc: &Document,
     ids: &Selection,

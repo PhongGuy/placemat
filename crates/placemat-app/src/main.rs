@@ -39,12 +39,16 @@ fn main() {
                 }
             })
             .detach();
-            match placemat_app::app::start(cx, path) {
-                Ok(_) => cx.activate(true),
+            // The window opens on a later turn of the loop; the task is held until it resolves,
+            // since dropping it would cancel the open.
+            let opening = placemat_app::app::start(cx, path);
+            cx.spawn(async move |cx| match opening.await {
+                Ok(_) => cx.update(|cx| cx.activate(true)),
                 Err(e) => {
                     eprintln!("placemat: {e}");
-                    cx.quit();
+                    cx.update(|cx| cx.quit());
                 }
-            }
+            })
+            .detach();
         });
 }

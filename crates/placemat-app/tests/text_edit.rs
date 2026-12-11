@@ -67,13 +67,14 @@ fn rig(cx: &mut TestAppContext) -> Rig {
     std::fs::write(&path, write(&board()).unwrap()).unwrap();
     let measure: Arc<dyn TextMeasure> = Arc::new(FixedAdvance::new(0.6, 1.25));
     let opened = open_board(path, Arc::clone(&measure)).unwrap();
-    let (win, editor) = cx
-        .update(|cx| {
-            gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| {
-                cx.new(|cx| BoardEditor::new(opened, measure, cx))
-            })
+    let opening = cx.update(|cx| {
+        gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| {
+            cx.new(|cx| BoardEditor::new(opened, measure, cx))
         })
-        .unwrap();
+    });
+    // The window opens on a later turn of the loop; run it, then take the finished task.
+    cx.run_until_parked();
+    let (win, editor) = crate::ready(opening).unwrap();
     // A test window starts inactive, and gpui reports no focus path, so no blur, until it is not.
     cx.update_window(win, |_, w, _| w.activate_window())
         .unwrap();

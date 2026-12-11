@@ -1,0 +1,22 @@
+[package]
+name = "placemat-rules"
+version = "0.1.0"
+description = "Placemat's push rules for team workspaces, as a potluck-kind rule set"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository = "https://github.com/PhongGuy/placemat"
+publish = false
+# One integration binary: tests/main.rs declares every test file as a module.
+autotests = false
+
+[dependencies]
+# The contract, pinned by tag; `version` keeps a breaking potluck-kind release from satisfying it.
+potluck-kind = { git = "https://github.com/PhongGuy/potluck", tag = "potluck-kind-v0.1.0", version = "0.1" }
+
+[[test]]
+name = "integration"
+path = "tests/main.rs"
+
+[lints]
+workspace = true

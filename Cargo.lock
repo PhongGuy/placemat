@@ -5832,6 +5832,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "placemat-rules"
+version = "0.1.0"
+dependencies = [
+ "potluck-kind",
+]
+
+[[package]]
 name = "plotters"
 version = "0.3.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5957,6 +5964,11 @@ dependencies = [
  "writeable",
  "zerovec",
 ]
+
+[[package]]
+name = "potluck-kind"
+version = "0.1.0"
+source = "git+https://github.com/PhongGuy/potluck?tag=potluck-kind-v0.1.0#e56d4285233ee8a03119d3bd812ad94300602a59"
 
 [[package]]
 name = "powerfmt"

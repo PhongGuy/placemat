@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
+use super::zkey::BASE62;
 use super::{End, ZKey};
 
 /// Longest element id, in characters.
@@ -20,6 +21,21 @@ impl ElementId {
             && s.bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
         valid.then(|| Self(s.to_owned()))
+    }
+
+    /// `n` spelled in base62, most significant digit first and `"0"` for 0. A `u64` needs at
+    /// most 11 digits, all alphanumeric, so the spelling is always a valid id.
+    pub(crate) fn base62(mut n: u64) -> Self {
+        let mut digits = Vec::new();
+        loop {
+            // `n % 62` is below 62, so the cast is lossless and the index in bounds.
+            digits.push(char::from(BASE62[(n % 62) as usize]));
+            n /= 62;
+            if n == 0 {
+                break;
+            }
+        }
+        Self(digits.iter().rev().collect())
     }
 
     /// The id's text.

@@ -4,7 +4,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::load::{End, Mapped, Warning};
-use super::zkey::BASE62;
 use super::{ArrowEnd, COORD_MAX, ElementId, Kind, Point};
 
 /// Repairs the file-order mapping in place and returns its warnings: every `DuplicateId` in
@@ -34,10 +33,14 @@ fn rename_duplicates(mapped: &mut [Mapped], unknown_keys: &[(String, usize)]) ->
         if claimed.insert(original.as_str().to_owned()) {
             continue;
         }
-        let renamed = (1_u64..)
-            .filter_map(|n| ElementId::new(&renamed_id(original.as_str(), n)))
-            .find(|id| !taken.contains(id.as_str()));
-        let Some(renamed) = renamed else { continue };
+        let mut n = 1_u64;
+        let renamed = loop {
+            let id = renamed_id(original.as_str(), n);
+            if !taken.contains(id.as_str()) {
+                break id;
+            }
+            n = n.wrapping_add(1);
+        };
         taken.insert(renamed.as_str().to_owned());
         claimed.insert(renamed.as_str().to_owned());
         m.element.id = renamed.clone();
@@ -48,20 +51,12 @@ fn rename_duplicates(mapped: &mut [Mapped], unknown_keys: &[(String, usize)]) ->
 
 /// The `n`th rename candidate for `id`: FNV-1a-64 over `id`, a NUL and `n` in decimal,
 /// spelled in base62, most significant digit first.
-fn renamed_id(id: &str, n: u64) -> String {
+fn renamed_id(id: &str, n: u64) -> ElementId {
     let bytes = id.bytes().chain([0]).chain(n.to_string().into_bytes());
-    let mut hash = bytes.fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+    let hash = bytes.fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
         (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3)
     });
-    let mut digits: Vec<u8> = Vec::new();
-    loop {
-        digits.extend(usize::try_from(hash % 62).ok().and_then(|i| BASE62.get(i)));
-        hash /= 62;
-        if hash == 0 {
-            break;
-        }
-    }
-    digits.iter().rev().map(|&b| char::from(b)).collect()
+    ElementId::base62(hash)
 }
 
 /// Frees every arrow end bound to an id no element or unknown node holds, placing it at the
@@ -93,22 +88,25 @@ fn free_dangling_ends(mapped: &mut [Mapped], unknown_keys: &[(String, usize)]) -
             }
         }
     }
+    // The fixes were gathered in ascending index order, so one pass applies them in place.
+    let mut fixes = fixes.into_iter().peekable();
     let mut warnings = Vec::new();
-    for (i, end, target, at) in fixes {
-        let Some(m) = mapped.get_mut(i) else { continue };
-        if let Kind::Arrow(a) = &mut m.element.kind {
-            match end {
-                End::From => a.from = ArrowEnd::Free(at),
-                End::To => a.to = ArrowEnd::Free(at),
+    for (i, m) in mapped.iter_mut().enumerate() {
+        while let Some((_, end, target, at)) = fixes.next_if(|f| f.0 == i) {
+            if let Kind::Arrow(a) = &mut m.element.kind {
+                match end {
+                    End::From => a.from = ArrowEnd::Free(at),
+                    End::To => a.to = ArrowEnd::Free(at),
+                }
             }
+            // A freed end no longer names its target, so its qualifiers no longer mean anything.
+            m.element.clear_end_entries(end);
+            warnings.push(Warning::DanglingBinding {
+                arrow: m.element.id.clone(),
+                end,
+                target,
+            });
         }
-        // A freed end no longer names its target, so its qualifiers no longer mean anything.
-        m.element.clear_end_entries(end);
-        warnings.push(Warning::DanglingBinding {
-            arrow: m.element.id.clone(),
-            end,
-            target,
-        });
     }
     warnings
 }
@@ -134,9 +132,24 @@ fn point_of(end: &ArrowEnd, by_id: &BTreeMap<&str, &Kind>) -> Point {
             Some(Kind::Arrow(_)) | None => (0, 0),
         },
     };
+    // Clamped to `COORD_MAX`, which fits an `i32`, so the cast is lossless.
     let clamp = |v: i64| {
         let max = i64::from(COORD_MAX);
-        i32::try_from(v.clamp(-max, max)).unwrap_or_default()
+        v.clamp(-max, max) as i32
     };
     Point::new(clamp(x), clamp(y))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ElementId;
+
+    #[test]
+    fn every_base62_spelling_is_a_valid_id() {
+        for (n, want) in [(0, "0"), (61, "z"), (62, "10"), (u64::MAX, "LygHa16AHYF")] {
+            let id = ElementId::base62(n);
+            assert_eq!(id.as_str(), want, "{n}");
+            assert_eq!(ElementId::new(want), Some(id), "{n} is a valid id");
+        }
+    }
 }

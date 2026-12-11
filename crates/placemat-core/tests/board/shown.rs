@@ -100,3 +100,53 @@ fn every_grey_stays_grey_and_no_byte_panics() {
         assert!(r == g && g == b && a == 0xff, "{v}: {r} {g} {b} {a}");
     }
 }
+
+/// The canvas behind a board in each appearance, as `assets/theme/placemat.json` sets them.
+const LIGHT_CANVAS: [u8; 3] = [0xec, 0xec, 0xf1];
+const DARK_CANVAS: [u8; 3] = [0x06, 0x06, 0x08];
+
+/// WCAG 2 relative luminance of an sRGB colour.
+fn luminance(rgb: [u8; 3]) -> f64 {
+    let [r, g, b] = rgb.map(|byte| {
+        let c = f64::from(byte) / 255.0;
+        if c <= 0.039_28 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    });
+    0.2126 * r + 0.7152 * g + 0.0722 * b
+}
+
+/// WCAG 2 contrast ratio between two colours, from 1 to 21.
+fn contrast(a: [u8; 3], b: [u8; 3]) -> f64 {
+    let (la, lb) = (luminance(a), luminance(b));
+    (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
+}
+
+/// Dark mode never makes ink harder to read than light mode does: every colour that reaches
+/// 3:1 on the light canvas still reaches 3:1 on the dark one once shown. Swept in steps of 5.
+#[test]
+fn dark_mode_keeps_every_colour_that_reads_in_light() {
+    let mut checked = 0;
+    for r in (0..=255).step_by(5) {
+        for g in (0..=255).step_by(5) {
+            for b in (0..=255).step_by(5) {
+                let stored = [r, g, b];
+                if contrast(stored, LIGHT_CANVAS) < 3.0 {
+                    continue;
+                }
+                let colour = hex(&format!("#{r:02x}{g:02x}{b:02x}"));
+                let shown = colour.shown(Appearance::Dark).channels();
+                let shown = [shown[0], shown[1], shown[2]];
+                let ratio = contrast(shown, DARK_CANVAS);
+                assert!(
+                    ratio >= 3.0,
+                    "#{r:02x}{g:02x}{b:02x} reads in light but shows at {ratio:.2}:1 in dark"
+                );
+                checked += 1;
+            }
+        }
+    }
+    assert!(checked > 10_000, "the sweep checked only {checked} colours");
+}

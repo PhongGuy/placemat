@@ -5817,6 +5817,8 @@ dependencies = [
  "libc",
  "minisign",
  "minisign-verify",
+ "placemat-rules",
+ "potluck-kind",
  "resvg 0.49.0",
  "roughr",
  "semver",

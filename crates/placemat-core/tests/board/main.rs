@@ -22,6 +22,7 @@ mod open;
 mod order;
 mod repair;
 mod rng;
+mod rules;
 mod save;
 mod shown;
 mod sniff;

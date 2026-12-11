@@ -215,11 +215,11 @@ jobs:
         run: |
           ls /usr/share/vulkan/icd.d/
           test -n "$(find /usr/share/vulkan/icd.d -name 'lvp_icd*.json' | head -n 1)"
-      # gpui-pilot v0.15.0 (gpui-kit 0.13.0), pinned to the tag's commit; rust-cache keeps ~/.cargo/bin.
+      # gpui-pilot v0.15.1 (gpui-kit 0.13.0), pinned to the tag's commit; rust-cache keeps ~/.cargo/bin.
       - name: Install gpui-pilot
         run: >-
           cargo install --locked gpui-pilot
           --git https://github.com/PhongGuy/gpui-pilot
-          --rev 8d70358b95a4968a89856ca5705c98e1babbae37
+          --rev f61d9f49e2b95529c6a2a9a2d7a0a2ac1a8e9f1e
       - name: Pilot scenarios
         run: make LOCKED=--locked pilot-check-ci

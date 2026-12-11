@@ -17,7 +17,7 @@ unsafe_code = "deny"
 placemat-app = { path = "../../crates/placemat-app", features = ["pilot"] }
 placemat-core = { path = "../../crates/placemat-core" }
 gpui-kit = "=0.13.0"
-gpui-pilot-host = { git = "https://github.com/PhongGuy/gpui-pilot", tag = "v0.15.0" }
+gpui-pilot-host = { git = "https://github.com/PhongGuy/gpui-pilot", tag = "v0.15.1" }
 anyhow = "1"
 
 [dev-dependencies]

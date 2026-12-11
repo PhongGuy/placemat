@@ -38,12 +38,18 @@ const MIN_WINDOW: (f32, f32) = (480., 320.);
 const OPENING_WINDOW: (f32, f32) = (1280., 800.);
 
 /// The window's first bounds: the opening size shrunk to fit `screen` but never below the
-/// minimum, centred on `screen`; at the origin when no screen is known.
+/// minimum, centred on `screen` with its top-left on it; at the origin with no screen.
 pub fn initial_bounds(screen: Option<Bounds<Pixels>>) -> WindowBounds {
     let wanted = size(px(OPENING_WINDOW.0), px(OPENING_WINDOW.1));
     let least = size(px(MIN_WINDOW.0), px(MIN_WINDOW.1));
     WindowBounds::Windowed(match screen {
-        Some(screen) => Bounds::centered_at(screen.center(), wanted.min(&screen.size).max(&least)),
+        Some(screen) => {
+            let size = wanted.min(&screen.size).max(&least);
+            // A window wider or taller than its screen hangs off the right and bottom, never
+            // the left and top, so its title bar stays reachable.
+            let centred = Bounds::centered_at(screen.center(), size);
+            Bounds::new(centred.origin.max(&screen.origin), size)
+        }
         None => Bounds::new(Default::default(), wanted),
     })
 }
@@ -51,16 +57,22 @@ pub fn initial_bounds(screen: Option<Bounds<Pixels>>) -> WindowBounds {
 /// The visible bounds of the screen the window opens on: the primary display, or the
 /// smallest display when the platform names no primary one (Wayland); None with no display.
 pub fn screen_bounds(cx: &App) -> Option<Bounds<Pixels>> {
-    // The smallest screen is the safe guess: a window that fits it fits every other one.
-    let area = |b: &Bounds<Pixels>| f32::from(b.size.width) * f32::from(b.size.height);
     cx.primary_display()
         .map(|d| d.visible_bounds())
         .or_else(|| {
-            cx.displays()
-                .iter()
-                .map(|d| d.visible_bounds())
-                .min_by(|a, b| area(a).total_cmp(&area(b)))
+            let screens: Vec<_> = cx.displays().iter().map(|d| d.visible_bounds()).collect();
+            smallest(&screens)
         })
+}
+
+/// The smallest of `screens` by area, the safe guess when no screen is primary: a window
+/// that fits it fits every other one. None when there are no screens.
+fn smallest(screens: &[Bounds<Pixels>]) -> Option<Bounds<Pixels>> {
+    let area = |b: &Bounds<Pixels>| f32::from(b.size.width) * f32::from(b.size.height);
+    screens
+        .iter()
+        .copied()
+        .min_by(|a, b| area(a).total_cmp(&area(b)))
 }
 
 /// The main window's options, built on the kit title bar's and titled "Placemat", opening
@@ -118,7 +130,7 @@ pub fn on_quit(cx: &mut App) {
 mod tests {
     use gpui_kit::{Bounds, WindowBounds, point, px, size};
 
-    use super::{MIN_WINDOW, initial_bounds};
+    use super::{MIN_WINDOW, initial_bounds, smallest};
 
     fn screen(x: f32, y: f32, w: f32, h: f32) -> Bounds<gpui_kit::Pixels> {
         Bounds::new(point(px(x), px(y)), size(px(w), px(h)))
@@ -140,10 +152,29 @@ mod tests {
     }
 
     #[test]
-    fn a_screen_smaller_than_the_minimum_still_gets_the_minimum_size() {
+    fn a_screen_smaller_than_the_minimum_gets_the_minimum_size_at_its_origin() {
         let got = initial_bounds(Some(screen(0., 0., 400., 300.)));
         let (w, h) = MIN_WINDOW;
-        assert_eq!(got, windowed((400. - w) / 2., (300. - h) / 2., w, h));
+        assert_eq!(got, windowed(0., 0., w, h));
+    }
+
+    #[test]
+    fn an_offset_screen_smaller_than_the_minimum_keeps_the_title_bar_on_it() {
+        let got = initial_bounds(Some(screen(1920., 100., 400., 300.)));
+        let (w, h) = MIN_WINDOW;
+        assert_eq!(got, windowed(1920., 100., w, h));
+    }
+
+    #[test]
+    fn no_screens_have_no_smallest() {
+        assert_eq!(smallest(&[]), None);
+    }
+
+    #[test]
+    fn the_smallest_screen_wins_even_when_it_comes_second() {
+        let big = screen(0., 0., 2560., 1440.);
+        let small = screen(2560., 0., 1366., 768.);
+        assert_eq!(smallest(&[big, small]), Some(small));
     }
 
     #[test]

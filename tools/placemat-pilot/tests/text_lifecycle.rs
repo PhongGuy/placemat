@@ -142,19 +142,7 @@ async fn a_file_change_while_editing_commits_then_asks() {
     edit(&pilot, "shape-r1").await;
     pilot.ok("type", json!({"text": "Mine"})).await;
     std::fs::write(&path, write(&boxes(Some("Theirs"))).unwrap()).unwrap();
-    let mut shown = json!(null);
-    for _ in 0..40 {
-        shown = pilot.ok("dialog", json!({})).await;
-        if shown.get("dialog").is_some() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(250)).await;
-    }
-    assert_eq!(
-        shown["dialog"]["message"],
-        json!("t.board changed on disk."),
-        "{shown}"
-    );
+    asked_to_reload(&pilot).await;
     assert!(!editing(&pilot).await);
     pilot
         .ok("dialog", json!({"button": "Keep my changes"}))
@@ -175,10 +163,35 @@ async fn a_file_change_leaves_a_composition_alone() {
     assert_eq!(composing["composing"], json!(true), "{composing}");
     std::fs::write(&path, write(&boxes(Some("Theirs"))).unwrap()).unwrap();
     tokio::time::sleep(PAST_TWO_POLLS).await;
-    // Cancelling removes the marked text only if no poll tick unmarked it; then one backspace
-    // brings the label within the cap and Escape commits it.
+    // Cancelling removes the marked text only if no poll tick unmarked it. One backspace then
+    // brings the label within the cap, so the next tick commits it and asks about the change.
     pilot.ok("compose", json!({"end": "cancel"})).await;
     pilot.ok("key", json!({"keys": "backspace"})).await;
-    pilot.ok("key", json!({"keys": "escape"})).await;
-    assert!(!editing(&pilot).await, "the composition was cut off");
+    asked_to_reload(&pilot).await;
+    assert!(!editing(&pilot).await, "the label was not committed");
+    pilot
+        .ok("dialog", json!({"button": "Keep my changes"}))
+        .await;
+    assert_eq!(
+        node(&pilot.ok("tree", json!({})).await, "shape-r1")["name"],
+        json!("x".repeat(256)),
+        "the composition was cut off"
+    );
+}
+
+/// Wait up to ten seconds for the "changed on disk" prompt and fail if it never opens.
+async fn asked_to_reload(pilot: &common::Pilot) {
+    let mut shown = json!(null);
+    for _ in 0..40 {
+        shown = pilot.ok("dialog", json!({})).await;
+        if shown.get("dialog").is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    assert_eq!(
+        shown["dialog"]["message"],
+        json!("t.board changed on disk."),
+        "{shown}"
+    );
 }

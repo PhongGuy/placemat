@@ -84,7 +84,8 @@ fn what_the_writer_writes_passes() {
 
 // Over a body the loader cannot read, `load` falls back to its header sniff, so `Newer`
 // appears exactly when the sniff matched a version above this build's.
-// The loader's sniff takes no BOM and needs a terminator byte; the rules crate accepts both by design.
+// The loader's sniff takes no BOM and needs a terminator byte; the rules crate accepts both by
+// design.
 #[test]
 fn the_header_rule_agrees_with_the_loader_sniff() {
     let unreadable = "\n\nw {\n    corner 0 = 1\n}\n";

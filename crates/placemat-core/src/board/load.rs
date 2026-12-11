@@ -9,7 +9,8 @@ use super::write::{entry_text, node_text};
 use super::{
     ANCHOR_MAX, Align, Anchor, Arrow, ArrowEnd, Board, Boxed, COORD_MAX, Colour, Dash, Element,
     ElementId, Fill, FillStyle, Font, FontFamily, Head, Heads, Kind, LIMITS, Limit, POINT_MAX,
-    Path, Point, ROUGHNESS_MAX, Seed, Size, Stroke, TENTHS_MAX, Text, VERSION, ZKey,
+    Path, Point, ROUGHNESS_MAX, Seed, Size, Stroke, TENTHS_MAX, Text, Usage, VERSION, ZKey,
+    check_element,
 };
 use crate::kdl::{self, Entry, Node, ReadError, ReadErrorKind, ReadLimits, Value};
 
@@ -352,13 +353,15 @@ type Mapping = (
     Vec<String>,
 );
 
-/// Maps every top-level node after the header in file order, stopping at the first element
-/// past the count limit so a huge file is not mapped in full first. Unknown nodes are kept in
-/// normal form.
+/// Maps every top-level node after the header in file order, refusing at the first element
+/// that is invalid or crosses a per-element, count or running total limit, so the first
+/// refusal in the file wins and a huge file is not mapped in full first. Unknown nodes are kept
+/// in normal form.
 fn map(text: &str, body: &[Node], version: u32) -> Result<Mapping, LoadError> {
     let mut mapped = Vec::new();
     let (mut keyed, mut unkeyed) = (BTreeMap::<String, Vec<String>>::new(), Vec::new());
     let mut unknown_keys = Vec::new();
+    let mut totals = Usage::default();
     for (index, node) in body.iter().enumerate() {
         let Some(lines) = lines_of(&node.name) else {
             match node.entries.first() {
@@ -384,35 +387,60 @@ fn map(text: &str, body: &[Node], version: u32) -> Result<Mapping, LoadError> {
         let mut m =
             element(node, id.clone(), lines, version).map_err(|b| invalid(text, Some(id), b))?;
         m.index = index;
+        // Totals run on the ids as written: repair renames ids but never changes points or
+        // strings, so they match what `assemble` counts. Checked in `Board::insert`'s order.
+        let usage = check_element(&m.element)
+            .map_err(|r| refused(text, m.element.id.clone(), m.start, r.limit))?;
+        totals.points += usage.points;
+        totals.string_bytes += usage.string_bytes;
+        let crossed = if totals.points > LIMITS.points_total {
+            Some(Limit::PointsTotal)
+        } else if totals.string_bytes > LIMITS.string_bytes_total {
+            Some(Limit::StringBytesTotal)
+        } else {
+            None
+        };
+        if let Some(limit) = crossed {
+            return Err(refused(text, m.element.id.clone(), m.start, limit));
+        }
         mapped.push(m);
     }
     Ok((mapped, unknown_keys, keyed, unkeyed))
 }
 
-/// Fills the board through [`Board::insert`], so its running totals match its elements and
-/// every total limit is checked once, naming the element that crossed it. Unknown bytes are a
-/// whole-board budget, so that refusal names no element.
+/// Fills the board through [`Board::insert`], so its running totals match its elements. `map`
+/// has already refused the per-element and running limits, so here `insert` is their backstop
+/// and the one check of element unknown bytes, a whole-board budget that names no element.
 fn assemble(text: &str, mut board: Board, mapped: Vec<Mapped>) -> Result<Board, LoadError> {
     for m in mapped {
-        let id = m.element.id.clone();
-        board.insert(m.element).map_err(|r| match r.limit {
-            Limit::Range => invalid(text, Some(id.clone()), bad(m.start, "value out of range")),
-            Limit::UnknownBytesTotal => LoadError::OverLimit {
-                limit: Limit::UnknownBytesTotal.as_str(),
-                id: None,
-            },
-            limit @ (Limit::Elements
-            | Limit::PointsTotal
-            | Limit::PointsPerElement
-            | Limit::StringBytesTotal
-            | Limit::StringBytesEach
-            | Limit::Order) => LoadError::OverLimit {
-                limit: limit.as_str(),
-                id: Some(id.clone()),
-            },
-        })?;
+        let (id, start) = (m.element.id.clone(), m.start);
+        board
+            .insert(m.element)
+            .map_err(|r| refused(text, id, start, r.limit))?;
     }
     Ok(board)
+}
+
+/// The load refusal for an element that ran into `limit`: a value outside its format points at
+/// the element's start, unknown bytes are a whole-board budget naming no element, and every
+/// other limit names the element.
+fn refused(text: &str, id: ElementId, start: u32, limit: Limit) -> LoadError {
+    match limit {
+        Limit::Range => invalid(text, Some(id), bad(start, "value out of range")),
+        Limit::UnknownBytesTotal => LoadError::OverLimit {
+            limit: limit.as_str(),
+            id: None,
+        },
+        Limit::Elements
+        | Limit::PointsTotal
+        | Limit::PointsPerElement
+        | Limit::StringBytesTotal
+        | Limit::StringBytesEach
+        | Limit::Order => LoadError::OverLimit {
+            limit: limit.as_str(),
+            id: Some(id),
+        },
+    }
 }
 
 /// The line names each kind holds, in canonical order.

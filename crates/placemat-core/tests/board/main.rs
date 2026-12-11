@@ -20,6 +20,7 @@ mod newer;
 mod next_z;
 mod open;
 mod order;
+mod precedence;
 mod repair;
 mod rng;
 mod rules;

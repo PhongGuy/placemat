@@ -3,11 +3,12 @@
 
 use std::sync::Arc;
 
-use placemat_app::app::{APP_ID, window_icon, window_options};
+use gpui_kit::{Bounds, TestAppContext, WindowBounds, point, px, size};
+use placemat_app::app::{APP_ID, screen_bounds, window_icon, window_options};
 
 #[test]
 fn the_window_is_titled_placemat_and_carries_the_app_id() {
-    let options = window_options();
+    let options = window_options(None);
     let title = options.titlebar.and_then(|t| t.title);
     assert_eq!(title.as_deref(), Some("Placemat"));
     assert_eq!(options.app_id.as_deref(), Some(APP_ID));
@@ -45,6 +46,14 @@ fn the_window_icon_is_the_committed_256_px_png() {
 fn the_icon_is_decoded_once_and_set_on_the_main_window() {
     let icon = window_icon().unwrap();
     assert!(Arc::ptr_eq(&icon, &window_icon().unwrap()), "decoded once");
-    let options = window_options();
+    let options = window_options(None);
     assert!(Arc::ptr_eq(options.icon.as_ref().expect("icon set"), &icon));
+}
+
+#[gpui_kit::test]
+fn the_window_opens_at_1280_by_800_centred_on_the_test_display(cx: &mut TestAppContext) {
+    // The test platform's one display is 1920 by 1080 at the origin.
+    let options = cx.update(|cx| window_options(screen_bounds(cx)));
+    let centred = Bounds::new(point(px(320.), px(140.)), size(px(1280.), px(800.)));
+    assert_eq!(options.window_bounds, Some(WindowBounds::Windowed(centred)));
 }

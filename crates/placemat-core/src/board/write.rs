@@ -196,8 +196,8 @@ fn over_limit(board: &Board) -> Result<(), WriteError> {
     let (mut points, mut strings) = (0, 0);
     let mut unknown = board_unknown_written(&board.header, &board.keyed, &board.unkeyed);
     for e in board.elements() {
-        unknown += unknown_written(e);
         let u = usage(e);
+        unknown += u.unknown_bytes;
         if u.points > LIMITS.points_per_element {
             return fail(Limit::PointsPerElement);
         }
@@ -476,7 +476,9 @@ pub(crate) fn fixed(value: i64, digits: u32) -> String {
 #[cfg(test)]
 mod tests {
     use super::{WriteError, check_size, entry_text, fixed, node_text, write};
-    use crate::board::{Board, Boxed, Element, ElementId, Kind, LIMITS, Point, Seed, Size, ZKey};
+    use crate::board::{
+        Board, Boxed, Element, ElementId, Kind, LIMITS, Path, Point, Seed, Size, ZKey,
+    };
     use crate::kdl::{ReadLimits, parse};
 
     #[test]
@@ -519,6 +521,69 @@ mod tests {
             b.elements.insert(id, e);
         }
         assert_eq!(write(&b), Err(WriteError::OverLimit { limit: "elements" }));
+    }
+
+    /// A board holding `elements` as given, past the mutators' checks.
+    fn built(elements: impl IntoIterator<Item = Element>) -> Board {
+        let mut b = Board::new();
+        for e in elements {
+            b.elements.insert(e.id.clone(), e);
+        }
+        b
+    }
+
+    fn element(i: usize, kind: Kind) -> Element {
+        let id = ElementId::new(&format!("e{i}")).unwrap();
+        Element::new(id, Seed::new(1).unwrap(), ZKey::new("a1").unwrap(), kind)
+    }
+
+    fn pen(i: usize, points: usize) -> Element {
+        let path = Path::new(Point::new(0, 0), vec![Point::new(0, 0); points]);
+        element(i, Kind::Freedraw(path))
+    }
+
+    fn labelled(i: usize, bytes: usize) -> Element {
+        let mut boxed = Boxed::new(Point::new(0, 0), Size::new(1, 1));
+        boxed.label = Some("a".repeat(bytes));
+        element(i, Kind::Rect(boxed))
+    }
+
+    fn over(limit: &'static str) -> Result<String, WriteError> {
+        Err(WriteError::OverLimit { limit })
+    }
+
+    #[test]
+    fn the_backstop_refuses_points_past_either_limit() {
+        let per = LIMITS.points_per_element;
+        assert_eq!(write(&built([pen(0, per + 1)])), over("points_per_element"));
+        let full = (0..=LIMITS.points_total / per).map(|i| pen(i, per));
+        assert_eq!(write(&built(full)), over("points_total"));
+    }
+
+    #[test]
+    fn the_backstop_refuses_string_bytes_past_either_limit() {
+        let each = LIMITS.string_bytes_each;
+        assert_eq!(
+            write(&built([labelled(0, each + 1)])),
+            over("string_bytes_each")
+        );
+        let full = (0..=LIMITS.string_bytes_total / each).map(|i| labelled(i, each));
+        assert_eq!(write(&built(full)), over("string_bytes_total"));
+    }
+
+    #[test]
+    fn the_backstop_counts_an_elements_unknown_bytes_once() {
+        // ` k=""` around the blob writes five bytes, so a blob of budget - 5 fills it exactly.
+        let with_blob = |n: usize| {
+            let mut e = labelled(0, 0);
+            e.unknown.opener.push(format!("k=\"{}\"", "a".repeat(n)));
+            built([e])
+        };
+        assert!(write(&with_blob(LIMITS.unknown_bytes_total - 5)).is_ok());
+        assert_eq!(
+            write(&with_blob(LIMITS.unknown_bytes_total - 4)),
+            over("unknown_bytes_total")
+        );
     }
 
     #[test]

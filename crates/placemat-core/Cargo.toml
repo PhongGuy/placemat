@@ -34,4 +34,6 @@ libc.workspace = true
 [dev-dependencies]
 kdl.workspace = true
 minisign.workspace = true
+placemat-rules = { path = "../placemat-rules" }
+potluck-kind = { git = "https://github.com/PhongGuy/potluck", tag = "potluck-kind-v0.1.0", version = "0.1" }
 tempfile.workspace = true

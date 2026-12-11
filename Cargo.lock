@@ -5817,6 +5817,8 @@ dependencies = [
  "libc",
  "minisign",
  "minisign-verify",
+ "placemat-rules",
+ "potluck-kind",
  "resvg 0.49.0",
  "roughr",
  "semver",
@@ -5829,6 +5831,13 @@ dependencies = [
  "ttf-parser",
  "ureq",
  "url",
+]
+
+[[package]]
+name = "placemat-rules"
+version = "0.1.0"
+dependencies = [
+ "potluck-kind",
 ]
 
 [[package]]
@@ -5957,6 +5966,11 @@ dependencies = [
  "writeable",
  "zerovec",
 ]
+
+[[package]]
+name = "potluck-kind"
+version = "0.1.0"
+source = "git+https://github.com/PhongGuy/potluck?tag=potluck-kind-v0.1.0#e56d4285233ee8a03119d3bd812ad94300602a59"
 
 [[package]]
 name = "powerfmt"

@@ -40,7 +40,9 @@ lint:
 	$(CARGO) clippy $(LOCKED) --workspace --all-targets --all-features -- -Dwarnings
 
 # Unit tests never open a window, so the display variables go.
+# The xtask graph test reads every target's crates offline, so they are fetched first.
 test:
+	$(CARGO) fetch $(LOCKED)
 	env -u WAYLAND_DISPLAY -u DISPLAY $(CARGO) test $(LOCKED) --workspace
 
 # The pilot package sits outside the workspace, with its own lock, so the gate never builds it.

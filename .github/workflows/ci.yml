@@ -135,6 +135,9 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Clippy
         run: cargo clippy --locked --workspace --all-targets --all-features -- -Dwarnings
+      # Clippy fetched only this host's crates; the xtask graph test reads every target's offline.
+      - name: Fetch every target's crates
+        run: cargo fetch --locked
       # The pilot host is its own workspace and is not run here.
       - name: Tests
         run: cargo test --locked --workspace --no-fail-fast

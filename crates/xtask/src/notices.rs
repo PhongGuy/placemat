@@ -14,20 +14,16 @@ pub fn version_ok(version_output: &str) -> bool {
     version_output.trim() == format!("cargo-about {ABOUT_VERSION}")
 }
 
-/// The `cargo` arguments that render `<root>/about.hbs` into `out` under `<root>/about.toml`.
+/// The `cargo` arguments that render `<root>/about.hbs` into `out` under `<root>/about.toml`,
+/// over the app's dependency graph only, so crates that never ship stay off the page.
 pub fn generate_args(root: &Path, out: &Path) -> Vec<OsString> {
-    let mut args: Vec<OsString> = [
-        "about",
-        "generate",
-        "--workspace",
-        "--locked",
-        "--offline",
-        "--fail",
-        "--config",
-    ]
-    .into_iter()
-    .map(OsString::from)
-    .collect();
+    let mut args: Vec<OsString> = vec!["about".into(), "generate".into(), "--manifest-path".into()];
+    args.push(root.join("crates/placemat-app/Cargo.toml").into());
+    args.extend(
+        ["--locked", "--offline", "--fail", "--config"]
+            .into_iter()
+            .map(OsString::from),
+    );
     args.push(root.join("about.toml").into());
     args.push("--output-file".into());
     args.push(out.into());

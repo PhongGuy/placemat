@@ -2,7 +2,7 @@
 
 ## Overview
 
-A release is a `v<version>` tag. Pushing it runs `.github/workflows/release.yml`, which checks that the tag matches the workspace version, that `assets/update/keys.txt` holds a real key, and that no commit since the previous tag credits an AI agent. It then builds the five targets (Linux x86_64 and arm64, Windows x64, macOS Apple silicon and Intel), adds a copy of every package under a name without the version (such as `Placemat_aarch64.dmg`, for `/releases/latest/download/` links), writes one `SHA256SUMS` over every package, writes the update manifest `latest.json`, signs it, checks the signature against the committed keys, attests every file and drafts a GitHub release. The draft's notes come from `packaging/release-notes.md`, with the version filled in and a What's Changed section taken from GitHub's generated notes since the previous tag, grouped by label through `.github/release.yml`; `scripts/release-notes.sh v<version>` prints the same notes locally with an authenticated `gh`. A human reviews the draft and publishes it. Nothing is published automatically.
+A release is a `v<version>` tag. Pushing it runs `.github/workflows/release.yml`, which checks that the tag matches the workspace version, that `assets/update/keys.txt` holds a real key, and that no commit since the previous `v*` tag credits an AI agent. It then builds the five targets (Linux x86_64 and arm64, Windows x64, macOS Apple silicon and Intel), adds a copy of every package under a name without the version (such as `Placemat_aarch64.dmg`, for `/releases/latest/download/` links), writes one `SHA256SUMS` over every package, writes the update manifest `latest.json`, signs it, checks the signature against the committed keys, attests every file and drafts a GitHub release. The draft's notes come from `packaging/release-notes.md`, with the version filled in and a What's Changed section taken from GitHub's generated notes since the previous tag, grouped by label through `.github/release.yml`; `scripts/release-notes.sh v<version>` prints the same notes locally with an authenticated `gh`. A human reviews the draft and publishes it. Nothing is published automatically.
 
 Dry runs have built every platform on real runners, and the Linux set has passed `sha256sum -c SHA256SUMS` with the icon, notices and font licences inside the `.deb`. The signing, attestation and draft jobs only run on a tag, so the first release is their first run.
 
@@ -12,7 +12,7 @@ The app icon and the in-app updater are both in place: the icon's sources are in
 
 ## Who acts
 
-Pushing a tag, publishing the draft, uploading anything and dispatching any workflow run are the maintainer's own actions, each taken only with their explicit approval.
+Pushing a release `v*` tag, publishing the draft, uploading anything and dispatching any workflow run are the maintainer's own actions, each taken only with their explicit approval. A rules crate tag is not a release; see Rules crate tags.
 
 ## Signing
 
@@ -86,6 +86,10 @@ The platform tokens are `linux`, `windows`, `macos-arm64` and `macos-intel`. The
 3. `git push origin v<version>`
 
 The guard fails on a tag that does not match the workspace version, before any build starts. A branch can only start a dry run.
+
+## Rules crate tags
+
+`placemat-rules-vX.Y.Z` tags the `placemat-rules` crate, which Potluck pins by tag; the first is `placemat-rules-v0.1.0`. It is an annotated tag on a `master` merge commit, pushed once the crate's pull request has merged and master CI is green. It does not start with `v`, so `release.yml` never runs, and `scripts/release.sh` builds only `placemat-app`. It is not an app release and needs no maintainer approval. A tag never moves; a fix is a new patch tag.
 
 ## Draft review
 

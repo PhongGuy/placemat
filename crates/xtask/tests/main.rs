@@ -7,7 +7,9 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 mod fake_exe;
+mod graph;
 mod icons;
 mod notices;
 mod packager_config;
 mod packager_metadata;
+mod rules_crate;

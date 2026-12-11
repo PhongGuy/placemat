@@ -87,7 +87,8 @@ fn generate_args_name_the_committed_config_and_template() {
     let want: Vec<OsString> = [
         "about",
         "generate",
-        "--workspace",
+        "--manifest-path",
+        "/r/crates/placemat-app/Cargo.toml",
         "--locked",
         "--offline",
         "--fail",
@@ -145,11 +146,13 @@ fn out_receives_the_generated_page() {
     );
     let log = fake.log();
     assert_eq!(log.len(), 2, "{log:?}");
-    assert!(
-        log[1].starts_with("about generate --workspace --locked --offline --fail --config "),
-        "{}",
-        log[1]
+    let manifest = xtask::workspace_root().join("crates/placemat-app/Cargo.toml");
+    let head = format!(
+        "about generate --manifest-path {} --locked --offline --fail --config ",
+        manifest.display()
     );
+    assert!(log[1].starts_with(&head), "{}", log[1]);
+    assert!(!log[1].contains("--workspace"), "{}", log[1]);
     assert!(log[1].ends_with("/about.hbs"), "{}", log[1]);
 }
 

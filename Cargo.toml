@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/placemat-core", "crates/placemat-app", "crates/xtask"]
+members = ["crates/placemat-core", "crates/placemat-app", "crates/placemat-rules", "crates/xtask"]
 # The pilot crate pins its own gpui-pilot host and keeps its own lock.
 exclude = ["tools/placemat-pilot"]
 resolver = "3"

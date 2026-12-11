@@ -85,6 +85,11 @@ pub(crate) fn hachure_gap(stroke_width: f32, extent: f32) -> f32 {
         .max(extent / HACHURE_LINES_MAX)
 }
 
+/// How far a rough line bows from its chord, as a multiple of its offset: rough.js's default.
+const BOWING: f32 = 1.0;
+/// The most a rough line's ends and bow stray, in world units: rough.js's default.
+const MAX_RANDOMNESS_OFFSET: f32 = 2.0;
+
 /// The jitter inputs shared by every roughr call for one element, in world units.
 struct Style {
     seed: u64,
@@ -680,13 +685,15 @@ fn traced(vertices: &[(f64, f64)]) -> Vec<Op> {
     ops
 }
 
-/// roughr options for one call: the element's jitter, a dummy colour (paint applies the
-/// element's own), and the capped hachure gap on a filled shape only.
+/// roughr options for one call: the element's jitter bowed as rough.js bows it, a dummy colour
+/// (paint applies the element's own), and the capped hachure gap on a filled shape only.
 fn options(style: &Style, fill: Option<FillStyle>, extent: f32) -> Options {
     let mut options = Options {
         seed: Some(style.seed),
         stroke_width: Some(style.width),
         roughness: Some(style.roughness),
+        bowing: Some(BOWING),
+        max_randomness_offset: Some(MAX_RANDOMNESS_OFFSET),
         ..Options::default()
     };
     if let Some(fill) = fill {

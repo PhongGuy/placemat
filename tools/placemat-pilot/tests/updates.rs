@@ -472,6 +472,12 @@ async fn wrong_bytes_end_in_a_final_failure() {
     );
 
     pilot.ok("close", json!({"keep_data": true})).await;
+    assert_eq!(
+        artifact_requests(&server),
+        1,
+        "a final failure fetched again: {:?}",
+        server.seen()
+    );
     let target = data.join("Placemat.AppImage");
     assert_eq!(std::fs::read(&target).unwrap(), placemat_pilot::STAND_IN);
     assert!(
@@ -479,6 +485,128 @@ async fn wrong_bytes_end_in_a_final_failure() {
         "{:?}",
         staged_leftovers(&data)
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn restart_installs_then_logs_the_refused_relaunch() {
+    let artifact = b"placemat 99.0.0 pilot artifact\n".to_vec();
+    let (server, key_line) = feed(&artifact, vec![Reply::Body(artifact.clone())]);
+    let pilot = Pilot::start().await;
+    let launched = pilot.ok("launch", owned_launch(&server, &key_line)).await;
+    let data = data_dir(&launched);
+    let target = data.join("Placemat.AppImage");
+
+    notice_reads(&pilot, &server, VERSION_AVAILABLE).await;
+    click(&pilot, "update-install").await;
+    let tree = notice_reads(&pilot, &server, "Placemat 99.0.0 installs when you quit.").await;
+    node(&tree, "update-restart");
+
+    // Restart quits the app on its own: the quit hook installs before the process ends, so
+    // the artifact landing before any close proves the click quit.
+    click(&pilot, "update-restart").await;
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while std::fs::read(&target).ok().as_deref() != Some(artifact.as_slice()) {
+        assert!(
+            Instant::now() < deadline,
+            "Restart never installed; the feed saw {:?}",
+            server.seen()
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    let closed = pilot.ok("close", json!({"keep_data": true})).await;
+    let log = closed["log_tail"].as_str().unwrap_or("");
+    let refused = format!(
+        "placemat: relaunch after update failed: the pilot never relaunches {}",
+        std::fs::canonicalize(&target).unwrap().display()
+    );
+    assert!(
+        log.contains(&refused),
+        "no refused relaunch in the log: {log}"
+    );
+    assert!(!log.contains("update install failed"), "{log}");
+    assert_eq!(artifact_requests(&server), 1, "{:?}", server.seen());
+    assert!(
+        staged_leftovers(&data).is_empty(),
+        "{:?}",
+        staged_leftovers(&data)
+    );
+}
+
+/// The file names in `dir`, sorted.
+fn names(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_launch_sweeps_what_a_gone_process_staged() {
+    // A first launch makes the data dir the stand-in lives in; it is kept for the second.
+    let pilot = Pilot::start().await;
+    pilot.ok("launch", launch_args("headless")).await;
+    let closed = pilot.ok("close", json!({"keep_data": true})).await;
+    let data = data_dir(&closed);
+
+    // Swept: a staged file and a `.part` with no lock, a name without a nonce, and a nonce
+    // whose lock is unlocked and past the minute's grace.
+    let gone = [
+        "placemat-update-0123456789abcdef-99.0.0.AppImage",
+        "placemat-update-0123456789abcdef-99.0.0.AppImage.part",
+        "placemat-update-legacy.AppImage",
+        "placemat-update-1111111111111111.lock",
+        "placemat-update-1111111111111111-99.0.0.AppImage",
+    ];
+    for name in gone {
+        std::fs::write(data.join(name), b"leftover").unwrap();
+    }
+    let aged = std::time::SystemTime::now() - Duration::from_secs(120);
+    std::fs::File::options()
+        .write(true)
+        .open(data.join("placemat-update-1111111111111111.lock"))
+        .unwrap()
+        .set_modified(aged)
+        .unwrap();
+    // Kept: a fresh unlocked lock (inside the grace), a live claim whose lock this test
+    // holds with its staged file, and a file the updater never names.
+    let held_lock = data.join("placemat-update-3333333333333333.lock");
+    let held = std::fs::File::create(&held_lock).unwrap();
+    held.lock().unwrap();
+    let kept = [
+        "notes.txt",
+        "placemat-update-2222222222222222.lock",
+        "placemat-update-3333333333333333-99.0.0.AppImage",
+    ];
+    for name in kept {
+        std::fs::write(data.join(name), b"keep").unwrap();
+    }
+
+    let mut args = launch_args("headless");
+    args["keep_data"] = json!(true);
+    args["env"] = json!({ "PLACEMAT_PILOT_INSTALL": "appimage" });
+    pilot.ok("launch", args).await;
+    let after = names(&data);
+    pilot.ok("close", json!({})).await;
+    drop(held);
+
+    for name in gone {
+        assert!(
+            !after.contains(&name.to_owned()),
+            "{name} survived: {after:?}"
+        );
+    }
+    for name in kept
+        .into_iter()
+        .chain(["placemat-update-3333333333333333.lock", "Placemat.AppImage"])
+    {
+        assert!(
+            after.contains(&name.to_owned()),
+            "{name} was swept: {after:?}"
+        );
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -237,13 +237,15 @@ impl Element for BoardElement {
         if let Some((e, d)) = &self.draft {
             draws.extend(draft_draws(e, d, view, corner));
         }
-        // While a resize runs, its draft's bounds stand in for a line's or arrow's outline.
+        // While a resize runs, its draft's bounds stand in for a line's or arrow's outline, and
+        // while a move runs, the handles travel by the same offset the moved shapes paint at.
         let draft = tool
             .resizing()
             .and(self.draft.as_ref().map(|(_, d)| d.bounds));
+        let offset = drag.map_or((0.0, 0.0), |(offset, _)| offset);
         let focus = tool
             .handle_target(doc)
-            .map(|e| handles::focus(e, doc.board(), editor.measure(), draft, camera));
+            .map(|e| handles::focus(e, doc.board(), editor.measure(), draft, offset, camera));
         let (outlines, marquee) = overlay(
             &items,
             doc.selection(),

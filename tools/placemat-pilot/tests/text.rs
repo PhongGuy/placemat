@@ -243,6 +243,23 @@ async fn an_input_method_cancel_keeps_the_editor_and_a_click_away_commits_the_pr
     );
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_middle_press_on_the_editor_keeps_the_session() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let (pilot, path) = launched(dir.path(), &boxes(None), None).await;
+    edit(&pilot, "shape-r1").await;
+    pilot.ok("type", json!({"text": "Plan"})).await;
+    let tree = pilot.ok("tree", json!({})).await;
+    let inside = centre(rect(node(&tree, "text-editor")));
+    pilot
+        .ok("click", json!({"target": inside, "button": "middle"}))
+        .await;
+    assert!(editing(&pilot).await, "the middle press reached the board");
+    pilot.ok("key", json!({"keys": "escape"})).await;
+    pilot.ok("key", json!({"keys": "ctrl-s"})).await;
+    assert_eq!(saved(&path, "r1").as_deref(), Some("Plan"));
+}
+
 /// At zoom 1 and 2, edits r1's long label down to "Zz": the overlay paints, no canvas ink is
 /// left in the old label's band left of the overlay, and the box's left outline still paints.
 async fn label_hides_under_the_editor(appearance: &str, ink: [u8; 3]) {

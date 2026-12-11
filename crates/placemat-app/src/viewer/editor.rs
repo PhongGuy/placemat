@@ -614,8 +614,10 @@ impl BoardEditor {
                 .capture_action(cx.listener(|this, _: &Escape, window, cx| {
                     this.escape_text(window, cx);
                 }))
-                // A press inside the overlay belongs to the input, never to the board under it.
+                // A press inside the overlay belongs to the input, never to the board under it,
+                // which listens for both the left and the middle button.
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
                 .child(wheel_catcher(cx.entity().downgrade()))
                 .child(Textarea::new(&session.input))
                 .into_any_element(),

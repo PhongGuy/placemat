@@ -6,8 +6,9 @@ rust-version = "1.100"
 license = "MIT OR Apache-2.0"
 publish = false
 
-# Its own workspace root, so cargo never walks up into an enclosing checkout and the host's
-# test-support features never reach the app's workspace.
+# Its own workspace root, so cargo never walks up into an enclosing checkout. The host turns
+# on gpui-kit's test-support features, and kept apart they stay out of the app's normal and
+# release builds. The app's tests turn them on too, through a dev-dependency only tests see.
 [workspace]
 
 [lints.rust]

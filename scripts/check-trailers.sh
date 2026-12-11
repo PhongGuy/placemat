@@ -1,16 +1,18 @@
 #!/usr/bin/env bash
-# Fails when a commit since the previous tag credits an AI agent, as judged by the same library as
-# the PR attribution check; a human Co-authored-by passes.
-# Usage: check-trailers.sh [REV] (default HEAD). With no earlier tag, REV's whole history is checked.
+# Fails when a commit since the previous `v*` tag credits an AI agent, as judged by the same
+# library as the PR attribution check; a human Co-authored-by passes.
+# Usage: check-trailers.sh [REV] (default HEAD). With no earlier `v*` tag, REV's whole history is
+# checked.
 set -euo pipefail
 
 rev=${1:-HEAD}
 # shellcheck source=../.github/scripts/attribution-lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/../.github/scripts/attribution-lib.sh"
 
-# The previous tag is the nearest one strictly before REV; describe fails on a root commit or an
-# untagged history, and both mean "check everything".
-if prev=$(git describe --tags --abbrev=0 "$rev^" 2> /dev/null); then
+# The previous release is the nearest `v*` tag strictly before REV, so a rules crate tag never
+# moves the start; describe fails on a root commit or an untagged history, and both mean "check
+# everything".
+if prev=$(git describe --tags --abbrev=0 --match 'v*' "$rev^" 2> /dev/null); then
   range="$prev..$rev"
   since=$prev
 else

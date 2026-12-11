@@ -1,5 +1,6 @@
-//! Refusal precedence: the first refusal in file order wins, except the unknown-bytes budget,
-//! which is whole-board and checked after every element is read.
+//! Refusal precedence: after the reader's whole-file checks (syntax, `nodes`, `entries`, a string
+//! past the reader's bound), the first refusal in file order wins, except the unknown-bytes
+//! budget, which is whole-board and checked after every element is read.
 
 use placemat_core::board::{LIMITS, LoadError, load};
 

@@ -132,8 +132,8 @@ pub enum LoadError {
     #[error("board {limit} limit exceeded")]
     OverLimit {
         /// The exceeded [`super::Limits`] field, or `nodes` or `entries` for the reader's bounds,
-        /// or `string_bytes_each` with no id for a string past the reader's bound. When a board
-        /// breaks several limits, this names the first refusal in file order.
+        /// or `string_bytes_each` with no id for a string past the reader's bound. After the
+        /// reader's whole-file checks, this names the first refusal in file order.
         limit: &'static str,
         /// The element that crossed a per-element or running limit.
         id: Option<ElementId>,
@@ -182,7 +182,8 @@ pub(crate) fn newer_than_build(bytes: &[u8]) -> Option<u32> {
 /// missing id becomes a free end at the arrow's other end, clamped to ±2^24, each with a warning.
 /// A load that keeps unknown data reports one [`Warning::NewerData`] first.
 ///
-/// The first refusal in file order wins: each element is checked against the per-element
+/// After the reader's whole-file checks (syntax, `nodes`, `entries`, a string past the reader's
+/// bound), the first refusal in file order wins: each element is checked against the per-element
 /// limits and the running totals as it is read, before any later element. `unknown_bytes_total`
 /// is a whole-board budget checked after every element, so an invalid element wins over it. A
 /// running total crossed by a duplicate id names the id as written, since renaming comes later.

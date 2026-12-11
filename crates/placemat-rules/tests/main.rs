@@ -11,5 +11,7 @@
     clippy::missing_assert_message
 )]
 
+mod board;
+mod common;
 mod contract;
 mod marker;

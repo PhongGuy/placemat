@@ -6,9 +6,10 @@
 
 #![deny(missing_docs)]
 
-use potluck_kind::{Change, Finding, RuleSet, SeedFile};
+use potluck_kind::{Blob, Change, Code, Finding, RuleSet, SeedFile};
 
 mod header;
+mod text;
 
 /// The rule set for kind `placemat`.
 pub const RULE_SET: &dyn RuleSet = &Placemat;
@@ -18,6 +19,14 @@ pub const MAX_BOARD_BYTES: usize = 1 << 20;
 
 /// The marker's first line before its version digits.
 const MARKER_PREFIX: &[u8] = b"placemat-workspace version=";
+
+/// A board's first line before its version digits.
+const BOARD_PREFIX: &[u8] = b"placemat-board version=";
+
+const BOARD_TOO_LARGE: &str = "board_too_large";
+const BOARD_NOT_TEXT: &str = "board_not_text";
+const BOARD_HEADER: &str = "board_header";
+const BOARD_VERSION: &str = "board_version";
 
 #[derive(Debug)]
 struct Placemat;
@@ -58,8 +67,35 @@ impl RuleSet for Placemat {
             .is_some_and(|tail| tail.eq_ignore_ascii_case(b".board"))
     }
 
-    fn check(&self, _change: &Change<'_>) -> Vec<Finding> {
-        Vec::new()
+    fn check(&self, change: &Change<'_>) -> Vec<Finding> {
+        // Only the pushed side matters; size and text gate the header, so each ends the check.
+        let path = change.path();
+        if !self.reads(path) {
+            return Vec::new();
+        }
+        let Some(new) = change.new_blob() else {
+            return Vec::new();
+        };
+        let Blob::Bytes(bytes) = new else {
+            return vec![Finding::new(Code::SecretValue, BOARD_TOO_LARGE, path)];
+        };
+        if bytes.len() > MAX_BOARD_BYTES {
+            let finding = Finding::new(Code::SecretValue, BOARD_TOO_LARGE, path);
+            return vec![finding.with_detail(&bytes.len().to_string())];
+        }
+        if let Some(at) = text::first_bad_byte(bytes) {
+            let finding = Finding::new(Code::SecretValue, BOARD_NOT_TEXT, path);
+            return vec![finding.with_detail(&at.to_string())];
+        }
+        // The loader parses the digits as a number, so leading zeros name the same version.
+        match header::version(bytes, BOARD_PREFIX) {
+            None => vec![Finding::new(Code::FormatUnsupported, BOARD_HEADER, path)],
+            Some(digits) if digits.parse::<u32>() != Ok(1) => {
+                let finding = Finding::new(Code::FormatUnsupported, BOARD_VERSION, path);
+                vec![finding.with_detail(digits)]
+            }
+            Some(_) => Vec::new(),
+        }
     }
 
     fn seed(&self) -> Vec<SeedFile> {

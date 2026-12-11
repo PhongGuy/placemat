@@ -50,15 +50,20 @@ pub fn window_options() -> WindowOptions {
     }
 }
 
-/// Opens the main window, opening the board at `path` into it when one is named. The caller
-/// has run `gpui_kit::init` and `theme::install`.
-pub fn start(cx: &mut App, path: Option<PathBuf>) -> gpui_kit::Result<AnyWindowHandle> {
-    let (window, _) = gpui_kit::open_window(window_options(), cx, |window, cx| {
+/// Opens the main window, opening the board at `path` into it when one is named, and returns
+/// the open task; dropping it cancels the open. The caller has run `gpui_kit::init` and
+/// `theme::install`.
+pub fn start(
+    cx: &mut App,
+    path: Option<PathBuf>,
+) -> gpui_kit::Task<gpui_kit::Result<AnyWindowHandle>> {
+    let opening = gpui_kit::open_window(window_options(), cx, |window, cx| {
         // X11 takes its window class only from this call, never from the options' app id.
         window.set_app_id(APP_ID);
         cx.new(|cx| MainView::new(window, path, cx))
-    })?;
-    Ok(window)
+    });
+    // The caller wants only the handle, so the view is dropped once the window holds it.
+    cx.spawn(async move |_| Ok(opening.await?.0))
 }
 
 /// The app-wide setup the binary runs after the theme: the updater and the one quit hook.

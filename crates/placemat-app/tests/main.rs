@@ -26,3 +26,17 @@ mod update_model;
 mod update_quit;
 mod update_text;
 mod window;
+
+/// The output of a task the test has already run to completion, such as an `open_window`
+/// request after `run_until_parked`; panics if it is still pending.
+pub fn ready<T: 'static>(task: gpui_kit::Task<T>) -> T {
+    use std::future::Future as _;
+    let mut task = std::pin::pin!(task);
+    match task
+        .as_mut()
+        .poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
+    {
+        std::task::Poll::Ready(output) => output,
+        std::task::Poll::Pending => panic!("the task has not finished; run the executor first"),
+    }
+}

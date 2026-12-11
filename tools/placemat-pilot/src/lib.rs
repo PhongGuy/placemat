@@ -1,11 +1,11 @@
 //! Placemat under gpui-pilot's headless host: the launch glue an agent drives.
 
 use std::ffi::{OsStr, OsString};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{Context as _, bail};
-use gpui_kit::{App, AssetSource};
+use gpui_kit::{AnyWindowHandle, App, AssetSource, Task};
 use gpui_pilot_host::{Launch as PilotLaunch, PilotApp};
 use placemat_app::launch::{self, Launch};
 use placemat_app::updates;
@@ -37,22 +37,32 @@ impl PilotApp for Placemat {
         placemat_app::app::on_quit(cx);
     }
 
-    /// Opens the window as the app's own command line would, so `launch.args` name the board.
-    fn open(&self, launch: &PilotLaunch, cx: &mut App) -> anyhow::Result<()> {
-        let path = match launch::parse(launch.args.iter().map(Into::into))? {
-            Launch::Open { path } => path,
-            other => bail!("the pilot host only opens the window, not {other:?}"),
-        };
-        match parse_install(std::env::var_os(INSTALL_VAR).as_deref())? {
-            PilotInstall::Source => updates::init(cx),
-            PilotInstall::AppImage => {
-                let kind = stand_in(&launch.data_dir, &std::env::current_exe()?)?;
-                updates::init_as(cx, kind, Arc::new(NoRelaunch));
-            }
+    /// Opens the window as the app's own command line would, so `launch.args` name the board;
+    /// a refused launch resolves to its error without opening anything.
+    fn open(&self, launch: PilotLaunch, cx: &mut App) -> Task<anyhow::Result<AnyWindowHandle>> {
+        match prepare(&launch, cx) {
+            Ok(path) => placemat_app::app::start(cx, path),
+            Err(e) => Task::ready(Err(e)),
         }
-        placemat_app::app::start(cx, path)?;
-        Ok(())
     }
+}
+
+/// Parses the launch's args and starts the updater as [`INSTALL_VAR`] names; the board path
+/// to open, or Err naming what was refused.
+fn prepare(launch: &PilotLaunch, cx: &mut App) -> anyhow::Result<Option<PathBuf>> {
+    let path = match launch::parse(launch.args.iter().map(Into::into))? {
+        Launch::Open { path } => path,
+        other => bail!("the pilot host only opens the window, not {other:?}"),
+    };
+    // The updater starts before the window, so its sweep of leftovers runs before `Hello`.
+    match parse_install(std::env::var_os(INSTALL_VAR).as_deref())? {
+        PilotInstall::Source => updates::init(cx),
+        PilotInstall::AppImage => {
+            let kind = stand_in(&launch.data_dir, &std::env::current_exe()?)?;
+            updates::init_as(cx, kind, Arc::new(NoRelaunch));
+        }
+    }
+    Ok(path)
 }
 
 /// The install the launch's updater runs as.

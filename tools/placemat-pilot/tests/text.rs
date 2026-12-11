@@ -140,6 +140,36 @@ async fn board_redo_stands_down_while_the_editor_has_the_keys() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn board_undo_stands_down_while_the_editor_has_the_keys() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let (pilot, path) = launched(dir.path(), &boxes(Some("Old")), None).await;
+    let tree = pilot.ok("tree", json!({})).await;
+    pilot
+        .ok(
+            "click",
+            json!({"target": centre(rect(node(&tree, "shape-r2")))}),
+        )
+        .await;
+    pilot.ok("key", json!({"keys": "delete"})).await;
+    edit(&pilot, "shape-r1").await;
+    pilot.ok("type", json!({"text": "x"})).await;
+    // The first Ctrl+Z takes back the typing; the second finds the editor's history empty and
+    // must stop there, not undo the delete underneath.
+    pilot.ok("key", json!({"keys": "ctrl-z"})).await;
+    pilot.ok("key", json!({"keys": "ctrl-z"})).await;
+    let tree = pilot.ok("tree", json!({})).await;
+    assert!(
+        find_node(&tree, "shape-r2").is_none(),
+        "undo reached the board: {tree}"
+    );
+    assert!(find_node(&tree, "text-editor").is_some(), "{tree}");
+    pilot.ok("key", json!({"keys": "escape"})).await;
+    pilot.ok("key", json!({"keys": "ctrl-s"})).await;
+    assert_eq!(saved(&path, "r1"), Some("Old".to_owned()));
+    assert_eq!(saved(&path, "r2"), None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_line_past_the_cap_is_refused_and_its_text_kept() {
     let dir = tempfile::TempDir::new().unwrap();
     let (pilot, path) = launched(dir.path(), &boxes(None), None).await;

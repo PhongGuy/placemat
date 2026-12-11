@@ -22,11 +22,13 @@ fn layout() -> LineLayout {
         runs: vec![
             ShapedRun {
                 font_id: FontId(3),
-                glyphs: vec![glyph(1, 0.0, 0.0, 0, false), glyph(2, 40.0, 0.0, 1, false)],
+                glyphs: [glyph(1, 0.0, 0.0, 0, false), glyph(2, 40.0, 0.0, 1, false)]
+                    .into_iter()
+                    .collect(),
             },
             ShapedRun {
                 font_id: FontId(4),
-                glyphs: vec![glyph(9, 70.0, -4.0, 2, true)],
+                glyphs: [glyph(9, 70.0, -4.0, 2, true)].into_iter().collect(),
             },
         ],
         len: 6,

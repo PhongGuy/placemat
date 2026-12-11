@@ -12,11 +12,11 @@ use placemat_core::scene::{Camera, LABEL_MIN_PX, Scene, TextMeasure, label_px};
 use crate::viewer::editor::refusal;
 
 /// The kit's caret width (gpui-base input/base/blink_cursor.rs:8, not exported).
-pub const CARET_PX: f32 = 1.0;
+const CARET_PX: f32 = 1.0;
 
 /// How close the caret may come to the input's right edge before the kit scrolls it into
 /// view, in screen px (gpui-base's `RIGHT_MARGIN` in input/base/element.rs, not exported).
-pub const KIT_SCROLL_MARGIN_PX: f32 = 10.0;
+const KIT_SCROLL_MARGIN_PX: f32 = 10.0;
 
 /// The room the box keeps past the widest line on a display of `scale` device pixels per
 /// logical pixel: the caret, one device pixel, and the kit's scroll margin, so the input never

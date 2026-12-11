@@ -12,9 +12,6 @@ use common::{Pilot, find_node, node};
 use placemat_core::board::write;
 use serde_json::json;
 
-/// Past two of the app's 2 s file polls, so a change on disk has been seen.
-const PAST_TWO_POLLS: Duration = Duration::from_millis(4500);
-
 #[tokio::test(flavor = "multi_thread")]
 async fn saving_while_editing_saves_the_typed_label() {
     let dir = tempfile::TempDir::new().unwrap();
@@ -132,8 +129,7 @@ async fn a_refused_commit_stops_saving_replacing_and_closing() {
     pilot.ok("key", json!({"keys": "escape"})).await;
     edit(&pilot, "shape-r1").await;
     pilot.ok("type", json!({"text": "x".repeat(257)})).await;
-    std::fs::write(&path, write(&boxes(Some("Theirs"))).unwrap()).unwrap();
-    tokio::time::sleep(PAST_TWO_POLLS).await;
+    changed_and_seen(&pilot, &path).await;
     assert!(pilot.ok("dialog", json!({})).await.get("dialog").is_none());
     // A reload would replace the board's editor and with it the session.
     assert!(editing(&pilot).await, "the board was reloaded");
@@ -227,8 +223,7 @@ async fn a_file_change_leaves_a_composition_alone() {
     pilot.ok("type", json!({"text": "x".repeat(257)})).await;
     let composing = pilot.ok("compose", json!({"text": "日本"})).await;
     assert_eq!(composing["composing"], json!(true), "{composing}");
-    std::fs::write(&path, write(&boxes(Some("Theirs"))).unwrap()).unwrap();
-    tokio::time::sleep(PAST_TWO_POLLS).await;
+    changed_and_seen(&pilot, &path).await;
     // Cancelling removes the marked text only if no poll tick unmarked it. One backspace then
     // brings the label within the cap, so the next tick commits it and asks about the change.
     pilot.ok("compose", json!({"end": "cancel"})).await;
@@ -243,6 +238,25 @@ async fn a_file_change_leaves_a_composition_alone() {
         json!("x".repeat(256)),
         "the composition was cut off"
     );
+}
+
+/// Replaces the file with a board labelled "Theirs" and returns once a file poll has read it.
+/// The file goes missing until the app notes it, then comes back changed; the note clears on
+/// the same tick that reacts to the change.
+async fn changed_and_seen(pilot: &Pilot, path: &Path) {
+    let board = write(&boxes(Some("Theirs"))).unwrap();
+    std::fs::remove_file(path).unwrap();
+    let note = json!({"id": ["board-missing"]});
+    pilot
+        .ok("wait", json!({"target": note, "timeout_ms": 8000}))
+        .await;
+    std::fs::write(path, board).unwrap();
+    pilot
+        .ok(
+            "wait",
+            json!({"target": note, "gone": true, "timeout_ms": 8000}),
+        )
+        .await;
 }
 
 /// Wait up to ten seconds for the "changed on disk" prompt and fail if it never opens.

@@ -363,7 +363,7 @@ fn map(text: &str, body: &[Node], version: u32) -> Result<Mapping, LoadError> {
     let mut unknown_keys = Vec::new();
     let mut totals = Usage::default();
     for (index, node) in body.iter().enumerate() {
-        let Some(lines) = lines_of(&node.name) else {
+        let Some(shape) = Shape::of(&node.name) else {
             match node.entries.first() {
                 Some(Entry {
                     key: None,
@@ -384,9 +384,8 @@ fn map(text: &str, body: &[Node], version: u32) -> Result<Mapping, LoadError> {
             });
         }
         let id = element_id(node).map_err(|b| invalid(text, None, b))?;
-        let mut m =
-            element(node, id.clone(), lines, version).map_err(|b| invalid(text, Some(id), b))?;
-        m.index = index;
+        let m = element(node, id.clone(), shape, index, version)
+            .map_err(|b| invalid(text, Some(id), b))?;
         // Totals run on the ids as written: repair renames ids but never changes points or
         // strings, so they match what `assemble` counts. Checked in `Board::insert`'s order.
         let usage = check_element(&m.element)
@@ -443,15 +442,43 @@ fn refused(text: &str, id: ElementId, start: u32, limit: Limit) -> LoadError {
     }
 }
 
-/// The line names each kind holds, in canonical order.
-fn lines_of(kind: &str) -> Option<&'static [&'static str]> {
-    Some(match kind {
-        "rect" | "ellipse" | "diamond" => &["at", "seed", "size", "fill", "stroke", "label", "z"],
-        "line" | "freedraw" => &["at", "seed", "points", "stroke", "z"],
-        "arrow" => &["from", "seed", "to", "head", "stroke", "label", "z"],
-        "text" => &["at", "seed", "content", "font", "stroke", "z"],
-        _ => return None,
-    })
+/// The element kinds by node name, so mapping an element matches every kind by name.
+#[derive(Clone, Copy)]
+enum Shape {
+    Rect,
+    Ellipse,
+    Diamond,
+    Line,
+    Freedraw,
+    Arrow,
+    Text,
+}
+
+impl Shape {
+    fn of(name: &str) -> Option<Self> {
+        Some(match name {
+            "rect" => Self::Rect,
+            "ellipse" => Self::Ellipse,
+            "diamond" => Self::Diamond,
+            "line" => Self::Line,
+            "freedraw" => Self::Freedraw,
+            "arrow" => Self::Arrow,
+            "text" => Self::Text,
+            _ => return None,
+        })
+    }
+
+    /// The line names this kind holds, in canonical order.
+    fn lines(self) -> &'static [&'static str] {
+        match self {
+            Self::Rect | Self::Ellipse | Self::Diamond => {
+                &["at", "seed", "size", "fill", "stroke", "label", "z"]
+            }
+            Self::Line | Self::Freedraw => &["at", "seed", "points", "stroke", "z"],
+            Self::Arrow => &["from", "seed", "to", "head", "stroke", "label", "z"],
+            Self::Text => &["at", "seed", "content", "font", "stroke", "z"],
+        }
+    }
 }
 
 /// The element's id: its one positional argument, a valid id string.
@@ -473,18 +500,19 @@ fn element_id(node: &Node) -> Result<ElementId, Bad> {
 fn element(
     node: &Node,
     id: ElementId,
-    names: &'static [&'static str],
+    shape: Shape,
+    index: usize,
     version: u32,
 ) -> Result<Mapped, Bad> {
     if node.ty.is_some() {
         return Err(bad(node.start, "type annotation on an element"));
     }
-    let lines = Lines::find(node, names)?;
+    let lines = Lines::find(node, shape.lines())?;
     let x = &mut Extra::new();
     let (seed, seed_clamped) = seed(lines.need("seed")?, x)?;
     let stroke = stroke(lines.need("stroke")?, x, version)?;
     let (z, z_invalid) = z(lines.need("z")?, x)?;
-    let label = lines.get("label").map(|l| label(l, x)).transpose()?;
+    let label = lines.get("label").map(|l| content(l, x)).transpose()?;
     let boxed = |x: &mut Extra| -> Result<Boxed, Bad> {
         let mut b = Boxed::new(point(lines.need("at")?, x)?, size(lines.need("size")?, x)?);
         b.fill = fill(lines.need("fill")?, x, version)?;
@@ -497,13 +525,13 @@ fn element(
             points(lines.need("points")?, x)?,
         ))
     };
-    let kind = match node.name.as_str() {
-        "rect" => Kind::Rect(boxed(x)?),
-        "ellipse" => Kind::Ellipse(boxed(x)?),
-        "diamond" => Kind::Diamond(boxed(x)?),
-        "line" => Kind::Line(path(x)?),
-        "freedraw" => Kind::Freedraw(path(x)?),
-        "arrow" => {
+    let kind = match shape {
+        Shape::Rect => Kind::Rect(boxed(x)?),
+        Shape::Ellipse => Kind::Ellipse(boxed(x)?),
+        Shape::Diamond => Kind::Diamond(boxed(x)?),
+        Shape::Line => Kind::Line(path(x)?),
+        Shape::Freedraw => Kind::Freedraw(path(x)?),
+        Shape::Arrow => {
             let mut a = Arrow::new(
                 arrow_end(lines.need("from")?, x)?,
                 arrow_end(lines.need("to")?, x)?,
@@ -512,7 +540,7 @@ fn element(
             a.label = label;
             Kind::Arrow(a)
         }
-        _ => {
+        Shape::Text => {
             let mut t = Text::new(
                 point(lines.need("at")?, x)?,
                 content(lines.need("content")?, x)?,
@@ -530,7 +558,7 @@ fn element(
     };
     Ok(Mapped {
         element,
-        index: 0,
+        index,
         start: node.start,
         seed_clamped,
         z_invalid,
@@ -584,13 +612,14 @@ impl<'n> Lines<'n> {
 
 /// Splits a line into its first `max_args` positional arguments and the properties named by
 /// `keys`, in that order; later arguments and other properties go to `x` as unknown entries.
-/// Every known-line rule lives here: no annotation, no block, no repeated or missing property.
-fn split<'n>(
+/// Every known-line rule but presence lives here: no annotation, no block, no repeated property.
+/// A property slot is `None` when the line lacks it; the caller decides whether that refuses.
+fn split<'n, const K: usize>(
     line: &'n Node,
-    keys: &[&str],
+    keys: [&str; K],
     max_args: usize,
     x: &mut Extra,
-) -> Result<(Vec<&'n Entry>, Vec<&'n Entry>), Bad> {
+) -> Result<(Vec<&'n Entry>, [Option<&'n Entry>; K]), Bad> {
     if line.ty.is_some() {
         return Err(bad(line.start, "type annotation on a line"));
     }
@@ -598,7 +627,7 @@ fn split<'n>(
         return Err(bad(line.start, "a line takes no block"));
     }
     let mut args = Vec::new();
-    let mut props: Vec<Option<&Entry>> = vec![None; keys.len()];
+    let mut props: [Option<&Entry>; K] = [None; K];
     let mut unknown = Vec::new();
     for entry in &line.entries {
         let known_arg = entry.key.is_none() && args.len() < max_args;
@@ -622,30 +651,38 @@ fn split<'n>(
             None => args.push(entry),
         }
     }
-    let props = props
-        .into_iter()
-        .zip(keys)
-        .map(|(p, k)| p.ok_or_else(|| bad(line.start, format!("missing property `{k}`"))))
-        .collect::<Result<_, _>>()?;
     if !unknown.is_empty() {
         x.insert(line.name.clone(), unknown);
     }
     Ok((args, props))
 }
 
-/// [`split`] for a line with exactly `N` arguments and `K` properties.
+/// [`split`] for a line with exactly `N` arguments and every one of its `K` properties. A
+/// missing property is refused before a short argument list, naming the first missing key.
 fn fixed_split<'n, const N: usize, const K: usize>(
     line: &'n Node,
     keys: [&str; K],
     x: &mut Extra,
 ) -> Result<([&'n Entry; N], [&'n Entry; K]), Bad> {
-    let (args, props) = split(line, &keys, N, x)?;
+    let (args, slots) = split(line, keys, N, x)?;
+    let props = slots
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .try_into()
+        .map_err(|_| {
+            let key = keys
+                .iter()
+                .zip(slots)
+                .filter(|(_, s)| s.is_none())
+                .map(|(k, _)| *k)
+                .take(1)
+                .collect::<String>();
+            bad(line.start, format!("missing property `{key}`"))
+        })?;
     let args = args
         .try_into()
         .map_err(|_| bad(line.start, "missing value"))?;
-    let props = props
-        .try_into()
-        .map_err(|_| bad(line.start, "missing property"))?;
     Ok((args, props))
 }
 
@@ -808,10 +845,6 @@ fn z(line: &Node, x: &mut Extra) -> Result<(ZKey, bool), Bad> {
     })
 }
 
-fn label(line: &Node, x: &mut Extra) -> Result<String, Bad> {
-    content(line, x)
-}
-
 fn content(line: &Node, x: &mut Extra) -> Result<String, Bad> {
     let ([s], []) = fixed_split(line, [], x)?;
     Ok(string(s)?.to_owned())
@@ -840,7 +873,7 @@ fn fill(line: &Node, x: &mut Extra, version: u32) -> Result<Fill, Bad> {
 
 /// Path points: pairs of fixed-point tenths relative to the path's origin.
 fn points(line: &Node, x: &mut Extra) -> Result<Vec<Point>, Bad> {
-    let (args, _) = split(line, &[], usize::MAX, x)?;
+    let (args, _) = split(line, [], usize::MAX, x)?;
     let (pairs, []) = args.as_chunks::<2>() else {
         return Err(bad(line.start, "points come in pairs"));
     };

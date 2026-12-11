@@ -12,3 +12,4 @@ mod icons;
 mod notices;
 mod packager_config;
 mod packager_metadata;
+mod rules_crate;

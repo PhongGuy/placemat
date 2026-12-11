@@ -482,6 +482,52 @@ async fn wrong_bytes_end_in_a_final_failure() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn restart_installs_then_logs_the_refused_relaunch() {
+    let artifact = b"placemat 99.0.0 pilot artifact\n".to_vec();
+    let (server, key_line) = feed(&artifact, vec![Reply::Body(artifact.clone())]);
+    let pilot = Pilot::start().await;
+    let launched = pilot.ok("launch", owned_launch(&server, &key_line)).await;
+    let data = data_dir(&launched);
+    let target = data.join("Placemat.AppImage");
+
+    notice_reads(&pilot, &server, VERSION_AVAILABLE).await;
+    click(&pilot, "update-install").await;
+    let tree = notice_reads(&pilot, &server, "Placemat 99.0.0 installs when you quit.").await;
+    node(&tree, "update-restart");
+
+    // Restart quits the app on its own: the quit hook installs before the process ends, so
+    // the artifact landing before any close proves the click quit.
+    click(&pilot, "update-restart").await;
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while std::fs::read(&target).ok().as_deref() != Some(artifact.as_slice()) {
+        assert!(
+            Instant::now() < deadline,
+            "Restart never installed; the feed saw {:?}",
+            server.seen()
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    let closed = pilot.ok("close", json!({"keep_data": true})).await;
+    let log = closed["log_tail"].as_str().unwrap_or("");
+    let refused = format!(
+        "placemat: relaunch after update failed: the pilot never relaunches {}",
+        std::fs::canonicalize(&target).unwrap().display()
+    );
+    assert!(
+        log.contains(&refused),
+        "no refused relaunch in the log: {log}"
+    );
+    assert!(!log.contains("update install failed"), "{log}");
+    assert_eq!(artifact_requests(&server), 1, "{:?}", server.seen());
+    assert!(
+        staged_leftovers(&data).is_empty(),
+        "{:?}",
+        staged_leftovers(&data)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_unknown_install_kind_fails_the_launch() {
     let pilot = Pilot::start().await;
     let mut args = launch_args("headless");

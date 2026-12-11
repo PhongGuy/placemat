@@ -12,7 +12,7 @@ The app icon and the in-app updater are both in place: the icon's sources are in
 
 ## Who acts
 
-Pushing a tag, publishing the draft, uploading anything and dispatching any workflow run are the maintainer's own actions, each taken only with their explicit approval.
+Pushing a release `v*` tag, publishing the draft, uploading anything and dispatching any workflow run are the maintainer's own actions, each taken only with their explicit approval. A rules crate tag is not a release; see Rules crate tags.
 
 ## Signing
 
@@ -86,6 +86,10 @@ The platform tokens are `linux`, `windows`, `macos-arm64` and `macos-intel`. The
 3. `git push origin v<version>`
 
 The guard fails on a tag that does not match the workspace version, before any build starts. A branch can only start a dry run.
+
+## Rules crate tags
+
+`placemat-rules-vX.Y.Z` tags the `placemat-rules` crate, which Potluck pins by tag; the first is `placemat-rules-v0.1.0`. It is an annotated tag on a `master` merge commit, pushed once the crate's pull request has merged and master CI is green. It does not start with `v`, so `release.yml` never runs, and `scripts/release.sh` builds only `placemat-app`. It is not an app release and needs no maintainer approval. A tag never moves; a fix is a new patch tag.
 
 ## Draft review
 

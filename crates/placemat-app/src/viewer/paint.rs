@@ -55,43 +55,44 @@ pub fn walk(
         segments: 0,
         subpaths: 0,
     };
+    // Lengths and flattening come from local deltas times zoom, so a pan moves only the box;
+    // a cubic before any Move is measured from the local origin.
+    let zoom = camera.zoom;
     let mut at = (0.0, 0.0);
     let visit = |p: (f64, f64), w: &mut Walk| {
-        let b = w.bounds.get_or_insert(Rect::new(p.0, p.1, p.0, p.1));
-        *b = Rect::new(b.x0.min(p.0), b.y0.min(p.1), b.x1.max(p.0), b.y1.max(p.1));
+        let s = to_screen(p, origin, camera);
+        let b = w.bounds.get_or_insert(Rect::new(s.0, s.1, s.0, s.1));
+        *b = Rect::new(b.x0.min(s.0), b.y0.min(s.1), b.x1.max(s.0), b.y1.max(s.1));
     };
     let step = |to: (f64, f64), at: &mut (f64, f64), w: &mut Walk| -> f64 {
-        let d = (to.0 - at.0).hypot(to.1 - at.1);
+        let (dx, dy) = ((to.0 - at.0) * zoom, (to.1 - at.1) * zoom);
+        let d = dx.hypot(dy);
         w.len += d;
-        w.l1 += (to.0 - at.0).abs() + (to.1 - at.1).abs();
+        w.l1 += dx.abs() + dy.abs();
         *at = to;
         d
     };
     for op in ops {
         match op {
             Op::Move(x, y) => {
-                at = to_screen((x, y), origin, camera);
+                at = (x, y);
                 visit(at, &mut w);
                 w.fill_curves = w.fill_curves.saturating_add(1);
                 w.subpaths += 1;
             }
             Op::Line(x, y) => {
-                let to = to_screen((x, y), origin, camera);
-                step(to, &mut at, &mut w);
-                visit(to, &mut w);
+                step((x, y), &mut at, &mut w);
+                visit((x, y), &mut w);
                 w.fill_curves = w.fill_curves.saturating_add(1);
                 w.segments += 1;
             }
             Op::Cubic([ax, ay, bx, by, x, y]) => {
-                let start = (at.0 as f32, at.1 as f32);
-                let points = [(ax, ay), (bx, by), (x, y)].map(|p| to_px(p, origin, camera));
-                let n = cubic_segments([start, points[0], points[1], points[2]], scale);
-                w.segments += u64::from(n);
+                let ctrl = [(ax, ay), (bx, by), (x, y)];
+                w.segments += u64::from(cubic_lines(at, ctrl, zoom, scale));
                 let mut polygon = 0.0;
-                for p in [(ax, ay), (bx, by), (x, y)] {
-                    let to = to_screen(p, origin, camera);
-                    polygon += step(to, &mut at, &mut w);
-                    visit(to, &mut w);
+                for p in ctrl {
+                    polygon += step(p, &mut at, &mut w);
+                    visit(p, &mut w);
                 }
                 w.fill_curves = w.fill_curves.saturating_add(cubic_curves(polygon as f32));
             }
@@ -99,6 +100,17 @@ pub fn walk(
         }
     }
     w
+}
+
+/// How many lines a stroked cubic from `start` through `ctrl` (local units) flattens into at
+/// `zoom` and device `scale`: `cubic_segments` of its polygon measured from `start`, so the
+/// count depends on the cubic's shape alone, never on where the camera sits.
+pub fn cubic_lines(start: (f64, f64), ctrl: [(f64, f64); 3], zoom: f64, scale: f64) -> u32 {
+    let rel = |(x, y): (f64, f64)| (((x - start.0) * zoom) as f32, ((y - start.1) * zoom) as f32);
+    cubic_segments(
+        [(0.0, 0.0), rel(ctrl[0]), rel(ctrl[1]), rel(ctrl[2])],
+        scale,
+    )
 }
 
 /// How many lines a stroked cubic with these canvas-pixel control points is flattened into at

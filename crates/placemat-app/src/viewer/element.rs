@@ -840,15 +840,20 @@ fn trace(
     // paint_path ignores the element's offset, so every point carries the canvas corner.
     let local = |x: f64, y: f64| paint::to_px((x, y), origin, camera);
     let at = |(x, y): (f32, f32)| point(px(corner.0 + x), px(corner.1 + y));
+    // The local point beside its screen one: a cubic's line count is measured from it, as
+    // `walk` counts, so a pan never changes how many lines a stroke paints.
     let mut current = (0.0_f32, 0.0_f32);
+    let mut last = (0.0, 0.0);
     for op in ops {
         match op {
             Op::Move(x, y) => {
                 current = local(x, y);
+                last = (x, y);
                 b.move_to(at(current));
             }
             Op::Line(x, y) => {
                 current = local(x, y);
+                last = (x, y);
                 b.line_to(at(current));
             }
             Op::Cubic([ax, ay, bx, by, x, y]) => {
@@ -856,13 +861,15 @@ fn trace(
                 if filled {
                     b.cubic_bezier_to(at(p[3]), at(p[1]), at(p[2]));
                 } else {
-                    let n = paint::cubic_segments(p, scale);
+                    let ctrl = [(ax, ay), (bx, by), (x, y)];
+                    let n = paint::cubic_lines(last, ctrl, camera.zoom, scale);
                     for i in 1..n {
                         b.line_to(at(cubic_at(p, f64::from(i) / f64::from(n))));
                     }
                     b.line_to(at(p[3]));
                 }
                 current = p[3];
+                last = (x, y);
             }
             _ => {}
         }
@@ -1539,6 +1546,35 @@ mod tests {
         assert!(full >= 7, "only {full} boxes granted Full");
         assert!(bytes > 48 << 20, "only {bytes} bytes granted");
         println!("PERF estimate small stacked at zoom 30: {bytes} bytes, {full} Full");
+    }
+
+    #[test]
+    fn a_far_cubic_paints_as_many_lines_as_walk_counts() {
+        // Second differences of 40 * sqrt(2) px: ceil(sqrt(56.6 / 2)) = 6 lines at scale 1.
+        let ops = [
+            Op::Move(0.0, 0.0),
+            Op::Cubic([0.0, 40.0, 40.0, 40.0, 40.0, 0.0]),
+        ];
+        let lines = |camera: Camera| {
+            let path = trace(
+                PathBuilder::fill(),
+                ops,
+                false,
+                (0.0, 0.0),
+                camera,
+                (0.0, 0.0),
+                1.0,
+            )
+            .unwrap();
+            (
+                curve_count(&path),
+                paint::walk(ops, (0.0, 0.0), camera, 1.0).segments,
+            )
+        };
+        let near = lines(Camera::new((-10.0, -10.0), 1.0));
+        assert_eq!(near, (6 + 1, 6), "six lines and the fill's closing one");
+        let far = lines(Camera::new((-1.0e6 - 0.37, 1.0e6 + 0.81), 1.0));
+        assert_eq!(far, near, "a million px out, trace and walk still agree");
     }
 
     /// The monotone curves a built path holds. `Path` keeps its curves private, so this

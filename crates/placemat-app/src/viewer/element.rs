@@ -1530,7 +1530,11 @@ mod tests {
         struct Names(u64);
         impl std::fmt::Write for Names {
             fn write_str(&mut self, s: &str) -> std::fmt::Result {
-                self.0 += u64::from(s == "PathCurve");
+                // No other piece of that output is nine bytes starting with `P`, and this
+                // runs per piece, so it skips the full comparison an unoptimised build pays.
+                if s.len() == 9 && s.as_bytes()[0] == b'P' {
+                    self.0 += 1;
+                }
                 Ok(())
             }
         }
@@ -1609,15 +1613,58 @@ mod tests {
         tally
     }
 
+    /// `board` with only the elements whose id `keep` accepts.
+    fn sampled(mut board: Board, keep: impl Fn(&str) -> bool) -> Board {
+        let dropped: Vec<_> = board
+            .elements()
+            .filter(|e| !keep(e.id.as_str()))
+            .map(|e| e.id.clone())
+            .collect();
+        for id in &dropped {
+            board.remove(id);
+        }
+        board
+    }
+
+    /// Each element's kind, fill, heads and stroke: what a sample must not lose.
+    fn traits(board: &Board) -> BTreeSet<String> {
+        use placemat_core::board::Kind;
+        board
+            .elements()
+            .map(|e| {
+                let detail = match &e.kind {
+                    Kind::Rect(b) | Kind::Ellipse(b) | Kind::Diamond(b) => format!("{:?}", b.fill),
+                    Kind::Arrow(a) => format!("{:?}", a.heads),
+                    Kind::Line(_) | Kind::Text(_) | Kind::Freedraw(_) | _ => String::new(),
+                };
+                let kind = std::mem::discriminant(&e.kind);
+                format!("{kind:?} {detail} {:?}", e.stroke)
+            })
+            .collect()
+    }
+
     #[test]
     fn built_sets_stay_within_their_curve_bound() {
+        // The extremes boxes are a grid, `x{15 span + 3 fill + shape}`, and the stacked
+        // boxes one box under 100 seeds. Keeping one shape per span and fill, rotating, still
+        // pairs every span, fill and shape (x15 stays as the far arrow's end), and every 33rd
+        // seed still spans the stack. Counting curves is most of the test's time.
+        let extremes = |id: &str| {
+            let i: usize = id[1..].parse().unwrap();
+            let (span, fill, shape) = (i / 15, i % 15 / 3, i % 3);
+            i >= 105 || i == 15 || shape == (span + fill) % 3
+        };
+        let stacked = |id: &str| id[1..].parse::<usize>().unwrap() % 33 == 0;
         let boards = [
             ("limits", limits_board()),
             ("all kinds", all_kinds_board()),
-            ("extremes", extremes_board()),
-            ("stacked hachure", stacked_hachure_board()),
+            ("extremes", sampled(extremes_board(), extremes)),
+            ("stacked hachure", sampled(stacked_hachure_board(), stacked)),
             ("heads", heads_board()),
         ];
+        assert_eq!(traits(&boards[2].1), traits(&extremes_board()));
+        assert_eq!(traits(&boards[3].1), traits(&stacked_hachure_board()));
+        assert_eq!((boards[2].1.len(), boards[3].1.len()), (41, 4));
         let scenes: Vec<Scene> = boards
             .iter()
             .map(|(_, b)| Scene::build(b, &MEASURE))

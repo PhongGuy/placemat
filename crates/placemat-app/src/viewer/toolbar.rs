@@ -55,6 +55,9 @@ impl RenderOnce for Toolbar {
                     let _ = editor.update(cx, |e, cx| e.pick(kind, window, cx));
                 })
         });
+        // While a text session is open a toggle must not take the focus on press: the pick
+        // decides where it goes, and a refused commit leaves it in the input.
+        let session = self.editor.clone();
         // A full-width row only centres the strip; the strip alone occludes, so a press on it
         // never reaches the canvas while the rest of the row stays drawable.
         div()
@@ -70,6 +73,14 @@ impl RenderOnce for Toolbar {
                     .aria_label("Tools")
                     .test_support()
                     .occlude()
+                    .capture_any_mouse_down(move |_, window, cx| {
+                        let editing = session
+                            .upgrade()
+                            .is_some_and(|e| e.read(cx).text_input().is_some());
+                        if editing {
+                            window.prevent_default();
+                        }
+                    })
                     .flex()
                     .gap_1()
                     .p_1()

@@ -301,10 +301,98 @@ fn the_longest_freedraw_inks_within_its_outline_bound() {
         !g.fallback && values(&g).iter().all(|v| v.is_finite()),
         "fell back or not finite"
     );
-    // Deliberately above OPS_MAX: ink's bound is the outline cap, `4n + 128`, for rough and outline.
-    assert!(op_count(&g) <= 2 * (4 * n + 128), "{} ops", op_count(&g));
+    // Deliberately above OPS_MAX: ink's bound is the outline cap, `6n + 128`, for rough and outline.
+    assert!(op_count(&g) <= 2 * (6 * n + 128), "{} ops", op_count(&g));
     let spine = g.spine.as_ref().map_or(0, |s| s.ops().len());
     assert!(spine <= n, "the spine is one op per point: {spine}");
+}
+
+/// The ink polygon's width across the stroke at each sample: a ray along the normal of the
+/// segment `a -> b`, through the point `t` of the way along it, meets the polygon's edges; the
+/// nearest crossing on each side bounds the ink there.
+fn ink_widths(g: &Geometry, a: (f64, f64), b: (f64, f64), ts: &[f64]) -> Vec<f64> {
+    let [set] = g.outline.as_slice() else {
+        panic!("one ink set: {g:?}");
+    };
+    let poly: Vec<(f64, f64)> = set.ops().flat_map(points).collect();
+    let len = (b.0 - a.0).hypot(b.1 - a.1);
+    let u = ((b.0 - a.0) / len, (b.1 - a.1) / len);
+    let n = (-u.1, u.0);
+    ts.iter()
+        .map(|&t| {
+            let c = (a.0 + u.0 * len * t, a.1 + u.1 * len * t);
+            let (mut above, mut below) = (f64::INFINITY, f64::INFINITY);
+            for (&p, &q) in poly.iter().zip(poly.iter().cycle().skip(1)) {
+                // Solve c + s n = p + r (q - p) for s, with r in [0, 1].
+                let e = (q.0 - p.0, q.1 - p.1);
+                let den = n.0 * e.1 - n.1 * e.0;
+                if den.abs() < 1e-12 {
+                    continue;
+                }
+                let w = (p.0 - c.0, p.1 - c.1);
+                let s = (w.0 * e.1 - w.1 * e.0) / den;
+                let r = (w.0 * n.1 - w.1 * n.0) / den;
+                if (0.0..=1.0).contains(&r) {
+                    if s >= 0.0 {
+                        above = above.min(s);
+                    } else {
+                        below = below.min(-s);
+                    }
+                }
+            }
+            above + below
+        })
+        .collect()
+}
+
+/// A freedraw through `corners`, given in world units, inked at `width` tenths.
+fn sparse_ink(corners: &[(f64, f64)], width: u16) -> Geometry {
+    let tenths = |v: f64| (v * 10.0).round() as i32;
+    let pts = corners
+        .iter()
+        .map(|&(x, y)| Point::new(tenths(x), tenths(y)));
+    let mut e = el(
+        7,
+        Kind::Freedraw(Path::new(Point::new(0, 0), pts.collect())),
+    );
+    e.stroke.width = width;
+    built(&e).geometry
+}
+
+/// Asserts the ink stays `size` wide at each sample along each segment of `corners`.
+fn assert_even_ink(corners: &[(f64, f64)], width: u16, ts: &[f64]) {
+    let g = sparse_ink(corners, width);
+    let size = f64::from(f32::from(width) / 10.0 * SIZE_FACTOR);
+    for (&a, &b) in corners.iter().zip(corners.iter().skip(1)) {
+        let widths = ink_widths(&g, a, b, ts);
+        assert!(
+            widths.iter().all(|w| (w - size).abs() <= 0.01),
+            "width {width}, segment {a:?} -> {b:?}: {widths:?}, want {size}"
+        );
+    }
+}
+
+#[test]
+fn sparse_ink_keeps_its_width_along_every_side_of_a_square() {
+    let square = [
+        (0.0, 0.0),
+        (200.0, 0.0),
+        (200.0, 250.0),
+        (0.0, 250.0),
+        (0.0, 0.0),
+        (-50.0, 0.0),
+    ];
+    assert_even_ink(&square, 40, &[0.1, 0.25, 0.5, 0.75, 0.9]);
+}
+
+#[test]
+fn a_right_angle_no_longer_pinches_sparse_ink_at_any_width() {
+    for width in [1_u16, 40, 1000] {
+        // Sides 40 sizes long, sampled right up to one size short of the corner.
+        let side = 40.0 * f64::from(f32::from(width) / 10.0 * SIZE_FACTOR);
+        let ell = [(0.0, 0.0), (side, 0.0), (side, side)];
+        assert_even_ink(&ell, width, &[0.25, 0.5, 0.75, 0.975]);
+    }
 }
 
 #[test]

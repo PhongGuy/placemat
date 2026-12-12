@@ -60,10 +60,43 @@ struct StrokePoint {
 /// The closed polygon around `points`, upstream's `getStroke` with its sharp-corner joins
 /// capped: empty for no points or a size of zero or less, never more than
 /// `4 * points.len().max(1) + 128` points.
+#[cfg(test)]
 pub(crate) fn outline_f64(points: &[Vec2], options: &StrokeOptions) -> Vec<Vec2> {
+    outline_for(points, options, points.len())
+}
+
+/// [`outline_f64`] with the join budget sized for `n` points rather than `points.len()`, so
+/// points added by [`corner_points`] widen the sides without buying more joins: never more
+/// than `2 * points.len() + 2 * n.max(1) + 128` points.
+pub(crate) fn outline_for(points: &[Vec2], options: &StrokeOptions, n: usize) -> Vec<Vec2> {
     let stroke = stroke_points(points, options);
-    let join_budget = 2 * points.len().max(1) + 64;
-    outline_points(&stroke, options, join_budget)
+    outline_points(&stroke, options, 2 * n.max(1) + 64)
+}
+
+/// A segment shorter than this many stroke sizes keeps its vertex as is; the pinch only shows
+/// once a long side stretches it.
+const CORNER_MIN_SIZES: f64 = 2.0;
+/// The cosine of the smallest turn, 20 degrees, that gets a corner point; gentler curves keep
+/// their outline bit for bit.
+const CORNER_MIN_COS: f64 = 0.939_692_620_785_908_4;
+
+/// `v` with a point half a stroke `size` before each sharp vertex at the end of a long segment.
+/// Upstream offsets a vertex along the blend of its two directions, which at a right angle lies
+/// on the incoming side and thins it towards the corner; the added point holds the full width
+/// up to the join. Adds at most one point per interior vertex.
+pub(crate) fn corner_points(v: &[Vec2], size: f64) -> Vec<Vec2> {
+    let mut out = Vec::with_capacity(v.len());
+    for (i, &b) in v.iter().enumerate() {
+        if let (Some(&a), Some(&c)) = (i.checked_sub(1).and_then(|j| v.get(j)), v.get(i + 1)) {
+            let ab = dist(a, b);
+            let turn = dpr(uni(sub(b, a)), uni(sub(c, b)));
+            if ab > CORNER_MIN_SIZES * size && turn < CORNER_MIN_COS {
+                out.push(sub(b, mul(uni(sub(b, a)), size / 2.0)));
+            }
+        }
+        out.push(b);
+    }
+    out
 }
 
 /// [`outline_f64`] over f32 points, each result narrowed to f32, as the port's goldens pin it.

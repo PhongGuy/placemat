@@ -80,6 +80,10 @@ async fn session_pan(pilot: &Pilot, board: &Path, scale: f64) -> Result<Value, S
 /// The gate: median frame work for a 1,000-visible pan, headless, scale 1, a11y off.
 const GATE_MS: f64 = 16.7;
 
+/// The gate on the 10,000-shape board's pan from its fitted view, headless, scale 1, a11y off.
+/// Guards the ink-thinning gain on the 10,000-shape board; the 25 ms frame target is still open.
+const LARGE_GATE_MS: f64 = 30.0;
+
 fn centre(b: (f64, f64, f64, f64)) -> (f64, f64) {
     (b.0 + b.2 / 2.0, b.1 + b.3 / 2.0)
 }
@@ -241,7 +245,8 @@ async fn board_render_perf() {
     println!("PERF pan-1000-scale-2 {}", pan(&pilot, at, None).await);
 
     let (_, at) = open(&pilot, "headless", &large, 1.0).await;
-    println!("PERF pan-10000 {}", pan(&pilot, at, None).await);
+    let large_pan = pan(&pilot, at, None).await;
+    println!("PERF pan-10000 {large_pan}");
     println!("PERF zoom-out-10000 {}", zoom_out(&pilot, at).await);
     // Refit to the view pan-10000 started from; the a11y pan follows 100 px past it.
     pilot.ok("key", json!({"keys": "ctrl-0"})).await;
@@ -263,6 +268,11 @@ async fn board_render_perf() {
         median(&gate) <= GATE_MS,
         "median work {} ms over the {GATE_MS} ms gate: {gate}",
         median(&gate)
+    );
+    assert!(
+        median(&large_pan) <= LARGE_GATE_MS,
+        "grid-10000 median work {} ms over the {LARGE_GATE_MS} ms gate: {large_pan}",
+        median(&large_pan)
     );
 }
 

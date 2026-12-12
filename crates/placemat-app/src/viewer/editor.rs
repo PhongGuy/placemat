@@ -224,9 +224,11 @@ impl BoardEditor {
     }
 
     /// Ends an open text session, then switches to `kind` when the tools allow it, applies the
-    /// effect and refocuses the board.
+    /// effect and refocuses the board. A refused session keeps the tool, selection and focus.
     pub(crate) fn pick(&mut self, kind: ToolKind, window: &mut Window, cx: &mut Context<Self>) {
-        self.end_text(window, cx);
+        if !self.end_text(window, cx) {
+            return;
+        }
         let effect = self.tools.set(kind, &self.doc);
         self.effect(effect, cx);
         window.focus(&self.focus, cx);

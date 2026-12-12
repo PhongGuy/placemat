@@ -198,6 +198,28 @@ async fn a_refused_commit_on_leaving_the_window_keeps_the_input() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_refused_commit_keeps_the_tool_on_a_toolbar_pick() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let (pilot, path) = launched(dir.path(), &boxes(None), None).await;
+    edit(&pilot, "shape-r1").await;
+    pilot.ok("type", json!({"text": "x".repeat(257)})).await;
+    pilot
+        .ok("click", json!({"target": {"id": ["tool-rect"]}}))
+        .await;
+    let tree = pilot.ok("tree", json!({})).await;
+    assert_eq!(node(&tree, "tool-rect")["checked"], json!(false), "{tree}");
+    assert_eq!(node(&tree, "tool-select")["checked"], json!(true), "{tree}");
+    assert_eq!(node(&tree, "shape-r1")["selected"], json!(true), "{tree}");
+    assert!(find_node(&tree, "text-editor").is_some());
+    // The input kept the focus, so the fix and the commit both land in it.
+    pilot.ok("key", json!({"keys": "backspace"})).await;
+    pilot.ok("key", json!({"keys": "escape"})).await;
+    assert!(!editing(&pilot).await);
+    pilot.ok("key", json!({"keys": "ctrl-s"})).await;
+    assert_eq!(saved(&path, "r1"), Some("x".repeat(256)));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_file_change_while_editing_commits_then_asks() {
     let dir = tempfile::TempDir::new().unwrap();
     let (pilot, path) = launched(dir.path(), &boxes(None), None).await;

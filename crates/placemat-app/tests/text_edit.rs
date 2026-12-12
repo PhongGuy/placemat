@@ -593,3 +593,43 @@ fn picking_a_tool_ends_the_session_first(cx: &mut TestAppContext) {
     assert_eq!(text_of(cx, &rig, "t1").as_deref(), Some("bye"));
     assert_eq!(tool(cx, &rig), ToolKind::Rect);
 }
+
+#[gpui_kit::test]
+fn picking_a_tool_on_a_refused_commit_keeps_the_session(cx: &mut TestAppContext) {
+    let rig = rig(cx);
+    open(cx, &rig, TextTarget::Element(id("t1")));
+    let long = "x".repeat(TEXT_LINE_CHARS_MAX + 1);
+    replace(cx, &rig, &long);
+    cx.update_window(rig.win, |_, w, cx| w.click("tool-rect", cx))
+        .unwrap();
+    frame(cx, rig.win);
+    assert!(editing(cx, &rig));
+    assert_eq!(value(cx, &rig), Some(long));
+    assert_eq!(text_of(cx, &rig, "t1").as_deref(), Some("hello"));
+    assert_eq!(banner(cx, &rig).as_deref(), Some(CAPS));
+    assert_eq!(
+        tool(cx, &rig),
+        ToolKind::Select,
+        "the tool changed under the session"
+    );
+    assert!(
+        input_focused(cx, &rig),
+        "the pick took the focus from the input"
+    );
+}
+
+#[gpui_kit::test]
+fn a_tool_key_on_the_board_keeps_the_tool_while_a_session_waits(cx: &mut TestAppContext) {
+    let rig = rig(cx);
+    waiting_on_r1(cx, &rig);
+    cx.simulate_keystrokes(rig.win, "r");
+    frame(cx, rig.win);
+    assert!(editing(cx, &rig));
+    assert_eq!(
+        tool(cx, &rig),
+        ToolKind::Select,
+        "the tool changed under the session"
+    );
+    assert!(selected(cx, &rig, "r1"), "the pick cleared the selection");
+    assert!(!input_focused(cx, &rig), "the pick moved the focus");
+}

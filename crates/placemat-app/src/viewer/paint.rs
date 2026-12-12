@@ -309,6 +309,29 @@ mod tests {
     }
 
     #[test]
+    fn a_move_and_a_cubic_end_restart_the_measure() {
+        let cubic = Op::Cubic([150.0, 0.0, 180.0, 0.0, 200.0, 0.0]);
+        let ops = [
+            Op::Move(100.0, 0.0),
+            Op::Line(100.5, 0.0),
+            Op::Line(105.0, 0.0),
+            cubic,
+            Op::Line(200.5, 0.0),
+            Op::Line(210.0, 0.0),
+        ];
+        assert_eq!(
+            kept(&ops, 1.0),
+            [
+                Op::Move(100.0, 0.0),
+                Op::Line(105.0, 0.0),
+                cubic,
+                Op::Line(210.0, 0.0)
+            ],
+            "100.5 lies within the step of the move and 200.5 of the cubic's end point"
+        );
+    }
+
+    #[test]
     fn no_run_is_ever_emptied() {
         for n in 1..50_u32 {
             let points: Vec<(f64, f64)> = (0..=n).map(|i| (f64::from(i) * 0.01, 0.0)).collect();

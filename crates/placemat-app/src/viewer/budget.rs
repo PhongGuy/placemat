@@ -120,6 +120,45 @@ pub fn path_cost(curves: u64, bounds: Rect, l1: f64, clip: Rect) -> u64 {
     }
 }
 
+/// How far, in device px, a box priced from a cache may sit from the one a fresh walk finds.
+pub const NEAR_PX: f64 = 1.0;
+
+/// An upper bound on `path_cost(curves, b, l1, clip)` for every box `b` whose edges each lie
+/// within [`NEAR_PX`] of `bounds`'s; `u64::MAX` when any input is not finite.
+pub fn path_cost_near(curves: u64, bounds: Rect, l1: f64, clip: Rect) -> u64 {
+    let all = [bounds.x0, bounds.y0, bounds.x1, bounds.y1, l1];
+    if !all.iter().all(|v| v.is_finite()) {
+        return u64::MAX;
+    }
+    let n = NEAR_PX;
+    // The narrowest box in reach picks the finest cell, which lists and tiles the most.
+    let c = cell_min(
+        (bounds.width() - 2.0 * n).max(0.0),
+        (bounds.height() - 2.0 * n).max(0.0),
+    );
+    let listings = (curves as f64) * 3.0 + (l1 / c).ceil();
+    // Any box in reach lies in the grown one. Its clipped span covers at most floor(len / c) + 2
+    // cells wherever its grid starts, and never more cells than its own grid holds.
+    let span = |lo: f64, hi: f64, clip_lo: f64, clip_hi: f64| {
+        let (lo, hi) = (lo - n, hi + n);
+        let (a, b) = (lo.max(clip_lo), hi.min(clip_hi));
+        if a > b {
+            0.0
+        } else {
+            (((b - a) / c).floor() + 2.0).min(((hi - lo) / c).floor() + 1.0)
+        }
+    };
+    let tiles = (span(bounds.x0, bounds.x1, clip.x0, clip.x1)
+        * span(bounds.y0, bounds.y1, clip.y0, clip.y1))
+    .min(GRID_CELLS_MAX);
+    let bytes = 112.0 + 40.0 * listings + 56.0 * tiles;
+    if bytes.is_finite() {
+        bytes as u64
+    } else {
+        u64::MAX
+    }
+}
+
 /// What one visible item would cost to paint.
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -214,6 +253,7 @@ mod tests {
 
     use gpui_kit::{MonochromeSprite, PathCurve, PathPaint, PathTile, Quad};
     use placemat_core::scene::LabelLine;
+    use proptest::prelude::{ProptestConfig, prop_assert, prop_assume, proptest};
 
     use super::*;
 
@@ -415,5 +455,61 @@ mod tests {
             whole(&cost, &Grant::new(Detail::Dot, false)),
             "a dot never paints a label"
         );
+    }
+
+    #[test]
+    fn a_near_price_covers_a_grid_shifted_by_a_pixel() {
+        // Clipped to 15.5..16.5 px, a box from 0 lists cells 0 and 1 per axis; one from -1 only 1.
+        let clip = Rect::new(15.5, 15.5, 16.5, 16.5);
+        let at0 = Rect::new(0.0, 0.0, 100.0, 100.0);
+        let shifted = Rect::new(-1.0, -1.0, 99.0, 99.0);
+        assert!(
+            path_cost(0, at0, 0.0, clip) > path_cost(0, shifted, 0.0, clip),
+            "the shift loses tiles"
+        );
+        assert!(path_cost_near(0, shifted, 0.0, clip) >= path_cost(0, at0, 0.0, clip));
+    }
+
+    #[test]
+    fn a_near_price_covers_the_finer_cell_of_a_narrower_box() {
+        // 1023.5 px keeps 16 px cells (64 x 64 fits 4096); 1024.5 px needs 32 px cells.
+        let clip = Rect::new(0.0, 0.0, 2560.0, 1600.0);
+        let wide = Rect::new(0.0, 0.0, 1024.5, 1024.5);
+        let narrow = Rect::new(0.5, 0.5, 1024.0, 1024.0);
+        assert_eq!(cell_min(wide.width(), wide.height()), 32.0);
+        assert_eq!(cell_min(narrow.width(), narrow.height()), 16.0);
+        assert!(path_cost_near(0, wide, 1.0e5, clip) >= path_cost(0, narrow, 1.0e5, clip));
+    }
+
+    #[test]
+    fn a_non_finite_near_price_is_the_maximum() {
+        let clip = Rect::new(0.0, 0.0, 10.0, 10.0);
+        let endless = Rect::new(f64::NEG_INFINITY, 0.0, 1.0, 1.0);
+        assert_eq!(path_cost_near(1, endless, 1.0, clip), u64::MAX);
+        let unit = Rect::new(0.0, 0.0, 1.0, 1.0);
+        assert_eq!(path_cost_near(1, unit, f64::NAN, clip), u64::MAX);
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(2048))]
+        #[test]
+        fn a_near_price_never_undercuts_a_box_within_reach(
+            x0 in -1.0e5_f64..1.0e5, y0 in -1.0e5_f64..1.0e5,
+            w in 0.0_f64..2.0e4, h in 0.0_f64..2.0e4,
+            n0 in -1.0_f64..=1.0, n1 in -1.0_f64..=1.0,
+            n2 in -1.0_f64..=1.0, n3 in -1.0_f64..=1.0,
+            curves in 0_u64..10_000, l1 in 0.0_f64..1.0e6,
+            cx in -2.0e3_f64..2.0e3, cy in -2.0e3_f64..2.0e3,
+        ) {
+            let near = Rect::new(x0, y0, x0 + w, y0 + h);
+            let fresh = Rect::new(x0 + n0, y0 + n1, x0 + w + n2, y0 + h + n3);
+            prop_assume!(fresh.x0 <= fresh.x1 && fresh.y0 <= fresh.y1);
+            let clip = Rect::new(cx, cy, cx + 2560.0, cy + 1600.0);
+            let (n, f) = (
+                path_cost_near(curves, near, l1, clip),
+                path_cost(curves, fresh, l1, clip),
+            );
+            prop_assert!(n >= f, "near {n} < fresh {f} for {near:?} vs {fresh:?} in {clip:?}");
+        }
     }
 }

@@ -639,7 +639,9 @@ fn ink(p: &Path, style: &Style) -> ((f64, f64), Geometry) {
         last: true,
     };
     let geometry = guarded_over(&vertices, precision, |v, p| {
-        let polygon: Vec<(f64, f64)> = freehand::outline_f64(v, &options)
+        // Sparse sharp corners get a point first so their sides keep the full width.
+        let cornered = freehand::corner_points(v, f64::from(options.size));
+        let polygon: Vec<(f64, f64)> = freehand::outline_for(&cornered, &options, v.len())
             .into_iter()
             .map(|(x, y)| (p.round(x), p.round(y)))
             .collect();

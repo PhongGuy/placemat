@@ -26,9 +26,9 @@ fn check(name: &str, board: &Board) {
             .map(|s| s.ops().len())
             .sum();
         assert!(!g.fallback, "{name} {}: the box fallback was taken", v.id);
-        // Ink is bounded by the outline cap, `4n + 128` per pass, deliberately above OPS_MAX.
+        // Ink is bounded by the outline cap, `6n + 128` per pass, deliberately above OPS_MAX.
         let cap = match board.get(v.id).map(|e| &e.kind) {
-            Some(Kind::Freedraw(p)) => 2 * (4 * p.points.len().max(1) + 128),
+            Some(Kind::Freedraw(p)) => 2 * (6 * p.points.len().max(1) + 128),
             _ => OPS_MAX,
         };
         assert!(ops <= cap, "{name} {}: {ops} ops", v.id);

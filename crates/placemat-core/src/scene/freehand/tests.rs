@@ -1,6 +1,6 @@
 //! Outlines against upstream perfect-freehand 176e00f's own output for the same input.
 
-use super::{StrokeOptions, outline};
+use super::{StrokeOptions, corner_points, outline, outline_f64, outline_for};
 
 fn options(streamline: f32) -> StrokeOptions {
     StrokeOptions {
@@ -179,4 +179,54 @@ fn degenerate_input_never_panics_or_makes_nan() {
             "{points:?}: {got:?}"
         );
     }
+}
+
+/// Ink's outline: corner points added, the join budget still sized by the input.
+fn ink_outline(points: &[(f64, f64)], options: &StrokeOptions) -> Vec<(f64, f64)> {
+    let cornered = corner_points(points, f64::from(options.size));
+    outline_for(&cornered, options, points.len())
+}
+
+#[test]
+fn round_and_dense_strokes_outline_exactly_as_before() {
+    let options = StrokeOptions {
+        size: 6.0,
+        ..options(0.0)
+    };
+    // Long chords that turn gently, and sharp turns on chords too short to pinch.
+    let circle: Vec<(f64, f64)> = (0..=64)
+        .map(|k| f64::from(k) * std::f64::consts::TAU / 64.0)
+        .map(|a| (500.0 * a.cos(), 500.0 * a.sin()))
+        .collect();
+    let dense: Vec<(f64, f64)> = (0..400_u16)
+        .map(|k| (f64::from(k) * 4.0, if k % 2 == 1 { 4.0 } else { 0.0 }))
+        .collect();
+    for (name, points) in [("circle", &circle), ("dense", &dense)] {
+        assert_eq!(corner_points(points, 6.0), *points, "{name}: points");
+        assert_eq!(
+            ink_outline(points, &options),
+            outline_f64(points, &options),
+            "{name}: outline"
+        );
+    }
+}
+
+#[test]
+fn every_sharp_long_corner_gets_one_point_and_the_outline_stays_capped() {
+    let zigzag: Vec<(f64, f64)> = (0..2_000_u16)
+        .map(|k| (f64::from(k), if k % 2 == 1 { 30.0 } else { 0.0 }))
+        .collect();
+    let options = options(0.0);
+    let cornered = corner_points(&zigzag, f64::from(options.size));
+    assert_eq!(
+        cornered.len(),
+        2 * zigzag.len() - 2,
+        "one point per interior corner"
+    );
+    let got = ink_outline(&zigzag, &options);
+    assert!(got.len() <= 6 * zigzag.len() + 128, "{} points", got.len());
+    assert!(
+        got.iter().all(|p| p.0.is_finite() && p.1.is_finite()),
+        "non-finite point"
+    );
 }

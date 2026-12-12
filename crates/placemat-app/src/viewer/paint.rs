@@ -141,6 +141,263 @@ pub(crate) fn simple_paints(kind: SetKind) -> bool {
     }
 }
 
+/// How far, in device px, a thin spine point must stray from the last kept one to be painted.
+pub const THIN_STEP_PX: f64 = 1.5;
+
+/// `THIN_STEP_PX` in the local units of a set painted at `zoom` on a `scale` display.
+pub fn thin_step(zoom: f64, scale: f64) -> f64 {
+    THIN_STEP_PX / (zoom * scale)
+}
+
+/// `ops` with every Line closer than `step` local units to the last kept point dropped, except
+/// the last Line of each run; every other op passes and restarts the measure at its end point.
+/// A step of 0 keeps every op.
+pub fn thinned<I: Iterator<Item = Op>>(ops: I, step: f64) -> Thinned<I> {
+    Thinned {
+        ops,
+        step,
+        last: (0.0, 0.0),
+        held: None,
+        queued: None,
+    }
+}
+
+/// The iterator `thinned` returns.
+pub struct Thinned<I> {
+    ops: I,
+    step: f64,
+    /// The end of the last op passed on, which the next Line is measured from.
+    last: (f64, f64),
+    /// The latest dropped Line: it paints only if it turns out to end its run.
+    held: Option<Op>,
+    /// An op that ended a run, waiting behind the held Line it flushed.
+    queued: Option<Op>,
+}
+
+impl<I: Iterator<Item = Op>> Iterator for Thinned<I> {
+    type Item = Op;
+
+    fn next(&mut self) -> Option<Op> {
+        if let Some(op) = self.queued.take() {
+            return Some(op);
+        }
+        loop {
+            let Some(op) = self.ops.next() else {
+                return self.held.take();
+            };
+            if let Op::Line(x, y) = op {
+                // A NaN distance compares false, so a non-finite point is always kept.
+                if (x - self.last.0).hypot(y - self.last.1) < self.step {
+                    self.held = Some(op);
+                    continue;
+                }
+                self.held = None;
+                self.last = (x, y);
+                return Some(op);
+            }
+            if let Op::Move(x, y) | Op::Cubic([.., x, y]) = op {
+                self.last = (x, y);
+            }
+            // Anything else ends the run, so its held Line paints first.
+            return match self.held.take() {
+                Some(end) => {
+                    self.queued = Some(op);
+                    Some(end)
+                }
+                None => Some(op),
+            };
+        }
+    }
+}
+
 fn to_screen(local: (f64, f64), origin: (f64, f64), camera: Camera) -> (f64, f64) {
     camera.to_screen((origin.0 + local.0, origin.1 + local.1))
+}
+
+#[cfg(test)]
+mod tests {
+    use placemat_core::scene::Op;
+
+    use super::{THIN_STEP_PX, thin_step, thinned};
+
+    /// A Move to the first point, then a Line through each of the rest.
+    fn run(points: &[(f64, f64)]) -> Vec<Op> {
+        points
+            .iter()
+            .enumerate()
+            .map(|(i, &(x, y))| {
+                if i == 0 {
+                    Op::Move(x, y)
+                } else {
+                    Op::Line(x, y)
+                }
+            })
+            .collect()
+    }
+
+    fn kept(ops: &[Op], step: f64) -> Vec<Op> {
+        thinned(ops.iter().copied(), step).collect()
+    }
+
+    #[test]
+    fn the_step_is_one_and_a_half_device_pixels_in_local_units() {
+        assert_eq!(THIN_STEP_PX, 1.5, "the design's tolerance");
+        assert_eq!(
+            thin_step(0.5, 2.0),
+            1.5,
+            "one device px is one local unit here"
+        );
+        assert_eq!(thin_step(1.0, 1.0), 1.5, "and here one and a half units");
+    }
+
+    #[test]
+    fn a_point_within_the_step_of_the_last_kept_one_is_dropped() {
+        let ops = run(&[
+            (0.0, 0.0),
+            (0.5, 0.0),
+            (1.0, 0.0),
+            (2.5, 0.0),
+            (2.6, 0.0),
+            (5.0, 0.0),
+        ]);
+        assert_eq!(
+            kept(&ops, 2.0),
+            [Op::Move(0.0, 0.0), Op::Line(2.5, 0.0), Op::Line(5.0, 0.0)],
+            "0.5, 1.0 and 2.6 lie within 2 of the last kept point"
+        );
+    }
+
+    #[test]
+    fn the_measure_runs_from_the_last_kept_point_not_the_last_seen() {
+        let points: Vec<(f64, f64)> = (0..=10).map(|i| (f64::from(i), 0.0)).collect();
+        assert_eq!(
+            kept(&run(&points), 2.5),
+            [
+                Op::Move(0.0, 0.0),
+                Op::Line(3.0, 0.0),
+                Op::Line(6.0, 0.0),
+                Op::Line(9.0, 0.0),
+                Op::Line(10.0, 0.0)
+            ],
+            "unit steps creep past 2.5 every third point; the run end stays"
+        );
+    }
+
+    #[test]
+    fn each_run_keeps_its_end_before_a_move_a_cubic_and_the_end() {
+        let ops = [
+            Op::Move(0.0, 0.0),
+            Op::Line(0.1, 0.0),
+            Op::Line(0.2, 0.0),
+            Op::Move(10.0, 0.0),
+            Op::Line(10.1, 0.0),
+            Op::Cubic([10.2, 0.0, 10.3, 0.0, 10.4, 0.0]),
+            Op::Line(10.5, 0.0),
+        ];
+        assert_eq!(
+            kept(&ops, 1.0),
+            [
+                Op::Move(0.0, 0.0),
+                Op::Line(0.2, 0.0),
+                Op::Move(10.0, 0.0),
+                Op::Line(10.1, 0.0),
+                Op::Cubic([10.2, 0.0, 10.3, 0.0, 10.4, 0.0]),
+                Op::Line(10.5, 0.0)
+            ],
+            "every op that is not a Line passes, and each run's last Line before it"
+        );
+    }
+
+    #[test]
+    fn a_move_and_a_cubic_end_restart_the_measure() {
+        let cubic = Op::Cubic([150.0, 0.0, 180.0, 0.0, 200.0, 0.0]);
+        let ops = [
+            Op::Move(100.0, 0.0),
+            Op::Line(100.5, 0.0),
+            Op::Line(105.0, 0.0),
+            cubic,
+            Op::Line(200.5, 0.0),
+            Op::Line(210.0, 0.0),
+        ];
+        assert_eq!(
+            kept(&ops, 1.0),
+            [
+                Op::Move(100.0, 0.0),
+                Op::Line(105.0, 0.0),
+                cubic,
+                Op::Line(210.0, 0.0)
+            ],
+            "100.5 lies within the step of the move and 200.5 of the cubic's end point"
+        );
+    }
+
+    #[test]
+    fn no_run_is_ever_emptied() {
+        for n in 1..50_u32 {
+            let points: Vec<(f64, f64)> = (0..=n).map(|i| (f64::from(i) * 0.01, 0.0)).collect();
+            let ops = run(&points);
+            for step in [1e9, f64::INFINITY] {
+                assert_eq!(
+                    kept(&ops, step),
+                    [ops[0], ops[ops.len() - 1]],
+                    "{n} lines at step {step}: the move and the run end"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_zero_step_keeps_every_op() {
+        let ops = run(&[(0.0, 0.0), (0.0, 0.0), (1.0, 1.0), (1.0, 1.0)]);
+        assert_eq!(kept(&ops, 0.0), ops, "repeats included");
+    }
+
+    #[test]
+    fn a_nan_point_is_kept() {
+        let ops = run(&[(0.0, 0.0), (f64::NAN, 0.0), (5.0, 0.0)]);
+        let out = kept(&ops, 1.0);
+        assert_eq!(out.len(), 3, "{out:?}");
+        assert!(matches!(out[1], Op::Line(x, _) if x.is_nan()), "{out:?}");
+    }
+
+    #[test]
+    fn a_dense_large_stroke_paints_within_the_step_of_every_point() {
+        // A lissajous of 16,000 points about a quarter unit apart, at zoom 1 on a 2x display.
+        let step = thin_step(1.0, 2.0);
+        let n = 16_000;
+        let points: Vec<(f64, f64)> = (0..n)
+            .map(|k| {
+                let t = std::f64::consts::TAU * f64::from(k) / f64::from(n);
+                (200.0 * (3.0 * t).sin(), 200.0 * (4.0 * t).sin())
+            })
+            .collect();
+        let ops = run(&points);
+        let out = kept(&ops, step);
+        assert!(
+            out.len() * 2 < ops.len(),
+            "it thins: {} of {}",
+            out.len(),
+            ops.len()
+        );
+        assert_eq!(out.first(), ops.first(), "the start stays");
+        assert_eq!(out.last(), ops.last(), "the end stays");
+        // The kept ops are a subsequence, and every dropped point lies within the step of
+        // the kept point before it, so the painted line strays at most the step.
+        let mut at = 0;
+        let mut last_kept = points[0];
+        for (i, (op, p)) in ops.iter().zip(&points).enumerate() {
+            if out.get(at) == Some(op) {
+                at += 1;
+                last_kept = *p;
+            } else {
+                let d = (p.0 - last_kept.0).hypot(p.1 - last_kept.1);
+                assert!(d < step, "point {i} is {d} from the last kept point");
+            }
+        }
+        assert_eq!(
+            at,
+            out.len(),
+            "every kept op is one of the originals, in order"
+        );
+    }
 }

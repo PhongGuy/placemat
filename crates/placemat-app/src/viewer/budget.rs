@@ -253,7 +253,9 @@ mod tests {
 
     use gpui_kit::{MonochromeSprite, PathCurve, PathPaint, PathTile, Quad};
     use placemat_core::scene::LabelLine;
-    use proptest::prelude::{ProptestConfig, prop_assert, prop_assume, proptest};
+    use proptest::prelude::{
+        Just, ProptestConfig, Strategy, prop_assert, prop_assume, prop_oneof, proptest,
+    };
 
     use super::*;
 
@@ -490,17 +492,39 @@ mod tests {
         assert_eq!(path_cost_near(1, unit, f64::NAN, clip), u64::MAX);
     }
 
+    #[test]
+    fn a_near_price_covers_a_box_grown_by_the_full_reach() {
+        // Just under one cell less the reach on each side: only the full reach spans two cells.
+        let clip = Rect::new(0.0, 0.0, 2560.0, 1600.0);
+        let side = 16.0 - 2.0 * NEAR_PX + 0.5;
+        let near = Rect::new(100.0, 100.0, 100.0 + side, 100.0 + side);
+        let n = NEAR_PX;
+        let fresh = Rect::new(near.x0 - n, near.y0 - n, near.x1 + n, near.y1 + n);
+        assert!(path_cost_near(0, near, 0.0, clip) >= path_cost(0, fresh, 0.0, clip));
+    }
+
+    /// A shift within reach, its endpoints drawn as often as the interior.
+    fn reach() -> impl Strategy<Value = f64> {
+        prop_oneof![Just(-NEAR_PX), Just(NEAR_PX), -NEAR_PX..=NEAR_PX]
+    }
+
+    /// A side length, small boxes (where a pixel moves a cell) as often as large ones.
+    fn side() -> impl Strategy<Value = f64> {
+        prop_oneof![0.0_f64..64.0, 0.0_f64..2.0e4]
+    }
+
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(2048))]
         #[test]
         fn a_near_price_never_undercuts_a_box_within_reach(
-            x0 in -1.0e5_f64..1.0e5, y0 in -1.0e5_f64..1.0e5,
-            w in 0.0_f64..2.0e4, h in 0.0_f64..2.0e4,
-            n0 in -1.0_f64..=1.0, n1 in -1.0_f64..=1.0,
-            n2 in -1.0_f64..=1.0, n3 in -1.0_f64..=1.0,
+            dx in -2.0e3_f64..2.6e3, dy in -2.0e3_f64..1.6e3,
+            w in side(), h in side(),
+            n0 in reach(), n1 in reach(), n2 in reach(), n3 in reach(),
             curves in 0_u64..10_000, l1 in 0.0_f64..1.0e6,
             cx in -2.0e3_f64..2.0e3, cy in -2.0e3_f64..2.0e3,
         ) {
+            // Boxes start around the clip, so most of them reach into it.
+            let (x0, y0) = (cx + dx, cy + dy);
             let near = Rect::new(x0, y0, x0 + w, y0 + h);
             let fresh = Rect::new(x0 + n0, y0 + n1, x0 + w + n2, y0 + h + n3);
             prop_assume!(fresh.x0 <= fresh.x1 && fresh.y0 <= fresh.y1);

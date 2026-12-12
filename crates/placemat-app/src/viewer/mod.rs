@@ -20,6 +20,7 @@ pub mod notice;
 pub mod open;
 pub mod paint;
 pub mod palette;
+mod prices;
 mod style_card;
 pub mod text_edit;
 mod toolbar;

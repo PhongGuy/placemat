@@ -2971,7 +2971,11 @@ mod tests {
                 0..boards.len(),
                 prop_oneof![Just(0.1_f64), 0.1_f64..=30.0],
                 prop_oneof![Just(1.0_f64), Just(2.0_f64)],
-                (-5.0e4_f64..5.0e4, -5.0e4_f64..5.0e4),
+                // Small pans keep the board on screen; large ones take it far off.
+                prop_oneof![
+                    (-2.0e3_f64..2.0e3, -2.0e3_f64..2.0e3),
+                    (-5.0e4_f64..5.0e4, -5.0e4_f64..5.0e4),
+                ],
             );
             let mut runner = TestRunner::new(ProptestConfig::with_cases(64));
             runner

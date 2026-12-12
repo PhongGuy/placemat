@@ -9,7 +9,8 @@ use placemat_core::scene::Rect;
 
 use crate::viewer::budget::path_cost_near;
 
-/// The relative headroom a cached L1 length is priced with, covering the f64 translation.
+/// The relative headroom a cached L1 length is priced with. The length is the same at every pan;
+/// the margin covers f64 rounding that flips its listing count at an exact cell multiple.
 pub(crate) const L1_EPS: f64 = 1e-9;
 
 /// What every entry was walked under: the scene generation, the zoom and the device scale.

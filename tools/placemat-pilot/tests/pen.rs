@@ -120,6 +120,32 @@ async fn a_pen_drag_saves_one_freedraw_block_and_resaves_byte_identically() {
     );
 }
 
+// The other scenarios reach the pen by its keys; this one goes through the toolbar button alone.
+#[tokio::test(flavor = "multi_thread")]
+async fn clicking_the_pencil_button_picks_the_pen_and_a_drag_draws_a_stroke() {
+    let (pilot, _dir, _path) = open(&write(&Board::new()).unwrap(), "light").await;
+    let c = rect(node(&tree(&pilot).await, "board"));
+    assert!(!pen_on(&tree(&pilot).await), "the pen starts unpicked");
+    pilot
+        .ok("click", json!({"target": {"id": ["tool-pen"]}}))
+        .await;
+    assert!(pen_on(&tree(&pilot).await), "the button picks the pen");
+
+    let from = (c.0 + c.2 * 0.3, c.1 + c.3 * 0.4);
+    pilot
+        .ok(
+            "drag",
+            json!({"from": at(from), "to": at((from.0 + 200.0, from.1 + 80.0)), "steps": 40}),
+        )
+        .await;
+    let t = tree(&pilot).await;
+    let shapes = leaves(&t);
+    assert_eq!(shapes.len(), 1, "one stroke: {t}");
+    let name = shapes[0]["name"].as_str().unwrap_or("");
+    assert!(name.starts_with("Freedraw "), "{name}");
+    assert!(pen_on(&t), "the pen stays picked");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn escape_mid_stroke_draws_nothing_and_keeps_the_pen() {
     let (pilot, _dir, _path) = open(&write(&Board::new()).unwrap(), "light").await;

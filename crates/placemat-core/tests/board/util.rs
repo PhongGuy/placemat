@@ -231,6 +231,13 @@ pub fn all_kinds_board() -> Board {
     b
 }
 
+/// Every fixture under `tests/fixtures/boards/canonical/`, sorted; the board and scene suites
+/// both walk this one list, and each checks it against the directory.
+pub const CANONICAL: [&str; 12] = [
+    "arrow", "diamond", "ellipse", "empty", "escapes", "freedraw", "heads", "line", "pen", "rect",
+    "text", "unknown",
+];
+
 /// A fixture under `tests/fixtures/boards/`, read as text.
 pub fn fixture(rel: &str) -> String {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))

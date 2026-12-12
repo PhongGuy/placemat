@@ -7,8 +7,7 @@ use std::path::Path;
 use placemat_core::board::{Kind, load};
 use placemat_core::scene::{Label, Scene};
 
-use crate::board_util::fixture;
-use crate::golden::BOARDS;
+use crate::board_util::{CANONICAL, fixture};
 use crate::util::{STUB, bless_or_compare, everything};
 
 /// Printable ASCII as-is with `\` and `"` escaped, anything else as `\u{XXXX}`, so the file
@@ -48,7 +47,7 @@ fn label(out: &mut String, l: &Label) {
 
 // Arrows' bounds go through libm and free text's are its measured block, so only text's are kept.
 fn render() -> String {
-    let boards = BOARDS
+    let boards = CANONICAL
         .iter()
         .map(|n| format!("canonical/{n}.board"))
         .chain(["hidden/labels.board".to_owned()]);

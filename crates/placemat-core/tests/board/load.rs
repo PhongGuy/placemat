@@ -4,8 +4,8 @@ use placemat_core::board::{
     Access, Board, Kind, LIMITS, LoadError, Loaded, Seed, VERSION, Warning, WriteError, load, write,
 };
 
-use crate::fixtures::{CANONICAL, newer_data};
-use crate::util::{ALL_KINDS, all_kinds_board, fixture, id, labelled, newer_board};
+use crate::fixtures::newer_data;
+use crate::util::{ALL_KINDS, CANONICAL, all_kinds_board, fixture, id, labelled, newer_board};
 
 const HEAD: &str = "placemat-board version=1\n\n";
 const RECT: &str = "rect \"a\" {\n    at 0 0\n    seed 1\n    size 1 1\n    fill none\n    stroke \"#000000\" width=1 roughness=0 dash=solid\n    z \"a1\"\n}\n";

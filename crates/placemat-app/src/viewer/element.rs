@@ -576,6 +576,16 @@ fn painted_ops<'a>(
     (painted, painted.origin_in(origin), paint)
 }
 
+/// The step `set` thins its painted ops by: `paint::thin_step` when it paints as thin ink,
+/// else 0, which keeps every op.
+fn thin_step_of(set: &OpSet, stroke: &Stroke, zoom: f64, scale: f64) -> f64 {
+    if set_paint(set.kind, stroke, zoom).1 {
+        paint::thin_step(zoom, scale)
+    } else {
+        0.0
+    }
+}
+
 /// Prices `set` as `path_of` builds it; `spine` is its geometry's, which thin ink paints.
 fn shape(
     set: &OpSet,
@@ -586,7 +596,9 @@ fn shape(
 ) -> Shape {
     let zoom = view.camera.zoom;
     let (drawn, at, painted) = painted_ops(set, spine, stroke, origin, zoom);
-    let w = paint::walk(drawn.ops(), at, view.camera, view.scale);
+    let step = thin_step_of(set, stroke, zoom, view.scale);
+    let ops = paint::thinned(drawn.ops(), step);
+    let w = paint::walk(ops, at, view.camera, view.scale);
     let len = w.len as f32;
     let (width, filled) = match painted {
         Paint::Stroke { width, .. } => (width, false),
@@ -792,12 +804,15 @@ fn path_of(
         ),
         Paint::Fill { .. } | _ => (PathBuilder::fill(), true),
     };
+    // Thin ink drops spine points closer than a device step, priced the same way by `shape`.
+    let step = thin_step_of(set, stroke, zoom, scale);
+    let ops = || paint::thinned(drawn.ops(), step);
     // The dash needs the path's screen length, so only a dashed stroke walks its ops for it.
-    let len = || paint::walk(drawn.ops(), at, camera, scale).len as f32;
+    let len = || paint::walk(ops(), at, camera, scale).len as f32;
     if let Some([on, off]) = dash_of(painted, stroke, len) {
         b = b.dash_array(&[px(on), px(off)]);
     }
-    trace(b, drawn.ops(), filled, at, camera, corner, scale)
+    trace(b, ops(), filled, at, camera, corner, scale)
 }
 
 /// A stroke builder `width` px wide. Strokes join with bevels and arrive as lines: tiny-skia's
@@ -1036,8 +1051,10 @@ mod tests {
         view: View,
     ) -> Option<[f32; 2]> {
         let (drawn, at, painted) = painted_ops(set, spine, stroke, origin, view.camera.zoom);
+        let step = thin_step_of(set, stroke, view.camera.zoom, view.scale);
+        let ops = || paint::thinned(drawn.ops(), step);
         dash_of(painted, stroke, || {
-            paint::walk(drawn.ops(), at, view.camera, view.scale).len as f32
+            paint::walk(ops(), at, view.camera, view.scale).len as f32
         })
     }
 
@@ -1997,7 +2014,8 @@ mod tests {
                             let (drawn, at, painted) =
                                 painted_ops(set, spine, &e.stroke, p.v.origin, zoom);
                             let filled = !matches!(painted, Paint::Stroke { .. });
-                            let ops = drawn.ops();
+                            let step = thin_step_of(set, &e.stroke, zoom, scale);
+                            let ops = paint::thinned(drawn.ops(), step);
                             std::hint::black_box(trace(
                                 PathBuilder::fill(),
                                 ops,
@@ -2536,6 +2554,174 @@ mod tests {
         assert!(
             nearest <= 0.5,
             "the far vertex paints {nearest} px from its exact place"
+        );
+    }
+
+    /// One freedraw of 81 points about a unit apart along a gentle curve, thin at zoom 0.1,
+    /// in the given dash style.
+    fn dense_ink_board(dash: &str) -> Board {
+        let points: Vec<String> = (0..=80)
+            .map(|i: i32| format!("{i} {:.1}", f64::from(i * i) / 80.0))
+            .collect();
+        let text = format!(
+            "placemat-board version=1\n\nfreedraw \"denseInk\" {{\n    at 0 0\n    seed 1\n    \
+             points {}\n    stroke \"#1e1e1e\" width=2 roughness=1 dash={dash}\n    z \"a1\"\n}}\n",
+            points.join(" ")
+        );
+        placemat_core::board::load(text.as_bytes()).unwrap().board
+    }
+
+    #[test]
+    fn a_thinned_spine_prices_the_lines_it_paints() {
+        let board = dense_ink_board("solid");
+        let scene = Scene::build(&board, &MEASURE);
+        let v = scene.visible(scene.bounds().unwrap()).next().unwrap();
+        let e = board.get(v.id).unwrap();
+        let set = v.geometry.rough.first().unwrap();
+        let spine = v.geometry.spine.as_ref().unwrap();
+        let mut view = fitted(&scene);
+        view.camera = Camera::new((0.0, 0.0), 0.1);
+        assert!(ink_thin(e.stroke.width, 0.1), "zoom 0.1 is thin");
+        let step = paint::thin_step(0.1, view.scale);
+        let lines = |ops: &mut dyn Iterator<Item = Op>| {
+            ops.filter(|op| matches!(op, Op::Line(..))).count() as u64
+        };
+        let all = lines(&mut spine.ops());
+        let kept = lines(&mut paint::thinned(spine.ops(), step));
+        assert!(
+            kept * 4 < all,
+            "the spine thins: {kept} of {all} lines kept"
+        );
+        let priced = shape(set, Some(spine), &e.stroke, v.origin, view).curves;
+        assert_eq!(
+            priced,
+            stroke_curves(kept, 1, 0.0),
+            "pricing walks the thinned spine"
+        );
+        let (camera, scale) = (view.camera, view.scale);
+        let painted = path_of(
+            set,
+            Some(spine),
+            &e.stroke,
+            v.origin,
+            camera,
+            (0.0, 0.0),
+            scale,
+        )
+        .unwrap();
+        let thinned = trace(
+            stroked(HAIRLINE_PX),
+            paint::thinned(spine.ops(), step),
+            false,
+            spine.origin_in(v.origin),
+            camera,
+            (0.0, 0.0),
+            scale,
+        )
+        .unwrap();
+        assert_eq!(
+            format!("{painted:?}"),
+            format!("{thinned:?}"),
+            "painting traces the same thinned spine"
+        );
+        let real = curve_count(&painted);
+        assert!(
+            real <= priced,
+            "{real} painted curves over the {priced} priced"
+        );
+    }
+
+    #[test]
+    fn a_thinned_spine_prices_and_paints_alike_under_any_pan() {
+        let board = dense_ink_board("solid");
+        let scene = Scene::build(&board, &MEASURE);
+        let v = scene.visible(scene.bounds().unwrap()).next().unwrap();
+        let e = board.get(v.id).unwrap();
+        let set = v.geometry.rough.first().unwrap();
+        let spine = v.geometry.spine.as_ref().unwrap();
+        let view = fitted(&scene);
+        let panned = |origin: (f64, f64)| View {
+            camera: Camera::new(origin, 0.1),
+            ..view
+        };
+        let measured = |view: View| {
+            let priced = shape(set, Some(spine), &e.stroke, v.origin, view).curves;
+            let (camera, scale) = (view.camera, view.scale);
+            let path = path_of(
+                set,
+                Some(spine),
+                &e.stroke,
+                v.origin,
+                camera,
+                (0.0, 0.0),
+                scale,
+            )
+            .unwrap();
+            (priced, curve_count(&path))
+        };
+        let near = measured(panned((-3.0, -7.0)));
+        assert_eq!(
+            near,
+            measured(panned((12_345.67, -9_876.54))),
+            "a pan changes neither the priced nor the painted curves"
+        );
+        let whole = paint::walk(spine.ops(), v.origin, view.camera, view.scale).segments;
+        assert!(
+            near.0 < stroke_curves(whole, 1, 0.0),
+            "the pan test runs on a thinned spine"
+        );
+    }
+
+    #[test]
+    fn dashed_thin_ink_prices_its_thinned_spine_undashed() {
+        let board = dense_ink_board("dashed");
+        let scene = Scene::build(&board, &MEASURE);
+        let v = scene.visible(scene.bounds().unwrap()).next().unwrap();
+        let e = board.get(v.id).unwrap();
+        let set = v.geometry.rough.first().unwrap();
+        let spine = v.geometry.spine.as_ref().unwrap();
+        let mut view = fitted(&scene);
+        view.camera = Camera::new((0.0, 0.0), 0.1);
+        assert!(ink_thin(e.stroke.width, 0.1), "zoom 0.1 is thin");
+        assert_eq!(
+            drawn_dash(set, Some(spine), &e.stroke, v.origin, view),
+            None,
+            "thin ink paints its spine undashed whatever the dash style"
+        );
+        let step = paint::thin_step(0.1, view.scale);
+        let kept = paint::thinned(spine.ops(), step)
+            .filter(|op| matches!(op, Op::Line(..)))
+            .count() as u64;
+        assert_eq!(
+            shape(set, Some(spine), &e.stroke, v.origin, view).curves,
+            stroke_curves(kept, 1, 0.0),
+            "priced as the thinned spine with no dash pieces"
+        );
+        let (camera, scale) = (view.camera, view.scale);
+        let painted = path_of(
+            set,
+            Some(spine),
+            &e.stroke,
+            v.origin,
+            camera,
+            (0.0, 0.0),
+            scale,
+        )
+        .unwrap();
+        let thinned = trace(
+            stroked(HAIRLINE_PX),
+            paint::thinned(spine.ops(), step),
+            false,
+            spine.origin_in(v.origin),
+            camera,
+            (0.0, 0.0),
+            scale,
+        )
+        .unwrap();
+        assert_eq!(
+            format!("{painted:?}"),
+            format!("{thinned:?}"),
+            "painted as the thinned spine with no dash array"
         );
     }
 }

@@ -360,3 +360,22 @@ fn sets_compare_by_their_values() {
         "a double set never equals its f32 rounding"
     );
 }
+
+#[test]
+fn every_build_and_invalidation_draws_a_newer_generation() {
+    let mut board = Board::new();
+    board.insert(rect("a", 0)).unwrap();
+    let first = Scene::build(&board, &STUB);
+    let mut scene = Scene::build(&board, &STUB);
+    assert!(
+        scene.generation() > first.generation(),
+        "a rebuild of the same board is new"
+    );
+    let before = scene.generation();
+    board.insert(rect("b", 400)).unwrap();
+    scene.invalidate(&board, &STUB, &id("b"));
+    assert!(scene.generation() > before, "an invalidation is new");
+    let before = scene.generation();
+    scene.invalidate_many(&board, &STUB, &std::collections::BTreeSet::new());
+    assert!(scene.generation() > before, "even an empty one");
+}

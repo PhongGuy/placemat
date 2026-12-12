@@ -32,15 +32,15 @@ pub struct Walk {
     /// The most curves GPUI's fill builder makes of the set: each contour's closing line,
     /// one per line and `cubic_curves` per cubic.
     pub fill_curves: u64,
-    /// The lines a stroke of the set is flattened into: one per line, `cubic_segments` per
+    /// The lines a stroke of the set is flattened into: one per line, `cubic_lines` per
     /// cubic.
     pub segments: u64,
     /// The subpaths: one per Move.
     pub subpaths: u64,
 }
 
-/// Walks `ops` once in f64 screen space at device `scale`; a Move starts a new subpath
-/// without adding length.
+/// Walks `ops` once at device `scale`: lengths and counts from local deltas times zoom, so
+/// they ignore the pan, and only `bounds` in f64 screen space. A Move adds no length.
 pub fn walk(
     ops: impl IntoIterator<Item = Op>,
     origin: (f64, f64),

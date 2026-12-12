@@ -1575,6 +1575,22 @@ mod tests {
         assert_eq!(near, (6 + 1, 6), "six lines and the fill's closing one");
         let far = lines(Camera::new((-1.0e6 - 0.37, 1.0e6 + 0.81), 1.0));
         assert_eq!(far, near, "a million px out, trace and walk still agree");
+        // With no Move the cubic starts at the local origin, not the canvas corner, and there
+        // is no Move-opened contour to close, so no extra line.
+        let bare = [Op::Cubic([0.0, 40.0, 40.0, 40.0, 40.0, 0.0])];
+        let far_cam = Camera::new((-1.0e6 - 0.37, 1.0e6 + 0.81), 1.0);
+        let path = trace(
+            PathBuilder::fill(),
+            bare,
+            false,
+            (0.0, 0.0),
+            far_cam,
+            (0.0, 0.0),
+            1.0,
+        )
+        .unwrap();
+        let walked = paint::walk(bare, (0.0, 0.0), far_cam, 1.0).segments;
+        assert_eq!(curve_count(&path), walked, "a bare cubic far out");
     }
 
     /// The monotone curves a built path holds. `Path` keeps its curves private, so this

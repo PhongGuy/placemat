@@ -6,13 +6,8 @@ use std::path::Path;
 use placemat_core::board::load;
 use placemat_core::scene::{Geometry, Op, Scene, SetKind};
 
-use crate::board_util::fixture;
+use crate::board_util::{CANONICAL, fixture};
 use crate::util::{STUB, everything};
-
-pub(crate) const BOARDS: [&str; 12] = [
-    "arrow", "diamond", "ellipse", "empty", "escapes", "freedraw", "heads", "line", "pen", "rect",
-    "text", "unknown",
-];
 
 /// FNV-1a 64: no toolchain or dependency update can change its output.
 fn fnv(h: u64, bytes: &[u8]) -> u64 {
@@ -72,7 +67,7 @@ fn hash(g: &Geometry) -> u64 {
 
 fn render() -> String {
     let mut out = String::new();
-    for name in BOARDS {
+    for name in CANONICAL {
         let board = load(fixture(&format!("canonical/{name}.board")).as_bytes())
             .unwrap()
             .board;
@@ -97,7 +92,7 @@ fn the_hashed_boards_are_every_canonical_fixture() {
         })
         .collect();
     present.sort();
-    assert_eq!(present, BOARDS);
+    assert_eq!(present, CANONICAL);
 }
 
 #[test]

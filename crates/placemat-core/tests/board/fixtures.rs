@@ -6,14 +6,9 @@ use placemat_core::board::{
 
 use crate::boardgen;
 use crate::util::{
-    STACKED_BOXES, all_kinds_board, el, extremes_board, fixture, hachured_box, id, limit,
-    limits_board, rect, stacked_hachure_board, stacked_hachure_boxes,
+    CANONICAL, STACKED_BOXES, all_kinds_board, el, extremes_board, fixture, hachured_box, id,
+    limit, limits_board, rect, stacked_hachure_board, stacked_hachure_boxes,
 };
-
-pub(crate) const CANONICAL: [&str; 12] = [
-    "arrow", "diamond", "ellipse", "empty", "escapes", "freedraw", "heads", "line", "pen", "rect",
-    "text", "unknown",
-];
 
 /// The warnings a canonical fixture loads with: only `unknown` holds newer data.
 pub(crate) fn newer_data(name: &str) -> Vec<Warning> {

@@ -1898,6 +1898,160 @@ mod tests {
         assert_binned_within("heads", &board, ZOOM);
     }
 
+    /// The median and 95th percentile of `v`.
+    fn spread(mut v: Vec<f64>) -> (f64, f64) {
+        v.sort_by(f64::total_cmp);
+        (v[v.len() / 2], v[v.len() * 95 / 100])
+    }
+
+    /// `board` without its freedraws.
+    fn without_ink(board: Board) -> Board {
+        use placemat_core::board::Kind;
+        let ink: BTreeSet<String> = board
+            .elements()
+            .filter(|e| matches!(e.kind, Kind::Freedraw(_)))
+            .map(|e| e.id.as_str().to_owned())
+            .collect();
+        sampled(board, move |id| !ink.contains(id))
+    }
+
+    #[test]
+    #[ignore = "a timing table, not a check; run with heavy make app-perf"]
+    fn bench_frame_phases() {
+        use placemat_core::board::Kind;
+        use std::time::Instant;
+        let ms = |t: Instant| t.elapsed().as_secs_f64() * 1e3;
+        let boards = [
+            ("grid-10000", grid("grid-10000.board")),
+            ("grid-10000-no-ink", without_ink(grid("grid-10000.board"))),
+            ("grid-1000", grid("grid-1000.board")),
+            ("limits", limits_board()),
+        ];
+        println!(
+            "PHASE board view scale | items dots paths curves ink-curves | plan build feed bin \
+             append total, median ms [p95]"
+        );
+        for (name, board) in &boards {
+            let scene = Scene::build(board, &MEASURE);
+            let views = if *name == "limits" {
+                vec![FIT, ZOOM_ON_ELEMENT]
+            } else {
+                vec![FIT]
+            };
+            for (at, frame) in views {
+                for scale in [1.0, 2.0] {
+                    let mut view = frame(&scene);
+                    view.scale = scale;
+                    let clip = ContentMask {
+                        bounds: Bounds::new(
+                            point(px(0.0), px(0.0)),
+                            size(px(view.viewport.0 as f32), px(view.viewport.1 as f32)),
+                        ),
+                    };
+                    let colour = Background::from(Rgba::default());
+                    // plan, build, feed, bin, append, total
+                    let mut t: [Vec<f64>; 6] = Default::default();
+                    let mut counts = [0_usize; 5];
+                    for _ in 0..15 {
+                        let start = Instant::now();
+                        let planned = plan(&scene, board, view, None, &BTreeSet::new());
+                        t[0].push(ms(start));
+                        let painting = || {
+                            planned
+                                .iter()
+                                .filter(|p| !matches!(p.grant.detail, Detail::Dot))
+                                .flat_map(|p| {
+                                    let e = board.get(&p.item.id).unwrap();
+                                    p.sets().map(move |set| (p, e, set))
+                                })
+                                .filter(|(_, e, set)| {
+                                    ink(set.kind, &e.stroke, fill_of(&e.kind), view.appearance)
+                                        .is_some()
+                                })
+                        };
+                        // Paths as `build` makes them, labels left out, each flagged when ink.
+                        let start = Instant::now();
+                        let mut paths = Vec::new();
+                        for (p, e, set) in painting() {
+                            let spine = p.v.geometry.spine.as_ref();
+                            let corner = (0.0, 0.0);
+                            let built = path_of(
+                                set,
+                                spine,
+                                &e.stroke,
+                                p.v.origin,
+                                view.camera,
+                                corner,
+                                scale,
+                            );
+                            if let Some(path) = built {
+                                paths.push((path, matches!(e.kind, Kind::Freedraw(_))));
+                            }
+                        }
+                        t[1].push(ms(start));
+                        // The same points into a fill builder: feeding and flattening, no stroking.
+                        let start = Instant::now();
+                        for (p, e, set) in painting() {
+                            let spine = p.v.geometry.spine.as_ref();
+                            let zoom = view.camera.zoom;
+                            let (drawn, at, painted) =
+                                painted_ops(set, spine, &e.stroke, p.v.origin, zoom);
+                            let filled = !matches!(painted, Paint::Stroke { .. });
+                            let ops = drawn.ops();
+                            std::hint::black_box(trace(
+                                PathBuilder::fill(),
+                                ops,
+                                filled,
+                                at,
+                                view.camera,
+                                (0.0, 0.0),
+                                scale,
+                            ));
+                        }
+                        t[2].push(ms(start));
+                        let start = Instant::now();
+                        let binned: Vec<(PaintedPath, bool)> = paths
+                            .into_iter()
+                            .map(|(path, is_ink)| {
+                                (PaintedPath::new(path, scale as f32, clip, colour), is_ink)
+                            })
+                            .collect();
+                        t[3].push(ms(start));
+                        let start = Instant::now();
+                        let (mut paints, mut curves, mut tiles) =
+                            (Vec::new(), Vec::new(), Vec::new());
+                        let mut ink_curves = 0;
+                        for (painted, is_ink) in &binned {
+                            let before = curves.len();
+                            painted.append_to(&mut paints, &mut curves, &mut tiles);
+                            if *is_ink {
+                                ink_curves += curves.len() - before;
+                            }
+                        }
+                        t[4].push(ms(start));
+                        let n = t[0].len() - 1;
+                        t[5].push(t[0][n] + t[1][n] + t[3][n] + t[4][n]);
+                        let dots = planned
+                            .iter()
+                            .filter(|p| matches!(p.grant.detail, Detail::Dot))
+                            .count();
+                        counts = [planned.len(), dots, binned.len(), curves.len(), ink_curves];
+                    }
+                    let phases: Vec<String> = t
+                        .into_iter()
+                        .map(spread)
+                        .map(|(median, p95)| format!("{median:.2} [{p95:.2}]"))
+                        .collect();
+                    let [items, dots, paths, curves, ink_curves] = counts;
+                    println!(
+                        "PHASE {name} {at} x{scale} | {items} {dots} {paths} {curves} {ink_curves} | {}",
+                        phases.join(" ")
+                    );
+                }
+            }
+        }
+    }
+
     fn colours() -> (Hsla, TagColours) {
         let hsla = |r, g, b| Hsla::from(paint::rgba(Colour::rgb(r, g, b)));
         let tags = TagColours {

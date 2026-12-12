@@ -8,7 +8,7 @@ JOBS ?= 4
 LOCKED :=
 
 .DEFAULT_GOAL := install
-.PHONY: run install uninstall check advisories fmt fmt-check lint test pilot-check pilot-check-ci pilot-perf core-perf icons-check notices-check script-test package clean workflows-lint windows-check
+.PHONY: run install uninstall check advisories fmt fmt-check lint test pilot-check pilot-check-ci pilot-perf core-perf app-perf icons-check notices-check script-test package clean workflows-lint windows-check
 
 run:
 	CARGO_BUILD_JOBS="$(JOBS)" $(CARGO) run -p placemat-app
@@ -67,6 +67,11 @@ pilot-perf:
 # The scene's scan benchmark, timed in release on this machine and never in CI.
 core-perf:
 	env -u WAYLAND_DISPLAY -u DISPLAY $(CARGO) test $(LOCKED) --release -p placemat-core --test scene scan_benchmark -- --ignored --nocapture
+
+# The board canvas's CPU frame phases on the perf boards, timed in release on this machine and
+# never in CI; `total` is plan + build + bin + append, `feed` a no-stroke control.
+app-perf:
+	env -u WAYLAND_DISPLAY -u DISPLAY $(CARGO) test $(LOCKED) --release -p placemat-app --lib bench_frame_phases -- --ignored --nocapture
 
 icons-check:
 	$(CARGO) xtask icons --check

@@ -13,6 +13,7 @@
 )]
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::board::{Align, ArrowEnd, Board, Element, ElementId, Fill, FontFamily, Kind, ZKey};
 
@@ -372,6 +373,14 @@ pub struct Scene {
     entries: Vec<Entry>,
     index: BTreeMap<ElementId, usize>,
     arrows: BTreeMap<ElementId, BTreeSet<ElementId>>,
+    generation: u64,
+}
+
+/// Hands out scene generations; process-wide so a reloaded document never repeats one.
+static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
+
+fn next_generation() -> u64 {
+    NEXT_GENERATION.fetch_add(1, Ordering::Relaxed)
 }
 
 /// An element the view rectangle touches, as [`Scene::visible`] yields it.
@@ -470,6 +479,12 @@ impl Scene {
             .collect()
     }
 
+    /// The geometry's version: drawn from one process-wide counter by every build and every
+    /// invalidation, so two scenes, or one scene before and after an edit, never share one.
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
     /// The arrows with an end bound to `id`.
     pub fn bound_to(&self, id: &ElementId) -> impl Iterator<Item = &ElementId> {
         self.arrows.get(id).into_iter().flatten()
@@ -479,6 +494,7 @@ impl Scene {
     pub fn build(board: &Board, m: &dyn TextMeasure) -> Scene {
         let mut scene = Scene {
             entries: board.paint_order().map(|e| entry(e, board, m)).collect(),
+            generation: next_generation(),
             ..Scene::default()
         };
         for e in &scene.entries {
@@ -502,6 +518,7 @@ impl Scene {
         m: &dyn TextMeasure,
         ids: &BTreeSet<ElementId>,
     ) {
+        self.generation = next_generation();
         // One linear pass each: drop the stale entries, then merge the fresh ones, already in
         // paint order, into the survivors, so a select-all move never goes quadratic.
         let arrows = &mut self.arrows;

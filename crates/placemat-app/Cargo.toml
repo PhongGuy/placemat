@@ -30,6 +30,7 @@ gpui-kit = { workspace = true, features = ["test-support"] }
 tempfile.workspace = true
 ttf-parser.workspace = true
 object = { version = "=0.41.0", default-features = false, features = ["read_core", "pe", "std"] }
+proptest = "=1.12.0"
 
 [build-dependencies]
 winresource = "=0.1.34"

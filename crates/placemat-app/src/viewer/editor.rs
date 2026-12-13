@@ -1,6 +1,6 @@
 //! The board editor: the view that owns an opened board, its camera and the canvas focus.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -38,6 +38,7 @@ use crate::viewer::measure::Faces;
 use crate::viewer::open::OpenedBoard;
 use crate::viewer::paint;
 use crate::viewer::palette::card_rows;
+use crate::viewer::prices::PriceCache;
 use crate::viewer::style_card::style_card;
 use crate::viewer::text_edit::{
     Ending, Start, ending, land, overlay_rect, overlay_slack, session_start,
@@ -126,6 +127,8 @@ pub(crate) struct ViewState {
     pub(crate) canvas: Cell<Option<Bounds<Pixels>>>,
     /// Whether the last frame's budget cut any detail or label.
     pub(crate) budget_hit: Cell<bool>,
+    /// Each priced set's walk at the current zoom, borrowed by the canvas while it plans.
+    pub(crate) prices: RefCell<PriceCache>,
 }
 
 /// An open text editor: the text it edits, what it opened with, and the kit input it types in.

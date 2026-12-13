@@ -22,15 +22,14 @@ use placemat_core::scene::{
     dash_array, fill_of, label_px, set_colour, set_paint,
 };
 
-use crate::viewer::budget::{
-    Cost, Grant, allocate, label_cost, path_cost, stroke_curves, stroke_l1, whole,
-};
+use crate::viewer::budget::{Cost, Grant, allocate, label_cost, stroke_curves, stroke_l1, whole};
 use crate::viewer::editor::{BoardEditor, ViewState};
 use crate::viewer::frame::{self, Item, Leaf};
 use crate::viewer::glyphs;
 use crate::viewer::handles::{self, Focus};
 use crate::viewer::measure::{Faces, LINE_HEIGHT_EM};
 use crate::viewer::paint;
+use crate::viewer::prices::{Entry, Key, List, PriceCache};
 use crate::viewer::text_edit::Hidden;
 
 /// The side of the square a `Dot`-detail element paints, in logical pixels.
@@ -212,7 +211,11 @@ impl Element for BoardElement {
             Some(Hidden::Label(id)) => Some(id),
             Some(Hidden::Element(_)) | None => None,
         };
-        let planned = plan(doc.scene(), board, view, drag, &hidden);
+        // The cache is borrowed for the plan alone; the planned items borrow only the scene.
+        let planned = {
+            let mut prices = self.view.prices.borrow_mut();
+            plan(doc.scene(), board, view, drag, &hidden, &mut prices)
+        };
         let hit = planned.iter().any(|p| !whole(&p.cost, &p.grant));
         if hit != self.view.budget_hit.replace(hit) && cfg!(debug_assertions) {
             let state = if hit { "cuts" } else { "no longer cuts" };
@@ -481,14 +484,17 @@ struct TagColours {
 /// Culls the scene through the camera, prices each visible element and grants it what the
 /// frame budget allows, in paint order. `drag` is a move preview: the offset in world units
 /// and the selection it shifts. `hidden` are elements left out, as the original of a resize
-/// or a following arrow, whose drafts paint in their place.
+/// or a following arrow, whose drafts paint in their place. Each set is priced through
+/// `prices`, which walks it only the first time it is seen at this zoom.
 fn plan<'a>(
     scene: &'a Scene,
     board: &Board,
     view: View,
     drag: Option<((f64, f64), &'a Selection)>,
     hidden: &BTreeSet<placemat_core::board::ElementId>,
+    prices: &mut PriceCache,
 ) -> Vec<Planned<'a>> {
+    prices.begin(Key::new(scene.generation(), view.camera.zoom, view.scale));
     // One cull for both cases: a zero offset culls exactly as `visible` does.
     let offset = drag.map_or((0.0, 0.0), |(offset, _)| offset);
     let moved =
@@ -498,10 +504,7 @@ fn plan<'a>(
         .filter(|(v, _)| !hidden.contains(v.id))
         .map(|(v, item)| {
             let natural = item.detail;
-            let (rough, outline) = match board.get(v.id) {
-                Some(e) => price_sets(&v, natural, &e.stroke, view),
-                None => (Vec::new(), Vec::new()),
-            };
+            let (rough, outline) = price_sets(&v, natural, board, view, prices);
             let sum = |sets: &[Priced]| sets.iter().map(|p| p.bytes).fold(0, u64::saturating_add);
             let simple: Vec<Priced> = v
                 .geometry
@@ -540,18 +543,61 @@ fn plan<'a>(
 fn price_sets(
     v: &Visible<'_>,
     natural: Detail,
-    stroke: &Stroke,
+    board: &Board,
     view: View,
+    prices: &mut PriceCache,
 ) -> (Vec<Priced>, Vec<Priced>) {
-    let price = |set: &OpSet| price(set, v.geometry.spine.as_ref(), stroke, v.origin, view);
+    let mut priced = |list| cached_list(prices, list, v, board, view);
     match natural {
-        Detail::Full => (
-            v.geometry.rough.iter().map(price).collect(),
-            v.geometry.outline.iter().map(price).collect(),
-        ),
-        Detail::Simple => (Vec::new(), v.geometry.outline.iter().map(price).collect()),
+        Detail::Full => (priced(List::Rough), priced(List::Outline)),
+        Detail::Simple => (Vec::new(), priced(List::Outline)),
         Detail::Dot | _ => (Vec::new(), Vec::new()),
     }
+}
+
+/// Prices every set of `list` of `v` in list order through `prices`. Only a miss looks the
+/// element up on `board` and walks its sets; an element gone from the board prices nothing.
+fn cached_list(
+    prices: &mut PriceCache,
+    list: List,
+    v: &Visible<'_>,
+    board: &Board,
+    view: View,
+) -> Vec<Priced> {
+    let sets = match list {
+        List::Rough => &v.geometry.rough,
+        List::Outline => &v.geometry.outline,
+    };
+    // Walks are pan-invariant relative to the item origin, so entries are keyed to that
+    // origin in device px and translated to wherever the item sits this frame.
+    let (sx, sy) = view.camera.to_screen(v.origin);
+    let anchor = (sx * view.scale, sy * view.scale);
+    let entries = prices.list(v.rank, list, |out| {
+        let Some(e) = board.get(v.id) else {
+            return;
+        };
+        out.extend(sets.iter().map(|set| {
+            let sh = shape(set, v.geometry.spine.as_ref(), &e.stroke, v.origin, view);
+            Entry::new(sh.curves, sh.bounds, sh.l1, anchor)
+        }));
+    });
+    let clip = clip_of(view);
+    entries
+        .iter()
+        .map(|e| Priced {
+            bytes: e.bytes(anchor, clip),
+        })
+        .collect()
+}
+
+/// The canvas in device px, which every price clips its box to.
+fn clip_of(view: View) -> Rect {
+    Rect::new(
+        0.0,
+        0.0,
+        view.viewport.0 * view.scale,
+        view.viewport.1 * view.scale,
+    )
 }
 
 /// The set's curve bound, device box and L1 length, from one walk.
@@ -648,6 +694,9 @@ fn dash_of(paint: Paint, stroke: &Stroke, len: impl FnOnce() -> f32) -> Option<[
     }
 }
 
+/// `set`'s price from a fresh walk, which every cached price must cover and the painted
+/// listing must stay within.
+#[cfg(test)]
 fn price(
     set: &OpSet,
     spine: Option<&OpSet>,
@@ -656,14 +705,8 @@ fn price(
     view: View,
 ) -> Priced {
     let sh = shape(set, spine, stroke, origin, view);
-    let clip = Rect::new(
-        0.0,
-        0.0,
-        view.viewport.0 * view.scale,
-        view.viewport.1 * view.scale,
-    );
     Priced {
-        bytes: path_cost(sh.curves, sh.bounds, sh.l1, clip),
+        bytes: crate::viewer::budget::path_cost(sh.curves, sh.bounds, sh.l1, clip_of(view)),
     }
 }
 
@@ -840,15 +883,20 @@ fn trace(
     // paint_path ignores the element's offset, so every point carries the canvas corner.
     let local = |x: f64, y: f64| paint::to_px((x, y), origin, camera);
     let at = |(x, y): (f32, f32)| point(px(corner.0 + x), px(corner.1 + y));
+    // The local point beside its screen one: a cubic's line count is measured from it, as
+    // `walk` counts, so a pan never changes how many lines a stroke paints.
     let mut current = (0.0_f32, 0.0_f32);
+    let mut last = (0.0, 0.0);
     for op in ops {
         match op {
             Op::Move(x, y) => {
                 current = local(x, y);
+                last = (x, y);
                 b.move_to(at(current));
             }
             Op::Line(x, y) => {
                 current = local(x, y);
+                last = (x, y);
                 b.line_to(at(current));
             }
             Op::Cubic([ax, ay, bx, by, x, y]) => {
@@ -856,13 +904,15 @@ fn trace(
                 if filled {
                     b.cubic_bezier_to(at(p[3]), at(p[1]), at(p[2]));
                 } else {
-                    let n = paint::cubic_segments(p, scale);
+                    let ctrl = [(ax, ay), (bx, by), (x, y)];
+                    let n = paint::cubic_lines(last, ctrl, camera.zoom, scale);
                     for i in 1..n {
                         b.line_to(at(cubic_at(p, f64::from(i) / f64::from(n))));
                     }
                     b.line_to(at(p[3]));
                 }
                 current = p[3];
+                last = (x, y);
             }
             _ => {}
         }
@@ -1401,7 +1451,14 @@ mod tests {
     fn the_limits_board_at_fit_fills_the_glyph_pool_and_keeps_every_leaf() {
         let board = limits_board();
         let scene = Scene::build(&board, &MEASURE);
-        let planned = plan(&scene, &board, fitted(&scene), None, &BTreeSet::new());
+        let planned = plan(
+            &scene,
+            &board,
+            fitted(&scene),
+            None,
+            &BTreeSet::new(),
+            &mut PriceCache::default(),
+        );
         let glyphs: usize = planned
             .iter()
             .filter(|p| p.grant.label)
@@ -1429,7 +1486,14 @@ mod tests {
         for name in ["grid-1000.board", "grid-10000.board"] {
             let board = grid(name);
             let scene = Scene::build(&board, &MEASURE);
-            for p in plan(&scene, &board, fitted(&scene), None, &BTreeSet::new()) {
+            for p in plan(
+                &scene,
+                &board,
+                fitted(&scene),
+                None,
+                &BTreeSet::new(),
+                &mut PriceCache::default(),
+            ) {
                 assert!(
                     whole(&p.cost, &p.grant),
                     "{name} {}: {:?} for {:?}",
@@ -1445,7 +1509,14 @@ mod tests {
     fn a_hachured_box_keeps_its_fill_at_full_zoom() {
         let board = hachured_box(1000);
         let scene = Scene::build(&board, &MEASURE);
-        let planned = plan(&scene, &board, at_max_zoom(&scene), None, &BTreeSet::new());
+        let planned = plan(
+            &scene,
+            &board,
+            at_max_zoom(&scene),
+            None,
+            &BTreeSet::new(),
+            &mut PriceCache::default(),
+        );
         let p = &planned[0];
         assert_eq!(p.grant.detail, Detail::Full, "{:?}", p.cost);
         assert!(
@@ -1459,7 +1530,14 @@ mod tests {
     fn the_largest_box_at_fit_drops_to_its_outline_when_full_overflows_the_pool() {
         let board = hachured_box(1 << 24);
         let scene = Scene::build(&board, &MEASURE);
-        let planned = plan(&scene, &board, fitted(&scene), None, &BTreeSet::new());
+        let planned = plan(
+            &scene,
+            &board,
+            fitted(&scene),
+            None,
+            &BTreeSet::new(),
+            &mut PriceCache::default(),
+        );
         let p = &planned[0];
         assert_eq!(p.grant.detail, Detail::Simple, "{:?}", p.cost);
         assert!(
@@ -1503,7 +1581,14 @@ mod tests {
     fn the_limits_board_at_full_zoom_degrades_only_what_the_pool_cannot_hold() {
         let board = limits_board();
         let scene = Scene::build(&board, &MEASURE);
-        let planned = plan(&scene, &board, at_max_zoom(&scene), None, &BTreeSet::new());
+        let planned = plan(
+            &scene,
+            &board,
+            at_max_zoom(&scene),
+            None,
+            &BTreeSet::new(),
+            &mut PriceCache::default(),
+        );
         let top = planned.last().unwrap();
         assert_eq!(
             top.grant.detail, top.cost.natural,
@@ -1518,7 +1603,14 @@ mod tests {
         let scene = Scene::build(&board, &MEASURE);
         assert_the_rule(
             "stacked at fit",
-            &plan(&scene, &board, fitted(&scene), None, &BTreeSet::new()),
+            &plan(
+                &scene,
+                &board,
+                fitted(&scene),
+                None,
+                &BTreeSet::new(),
+                &mut PriceCache::default(),
+            ),
         );
     }
 
@@ -1526,7 +1618,14 @@ mod tests {
     fn a_hundred_stacked_small_boxes_at_full_zoom_nearly_fill_the_pool() {
         let board = stacked_hachure_boxes(1000);
         let scene = Scene::build(&board, &MEASURE);
-        let planned = plan(&scene, &board, at_max_zoom(&scene), None, &BTreeSet::new());
+        let planned = plan(
+            &scene,
+            &board,
+            at_max_zoom(&scene),
+            None,
+            &BTreeSet::new(),
+            &mut PriceCache::default(),
+        );
         assert_the_rule("small stacked at zoom 30", &planned);
         let full = planned
             .iter()
@@ -1539,6 +1638,51 @@ mod tests {
         assert!(full >= 7, "only {full} boxes granted Full");
         assert!(bytes > 48 << 20, "only {bytes} bytes granted");
         println!("PERF estimate small stacked at zoom 30: {bytes} bytes, {full} Full");
+    }
+
+    #[test]
+    fn a_far_cubic_paints_as_many_lines_as_walk_counts() {
+        // Second differences of 40 * sqrt(2) px: ceil(sqrt(56.6 / 2)) = 6 lines at scale 1.
+        let ops = [
+            Op::Move(0.0, 0.0),
+            Op::Cubic([0.0, 40.0, 40.0, 40.0, 40.0, 0.0]),
+        ];
+        let lines = |camera: Camera| {
+            let path = trace(
+                PathBuilder::fill(),
+                ops,
+                false,
+                (0.0, 0.0),
+                camera,
+                (0.0, 0.0),
+                1.0,
+            )
+            .unwrap();
+            (
+                curve_count(&path),
+                paint::walk(ops, (0.0, 0.0), camera, 1.0).segments,
+            )
+        };
+        let near = lines(Camera::new((-10.0, -10.0), 1.0));
+        assert_eq!(near, (6 + 1, 6), "six lines and the fill's closing one");
+        let far = lines(Camera::new((-1.0e6 - 0.37, 1.0e6 + 0.81), 1.0));
+        assert_eq!(far, near, "a million px out, trace and walk still agree");
+        // With no Move the cubic starts at the local origin, not the canvas corner, and there
+        // is no Move-opened contour to close, so no extra line.
+        let bare = [Op::Cubic([0.0, 40.0, 40.0, 40.0, 40.0, 0.0])];
+        let far_cam = Camera::new((-1.0e6 - 0.37, 1.0e6 + 0.81), 1.0);
+        let path = trace(
+            PathBuilder::fill(),
+            bare,
+            false,
+            (0.0, 0.0),
+            far_cam,
+            (0.0, 0.0),
+            1.0,
+        )
+        .unwrap();
+        let walked = paint::walk(bare, (0.0, 0.0), far_cam, 1.0).segments;
+        assert_eq!(curve_count(&path), walked, "a bare cubic far out");
     }
 
     /// The monotone curves a built path holds. `Path` keeps its curves private, so this
@@ -1689,7 +1833,14 @@ mod tests {
         let mut views = Vec::new();
         for ((name, board), scene) in boards.iter().zip(&scenes) {
             for (at, view) in [("fit", fitted(scene)), ("zoom 30", at_max_zoom(scene))] {
-                let planned = plan(scene, board, view, None, &BTreeSet::new());
+                let planned = plan(
+                    scene,
+                    board,
+                    view,
+                    None,
+                    &BTreeSet::new(),
+                    &mut PriceCache::default(),
+                );
                 views.push((format!("{name} at {at}"), board, view, planned));
             }
         }
@@ -1776,7 +1927,14 @@ mod tests {
         view: View,
     ) -> (Vec<String>, f64, usize) {
         let (mut overruns, mut worst, mut binned) = (Vec::new(), 0.0_f64, 0);
-        for p in plan(scene, board, view, None, &BTreeSet::new()) {
+        for p in plan(
+            scene,
+            board,
+            view,
+            None,
+            &BTreeSet::new(),
+            &mut PriceCache::default(),
+        ) {
             let Some(e) = board.get(&p.item.id) else {
                 continue;
             };
@@ -1945,8 +2103,8 @@ mod tests {
             ("limits", limits_board()),
         ];
         println!(
-            "PHASE board view scale | items dots paths curves ink-curves | plan build feed bin \
-             append total, median ms [p95]"
+            "PHASE board view scale | items dots paths curves ink-curves entries | plan build \
+             feed bin append total plan-hit cull, median ms [p95]"
         );
         for (name, board) in &boards {
             let scene = Scene::build(board, &MEASURE);
@@ -1966,12 +2124,38 @@ mod tests {
                         ),
                     };
                     let colour = Background::from(Rgba::default());
-                    // plan, build, feed, bin, append, total
-                    let mut t: [Vec<f64>; 6] = Default::default();
+                    // plan (a miss), build, feed, bin, append, total, plan-hit, cull
+                    let mut t: [Vec<f64>; 8] = Default::default();
                     let mut counts = [0_usize; 5];
-                    for _ in 0..15 {
+                    // One untimed plan warms the cache the hit column reuses across pans.
+                    let mut warm = PriceCache::default();
+                    plan(&scene, board, view, None, &BTreeSet::new(), &mut warm);
+                    // The miss column re-keys one long-lived cache: its zoom alternates by one
+                    // ulp, which changes the key and nothing a frame draws.
+                    let mut cold = PriceCache::default();
+                    // Step one ulp inward from either zoom bound, so the clamp in
+                    // `Camera::new` cannot undo the re-key.
+                    let zoom = view.camera.zoom;
+                    let other = if zoom.next_up() <= Camera::MAX_ZOOM {
+                        zoom.next_up()
+                    } else {
+                        zoom.next_down()
+                    };
+                    let zooms = [zoom, other];
+                    let mut last = None;
+                    let mut sign = 1.0;
+                    for i in 0..15 {
+                        // Each frame pans a device pixel, back and forth, as a drag would.
+                        view.camera.origin.0 += sign / (view.camera.zoom * scale);
+                        sign = -sign;
+                        let mut missed = view;
+                        missed.camera = Camera::new(view.camera.origin, zooms[i % 2]);
+                        let bits = missed.camera.zoom.to_bits();
+                        assert_ne!(last, Some(bits), "each miss frame re-keys the cache");
+                        last = Some(bits);
                         let start = Instant::now();
-                        let planned = plan(&scene, board, view, None, &BTreeSet::new());
+                        let planned =
+                            plan(&scene, board, missed, None, &BTreeSet::new(), &mut cold);
                         t[0].push(ms(start));
                         let painting = || {
                             planned
@@ -2049,6 +2233,29 @@ mod tests {
                         t[4].push(ms(start));
                         let n = t[0].len() - 1;
                         t[5].push(t[0][n] + t[1][n] + t[3][n] + t[4][n]);
+                        let start = Instant::now();
+                        std::hint::black_box(plan(
+                            &scene,
+                            board,
+                            view,
+                            None,
+                            &BTreeSet::new(),
+                            &mut warm,
+                        ));
+                        t[6].push(ms(start));
+                        // The cull alone, its items kept and dropped as `plan` keeps them, so the
+                        // id clone in each `Item` is timed.
+                        let start = Instant::now();
+                        let culled: Vec<_> = frame::cull_moved(
+                            &scene,
+                            view.camera,
+                            view.viewport,
+                            (0.0, 0.0),
+                            |_| false,
+                        )
+                        .collect();
+                        std::hint::black_box(culled);
+                        t[7].push(ms(start));
                         let dots = planned
                             .iter()
                             .filter(|p| matches!(p.grant.detail, Detail::Dot))
@@ -2061,8 +2268,10 @@ mod tests {
                         .map(|(median, p95)| format!("{median:.2} [{p95:.2}]"))
                         .collect();
                     let [items, dots, paths, curves, ink_curves] = counts;
+                    let entries = warm.len();
                     println!(
-                        "PHASE {name} {at} x{scale} | {items} {dots} {paths} {curves} {ink_curves} | {}",
+                        "PHASE {name} {at} x{scale} | {items} {dots} {paths} {curves} {ink_curves} \
+                         {entries} | {}",
                         phases.join(" ")
                     );
                 }
@@ -2133,7 +2342,14 @@ mod tests {
             appearance: Appearance::Dark,
             ..fitted(&scene)
         };
-        let planned = plan(&scene, &board, view, None, &BTreeSet::new());
+        let planned = plan(
+            &scene,
+            &board,
+            view,
+            None,
+            &BTreeSet::new(),
+            &mut PriceCache::default(),
+        );
         let (p, stroke) = planned
             .iter()
             .filter(|p| p.grant.detail == Detail::Dot)
@@ -2314,10 +2530,17 @@ mod tests {
         let ids = |hidden: &[&str]| -> Vec<String> {
             let hidden: BTreeSet<ElementId> =
                 hidden.iter().map(|i| ElementId::new(i).unwrap()).collect();
-            plan(&scene, &board, view, None, &hidden)
-                .iter()
-                .map(|p| p.item.id.as_str().to_owned())
-                .collect()
+            plan(
+                &scene,
+                &board,
+                view,
+                None,
+                &hidden,
+                &mut PriceCache::default(),
+            )
+            .iter()
+            .map(|p| p.item.id.as_str().to_owned())
+            .collect()
         };
         assert_eq!(ids(&[]), ["a", "b", "c"]);
         assert_eq!(ids(&["a"]), ["b", "c"]);
@@ -2723,5 +2946,167 @@ mod tests {
             format!("{thinned:?}"),
             "painted as the thinned spine with no dash array"
         );
+    }
+
+    mod cached {
+        use proptest::prelude::{Just, ProptestConfig, prop_assert, prop_oneof};
+        use proptest::test_runner::TestRunner;
+
+        use super::*;
+        use crate::viewer::prices::{Key, List, PriceCache};
+
+        /// Prices every list of `scene` at `before` into a fresh cache, then asserts each cached
+        /// list at `before` and at `after` prices every set and covers each fresh price there.
+        fn check(
+            board: &Board,
+            scene: &Scene,
+            before: View,
+            after: View,
+        ) -> Result<(), proptest::test_runner::TestCaseError> {
+            let mut prices = PriceCache::default();
+            prices.begin(Key::new(
+                scene.generation(),
+                before.camera.zoom,
+                before.scale,
+            ));
+            for v in scene.visible(scene.bounds().unwrap()) {
+                let e = board.get(v.id).unwrap();
+                let spine = v.geometry.spine.as_ref();
+                let lists = [
+                    (List::Rough, &v.geometry.rough),
+                    (List::Outline, &v.geometry.outline),
+                ];
+                for (list, sets) in lists {
+                    for view in [before, after] {
+                        let cached = cached_list(&mut prices, list, &v, board, view);
+                        prop_assert!(
+                            cached.len() == sets.len(),
+                            "{} {list:?} at {:?}: {} prices for {} sets",
+                            v.id,
+                            view.camera,
+                            cached.len(),
+                            sets.len()
+                        );
+                        for (i, (set, cached)) in sets.iter().zip(&cached).enumerate() {
+                            let fresh = price(set, spine, &e.stroke, v.origin, view);
+                            prop_assert!(
+                                cached.bytes >= fresh.bytes,
+                                "{} {list:?}[{i}] at {:?}: cached {} < fresh {}",
+                                v.id,
+                                view.camera,
+                                cached.bytes,
+                                fresh.bytes
+                            );
+                        }
+                    }
+                }
+            }
+            Ok(())
+        }
+
+        #[test]
+        fn a_cached_price_never_undercuts_a_fresh_one_under_any_pan() {
+            // Thin ink at zoom 0.1, solid and dashed; dashed boxes and heads; far coordinates.
+            // Built once: the cases vary only the camera.
+            let boards = [
+                all_kinds_board(),
+                dense_ink_board("solid"),
+                dense_ink_board("dashed"),
+                heads_board(),
+                extremes_board(),
+            ];
+            let scenes: Vec<Scene> = boards.iter().map(|b| Scene::build(b, &MEASURE)).collect();
+            let cases = (
+                0..boards.len(),
+                prop_oneof![Just(0.1_f64), 0.1_f64..=30.0],
+                prop_oneof![Just(1.0_f64), Just(2.0_f64)],
+                // Small pans keep the board on screen; large ones take it far off.
+                prop_oneof![
+                    (-2.0e3_f64..2.0e3, -2.0e3_f64..2.0e3),
+                    (-5.0e4_f64..5.0e4, -5.0e4_f64..5.0e4),
+                ],
+            );
+            let mut runner = TestRunner::new(ProptestConfig::with_cases(64));
+            runner
+                .run(&cases, |(which, zoom, scale, pan)| {
+                    let scene = &scenes[which];
+                    let mut before = fitted(scene);
+                    before.scale = scale;
+                    before.camera = Camera::new(before.camera.origin, zoom);
+                    let mut after = before;
+                    let o = before.camera.origin;
+                    after.camera = Camera::new((o.0 + pan.0 / zoom, o.1 + pan.1 / zoom), zoom);
+                    check(&boards[which], scene, before, after)
+                })
+                .unwrap();
+        }
+
+        #[test]
+        fn a_price_cached_1e11_px_away_still_covers_the_fresh_one() {
+            // The entry is filled with its anchor near 1e11 px, where f64 keeps about 1e-5 px,
+            // then read back on screen.
+            let board = dense_ink_board("dashed");
+            let scene = Scene::build(&board, &MEASURE);
+            let far = {
+                let mut far = fitted(&scene);
+                let (o, zoom) = (far.camera.origin, far.camera.zoom);
+                far.camera = Camera::new((o.0 + 1.0e11 / zoom, o.1 - 1.0e11 / zoom), zoom);
+                far
+            };
+            check(&board, &scene, far, fitted(&scene)).unwrap();
+        }
+
+        /// The bytes each planned item's rough and simple sets were priced at, in plan order.
+        fn priced(planned: &[Planned<'_>]) -> Vec<(Vec<u64>, Vec<u64>)> {
+            let bytes = |p: &[Priced]| p.iter().map(|p| p.bytes).collect();
+            planned
+                .iter()
+                .map(|p| (bytes(&p.rough), bytes(&p.simple)))
+                .collect()
+        }
+
+        #[test]
+        fn a_cached_price_never_looks_the_element_up_on_the_board() {
+            // The second plan runs under the same key against a board with no elements, so
+            // every price it returns came from the cache.
+            let board = all_kinds_board();
+            let scene = Scene::build(&board, &MEASURE);
+            let view = fitted(&scene);
+            let mut prices = PriceCache::default();
+            let warm = plan(&scene, &board, view, None, &BTreeSet::new(), &mut prices);
+            let gone = sampled(all_kinds_board(), |_| false);
+            let hit = plan(&scene, &gone, view, None, &BTreeSet::new(), &mut prices);
+            assert!(
+                warm.iter().any(|p| !p.rough.is_empty()),
+                "the board prices some rough sets"
+            );
+            assert_eq!(
+                priced(&hit),
+                priced(&warm),
+                "a hit prices from the cache alone"
+            );
+        }
+
+        #[test]
+        fn an_element_missing_from_the_board_prices_nothing() {
+            let board = all_kinds_board();
+            let scene = Scene::build(&board, &MEASURE);
+            let gone = sampled(all_kinds_board(), |_| false);
+            let planned = plan(
+                &scene,
+                &gone,
+                fitted(&scene),
+                None,
+                &BTreeSet::new(),
+                &mut PriceCache::default(),
+            );
+            assert!(!planned.is_empty(), "the scene still culls its items");
+            assert!(
+                planned
+                    .iter()
+                    .all(|p| p.rough.is_empty() && p.simple.is_empty()),
+                "a miss with no element pushes no prices"
+            );
+        }
     }
 }

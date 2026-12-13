@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use gpui_kit::Rgba;
-use placemat_app::viewer::paint::{cubic_segments, painted, rgba, to_px, walk};
+use placemat_app::viewer::paint::{Walk, cubic_lines, cubic_segments, painted, rgba, to_px, walk};
 use placemat_core::board::{Colour, read_file};
 use placemat_core::scene::{Camera, Detail, FixedAdvance, Op, OpSet, Rect, Scene, SetKind};
 
@@ -155,4 +155,48 @@ fn ink_paints_at_full_and_simple_and_simple_still_skips_arrowhead_solids() {
         );
     }
     assert!(solids > 0, "heads.board paints Solid heads at Full");
+}
+
+#[test]
+fn a_cubic_flattens_by_its_shape_alone() {
+    let bent = [(0.0, 8.0), (8.0, 8.0), (8.0, 0.0)];
+    assert_eq!(
+        cubic_lines((0.0, 0.0), bent, 1.0, 1.0),
+        3,
+        "as cubic_segments at scale 1"
+    );
+    let far = bent.map(|(x, y)| (x + 1.0e6 + 0.3, y - 1.0e6 + 0.7));
+    assert_eq!(
+        cubic_lines((1.0e6 + 0.3, -1.0e6 + 0.7), far, 1.0, 1.0),
+        3,
+        "far from the origin"
+    );
+    assert_eq!(
+        cubic_lines((0.0, 0.0), bent, 4.0, 1.0),
+        5,
+        "zoom 4 is scale 4's polygon"
+    );
+}
+
+#[test]
+fn a_walk_counts_the_same_under_any_pan() {
+    // A bent cubic and a line far out: only the box may follow the camera.
+    let (x, y) = (1.0e6, -2.0e6);
+    let ops = [
+        Op::Move(x + 0.3, y + 0.7),
+        Op::Cubic([x + 8.1, y + 0.2, x + 16.9, y + 9.4, x + 24.4, y + 3.3]),
+        Op::Line(x + 31.7, y + 12.9),
+    ];
+    let at = |o: (f64, f64)| walk(ops, (0.0, 0.0), Camera::new(o, 3.7), 2.0);
+    let counts = |w: Walk| (w.len, w.l1, w.segments, w.subpaths, w.fill_curves);
+    let base = at((x, y));
+    for pan in [
+        (0.123, 0.0),
+        (-917.31, 44.07),
+        (1.0e6 / 3.0, -7.77e5),
+        (-1.0e6, 2.0e6),
+    ] {
+        let moved = at((x + pan.0, y + pan.1));
+        assert_eq!(counts(moved), counts(base), "{pan:?}");
+    }
 }

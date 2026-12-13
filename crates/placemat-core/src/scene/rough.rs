@@ -233,13 +233,13 @@ fn text(t: &Text, measure: &dyn TextMeasure) -> Built {
             origin.1 + f64::from(h),
         ),
         geometry: Geometry {
-            label: Some(Label {
+            label: Some(Label::new(
                 lines,
                 world_size,
-                family: t.font.family,
-                at: (0.0, 0.0),
-                align: t.font.align,
-            }),
+                t.font.family,
+                (0.0, 0.0),
+                t.font.align,
+            )),
             ..Geometry::default()
         },
     }
@@ -256,16 +256,11 @@ fn centred(
     let text = text.filter(|t| !t.is_empty())?;
     let world_size = f32::from(LABEL_FONT.size) / 10.0;
     let (lines, w, h) = layout(text, world_size, LABEL_FONT.family, measure);
-    let label = Label {
-        lines,
-        world_size,
-        family: LABEL_FONT.family,
-        at: (
-            p.round(centre.0 - f64::from(w) / 2.0),
-            p.round(centre.1 - f64::from(h) / 2.0),
-        ),
-        align: LABEL_FONT.align,
-    };
+    let at = (
+        p.round(centre.0 - f64::from(w) / 2.0),
+        p.round(centre.1 - f64::from(h) / 2.0),
+    );
+    let label = Label::new(lines, world_size, LABEL_FONT.family, at, LABEL_FONT.align);
     Some((label, (w, h)))
 }
 

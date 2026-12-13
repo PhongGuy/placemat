@@ -86,3 +86,56 @@ fn text_and_label_layout_match_the_golden() {
         "text or label layout changed: line splitting, tags, measurement or placement moved",
     );
 }
+
+/// The walk the app used to run per label every frame: non-whitespace display chars.
+fn walked(l: &Label) -> usize {
+    l.lines
+        .iter()
+        .map(|line| line.text.chars().filter(|c| !c.is_whitespace()).count())
+        .sum()
+}
+
+#[test]
+fn a_labels_stored_glyph_count_matches_a_walk_of_its_lines() {
+    use placemat_core::board::{Arrow, ArrowEnd, Board, Boxed, Element, Point, Seed, Size, Text};
+
+    use crate::util::{id, z};
+
+    // Whitespace, a tab, hidden code points that become tags, combining marks, CJK and emoji.
+    let texts = [
+        "a b\n \tc\u{0301}e\u{0301} ",
+        "x\u{202E}y\u{200B}\tz",
+        "\u{6F22}\u{5B57} \u{304B}\u{306A}",
+        "\u{1F600}\u{1F44D}\u{1F3FD} \u{1F468}\u{200D}\u{1F469}",
+    ];
+    let mut board = Board::new();
+    let mut labelled = 0;
+    for (i, t) in texts.iter().enumerate() {
+        let n = i32::try_from(i).unwrap() * 500;
+        let seed = Seed::new(1).unwrap();
+        let text = Text::new(Point::new(n, 0), (*t).to_owned());
+        let mut body = Boxed::new(Point::new(n, 200), Size::new(200, 100));
+        body.label = Some((*t).to_owned());
+        let mut arrow = Arrow::new(
+            ArrowEnd::Free(Point::new(n, 400)),
+            ArrowEnd::Free(Point::new(n + 100, 400)),
+        );
+        arrow.label = Some((*t).to_owned());
+        for (k, kind) in [Kind::Text(text), Kind::Rect(body), Kind::Arrow(arrow)]
+            .into_iter()
+            .enumerate()
+        {
+            let e = Element::new(id(&format!("e{i}-{k}")), seed, z("a1"), kind);
+            board.insert(e).unwrap();
+            labelled += 1;
+        }
+    }
+    let scene = Scene::build(&board, &STUB);
+    let mut seen = 0;
+    for v in scene.visible(everything()) {
+        let l = v.geometry.label.as_ref().unwrap();
+        assert_eq!(l.glyphs(), walked(l), "{}: {:?}", v.id, l.lines);
+        seen += 1;
+    }
+    assert_eq!(seen, labelled, "every element carries its label");
+}

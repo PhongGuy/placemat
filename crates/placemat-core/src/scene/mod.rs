@@ -325,6 +325,17 @@ pub struct Label {
     pub at: (f64, f64),
     /// How each line sits within the block's widest line.
     pub align: Align,
+    /// The non-whitespace chars across `lines`, counted once when the label is laid out.
+    glyphs: usize,
+}
+
+impl Label {
+    /// The non-whitespace chars across the lines as laid out, tags' text included, so a
+    /// frame can price the label without walking its text.
+    #[must_use]
+    pub fn glyphs(&self) -> usize {
+        self.glyphs
+    }
 }
 
 /// One label line as it is shown: hidden code points tagged, tabs as spaces.

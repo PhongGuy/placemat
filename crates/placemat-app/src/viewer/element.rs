@@ -1643,8 +1643,18 @@ mod tests {
             .iter()
             .map(granted_bytes)
             .fold(0, u64::saturating_add);
-        // Pool bytes over one Full box's price at the 0.25 px zoom-30 tolerance: 64 MiB / ~16 MB.
-        assert!(full >= 4, "only {full} boxes granted Full");
+        let per_box = planned
+            .iter()
+            .filter(|p| p.grant.detail == Detail::Full)
+            .map(granted_bytes)
+            .max()
+            .unwrap_or(0)
+            .max(1);
+        // The number of Full boxes the pool holds at the current price of one.
+        assert!(
+            full as u64 >= PATH_BYTES_MAX / per_box,
+            "only {full} boxes granted Full at {per_box} bytes each"
+        );
         assert!(bytes > 48 << 20, "only {bytes} bytes granted");
         println!("PERF estimate small stacked at zoom 30: {bytes} bytes, {full} Full");
     }

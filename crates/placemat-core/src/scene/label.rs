@@ -1,8 +1,8 @@
 //! Text layout for free text and box and arrow labels: lines capped in number and length, and
 //! the block measured through the injected [`TextMeasure`], sanitised.
 
-use super::{LabelLine, TextMeasure};
-use crate::board::FontFamily;
+use super::{Label, LabelLine, TextMeasure};
+use crate::board::{Align, FontFamily};
 use crate::text::{self, Piece};
 
 /// The most lines a block keeps; later lines are dropped.
@@ -35,6 +35,30 @@ pub(crate) fn layout(
         .fold(0.0, f32::max);
     let h = sane(sane(m.line_height(size, family)) * lines.len() as f32);
     (lines, w, h)
+}
+
+impl Label {
+    /// A label over laid-out `lines`, its glyph count taken here so no frame walks the text.
+    pub(crate) fn new(
+        lines: Vec<LabelLine>,
+        world_size: f32,
+        family: FontFamily,
+        at: (f64, f64),
+        align: Align,
+    ) -> Label {
+        let glyphs = lines
+            .iter()
+            .map(|l| l.text.chars().filter(|c| !c.is_whitespace()).count())
+            .fold(0, usize::saturating_add);
+        Label {
+            lines,
+            world_size,
+            family,
+            at,
+            align,
+            glyphs,
+        }
+    }
 }
 
 impl LabelLine {

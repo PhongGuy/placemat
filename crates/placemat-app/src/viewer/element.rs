@@ -2130,20 +2130,32 @@ mod tests {
                     // One untimed plan warms the cache the hit column reuses across pans.
                     let mut warm = PriceCache::default();
                     plan(&scene, board, view, None, &BTreeSet::new(), &mut warm);
+                    // The miss column re-keys one long-lived cache: its zoom alternates by one
+                    // ulp, which changes the key and nothing a frame draws.
+                    let mut cold = PriceCache::default();
+                    // Step one ulp inward from either zoom bound, so the clamp in
+                    // `Camera::new` cannot undo the re-key.
+                    let zoom = view.camera.zoom;
+                    let other = if zoom.next_up() <= Camera::MAX_ZOOM {
+                        zoom.next_up()
+                    } else {
+                        zoom.next_down()
+                    };
+                    let zooms = [zoom, other];
+                    let mut last = None;
                     let mut sign = 1.0;
-                    for _ in 0..15 {
+                    for i in 0..15 {
                         // Each frame pans a device pixel, back and forth, as a drag would.
                         view.camera.origin.0 += sign / (view.camera.zoom * scale);
                         sign = -sign;
+                        let mut missed = view;
+                        missed.camera = Camera::new(view.camera.origin, zooms[i % 2]);
+                        let bits = missed.camera.zoom.to_bits();
+                        assert_ne!(last, Some(bits), "each miss frame re-keys the cache");
+                        last = Some(bits);
                         let start = Instant::now();
-                        let planned = plan(
-                            &scene,
-                            board,
-                            view,
-                            None,
-                            &BTreeSet::new(),
-                            &mut PriceCache::default(),
-                        );
+                        let planned =
+                            plan(&scene, board, missed, None, &BTreeSet::new(), &mut cold);
                         t[0].push(ms(start));
                         let painting = || {
                             planned
@@ -2231,16 +2243,18 @@ mod tests {
                             &mut warm,
                         ));
                         t[6].push(ms(start));
-                        // The cull alone, so plan-hit less cull is what cached pricing costs.
+                        // The cull alone, its items kept and dropped as `plan` keeps them, so the
+                        // id clone in each `Item` is timed.
                         let start = Instant::now();
-                        let culled = frame::cull_moved(
+                        let culled: Vec<_> = frame::cull_moved(
                             &scene,
                             view.camera,
                             view.viewport,
                             (0.0, 0.0),
                             |_| false,
-                        );
-                        std::hint::black_box(culled.count());
+                        )
+                        .collect();
+                        std::hint::black_box(culled);
                         t[7].push(ms(start));
                         let dots = planned
                             .iter()

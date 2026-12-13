@@ -3,7 +3,10 @@
 use std::path::Path;
 
 use gpui_kit::Rgba;
-use placemat_app::viewer::paint::{Walk, cubic_lines, cubic_segments, painted, rgba, to_px, walk};
+use placemat_app::viewer::paint::{
+    MAX_CUBIC_LINES, Walk, cubic_lines, cubic_segments, flatten_tolerance, painted, rgba, to_px,
+    walk,
+};
 use placemat_core::board::{Colour, read_file};
 use placemat_core::scene::{Camera, Detail, FixedAdvance, Op, OpSet, Rect, Scene, SetKind};
 
@@ -111,17 +114,22 @@ fn simple_paints_the_outline_strokes_not_the_rough_ones() {
 #[test]
 fn a_straight_cubic_flattens_to_one_line() {
     let p = [(0.0, 0.0), (1.0, 0.0), (2.0, 0.0), (3.0, 0.0)];
-    assert_eq!(cubic_segments(p, 2.0), 1, "no curvature, one line");
+    assert_eq!(cubic_segments(p, 2.0, 1.5), 1, "no curvature, one line");
 }
 
 #[test]
 fn a_bent_cubic_flattens_by_the_root_of_its_curvature() {
     // Second differences of 8 * sqrt(2) px: ceil(sqrt(11.3 / 2)) = 3 at scale 1.
     let p = [(0.0, 0.0), (0.0, 8.0), (8.0, 8.0), (8.0, 0.0)];
-    assert_eq!(cubic_segments(p, 1.0), 3, "scale 1");
-    assert_eq!(cubic_segments(p, 4.0), 5, "scale 4: ceil(sqrt(45.3 / 2))");
+    assert_eq!(cubic_segments(p, 1.0, 1.5), 3, "scale 1");
+    assert_eq!(
+        cubic_segments(p, 4.0, 1.5),
+        5,
+        "scale 4: ceil(sqrt(45.3 / 2))"
+    );
     let huge = [(0.0, 0.0), (0.0, 1e6), (1e6, 1e6), (1e6, 0.0)];
-    assert_eq!(cubic_segments(huge, 2.0), 32, "capped");
+    assert_eq!(cubic_segments(huge, 2.0, 1.5), MAX_CUBIC_LINES, "capped");
+    assert_eq!(MAX_CUBIC_LINES, 64);
 }
 
 #[test]
@@ -171,11 +179,65 @@ fn a_cubic_flattens_by_its_shape_alone() {
         3,
         "far from the origin"
     );
+    // Zoom 4 tolerates 3 / 4 = 0.75 px: ceil(sqrt(6 * 45.3 / (8 * 0.75))) = ceil(6.73) = 7.
     assert_eq!(
         cubic_lines((0.0, 0.0), bent, 4.0, 1.0),
-        5,
-        "zoom 4 is scale 4's polygon"
+        7,
+        "zoom 4 is scale 4's polygon at its own tolerance"
     );
+}
+
+#[test]
+fn the_tolerance_stays_coarse_up_to_twice_magnified() {
+    assert_eq!(flatten_tolerance(1.0, 1.0), 1.5);
+    assert_eq!(flatten_tolerance(1.0, 2.0), 1.5);
+    assert_eq!(flatten_tolerance(0.1, 1.0), 1.5);
+}
+
+#[test]
+fn the_tolerance_bottoms_out_from_twelve_times_magnified() {
+    assert_eq!(flatten_tolerance(6.0, 2.0), 0.25);
+    assert_eq!(flatten_tolerance(30.0, 2.0), 0.25);
+}
+
+#[test]
+fn the_tolerance_is_three_over_magnification_between() {
+    assert_eq!(flatten_tolerance(2.0, 2.0), 0.75);
+    assert_eq!(flatten_tolerance(4.0, 1.0), 0.75);
+}
+
+#[test]
+fn the_tolerance_never_grows_with_magnification() {
+    let mut last = f64::INFINITY;
+    for i in 1..=4000 {
+        let t = flatten_tolerance(f64::from(i) * 0.01, 1.0);
+        assert!(t <= last, "k {}: {t} after {last}", f64::from(i) * 0.01);
+        last = t;
+    }
+}
+
+#[test]
+fn the_tolerance_never_jumps() {
+    for i in 50..2000 {
+        let k = f64::from(i) * 0.01;
+        let step = (flatten_tolerance(k, 1.0) - flatten_tolerance(k + 0.01, 1.0)).abs();
+        assert!(step <= 0.01, "k {k}: jumps {step}");
+    }
+}
+
+#[test]
+fn a_broken_magnification_takes_the_finest_tolerance() {
+    for (zoom, scale) in [
+        (f64::NAN, 1.0),
+        (1.0, f64::NAN),
+        (f64::INFINITY, 1.0),
+        (1.0, f64::INFINITY),
+        (0.0, 1.0),
+        (1.0, 0.0),
+        (-1.0, 1.0),
+    ] {
+        assert_eq!(flatten_tolerance(zoom, scale), 0.25, "{zoom} x {scale}");
+    }
 }
 
 #[test]

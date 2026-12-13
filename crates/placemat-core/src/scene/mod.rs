@@ -30,8 +30,8 @@ pub use freehand::SIZE_FACTOR as INK_SIZE_FACTOR;
 pub(crate) use rough::{resolve, tips};
 pub use settle::{SETTLE, Settle};
 pub use style::{
-    HAIRLINE_PX, Paint, SetStyle, fill_of, ink_thin, set_colour, set_paint, set_style, sketch_px,
-    stroke_px,
+    HAIRLINE_PX, Paint, ROUND_CAP_MIN_PX, SetStyle, fill_of, ink_thin, round_caps, set_colour,
+    set_paint, set_style, sketch_px, stroke_px,
 };
 pub use view::{
     Camera, DASHES_MAX, DOT_BELOW_PX, Detail, Framing, LABEL_MAX_PX, LABEL_MIN_PX, SIMPLE_BELOW_PX,

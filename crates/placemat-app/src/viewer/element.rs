@@ -11,15 +11,16 @@ use gpui_kit::component::{ActiveTheme as _, ThemeMode};
 use gpui_kit::{
     A11ySubtreeBuilder, App, BorderStyle, Bounds, ContentMask, CursorStyle, DecorationRun,
     DispatchPhase, Element, ElementId, Entity, FillOptions, FillRule, GlobalElementId, Hitbox,
-    HitboxBehavior, Hsla, InspectorElementId, LayoutId, LineJoin, LineLayout, MouseMoveEvent,
-    MouseUpEvent, Path, PathBuilder, PathStyle, Pixels, Point, Rgba, SharedString, StrokeOptions,
-    Style, TextAlign, TextRun, Window, fill, font, outline, point, px, relative, size,
+    HitboxBehavior, Hsla, InspectorElementId, LayoutId, LineCap, LineJoin, LineLayout,
+    MouseMoveEvent, MouseUpEvent, Path, PathBuilder, PathStyle, Pixels, Point, Rgba, SharedString,
+    StrokeOptions, Style, TextAlign, TextRun, Window, fill, font, outline, point, px, relative,
+    size,
 };
 use placemat_core::board::{Align, Appearance, Board, Element as BoardItem, Fill, Stroke};
 use placemat_core::edit::{OUTLINE_GAP_PX, Selection};
 use placemat_core::scene::{
     Camera, Detail, Draft, Label, LabelLine, Op, OpSet, Paint, Rect, Scene, SetKind, Visible,
-    dash_array, fill_of, label_px, set_colour, set_paint,
+    dash_array, fill_of, label_px, round_caps, set_colour, set_paint,
 };
 
 use crate::viewer::budget::{Cost, Grant, allocate, label_cost, stroke_curves, stroke_l1, whole};
@@ -657,7 +658,7 @@ fn shape(
     let curves = if filled {
         w.fill_curves
     } else {
-        stroke_curves(w.segments, w.subpaths, dashes, 0.0)
+        stroke_curves(w.segments, w.subpaths, dashes, width)
     };
     // A stroke reaches half its width past the control points.
     let half = f64::from(width) / 2.0;
@@ -677,7 +678,7 @@ fn shape(
             w.segments,
             w.subpaths,
             dashes,
-            false,
+            round_caps(width),
         )
     };
     Shape { curves, bounds, l1 }
@@ -861,11 +862,17 @@ fn path_of(
 
 /// A stroke builder `width` px wide. Strokes join with bevels and arrive as lines: tiny-skia's
 /// curve offsetting has no bound on the curves it makes, while a line's offset and bevel are
-/// always five.
+/// always five. Caps round once `round_caps(width)` holds, so wide open ends show no notch.
 fn stroked(width: f32) -> PathBuilder {
+    let line_cap = if round_caps(width) {
+        LineCap::Round
+    } else {
+        LineCap::Butt
+    };
     PathBuilder::fill().with_style(PathStyle::Stroke(StrokeOptions {
         line_width: width,
         line_join: LineJoin::Bevel,
+        line_cap,
         ..StrokeOptions::default()
     }))
 }
@@ -1229,7 +1236,7 @@ mod tests {
             assert_eq!(ink_thin(e.stroke.width, zoom), thin, "zoom {zoom}");
             let want = if thin {
                 let w = paint::walk(spine.ops(), v.origin, view.camera, view.scale);
-                stroke_curves(w.segments, w.subpaths, 0.0, 0.0)
+                stroke_curves(w.segments, w.subpaths, 0.0, HAIRLINE_PX)
             } else {
                 paint::walk(set.ops(), v.origin, view.camera, view.scale).fill_curves
             };
@@ -2078,6 +2085,84 @@ mod tests {
         assert_binned_within("heads", &board, ZOOM);
     }
 
+    /// A straight line, a rough diagonal line, a rough box and a smooth diamond, `tenths` wide in
+    /// `dash`, all starting at the origin so a view centred there frames their caps and corners.
+    fn caps_board(tenths: u16, dash: &str) -> Board {
+        let w = f64::from(tenths) / 10.0;
+        let stroke = format!("stroke \"#1e1e1e\" width={w}");
+        let text = format!(
+            "placemat-board version=1\n\n\
+             line \"capLine0\" {{\n    at 0 0\n    seed 1\n    points 0 0 200 0\n    {stroke} roughness=0 dash={dash}\n    z \"a1\"\n}}\n\n\
+             line \"capDiag0\" {{\n    at 0 0\n    seed 2\n    points 0 0 150 110\n    {stroke} roughness=1 dash={dash}\n    z \"a2\"\n}}\n\n\
+             rect \"capRect0\" {{\n    at 0 0\n    seed 3\n    size 200 100\n    fill none\n    {stroke} roughness=1 dash={dash}\n    z \"a3\"\n}}\n\n\
+             diamond \"capDiam0\" {{\n    at 0 0\n    seed 4\n    size 200 100\n    fill none\n    {stroke} roughness=0 dash={dash}\n    z \"a4\"\n}}\n"
+        );
+        placemat_core::board::load(text.as_bytes()).unwrap().board
+    }
+
+    #[test]
+    fn binned_wide_caps_stay_within_their_estimate() {
+        // (tenths, zoom) for device-logical widths of 3, 4, 33, 132, 528 and 600 px, so the cap
+        // price crosses each of tiny-skia's powers of two.
+        let cases = [
+            (30, 1.0),
+            (40, 1.0),
+            (330, 1.0),
+            (1000, 1.32),
+            (1000, 5.28),
+            (1000, 6.0),
+        ];
+        for dash in ["solid", "dotted"] {
+            for (tenths, zoom) in cases {
+                let board = caps_board(tenths, dash);
+                let scene = Scene::build(&board, &MEASURE);
+                let mut view = fitted(&scene);
+                let half = (VIEWPORT.0 / 2.0, VIEWPORT.1 / 2.0);
+                view.camera = Camera::new((-half.0 / zoom, -half.1 / zoom), zoom);
+                let name = format!("caps {dash} {tenths} tenths at zoom {zoom}");
+                let (overruns, ratio, binned) = listing_overruns(&name, &scene, &board, view);
+                eprintln!("PERF binned {name}: worst real/estimate {ratio:.3}");
+                assert!(
+                    overruns.is_empty(),
+                    "{} overruns: {overruns:#?}",
+                    overruns.len()
+                );
+                assert!(binned >= 4, "{name}: only {binned} sets binned");
+            }
+        }
+    }
+
+    #[test]
+    fn a_wide_line_prices_its_round_caps() {
+        let board = caps_board(330, "solid");
+        let scene = Scene::build(&board, &MEASURE);
+        let mut view = fitted(&scene);
+        view.camera = Camera::new((-100.0, -100.0), 1.0);
+        let v = scene
+            .visible(scene.bounds().unwrap())
+            .find(|v| v.id.as_str() == "capLine0")
+            .unwrap();
+        let e = board.get(v.id).unwrap();
+        let set = v.geometry.rough.first().unwrap();
+        assert!(
+            set.kind == SetKind::Stroke,
+            "the line's first set is its stroke"
+        );
+        let w = paint::walk(set.ops(), v.origin, view.camera, view.scale);
+        let width = stroke_px(e.stroke.width, 1.0);
+        assert!(round_caps(width), "33 px rounds");
+        let priced = shape(set, None, &e.stroke, v.origin, view).curves;
+        assert_eq!(
+            priced,
+            stroke_curves(w.segments, w.subpaths, 0.0, width),
+            "priced round"
+        );
+        assert!(
+            priced > stroke_curves(w.segments, w.subpaths, 0.0, 1.0),
+            "a round cap costs more than a butt one"
+        );
+    }
+
     /// The median and 95th percentile of `v`.
     fn spread(mut v: Vec<f64>) -> (f64, f64) {
         v.sort_by(f64::total_cmp);
@@ -2823,7 +2908,7 @@ mod tests {
         let priced = shape(set, Some(spine), &e.stroke, v.origin, view).curves;
         assert_eq!(
             priced,
-            stroke_curves(kept, 1, 0.0, 0.0),
+            stroke_curves(kept, 1, 0.0, HAIRLINE_PX),
             "pricing walks the thinned spine"
         );
         let (camera, scale) = (view.camera, view.scale);
@@ -2895,7 +2980,7 @@ mod tests {
         );
         let whole = paint::walk(spine.ops(), v.origin, view.camera, view.scale).segments;
         assert!(
-            near.0 < stroke_curves(whole, 1, 0.0, 0.0),
+            near.0 < stroke_curves(whole, 1, 0.0, HAIRLINE_PX),
             "the pan test runs on a thinned spine"
         );
     }
@@ -2922,7 +3007,7 @@ mod tests {
             .count() as u64;
         assert_eq!(
             shape(set, Some(spine), &e.stroke, v.origin, view).curves,
-            stroke_curves(kept, 1, 0.0, 0.0),
+            stroke_curves(kept, 1, 0.0, HAIRLINE_PX),
             "priced as the thinned spine with no dash pieces"
         );
         let (camera, scale) = (view.camera, view.scale);

@@ -2105,8 +2105,8 @@ mod tests {
             ("limits", limits_board()),
         ];
         println!(
-            "PHASE board view scale | items dots paths curves ink-curves | plan build feed bin \
-             append total, median ms [p95]"
+            "PHASE board view scale | items dots paths curves ink-curves entries | plan build \
+             feed bin append total plan-hit cull, median ms [p95]"
         );
         for (name, board) in &boards {
             let scene = Scene::build(board, &MEASURE);
@@ -2126,10 +2126,17 @@ mod tests {
                         ),
                     };
                     let colour = Background::from(Rgba::default());
-                    // plan, build, feed, bin, append, total
-                    let mut t: [Vec<f64>; 6] = Default::default();
+                    // plan (a miss), build, feed, bin, append, total, plan-hit, cull
+                    let mut t: [Vec<f64>; 8] = Default::default();
                     let mut counts = [0_usize; 5];
+                    // One untimed plan warms the cache the hit column reuses across pans.
+                    let mut warm = PriceCache::default();
+                    plan(&scene, board, view, None, &BTreeSet::new(), &mut warm);
+                    let mut sign = 1.0;
                     for _ in 0..15 {
+                        // Each frame pans a device pixel, back and forth, as a drag would.
+                        view.camera.origin.0 += sign / (view.camera.zoom * scale);
+                        sign = -sign;
                         let start = Instant::now();
                         let planned = plan(
                             &scene,
@@ -2216,6 +2223,27 @@ mod tests {
                         t[4].push(ms(start));
                         let n = t[0].len() - 1;
                         t[5].push(t[0][n] + t[1][n] + t[3][n] + t[4][n]);
+                        let start = Instant::now();
+                        std::hint::black_box(plan(
+                            &scene,
+                            board,
+                            view,
+                            None,
+                            &BTreeSet::new(),
+                            &mut warm,
+                        ));
+                        t[6].push(ms(start));
+                        // The cull alone, so plan-hit less cull is what cached pricing costs.
+                        let start = Instant::now();
+                        let culled = frame::cull_moved(
+                            &scene,
+                            view.camera,
+                            view.viewport,
+                            (0.0, 0.0),
+                            |_| false,
+                        );
+                        std::hint::black_box(culled.count());
+                        t[7].push(ms(start));
                         let dots = planned
                             .iter()
                             .filter(|p| matches!(p.grant.detail, Detail::Dot))
@@ -2228,8 +2256,10 @@ mod tests {
                         .map(|(median, p95)| format!("{median:.2} [{p95:.2}]"))
                         .collect();
                     let [items, dots, paths, curves, ink_curves] = counts;
+                    let entries = warm.len();
                     println!(
-                        "PHASE {name} {at} x{scale} | {items} {dots} {paths} {curves} {ink_curves} | {}",
+                        "PHASE {name} {at} x{scale} | {items} {dots} {paths} {curves} {ink_curves} \
+                         {entries} | {}",
                         phases.join(" ")
                     );
                 }

@@ -177,6 +177,7 @@ pub fn thin_step(zoom: f64, scale: f64) -> f64 {
 
 /// `ops` with every Line closer than `step` local units to the last kept point dropped, except
 /// the last Line of each run; every other op passes and restarts the measure at its end point.
+/// A non-finite point always passes and leaves the measure where it was.
 /// A step of 0 keeps every op.
 pub fn thinned<I: Iterator<Item = Op>>(ops: I, step: f64) -> Thinned<I> {
     Thinned {
@@ -192,12 +193,21 @@ pub fn thinned<I: Iterator<Item = Op>>(ops: I, step: f64) -> Thinned<I> {
 pub struct Thinned<I> {
     ops: I,
     step: f64,
-    /// The end of the last op passed on, which the next Line is measured from.
+    /// The finite end of the last op passed on, which the next Line is measured from.
     last: (f64, f64),
     /// The latest dropped Line: it paints only if it turns out to end its run.
     held: Option<Op>,
     /// An op that ended a run, waiting behind the held Line it flushed.
     queued: Option<Op>,
+}
+
+impl<I> Thinned<I> {
+    /// Measure later Lines from `(x, y)`, unless it is not finite.
+    fn measure_from(&mut self, x: f64, y: f64) {
+        if x.is_finite() && y.is_finite() {
+            self.last = (x, y);
+        }
+    }
 }
 
 impl<I: Iterator<Item = Op>> Iterator for Thinned<I> {
@@ -212,17 +222,18 @@ impl<I: Iterator<Item = Op>> Iterator for Thinned<I> {
                 return self.held.take();
             };
             if let Op::Line(x, y) = op {
-                // A NaN distance compares false, so a non-finite point is always kept.
+                // A NaN distance compares false, so a non-finite point is always kept, but the
+                // measure stays at the last finite point so the rest of the run still thins.
                 if (x - self.last.0).hypot(y - self.last.1) < self.step {
                     self.held = Some(op);
                     continue;
                 }
                 self.held = None;
-                self.last = (x, y);
+                self.measure_from(x, y);
                 return Some(op);
             }
             if let Op::Move(x, y) | Op::Cubic([.., x, y]) = op {
-                self.last = (x, y);
+                self.measure_from(x, y);
             }
             // Anything else ends the run, so its held Line paints first.
             return match self.held.take() {
@@ -384,6 +395,21 @@ mod tests {
         let out = kept(&ops, 1.0);
         assert_eq!(out.len(), 3, "{out:?}");
         assert!(matches!(out[1], Op::Line(x, _) if x.is_nan()), "{out:?}");
+    }
+
+    #[test]
+    fn the_points_after_a_nan_are_measured_from_the_last_finite_kept_one() {
+        let ops = run(&[
+            (0.0, 0.0),
+            (f64::NAN, 0.0),
+            (0.5, 0.0),
+            (1.0, 0.0),
+            (5.0, 0.0),
+        ]);
+        let out = kept(&ops, 2.0);
+        assert_eq!(out.len(), 3, "0.5 and 1.0 lie within 2 of 0: {out:?}");
+        assert!(matches!(out[1], Op::Line(x, _) if x.is_nan()), "{out:?}");
+        assert_eq!(out[2], Op::Line(5.0, 0.0), "{out:?}");
     }
 
     #[test]

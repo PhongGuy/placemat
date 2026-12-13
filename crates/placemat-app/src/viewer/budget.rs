@@ -1,7 +1,7 @@
 //! The per-frame instance budget: how much detail and which labels a frame can afford before
 //! GPUI's instance buffer overflows.
 
-use placemat_core::scene::{Detail, LabelLine, Rect, round_caps};
+use placemat_core::scene::{Detail, Label, Rect, round_caps};
 
 /// The most label glyphs one frame paints: 7 MiB of 112-byte sprites.
 pub const GLYPHS_MAX: usize = 65_536;
@@ -18,16 +18,17 @@ pub const CURVES_PER_SUBPATH: u64 = 3;
 /// Glyph slots one tag's background quad is charged: two 112-byte sprites hold a 160-byte quad.
 pub const QUAD_GLYPHS: usize = 2;
 
-/// The non-whitespace chars of a label, one glyph sprite each, plus [`QUAD_GLYPHS`] for each
-/// tag's background quad.
-pub fn label_cost(lines: &[LabelLine]) -> usize {
-    lines
+/// A label's glyph sprites: its stored non-whitespace char count, one sprite each, plus
+/// [`QUAD_GLYPHS`] for each tag's background quad.
+pub fn label_cost(label: &Label) -> usize {
+    let tags = label
+        .lines
         .iter()
-        .map(|l| {
-            let glyphs = l.text.chars().filter(|c| !c.is_whitespace()).count();
-            glyphs.saturating_add(l.hidden.len().saturating_mul(QUAD_GLYPHS))
-        })
-        .fold(0, usize::saturating_add)
+        .map(|l| l.hidden.len())
+        .fold(0, usize::saturating_add);
+    label
+        .glyphs()
+        .saturating_add(tags.saturating_mul(QUAD_GLYPHS))
 }
 
 /// The most curves a filled cubic of control polygon `len_px` logical pixels becomes.
@@ -291,7 +292,7 @@ mod tests {
     use std::mem::size_of;
 
     use gpui_kit::{MonochromeSprite, PathCurve, PathPaint, PathTile, Quad};
-    use placemat_core::scene::{LabelLine, ROUND_CAP_MIN_PX};
+    use placemat_core::scene::ROUND_CAP_MIN_PX;
     use proptest::prelude::{
         Just, ProptestConfig, Strategy, prop_assert, prop_assume, prop_oneof, proptest,
     };
@@ -367,10 +368,31 @@ mod tests {
 
     #[test]
     fn label_cost_counts_non_whitespace_chars_and_one_quad_per_tag() {
-        let lines = [LabelLine::new("a b"), LabelLine::new(" \tcé ")];
-        assert_eq!(label_cost(&lines), 4, "{lines:?}");
-        let tagged = [LabelLine::new("a\u{202E}")];
-        assert_eq!(label_cost(&tagged), 1 + 8 + QUAD_GLYPHS, "{tagged:?}");
+        assert_eq!(label_cost(&laid_out("a b\n \tcé ")), 4);
+        let tagged = laid_out("a\u{202E}");
+        assert_eq!(
+            label_cost(&tagged),
+            1 + 8 + QUAD_GLYPHS,
+            "{:?}",
+            tagged.lines
+        );
+    }
+
+    /// `text` laid out as a free text's label by a real scene build.
+    fn laid_out(text: &str) -> Label {
+        use placemat_core::board::{Board, Element, ElementId, Kind, Point, Seed, Text, ZKey};
+        use placemat_core::scene::{FixedAdvance, Scene};
+        let mut board = Board::new();
+        let kind = Kind::Text(Text::new(Point::new(0, 0), text.to_owned()));
+        let id = ElementId::new("t").unwrap();
+        let seed = Seed::new(1).unwrap();
+        board
+            .insert(Element::new(id, seed, ZKey::new("a1").unwrap(), kind))
+            .unwrap();
+        let scene = Scene::build(&board, &FixedAdvance::new(0.5, 1.25));
+        let all = Rect::new(-1e9, -1e9, 1e9, 1e9);
+        let v = scene.visible(all).next().unwrap();
+        v.geometry.label.clone().unwrap()
     }
 
     #[test]

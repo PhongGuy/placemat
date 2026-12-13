@@ -1635,7 +1635,8 @@ mod tests {
             .iter()
             .map(granted_bytes)
             .fold(0, u64::saturating_add);
-        assert!(full >= 7, "only {full} boxes granted Full");
+        // Pool bytes over one Full box's price at the 0.25 px zoom-30 tolerance: 64 MiB / ~16 MB.
+        assert!(full >= 4, "only {full} boxes granted Full");
         assert!(bytes > 48 << 20, "only {bytes} bytes granted");
         println!("PERF estimate small stacked at zoom 30: {bytes} bytes, {full} Full");
     }
@@ -1667,6 +1668,9 @@ mod tests {
         assert_eq!(near, (6 + 1, 6), "six lines and the fill's closing one");
         let far = lines(Camera::new((-1.0e6 - 0.37, 1.0e6 + 0.81), 1.0));
         assert_eq!(far, near, "a million px out, trace and walk still agree");
+        // Zoom 10 tolerates 0.3 px: ceil(sqrt(6 * 565.7 / (8 * 0.3))) = ceil(37.6) = 38 lines.
+        let close = lines(Camera::new((-10.0, -10.0), 10.0));
+        assert_eq!(close, (38 + 1, 38), "zoom 10: trace and walk agree");
         // With no Move the cubic starts at the local origin, not the canvas corner, and there
         // is no Move-opened contour to close, so no extra line.
         let bare = [Op::Cubic([0.0, 40.0, 40.0, 40.0, 40.0, 0.0])];

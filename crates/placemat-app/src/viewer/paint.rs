@@ -102,35 +102,49 @@ pub fn walk(
     w
 }
 
+/// The most lines one stroked cubic is flattened into, whatever its size or the zoom.
+pub const MAX_CUBIC_LINES: u32 = 64;
+
+/// The device-px distance a flattened stroke may stray from its curve at `zoom` and device
+/// `scale`: `3 / (zoom * scale)` clamped to 0.25..=1.5, so fit views stay coarse and cheap
+/// while close views turn smooth without a jump. A non-finite or non-positive product gives 0.25.
+pub fn flatten_tolerance(zoom: f64, scale: f64) -> f64 {
+    let k = zoom * scale;
+    if k.is_finite() && k > 0.0 {
+        (3.0 / k).clamp(0.25, 1.5)
+    } else {
+        0.25
+    }
+}
+
 /// How many lines a stroked cubic from `start` through `ctrl` (local units) flattens into at
-/// `zoom` and device `scale`: `cubic_segments` of its polygon measured from `start`, so the
-/// count depends on the cubic's shape alone, never on where the camera sits.
+/// `zoom` and device `scale`: `cubic_segments` of its polygon measured from `start` at that
+/// view's `flatten_tolerance`, so the count depends on the cubic's shape and the view alone,
+/// never on where the camera sits.
 pub fn cubic_lines(start: (f64, f64), ctrl: [(f64, f64); 3], zoom: f64, scale: f64) -> u32 {
     let rel = |(x, y): (f64, f64)| (((x - start.0) * zoom) as f32, ((y - start.1) * zoom) as f32);
     cubic_segments(
         [(0.0, 0.0), rel(ctrl[0]), rel(ctrl[1]), rel(ctrl[2])],
         scale,
+        flatten_tolerance(zoom, scale),
     )
 }
 
 /// How many lines a stroked cubic with these canvas-pixel control points is flattened into at
-/// `scale`: enough to stay within about 1.5 device pixels, at most 32.
-pub fn cubic_segments(p: [(f32, f32); 4], scale: f64) -> u32 {
-    // n lines stray at most |B''| / (8 n^2) = 6 |d| / (8 n^2), |d| the larger second difference.
-    // n solves |d| / (8 n^2) = CURVATURE_STEP without the 6, so the bound is 6 CURVATURE_STEP =
-    // 1.5 px; pricing relies on it. CURVATURE_STEP is that curvature parameter, not a tolerance
-    // in pixels.
-    const CURVATURE_STEP: f64 = 0.25;
+/// `scale`: enough to stay within `tolerance_px` device pixels, at most `MAX_CUBIC_LINES`.
+pub fn cubic_segments(p: [(f32, f32); 4], scale: f64, tolerance_px: f64) -> u32 {
+    // n lines stray at most |B''| / (8 n^2) = 6 |d| / (8 n^2), |d| the larger second
+    // difference, so n solves that bound = tolerance_px. Pricing relies on the same count.
     let [a, b, c, e] = p.map(|(x, y)| (f64::from(x) * scale, f64::from(y) * scale));
     let second = |p: (f64, f64), q: (f64, f64), r: (f64, f64)| {
         (p.0 - 2.0 * q.0 + r.0).hypot(p.1 - 2.0 * q.1 + r.1)
     };
     let d = second(a, b, c).max(second(b, c, e));
-    let n = (d / (8.0 * CURVATURE_STEP)).sqrt().ceil();
+    let n = (6.0 * d / (8.0 * tolerance_px)).sqrt().ceil();
     if n.is_finite() {
-        n.clamp(1.0, 32.0) as u32
+        n.clamp(1.0, f64::from(MAX_CUBIC_LINES)) as u32
     } else {
-        32
+        MAX_CUBIC_LINES
     }
 }
 

@@ -2489,6 +2489,7 @@ dependencies = [
  "gpui-pre-shared-string",
  "gpui-pre-sum-tree",
  "gpui-pre-util",
+ "hdrhistogram",
  "heapless",
  "icu_segmenter",
  "image",
@@ -2847,8 +2848,8 @@ dependencies = [
 
 [[package]]
 name = "gpui-pilot-host"
-version = "0.15.3"
-source = "git+https://github.com/PhongGuy/gpui-pilot?tag=v0.15.3#da2ea8763eb42cba17c2518039b4c74fd1c25b85"
+version = "0.15.4"
+source = "git+https://github.com/PhongGuy/gpui-pilot?tag=v0.15.4#a8a44aea6b1217159df2a80c7ce563d027f29465"
 dependencies = [
  "anyhow",
  "async-task",
@@ -2863,8 +2864,8 @@ dependencies = [
 
 [[package]]
 name = "gpui-pilot-protocol"
-version = "0.15.3"
-source = "git+https://github.com/PhongGuy/gpui-pilot?tag=v0.15.3#da2ea8763eb42cba17c2518039b4c74fd1c25b85"
+version = "0.15.4"
+source = "git+https://github.com/PhongGuy/gpui-pilot?tag=v0.15.4#a8a44aea6b1217159df2a80c7ce563d027f29465"
 dependencies = [
  "serde",
  "serde_json",
@@ -2897,6 +2898,7 @@ dependencies = [
  "gpui-pre-shared-string",
  "gpui-pre-sum-tree",
  "gpui-pre-util",
+ "hdrhistogram",
  "heapless",
  "icu_segmenter",
  "image",
@@ -3473,6 +3475,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "735eaa21a6a5ffb2e84362faaeb90c05ba8e19797ca30428478cb6ea3a4921bc"
 dependencies = [
  "foldhash",
+]
+
+[[package]]
+name = "hdrhistogram"
+version = "7.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f49d1053f4708f0af3cf9fc5bffc7e68a914a3c45becb231c80068c9c3f78bea"
+dependencies = [
+ "byteorder",
+ "num-traits",
 ]
 
 [[package]]

@@ -1701,3 +1701,81 @@ fn a_rough_lines_two_passes_rarely_part_by_more_than_their_width() {
         "{parted} of {seeds} seeds part by over half a pixel at 3x"
     );
 }
+
+/// The element's style with `roughness` as already adjusted for its size.
+fn drawn_as(e: &Element, roughness: f32, preserve_vertices: bool) -> Style {
+    Style {
+        seed: u64::from(e.seed.get()),
+        width: f32::from(e.stroke.width) / 10.0,
+        roughness,
+        preserve_vertices,
+    }
+}
+
+/// Every move target and cubic end in `sets`.
+fn ends(sets: &[OpSet]) -> Vec<(f64, f64)> {
+    sets.iter()
+        .flat_map(OpSet::ops)
+        .filter_map(|op| match op {
+            Op::Move(x, y) | Op::Cubic([.., x, y]) => Some((x, y)),
+            Op::Line(..) => None,
+        })
+        .collect()
+}
+
+#[test]
+fn rects_and_diamonds_keep_their_corners_below_roughness_two() {
+    let rect = [(0.0, 0.0), (200.0, 0.0), (200.0, 100.0), (0.0, 100.0)];
+    let diamond = [(100.0, 0.0), (200.0, 50.0), (100.0, 100.0), (0.0, 50.0)];
+    for (kind, corners) in [
+        (Kind::Rect(boxed((0, 0), (200, 100), None)), rect),
+        (Kind::Diamond(boxed((0, 0), (200, 100), None)), diamond),
+    ] {
+        let mut e = el(7, kind);
+        e.stroke.roughness = 10;
+        let at_one = ends(&built(&e).geometry.rough);
+        assert!(!at_one.is_empty());
+        assert!(at_one.iter().all(|p| corners.contains(p)), "{at_one:?}");
+        e.stroke.roughness = 20;
+        let at_two = ends(&built(&e).geometry.rough);
+        assert!(!at_two.iter().all(|p| corners.contains(p)), "{at_two:?}");
+    }
+}
+
+#[test]
+fn a_line_keeps_its_vertices_below_roughness_two() {
+    let points = vec![
+        Point::new(0, 0),
+        Point::new(1_000, 0),
+        Point::new(1_000, 600),
+    ];
+    let mut e = el(7, Kind::Line(Path::new(Point::new(0, 0), points)));
+    let vertices = [(0.0, 0.0), (100.0, 0.0), (100.0, 60.0)];
+    e.stroke.roughness = 10;
+    let at_one = ends(&built(&e).geometry.rough);
+    assert!(!at_one.is_empty());
+    assert!(at_one.iter().all(|p| vertices.contains(p)), "{at_one:?}");
+    e.stroke.roughness = 20;
+    let at_two = ends(&built(&e).geometry.rough);
+    assert!(!at_two.iter().all(|p| vertices.contains(p)), "{at_two:?}");
+}
+
+#[test]
+fn small_boxes_and_short_lines_draw_at_reduced_roughness() {
+    use roughr::Point2D;
+    let g = Generator::default();
+    // 15 x 15 is under 20 a side, so roughness 1 halves.
+    let e = el(7, Kind::Ellipse(boxed((0, 0), (15, 15), None)));
+    let o = Some(super::options(&drawn_as(&e, 0.5, true), None, 15.0));
+    let want = super::sets(g.ellipse(7.5_f32, 7.5, 15.0, 15.0, &o));
+    assert_eq!(built(&e).geometry.rough, want);
+    // A 40-unit line is under 50 long and halves; a 60-unit one keeps its roughness.
+    for (tenths, len, roughness) in [(400, 40.0_f32, 0.5), (600, 60.0, 1.0)] {
+        let points = vec![Point::new(0, 0), Point::new(tenths, 0)];
+        let e = el(7, Kind::Line(Path::new(Point::new(0, 0), points)));
+        let o = Some(super::options(&drawn_as(&e, roughness, true), None, 0.0));
+        let line = [Point2D::new(0.0_f32, 0.0), Point2D::new(len, 0.0)];
+        let want = super::sets(g.linear_path(&line, false, &o));
+        assert_eq!(built(&e).geometry.rough, want, "{len}");
+    }
+}

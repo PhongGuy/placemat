@@ -103,10 +103,6 @@ const REDUCED_ROUGHNESS_MAX: f32 = 2.5;
 
 /// Excalidraw's size rule: unchanged when min >= 20 and max >= 50, or when `linear` and
 /// max >= 50; otherwise roughness / (3 if max < 10 else 2), capped at 2.5. Sizes by magnitude.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "build sizes its styles in a later change")
-)]
 pub(crate) fn adjusted_roughness(roughness: f32, w: f64, h: f64, linear: bool) -> f32 {
     let (w, h) = (w.abs(), h.abs());
     let (min, max) = (w.min(h), w.max(h));
@@ -140,10 +136,6 @@ impl Style {
 
     /// A copy with roughness adjusted for a `w` x `h` extent; the vertex flag stays the stored
     /// one. Call once, on the stored style.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "build sizes its styles in a later change")
-    )]
     fn sized(&self, w: f64, h: f64, linear: bool) -> Style {
         Style {
             roughness: adjusted_roughness(self.roughness, w, h, linear),
@@ -160,9 +152,14 @@ pub(crate) fn build(e: &Element, board: &dyn Lookup, measure: &dyn TextMeasure) 
         Kind::Rect(b) => boxed(b, Shape::Rect, &style, measure),
         Kind::Ellipse(b) => boxed(b, Shape::Ellipse, &style, measure),
         Kind::Diamond(b) => boxed(b, Shape::Diamond, &style, measure),
-        Kind::Line(p) => with_no_label(path(p, &style, |v, p| match p {
-            Precision::Single => polyline::<f32>(v, &style),
-            Precision::Double => polyline::<f64>(v, &style),
+        Kind::Line(p) => with_no_label(path(p, &style, |v, p| {
+            // A line jitters by the span of its drawn vertices, the same at either precision.
+            let (x0, y0, x1, y1) = vertex_box(v);
+            let style = style.sized(x1 - x0, y1 - y0, true);
+            match p {
+                Precision::Single => polyline::<f32>(v, &style),
+                Precision::Double => polyline::<f64>(v, &style),
+            }
         })),
         Kind::Freedraw(p) => with_no_label(ink(p, &style)),
         Kind::Text(t) => return text(t, measure),
@@ -287,6 +284,8 @@ fn boxed(b: &Boxed, shape: Shape, style: &Style, measure: &dyn TextMeasure) -> S
     let (sw, sh) = (f64::from(b.size.w), f64::from(b.size.h));
     let origin = (x.min(x + sw), y.min(y + sh));
     let (w, h) = (sw.abs(), sh.abs());
+    // Small boxes jitter less; the flat-box line and the fill share the sized style.
+    let style = &style.sized(w, h, false);
     let fill = match b.fill {
         Fill::Colour { style, .. } => Some(style),
         Fill::None => None,

@@ -348,7 +348,7 @@ mod tests {
             b.size.w.unsigned_abs() as f32,
             b.size.h.unsigned_abs() as f32,
         );
-        let style = super::super::Style::of(e);
+        let style = super::super::Style::of(e).sized(f64::from(w), f64::from(h), false);
         let mut o = super::super::options(&style, None, w.max(h));
         let params = roughr::renderer::generate_ellipse_params(w, h, &mut o);
         let ellipse = roughr::renderer::ellipse_with_params(w / 2.0, h / 2.0, &mut o, &params);

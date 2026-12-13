@@ -1,9 +1,8 @@
 //! A per-zoom cache of each visible set's walk, so a pan frame prices sets without walking them.
 //!
 //! A walk's curves, L1 length and box relative to the item origin do not change with a pan, so
-//! one entry per set holds until the scene, the zoom or the device scale changes.
-
-use std::collections::HashMap;
+//! one entry per set holds until the scene, the zoom or the device scale changes. The entries
+//! sit in one arena indexed by paint rank: 48 B per set plus 16 B per rank.
 
 use placemat_core::scene::Rect;
 
@@ -32,27 +31,34 @@ impl Key {
     }
 }
 
-/// Which of an item's set lists a slot indexes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+/// Which of an item's two set lists is priced; the discriminant is its column in the index.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum List {
     /// The rough sets, painted at Full.
-    Rough,
+    Rough = 0,
     /// The outline sets, painted at Full or Simple.
-    Outline,
+    Outline = 1,
 }
 
-/// One set of one item: the item's paint rank, the list and the set's index in it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) struct Slot {
-    rank: u32,
-    list: List,
-    index: u32,
+/// Where one list's entries sit in the arena; `EMPTY` marks a list not yet walked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Span {
+    start: u32,
+    len: u32,
 }
 
-impl Slot {
-    /// The slot of set `index` in `list` of the item at `rank`.
-    pub(crate) fn new(rank: u32, list: List, index: u32) -> Self {
-        Slot { rank, list, index }
+impl Span {
+    const EMPTY: Span = Span {
+        start: u32::MAX,
+        len: 0,
+    };
+
+    /// The span of `len` entries from `start`, or `None` when it does not fit u32 or its start
+    /// would read as the empty marker.
+    fn of(start: usize, len: usize) -> Option<Span> {
+        let start = u32::try_from(start).ok().filter(|s| *s != u32::MAX)?;
+        let len = u32::try_from(len).ok()?;
+        Some(Span { start, len })
     }
 }
 
@@ -87,32 +93,64 @@ impl Entry {
     }
 }
 
-/// The walks of every set priced under the current key. It grows over pans until the key
-/// changes, so it holds at most one entry per set of the board.
+/// The walks of every set priced under the current key, in one arena indexed by paint rank.
+/// It grows over pans until the key changes, so it holds at most one entry per set of the
+/// board; a new key empties it and keeps its capacity.
 #[derive(Debug, Default)]
 pub(crate) struct PriceCache {
     key: Option<Key>,
-    sets: HashMap<Slot, Entry>,
+    index: Vec<[Span; 2]>,
+    entries: Vec<Entry>,
+    spill: Vec<Entry>,
 }
 
 impl PriceCache {
     /// Clears every entry when `key` differs from the last one.
     pub(crate) fn begin(&mut self, key: Key) {
         if self.key != Some(key) {
-            self.sets.clear();
+            self.index.clear();
+            self.entries.clear();
             self.key = Some(key);
         }
     }
 
-    /// The entry for `slot`, from `fill` on a miss.
-    pub(crate) fn entry(&mut self, slot: Slot, fill: impl FnOnce() -> Entry) -> Entry {
-        *self.sets.entry(slot).or_insert_with(fill)
+    /// The entries of `list` of the item at `rank`; on a miss `fill` pushes them, in set order.
+    pub(crate) fn list(
+        &mut self,
+        rank: u32,
+        list: List,
+        fill: impl FnOnce(&mut Vec<Entry>),
+    ) -> &[Entry] {
+        let (r, l) = (rank as usize, list as usize);
+        let held = self
+            .index
+            .get(r)
+            .map(|s| s[l])
+            .filter(|s| s.start != u32::MAX);
+        if let Some(span) = held {
+            let start = span.start as usize;
+            return &self.entries[start..start + span.len as usize];
+        }
+        let start = self.entries.len();
+        fill(&mut self.entries);
+        let Some(span) = Span::of(start, self.entries.len() - start) else {
+            // Past u32 the span cannot be stored: hand back this walk and keep nothing.
+            self.spill.clear();
+            self.spill.extend(self.entries.drain(start..));
+            return &self.spill;
+        };
+        // Ranks are dense paint indices, so the index grows to at most the item count.
+        if self.index.len() <= r {
+            self.index.resize(r + 1, [Span::EMPTY; 2]);
+        }
+        self.index[r][l] = span;
+        &self.entries[start..]
     }
 
     /// How many sets hold an entry.
     #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
-        self.sets.len()
+        self.entries.len()
     }
 }
 
@@ -145,14 +183,13 @@ mod tests {
     #[test]
     fn a_new_key_clears_every_entry_and_a_hit_never_walks() {
         let mut cache = PriceCache::default();
-        let slot = Slot::new(0, List::Rough, 0);
         let entry = Entry::new(1, Rect::new(0.0, 0.0, 1.0, 1.0), 1.0, (0.0, 0.0));
         cache.begin(Key::new(1, 1.0, 2.0));
         let mut fills = 0;
         for _ in 0..2 {
-            cache.entry(slot, || {
+            cache.list(0, List::Rough, |out| {
                 fills += 1;
-                entry
+                out.push(entry);
             });
         }
         assert_eq!(fills, 1, "a hit does not walk");
@@ -163,10 +200,112 @@ mod tests {
             Key::new(2, 1.5, 2.0),
             Key::new(2, 1.5, 1.0),
         ] {
-            cache.entry(slot, || entry);
+            cache.list(0, List::Rough, |out| out.push(entry));
             cache.begin(key);
             assert_eq!(cache.len(), 0, "{key:?} clears");
         }
+    }
+
+    /// An entry told apart from others by its curve count.
+    fn entry(curves: u64) -> Entry {
+        Entry::new(curves, Rect::new(0.0, 0.0, 1.0, 1.0), 1.0, (0.0, 0.0))
+    }
+
+    #[test]
+    fn a_list_reads_back_what_its_fill_pushed_in_order() {
+        let mut cache = PriceCache::default();
+        cache.begin(Key::new(1, 1.0, 1.0));
+        // A higher rank first, so the index grows past ranks not yet seen.
+        let high = cache.list(7, List::Outline, |out| out.extend([entry(1), entry(2)]));
+        assert_eq!(
+            high,
+            [entry(1), entry(2)],
+            "a miss returns what fill pushed"
+        );
+        let low = cache.list(2, List::Outline, |out| out.push(entry(3)));
+        assert_eq!(low, [entry(3)], "a lower rank fills on its own");
+        let mut fills = 0;
+        let mut read =
+            |cache: &mut PriceCache, rank| cache.list(rank, List::Outline, |_| fills += 1).to_vec();
+        assert_eq!(
+            read(&mut cache, 7),
+            [entry(1), entry(2)],
+            "rank 7 reads back"
+        );
+        assert_eq!(read(&mut cache, 2), [entry(3)], "rank 2 reads back");
+        assert_eq!(fills, 0, "neither hit walks");
+    }
+
+    #[test]
+    fn the_two_lists_of_one_rank_fill_independently() {
+        // A pan can flip an item between Simple and Full, so Rough may be asked for after
+        // Outline under the same key.
+        let mut cache = PriceCache::default();
+        cache.begin(Key::new(1, 1.0, 1.0));
+        cache.list(0, List::Outline, |out| out.push(entry(1)));
+        let mut fills = 0;
+        let rough = cache
+            .list(0, List::Rough, |out| {
+                fills += 1;
+                out.extend([entry(2), entry(3)]);
+            })
+            .to_vec();
+        assert_eq!(fills, 1, "Rough walks although Outline is held");
+        assert_eq!(rough, [entry(2), entry(3)], "Rough holds its own sets");
+        let outline = cache.list(0, List::Outline, |_| fills += 1).to_vec();
+        assert_eq!(outline, [entry(1)], "Outline is unchanged");
+        assert_eq!(fills, 1, "Outline still hits");
+    }
+
+    #[test]
+    fn an_empty_fill_is_held_as_a_hit() {
+        // An element gone from the board fills nothing; that answer holds for the key.
+        let mut cache = PriceCache::default();
+        cache.begin(Key::new(1, 1.0, 1.0));
+        let mut fills = 0;
+        for _ in 0..2 {
+            let got = cache.list(4, List::Rough, |_| fills += 1);
+            assert!(got.is_empty(), "nothing was pushed");
+        }
+        assert_eq!(fills, 1, "the empty list is walked once");
+    }
+
+    #[test]
+    fn a_new_key_keeps_the_arena_capacity() {
+        let mut cache = PriceCache::default();
+        cache.begin(Key::new(1, 1.0, 1.0));
+        for rank in 0..64 {
+            cache.list(rank, List::Rough, |out| out.push(entry(1)));
+        }
+        let held = (cache.index.capacity(), cache.entries.capacity());
+        cache.begin(Key::new(1, 1.5, 1.0));
+        assert_eq!(cache.len(), 0, "the new key clears");
+        assert_eq!(
+            (cache.index.capacity(), cache.entries.capacity()),
+            held,
+            "a re-key reuses both Vecs"
+        );
+    }
+
+    #[test]
+    fn a_span_that_does_not_fit_u32_fails_closed() {
+        let max = u32::MAX as usize;
+        assert_eq!(
+            Span::of(0, 3),
+            Some(Span { start: 0, len: 3 }),
+            "a small span fits"
+        );
+        assert_eq!(
+            Span::of(max - 1, max),
+            Some(Span {
+                start: u32::MAX - 1,
+                len: u32::MAX
+            }),
+            "the largest start and len fit"
+        );
+        assert_eq!(Span::of(max, 0), None, "the empty marker is never a start");
+        assert_eq!(Span::of(max + 1, 1), None, "a start past u32");
+        assert_eq!(Span::of(0, max + 1), None, "a len past u32");
     }
 
     #[test]

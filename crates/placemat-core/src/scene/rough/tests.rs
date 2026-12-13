@@ -754,11 +754,7 @@ fn line_fills_leave_every_outline_set_as_roughrs_generator_draws_it() {
         if w == 0.0 || h == 0.0 {
             continue;
         }
-        let s = super::Style {
-            seed: u64::from(e.seed.get()),
-            width: f32::from(e.stroke.width) / 10.0,
-            roughness: f32::from(e.stroke.roughness) / 10.0,
-        };
+        let s = Style::of(e).sized(f64::from(w), f64::from(h), false);
         let o = Some(super::options(&s, Some(style), w.max(h)));
         let g = Generator::default();
         let drawn = match &e.kind {
@@ -811,6 +807,7 @@ fn flat(roughness: f32) -> Style {
         seed: 7,
         width: 1.0,
         roughness,
+        preserve_vertices: roughness < super::PRESERVE_VERTICES_BELOW,
     }
 }
 
@@ -1310,11 +1307,7 @@ fn a_far_shaft_end_matches_the_shaft_drawn_around_it() {
     let mut e = el(7, Kind::Arrow(a));
     e.stroke.roughness = 10;
     let b = built(&e);
-    let style = Style {
-        seed: u64::from(e.seed.get()),
-        width: f32::from(e.stroke.width) / 10.0,
-        roughness: f32::from(e.stroke.roughness) / 10.0,
-    };
+    let style = Style::of(&e);
     let options = Some(super::options(&style, None, 0.0));
     let reference = Generator::default().line(-l, -h, 0.0, 0.0, &options);
     let ours: Vec<(f64, f64)> = b
@@ -1568,10 +1561,70 @@ fn every_rough_call_bows_and_offsets_as_far_as_rough_js() {
     let plain = super::options(&style, None, 0.0);
     let filled = super::options(&style, Some(FillStyle::Hachure), 100.0);
     let head = super::filled_head(&style, 0.5, false);
-    for o in [plain, filled, head] {
+    for o in [&plain, &filled, &head] {
         assert_eq!(o.bowing, Some(1.0));
         assert_eq!(o.max_randomness_offset, Some(2.0));
     }
+    for o in [&plain, &filled] {
+        assert_eq!((o.roughness, o.preserve_vertices), (Some(1.0), Some(true)));
+    }
+    assert_eq!(
+        (head.roughness, head.preserve_vertices),
+        (Some(0.5), Some(false))
+    );
+}
+
+#[test]
+fn adjusted_roughness_follows_excalidraws_size_rule() {
+    use super::adjusted_roughness as adjusted;
+    let cases: [(f32, f64, f64, bool, f32); 13] = [
+        (1.0, 20.0, 50.0, false, 1.0),
+        (1.0, 50.0, 20.0, false, 1.0),
+        (1.0, 19.9, 50.0, false, 0.5),
+        (1.0, 20.0, 49.9, false, 0.5),
+        (1.0, 60.0, 0.0, false, 0.5),
+        (3.0, 5.0, 9.9, false, 1.0),
+        (3.0, 5.0, 10.0, false, 1.5),
+        (10.0, 15.0, 15.0, false, 2.5),
+        (0.0, 5.0, 5.0, false, 0.0),
+        (1.0, 60.0, 0.0, true, 1.0),
+        (1.0, 50.0, 0.0, true, 1.0),
+        (1.0, 40.0, 0.0, true, 0.5),
+        (1.0, -60.0, 0.0, true, 1.0),
+    ];
+    for (r, w, h, linear, want) in cases {
+        assert_eq!(
+            adjusted(r, w, h, linear),
+            want,
+            "{r} at {w} x {h}, linear {linear}"
+        );
+    }
+}
+
+#[test]
+fn the_stored_roughness_decides_the_vertex_flag_and_the_size_the_jitter() {
+    let mut e = el(7, Kind::Rect(boxed((0, 0), (15, 15), None)));
+    e.stroke.roughness = 19;
+    assert_eq!(
+        super::options(&Style::of(&e), None, 0.0).preserve_vertices,
+        Some(true)
+    );
+    e.stroke.roughness = 20;
+    let at_two = Style::of(&e);
+    assert_eq!(
+        super::options(&at_two, None, 0.0).preserve_vertices,
+        Some(false)
+    );
+    assert_eq!(
+        super::filled_head(&at_two, 1.0, true).preserve_vertices,
+        Some(true)
+    );
+    // Stored 3.0 on a 15 x 15 box halves to 1.5, and the flag follows the stored value.
+    e.stroke.roughness = 30;
+    let small = Style::of(&e).sized(15.0, 15.0, false);
+    assert_eq!((small.roughness, small.preserve_vertices), (1.5, false));
+    let o = super::options(&small, Some(FillStyle::Hachure), 15.0);
+    assert_eq!((o.roughness, o.preserve_vertices), (Some(1.5), Some(false)));
 }
 
 /// The point at `t` on the cubic from `from` through `c`.

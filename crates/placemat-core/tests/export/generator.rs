@@ -165,7 +165,7 @@ fn run(case: &str, board: &Board) {
                 }
             }
             svg.push_str(
-                r##"" fill="none" stroke="#1e1e1e" stroke-width="2" stroke-linecap="butt" stroke-linejoin="bevel"/>"##,
+                r##"" fill="none" stroke="#1e1e1e" stroke-width="2" stroke-linecap="round" stroke-linejoin="bevel"/>"##,
             );
         }
         if let Some(label) = &v.geometry.label {

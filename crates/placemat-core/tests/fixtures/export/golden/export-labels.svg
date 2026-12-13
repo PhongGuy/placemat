@@ -92,7 +92,7 @@
 </g>
 <g transform="translate(300 0)">
 <path d="M-0.09 -1.11 L201.68 1.26 L198.26 119.33 L1.51 121.95" fill="#a5d8ff" fill-rule="evenodd"/>
-<path d="M0 0 C60.91 1.04 124.46 -0.75 200 0 M0 0 C71.4 0.15 141.86 -0.02 200 0 M200 0 C198.37 33.08 198.26 66.6 200 120 M200 0 C201.05 40.4 199.91 82.04 200 120 M200 120 C119.93 118.92 41.83 117.34 0 120 M200 120 C159.17 119.21 119.3 120.4 0 120 M0 120 C0.37 76.72 -0.31 34.85 0 0 M0 120 C0.08 90.06 0.24 59.91 0 0" fill="none" stroke="#1e1e1e" stroke-width="2" stroke-linecap="butt" stroke-linejoin="bevel"/>
+<path d="M0 0 C60.91 1.04 124.46 -0.75 200 0 M0 0 C71.4 0.15 141.86 -0.02 200 0 M200 0 C198.37 33.08 198.26 66.6 200 120 M200 0 C201.05 40.4 199.91 82.04 200 120 M200 120 C119.93 118.92 41.83 117.34 0 120 M200 120 C159.17 119.21 119.3 120.4 0 120 M0 120 C0.37 76.72 -0.31 34.85 0 0 M0 120 C0.08 90.06 0.24 59.91 0 0" fill="none" stroke="#1e1e1e" stroke-width="2" stroke-linecap="round" stroke-linejoin="bevel"/>
 <use href="#h145" fill="#1e1e1e" fill-rule="nonzero" transform="translate(80.48 52.62) scale(0.02)"/>
 <use href="#h190" fill="#1e1e1e" fill-rule="nonzero" transform="translate(95.7 52.62) scale(0.02)"/>
 <use href="#h199" fill="#1e1e1e" fill-rule="nonzero" transform="translate(107.7 52.62) scale(0.02)"/>

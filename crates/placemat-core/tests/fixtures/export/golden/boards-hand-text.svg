@@ -45,7 +45,7 @@
 <use href="#i852" fill="#1e1e1e" fill-rule="nonzero" transform="translate(279.06 39.55) scale(0.01953125)"/>
 </g>
 <g transform="translate(0 200)">
-<path d="M0 0 C87.62 0 175.23 0 400 0 M0 0 C131.4 0 262.8 0 400 0 M400 0 C400 27.76 400 55.53 400 120 M400 0 C400 45.45 400 90.91 400 120 M400 120 C318.56 120 237.12 120 0 120 M400 120 C307.81 120 215.63 120 0 120 M0 120 C0 73.87 0 27.73 0 0 M0 120 C0 73.74 0 27.48 0 0" fill="none" stroke="#1e1e1e" stroke-width="2" stroke-linecap="butt" stroke-linejoin="bevel"/>
+<path d="M0 0 C87.62 0 175.23 0 400 0 M0 0 C131.4 0 262.8 0 400 0 M400 0 C400 27.76 400 55.53 400 120 M400 0 C400 45.45 400 90.91 400 120 M400 120 C318.56 120 237.12 120 0 120 M400 120 C307.81 120 215.63 120 0 120 M0 120 C0 73.87 0 27.73 0 0 M0 120 C0 73.74 0 27.48 0 0" fill="none" stroke="#1e1e1e" stroke-width="2" stroke-linecap="round" stroke-linejoin="bevel"/>
 <use href="#h144" fill="#1e1e1e" fill-rule="nonzero" transform="translate(122.88 65.12) scale(0.02)"/>
 <use href="#h165" fill="#1e1e1e" fill-rule="nonzero" transform="translate(136.4 65.12) scale(0.02)"/>
 <use href="#h144" fill="#1e1e1e" fill-rule="nonzero" transform="translate(148.24 65.12) scale(0.02)"/>

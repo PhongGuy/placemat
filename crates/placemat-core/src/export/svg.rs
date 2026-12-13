@@ -346,7 +346,7 @@ fn element<W: Write>(
                 paint_colour(w, "stroke", style.colour)?;
                 write!(
                     w,
-                    r#" stroke-width="{}" stroke-linecap="butt" stroke-linejoin="bevel""#,
+                    r#" stroke-width="{}" stroke-linecap="round" stroke-linejoin="bevel""#,
                     Num(f64::from(width))
                 )?;
                 let dash = dashed

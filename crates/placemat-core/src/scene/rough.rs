@@ -407,7 +407,7 @@ fn head_sets<F: Coord>(kind: Head, tip: (F, F), dir: (F, F), size: F, style: &St
     };
     let (left, right, point) = (wing(F::one()), wing(-F::one()), Point2D::new(tip.0, tip.1));
     let generator = Generator::default();
-    let options = Some(options(style, None, 0.0));
+    let options = Some(line_head(style));
     match kind {
         Head::None => Vec::new(),
         Head::Arrow => sets(generator.linear_path(&[left, point, right], false, &options)),
@@ -425,6 +425,14 @@ fn head_sets<F: Coord>(kind: Head, tip: (F, F), dir: (F, F), size: F, style: &St
             solid_then_outline(generator.ellipse(tip.0, tip.1, d, d, &options))
         }
     }
+}
+
+/// An open or bar head's options, as Excalidraw draws them: the shaft's options with the jitter
+/// capped at 1, so a rough arrow still ends in a clean head.
+fn line_head(style: &Style) -> Options {
+    let mut options = options(style, None, 0.0);
+    options.roughness = Some(style.roughness.min(1.0));
+    options
 }
 
 /// A filled head's outline options, as Excalidraw draws them: one pass, the jitter capped so

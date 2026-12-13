@@ -90,32 +90,82 @@ const BOWING: f32 = 1.0;
 /// The most a rough line's ends and bow stray, in world units: rough.js's default.
 const MAX_RANDOMNESS_OFFSET: f32 = 2.0;
 
+/// Stored roughness below this keeps every vertex exact, as Excalidraw does.
+const PRESERVE_VERTICES_BELOW: f32 = 2.0;
+/// The smaller side a closed shape needs, in world units, before its jitter goes unscaled.
+const FULL_ROUGHNESS_MIN_SIDE: f64 = 20.0;
+/// The larger side any shape needs before its jitter goes unscaled.
+const FULL_ROUGHNESS_MAX_SIDE: f64 = 50.0;
+/// Below this larger side the jitter is cut to a third rather than a half.
+const TINY_MAX_SIDE: f64 = 10.0;
+/// The most a reduced roughness may be.
+const REDUCED_ROUGHNESS_MAX: f32 = 2.5;
+
+/// Excalidraw's size rule: unchanged when min >= 20 and max >= 50, or when `linear` and
+/// max >= 50; otherwise roughness / (3 if max < 10 else 2), capped at 2.5. Sizes by magnitude.
+pub(crate) fn adjusted_roughness(roughness: f32, w: f64, h: f64, linear: bool) -> f32 {
+    let (w, h) = (w.abs(), h.abs());
+    let (min, max) = (w.min(h), w.max(h));
+    if max >= FULL_ROUGHNESS_MAX_SIDE && (linear || min >= FULL_ROUGHNESS_MIN_SIDE) {
+        return roughness;
+    }
+    let divisor = if max < TINY_MAX_SIDE { 3.0 } else { 2.0 };
+    (roughness / divisor).min(REDUCED_ROUGHNESS_MAX)
+}
+
 /// The jitter inputs shared by every roughr call for one element, in world units.
 struct Style {
     seed: u64,
     width: f32,
     roughness: f32,
+    preserve_vertices: bool,
+}
+
+impl Style {
+    /// The element's stored style: roughness unadjusted, vertices kept below
+    /// [`PRESERVE_VERTICES_BELOW`].
+    fn of(e: &Element) -> Style {
+        let roughness = f32::from(e.stroke.roughness) / 10.0;
+        Style {
+            seed: u64::from(e.seed.get()),
+            width: f32::from(e.stroke.width) / 10.0,
+            roughness,
+            preserve_vertices: roughness < PRESERVE_VERTICES_BELOW,
+        }
+    }
+
+    /// A copy with roughness adjusted for a `w` x `h` extent; the vertex flag stays the stored
+    /// one. Call once, on the stored style.
+    fn sized(&self, w: f64, h: f64, linear: bool) -> Style {
+        Style {
+            roughness: adjusted_roughness(self.roughness, w, h, linear),
+            ..*self
+        }
+    }
 }
 
 /// Builds the element's geometry; `board` resolves an arrow's bound ends and `measure` lays
 /// out text and labels.
 pub(crate) fn build(e: &Element, board: &dyn Lookup, measure: &dyn TextMeasure) -> Built {
-    let style = Style {
-        seed: u64::from(e.seed.get()),
-        width: f32::from(e.stroke.width) / 10.0,
-        roughness: f32::from(e.stroke.roughness) / 10.0,
-    };
+    let style = Style::of(e);
     let (origin, geometry, block) = match &e.kind {
         Kind::Rect(b) => boxed(b, Shape::Rect, &style, measure),
         Kind::Ellipse(b) => boxed(b, Shape::Ellipse, &style, measure),
         Kind::Diamond(b) => boxed(b, Shape::Diamond, &style, measure),
-        Kind::Line(p) => with_no_label(path(p, &style, |v, p| match p {
-            Precision::Single => polyline::<f32>(v, &style),
-            Precision::Double => polyline::<f64>(v, &style),
+        Kind::Line(p) => with_no_label(path(p, &style, |v, p| {
+            // A line jitters by the span of its drawn vertices, the same at either precision.
+            let (x0, y0, x1, y1) = vertex_box(v);
+            let style = style.sized(x1 - x0, y1 - y0, true);
+            match p {
+                Precision::Single => polyline::<f32>(v, &style),
+                Precision::Double => polyline::<f64>(v, &style),
+            }
         })),
         Kind::Freedraw(p) => with_no_label(ink(p, &style)),
         Kind::Text(t) => return text(t, measure),
         Kind::Arrow(a) => arrow(a, e.stroke.width, board, &style, measure, |dx, dy, p| {
+            // An arrow jitters by its painted span, after the tips pull in, at either precision.
+            let style = style.sized(dx.abs(), dy.abs(), true);
             let (start, end) = (a.heads.start, a.heads.end);
             match p {
                 Precision::Single => shaft(dx as f32, dy as f32, start, end, &style),
@@ -236,6 +286,8 @@ fn boxed(b: &Boxed, shape: Shape, style: &Style, measure: &dyn TextMeasure) -> S
     let (sw, sh) = (f64::from(b.size.w), f64::from(b.size.h));
     let origin = (x.min(x + sw), y.min(y + sh));
     let (w, h) = (sw.abs(), sh.abs());
+    // Small boxes jitter less; the flat-box line and the fill share the sized style.
+    let style = &style.sized(w, h, false);
     let fill = match b.fill {
         Fill::Colour { style, .. } => Some(style),
         Fill::None => None,
@@ -694,6 +746,7 @@ fn options(style: &Style, fill: Option<FillStyle>, extent: f32) -> Options {
         seed: Some(style.seed),
         stroke_width: Some(style.width),
         roughness: Some(style.roughness),
+        preserve_vertices: Some(style.preserve_vertices),
         bowing: Some(BOWING),
         max_randomness_offset: Some(MAX_RANDOMNESS_OFFSET),
         ..Options::default()

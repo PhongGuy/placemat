@@ -754,11 +754,7 @@ fn line_fills_leave_every_outline_set_as_roughrs_generator_draws_it() {
         if w == 0.0 || h == 0.0 {
             continue;
         }
-        let s = super::Style {
-            seed: u64::from(e.seed.get()),
-            width: f32::from(e.stroke.width) / 10.0,
-            roughness: f32::from(e.stroke.roughness) / 10.0,
-        };
+        let s = Style::of(e).sized(f64::from(w), f64::from(h), false);
         let o = Some(super::options(&s, Some(style), w.max(h)));
         let g = Generator::default();
         let drawn = match &e.kind {
@@ -811,6 +807,7 @@ fn flat(roughness: f32) -> Style {
         seed: 7,
         width: 1.0,
         roughness,
+        preserve_vertices: roughness < super::PRESERVE_VERTICES_BELOW,
     }
 }
 
@@ -1310,11 +1307,8 @@ fn a_far_shaft_end_matches_the_shaft_drawn_around_it() {
     let mut e = el(7, Kind::Arrow(a));
     e.stroke.roughness = 10;
     let b = built(&e);
-    let style = Style {
-        seed: u64::from(e.seed.get()),
-        width: f32::from(e.stroke.width) / 10.0,
-        roughness: f32::from(e.stroke.roughness) / 10.0,
-    };
+    // Sized by the painted span as `build` sizes an arrow, so both sides jitter alike.
+    let style = Style::of(&e).sized(l, h, true);
     let options = Some(super::options(&style, None, 0.0));
     let reference = Generator::default().line(-l, -h, 0.0, 0.0, &options);
     let ours: Vec<(f64, f64)> = b
@@ -1568,10 +1562,70 @@ fn every_rough_call_bows_and_offsets_as_far_as_rough_js() {
     let plain = super::options(&style, None, 0.0);
     let filled = super::options(&style, Some(FillStyle::Hachure), 100.0);
     let head = super::filled_head(&style, 0.5, false);
-    for o in [plain, filled, head] {
+    for o in [&plain, &filled, &head] {
         assert_eq!(o.bowing, Some(1.0));
         assert_eq!(o.max_randomness_offset, Some(2.0));
     }
+    for o in [&plain, &filled] {
+        assert_eq!((o.roughness, o.preserve_vertices), (Some(1.0), Some(true)));
+    }
+    assert_eq!(
+        (head.roughness, head.preserve_vertices),
+        (Some(0.5), Some(false))
+    );
+}
+
+#[test]
+fn adjusted_roughness_follows_excalidraws_size_rule() {
+    use super::adjusted_roughness as adjusted;
+    let cases: [(f32, f64, f64, bool, f32); 13] = [
+        (1.0, 20.0, 50.0, false, 1.0),
+        (1.0, 50.0, 20.0, false, 1.0),
+        (1.0, 19.9, 50.0, false, 0.5),
+        (1.0, 20.0, 49.9, false, 0.5),
+        (1.0, 60.0, 0.0, false, 0.5),
+        (3.0, 5.0, 9.9, false, 1.0),
+        (3.0, 5.0, 10.0, false, 1.5),
+        (10.0, 15.0, 15.0, false, 2.5),
+        (0.0, 5.0, 5.0, false, 0.0),
+        (1.0, 60.0, 0.0, true, 1.0),
+        (1.0, 50.0, 0.0, true, 1.0),
+        (1.0, 40.0, 0.0, true, 0.5),
+        (1.0, -60.0, 0.0, true, 1.0),
+    ];
+    for (r, w, h, linear, want) in cases {
+        assert_eq!(
+            adjusted(r, w, h, linear),
+            want,
+            "{r} at {w} x {h}, linear {linear}"
+        );
+    }
+}
+
+#[test]
+fn the_stored_roughness_decides_the_vertex_flag_and_the_size_the_jitter() {
+    let mut e = el(7, Kind::Rect(boxed((0, 0), (15, 15), None)));
+    e.stroke.roughness = 19;
+    assert_eq!(
+        super::options(&Style::of(&e), None, 0.0).preserve_vertices,
+        Some(true)
+    );
+    e.stroke.roughness = 20;
+    let at_two = Style::of(&e);
+    assert_eq!(
+        super::options(&at_two, None, 0.0).preserve_vertices,
+        Some(false)
+    );
+    assert_eq!(
+        super::filled_head(&at_two, 1.0, true).preserve_vertices,
+        Some(true)
+    );
+    // Stored 3.0 on a 15 x 15 box halves to 1.5, and the flag follows the stored value.
+    e.stroke.roughness = 30;
+    let small = Style::of(&e).sized(15.0, 15.0, false);
+    assert_eq!((small.roughness, small.preserve_vertices), (1.5, false));
+    let o = super::options(&small, Some(FillStyle::Hachure), 15.0);
+    assert_eq!((o.roughness, o.preserve_vertices), (Some(1.5), Some(false)));
 }
 
 /// The point at `t` on the cubic from `from` through `c`.
@@ -1647,4 +1701,122 @@ fn a_rough_lines_two_passes_rarely_part_by_more_than_their_width() {
         parted * 100 <= seeds,
         "{parted} of {seeds} seeds part by over half a pixel at 3x"
     );
+}
+
+/// The element's style with `roughness` as already adjusted for its size.
+fn drawn_as(e: &Element, roughness: f32, preserve_vertices: bool) -> Style {
+    Style {
+        seed: u64::from(e.seed.get()),
+        width: f32::from(e.stroke.width) / 10.0,
+        roughness,
+        preserve_vertices,
+    }
+}
+
+/// Every move target and cubic end in `sets`.
+fn ends(sets: &[OpSet]) -> Vec<(f64, f64)> {
+    sets.iter()
+        .flat_map(OpSet::ops)
+        .filter_map(|op| match op {
+            Op::Move(x, y) | Op::Cubic([.., x, y]) => Some((x, y)),
+            Op::Line(..) => None,
+        })
+        .collect()
+}
+
+#[test]
+fn rects_and_diamonds_keep_their_corners_below_roughness_two() {
+    let rect = [(0.0, 0.0), (200.0, 0.0), (200.0, 100.0), (0.0, 100.0)];
+    let diamond = [(100.0, 0.0), (200.0, 50.0), (100.0, 100.0), (0.0, 50.0)];
+    for (kind, corners) in [
+        (Kind::Rect(boxed((0, 0), (200, 100), None)), rect),
+        (Kind::Diamond(boxed((0, 0), (200, 100), None)), diamond),
+    ] {
+        let mut e = el(7, kind);
+        e.stroke.roughness = 10;
+        let at_one = ends(&built(&e).geometry.rough);
+        assert!(!at_one.is_empty());
+        assert!(at_one.iter().all(|p| corners.contains(p)), "{at_one:?}");
+        e.stroke.roughness = 20;
+        let at_two = ends(&built(&e).geometry.rough);
+        assert!(!at_two.iter().all(|p| corners.contains(p)), "{at_two:?}");
+    }
+}
+
+#[test]
+fn a_line_keeps_its_vertices_below_roughness_two() {
+    let points = vec![
+        Point::new(0, 0),
+        Point::new(1_000, 0),
+        Point::new(1_000, 600),
+    ];
+    let mut e = el(7, Kind::Line(Path::new(Point::new(0, 0), points)));
+    let vertices = [(0.0, 0.0), (100.0, 0.0), (100.0, 60.0)];
+    e.stroke.roughness = 10;
+    let at_one = ends(&built(&e).geometry.rough);
+    assert!(!at_one.is_empty());
+    assert!(at_one.iter().all(|p| vertices.contains(p)), "{at_one:?}");
+    e.stroke.roughness = 20;
+    let at_two = ends(&built(&e).geometry.rough);
+    assert!(!at_two.iter().all(|p| vertices.contains(p)), "{at_two:?}");
+}
+
+#[test]
+fn small_boxes_and_short_lines_draw_at_reduced_roughness() {
+    use roughr::Point2D;
+    let g = Generator::default();
+    // 15 x 15 is under 20 a side, so roughness 1 halves.
+    let e = el(7, Kind::Ellipse(boxed((0, 0), (15, 15), None)));
+    let o = Some(super::options(&drawn_as(&e, 0.5, true), None, 15.0));
+    let want = super::sets(g.ellipse(7.5_f32, 7.5, 15.0, 15.0, &o));
+    assert_eq!(built(&e).geometry.rough, want);
+    // A 40-unit line is under 50 long and halves; a 60-unit one keeps its roughness.
+    for (tenths, len, roughness) in [(400, 40.0_f32, 0.5), (600, 60.0, 1.0)] {
+        let points = vec![Point::new(0, 0), Point::new(tenths, 0)];
+        let e = el(7, Kind::Line(Path::new(Point::new(0, 0), points)));
+        let o = Some(super::options(&drawn_as(&e, roughness, true), None, 0.0));
+        let line = [Point2D::new(0.0_f32, 0.0), Point2D::new(len, 0.0)];
+        let want = super::sets(g.linear_path(&line, false, &o));
+        assert_eq!(built(&e).geometry.rough, want, "{len}");
+    }
+}
+
+#[test]
+fn an_arrow_draws_at_the_roughness_of_its_painted_span() {
+    let mut board = Board::new();
+    for (id, x) in [("a", 0), ("c", 254)] {
+        let body = Kind::Rect(boxed((x, 0), (200, 100), None));
+        board.insert(named(id, body)).unwrap();
+    }
+    // The anchors are 54 apart, but each bound end stops 5 short, so the shaft paints 44.
+    let mut e = straight(bound("a", 10_000, 5_000), bound("c", 0, 5_000));
+    e.stroke.roughness = 10;
+    let b = build(&e, &board, &STUB);
+    assert_eq!(
+        (b.origin, b.geometry.outline.clone()),
+        ((205.0, 50.0), shaft(44.0, 0.0))
+    );
+    let o = Some(super::options(&drawn_as(&e, 0.5, true), None, 0.0));
+    let want = super::sets(Generator::default().line(0.0_f32, 0.0, 44.0, 0.0, &o));
+    assert_eq!(b.geometry.rough.get(..want.len()), Some(&want[..]));
+}
+
+#[test]
+fn a_short_arrows_heads_draw_at_its_reduced_roughness() {
+    let mut a = Arrow::new(
+        ArrowEnd::Free(Point::new(0, 0)),
+        ArrowEnd::Free(Point::new(40, 0)),
+    );
+    (a.heads.start, a.heads.end) = (Head::Arrow, Head::Bar);
+    let mut e = el(7, Kind::Arrow(a));
+    e.stroke.roughness = 10;
+    let style = drawn_as(&e, 0.5, true);
+    // Width 2 gives heads max(4 * 2, 10) = 10 long, under half the 40 shaft.
+    let start = super::head(Head::Arrow, (0.0_f32, 0.0), (-1.0, 0.0), 10.0, &style);
+    let mut end = super::head(Head::Bar, (0.0_f32, 0.0), (1.0, 0.0), 10.0, &style);
+    for set in &mut end {
+        set.at = (40.0, 0.0);
+    }
+    let rough = built(&e).geometry.rough;
+    assert_eq!(rough.get(1..), Some(&[start, end].concat()[..]));
 }

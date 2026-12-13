@@ -2173,10 +2173,10 @@ mod tests {
         );
     }
 
-    /// The median and 95th percentile of `v`.
+    /// The median and maximum of `v`.
     fn spread(mut v: Vec<f64>) -> (f64, f64) {
         v.sort_by(f64::total_cmp);
-        (v[v.len() / 2], v[v.len() * 95 / 100])
+        (v[v.len() / 2], v[v.len() - 1])
     }
 
     /// `board` without its freedraws.
@@ -2204,7 +2204,7 @@ mod tests {
         ];
         println!(
             "PHASE board view scale | items dots paths curves ink-curves entries | plan build \
-             feed bin append total plan-hit cull, median ms [p95]"
+             feed bin append total plan-hit cull, median ms [max]"
         );
         for (name, board) in &boards {
             let scene = Scene::build(board, &MEASURE);
@@ -2365,7 +2365,7 @@ mod tests {
                     let phases: Vec<String> = t
                         .into_iter()
                         .map(spread)
-                        .map(|(median, p95)| format!("{median:.2} [{p95:.2}]"))
+                        .map(|(median, max)| format!("{median:.2} [{max:.2}]"))
                         .collect();
                     let [items, dots, paths, curves, ink_curves] = counts;
                     let entries = warm.len();

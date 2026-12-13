@@ -8,6 +8,15 @@ use super::{INK_SIZE_FACTOR, SetKind};
 /// The width thin ink paints at: its spine stroked this many logical px wide.
 pub const HAIRLINE_PX: f32 = 1.0;
 
+/// The narrowest stroke, in logical px as stroked, whose caps paint round; narrower strokes keep
+/// butt caps.
+pub const ROUND_CAP_MIN_PX: f32 = 3.0;
+
+/// Whether a stroke `width_px` logical px wide paints round caps; false for NaN.
+pub fn round_caps(width_px: f32) -> bool {
+    width_px >= ROUND_CAP_MIN_PX
+}
+
 /// A stroke `width_tenths` tenths of a world unit wide, in canvas pixels at `zoom`; never under 1.
 pub fn stroke_px(width_tenths: u16, zoom: f64) -> f32 {
     (f64::from(width_tenths) / 10.0 * zoom).max(1.0) as f32
@@ -41,7 +50,8 @@ pub enum Paint {
         /// Fill by the nonzero winding rule rather than even-odd.
         nonzero: bool,
     },
-    /// Stroked `width` px wide, butt caps and bevel joins; `dashed` when the element's dash applies.
+    /// Stroked `width` px wide with bevel joins; round caps from [`ROUND_CAP_MIN_PX`] up on screen,
+    /// always in the export; `dashed` when the element's dash applies.
     Stroke {
         /// The stroke width in logical px, already floored.
         width: f32,
@@ -96,4 +106,21 @@ pub fn set_style(kind: SetKind, stroke: &Stroke, fill: Fill, zoom: f64) -> Optio
         paint,
         spine,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn caps_round_from_the_threshold_up() {
+        assert!(
+            !round_caps(ROUND_CAP_MIN_PX - 0.01),
+            "just under keeps butt caps"
+        );
+        assert!(round_caps(ROUND_CAP_MIN_PX), "the threshold rounds");
+        assert!(round_caps(600.0), "a wide stroke rounds");
+        assert!(!round_caps(HAIRLINE_PX), "a hairline keeps butt caps");
+        assert!(!round_caps(f32::NAN), "NaN keeps butt caps");
+    }
 }

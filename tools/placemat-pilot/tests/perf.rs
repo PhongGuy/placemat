@@ -80,8 +80,8 @@ async fn session_pan(pilot: &Pilot, board: &Path, scale: f64) -> Result<Value, S
 /// The gate: median frame work for a 1,000-visible pan, headless, scale 1, a11y off.
 const GATE_MS: f64 = 16.7;
 
-/// The gate on the 10,000-shape board's pan from its fitted view, headless, scale 1, a11y off.
-/// Guards the ink-thinning gain on the 10,000-shape board; the 25 ms frame target is still open.
+/// The gate: median frame work for the 10,000-shape board's pan from its fitted view, headless,
+/// scale 1, a11y off. It keeps the ink-thinning gain from slipping back.
 const LARGE_GATE_MS: f64 = 30.0;
 
 fn centre(b: (f64, f64, f64, f64)) -> (f64, f64) {

@@ -22,7 +22,7 @@ fn unmoved(
     scene: &Scene,
     camera: Camera,
     viewport: (f64, f64),
-) -> impl Iterator<Item = (Visible<'_>, placemat_app::viewer::frame::Item)> {
+) -> impl Iterator<Item = (Visible<'_>, placemat_app::viewer::frame::Item<'_>)> {
     cull_moved(scene, camera, viewport, (0.0, 0.0), |_| false)
 }
 

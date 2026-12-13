@@ -225,7 +225,7 @@ impl Element for BoardElement {
         let mut items = Vec::with_capacity(planned.len());
         let mut draws = Vec::new();
         for p in planned {
-            if let Some(e) = board.get(&p.item.id) {
+            if let Some(e) = board.get(p.item.id) {
                 let label = no_label != Some(&e.id);
                 build(&mut draws, &p, e, label, view, corner, window);
             }
@@ -410,7 +410,7 @@ impl Element for BoardElement {
 /// A visible element with the detail and label the frame budget granted it.
 struct Planned<'a> {
     v: Visible<'a>,
-    item: Item,
+    item: Item<'a>,
     cost: Cost,
     grant: Grant,
     /// Each of `v.geometry.rough`'s sets priced, empty when the item cannot paint at Full.
@@ -784,9 +784,9 @@ fn on_canvas(r: Rect, corner: (f32, f32)) -> Bounds<Pixels> {
 
 /// The canvas-relative box the bind hint paints for `target`: its painted item's screen box
 /// grown by OUTLINE_GAP_PX; None when the target is not among `items`.
-fn hint_box(items: &[Item], target: &placemat_core::board::ElementId) -> Option<Rect> {
+fn hint_box(items: &[Item<'_>], target: &placemat_core::board::ElementId) -> Option<Rect> {
     let g = OUTLINE_GAP_PX;
-    let s = items.iter().find(|i| i.id == *target)?.screen;
+    let s = items.iter().find(|i| i.id == target)?.screen;
     Some(Rect::new(s.x0 - g, s.y0 - g, s.x1 + g, s.y1 + g))
 }
 
@@ -795,7 +795,7 @@ fn hint_box(items: &[Item], target: &placemat_core::board::ElementId) -> Option<
 /// it has one, then grown by half the border so the inset line centres on the handle squares;
 /// and `marquee` (world units) mapped through `camera`; `corner` is the canvas origin.
 fn overlay(
-    items: &[Item],
+    items: &[Item<'_>],
     selection: &Selection,
     focus: Option<&Focus>,
     marquee: Option<Rect>,
@@ -806,8 +806,8 @@ fn overlay(
     let grow = |r: Rect, g: f64| Rect::new(r.x0 - g, r.y0 - g, r.x1 + g, r.y1 + g);
     let outlines = items
         .iter()
-        .filter(|i| selection.contains(&i.id))
-        .filter(|i| replaced.is_none_or(|(id, _)| *id != i.id))
+        .filter(|i| selection.contains(i.id))
+        .filter(|i| replaced.is_none_or(|(id, _)| id != i.id))
         .map(|i| grow(i.screen, OUTLINE_GAP_PX))
         .chain(replaced.map(|(_, o)| o))
         .map(|r| on_canvas(grow(r, OUTLINE_BORDER_PX / 2.0), corner))
@@ -1749,7 +1749,7 @@ mod tests {
     /// against the bound `shape` prices it at.
     fn tally_curves(name: &str, board: &Board, view: View, p: &Planned<'_>) -> CurveTally {
         let mut tally = CurveTally::default();
-        let Some(e) = board.get(&p.item.id) else {
+        let Some(e) = board.get(p.item.id) else {
             return tally;
         };
         for set in paint::painted(p.v.geometry, p.cost.natural) {
@@ -1957,7 +1957,7 @@ mod tests {
             &BTreeSet::new(),
             &mut PriceCache::default(),
         ) {
-            let Some(e) = board.get(&p.item.id) else {
+            let Some(e) = board.get(p.item.id) else {
                 continue;
             };
             let step_down = match p.cost.natural {
@@ -2262,7 +2262,7 @@ mod tests {
                                 .iter()
                                 .filter(|p| !matches!(p.grant.detail, Detail::Dot))
                                 .flat_map(|p| {
-                                    let e = board.get(&p.item.id).unwrap();
+                                    let e = board.get(p.item.id).unwrap();
                                     p.sets().map(move |set| (p, e, set))
                                 })
                                 .filter(|(_, e, set)| {
@@ -2343,8 +2343,8 @@ mod tests {
                             &mut warm,
                         ));
                         t[6].push(ms(start));
-                        // The cull alone, its items kept and dropped as `plan` keeps them, so the
-                        // id clone in each `Item` is timed.
+                        // The cull alone, its items kept and dropped as `plan` keeps them, so
+                        // building each `Item` is timed.
                         let start = Instant::now();
                         let culled: Vec<_> = frame::cull_moved(
                             &scene,
@@ -2528,9 +2528,9 @@ mod tests {
         );
     }
 
-    fn placed(id: &str, screen: Rect) -> Item {
+    fn placed(id: &placemat_core::board::ElementId, screen: Rect) -> Item<'_> {
         Item {
-            id: placemat_core::board::ElementId::new(id).unwrap(),
+            id,
             rank: 0,
             screen,
             detail: Detail::Full,
@@ -2539,11 +2539,12 @@ mod tests {
 
     #[test]
     fn each_selected_item_is_outlined_five_pixels_out_from_its_screen_box() {
+        let [a, b] = ["a", "b"].map(|id| placemat_core::board::ElementId::new(id).unwrap());
         let items = [
-            placed("a", Rect::new(10.0, 20.0, 110.0, 70.0)),
-            placed("b", Rect::new(200.0, 20.0, 300.0, 70.0)),
+            placed(&a, Rect::new(10.0, 20.0, 110.0, 70.0)),
+            placed(&b, Rect::new(200.0, 20.0, 300.0, 70.0)),
         ];
-        let selection: Selection = [items[1].id.clone()].into_iter().collect();
+        let selection: Selection = [b.clone()].into_iter().collect();
         let camera = Camera::new((0.0, 0.0), 1.0);
         let (outlines, marquee) = overlay(&items, &selection, None, None, camera, (5.0, 7.0));
         let want = Bounds::new(point(px(200.0), px(22.0)), size(px(110.0), px(60.0)));
@@ -2554,13 +2555,14 @@ mod tests {
     #[test]
     fn a_focus_outline_replaces_its_items_scene_outline_one_pixel_wider() {
         use crate::viewer::handles::Focus;
+        let [a, b] = ["a", "b"].map(|id| placemat_core::board::ElementId::new(id).unwrap());
         let items = [
-            placed("a", Rect::new(10.0, 20.0, 110.0, 70.0)),
-            placed("b", Rect::new(200.0, 20.0, 300.0, 70.0)),
+            placed(&a, Rect::new(10.0, 20.0, 110.0, 70.0)),
+            placed(&b, Rect::new(200.0, 20.0, 300.0, 70.0)),
         ];
-        let selection: Selection = [items[0].id.clone()].into_iter().collect();
+        let selection: Selection = [a.clone()].into_iter().collect();
         let focus = Focus {
-            id: items[0].id.clone(),
+            id: a.clone(),
             outline: Some(Rect::new(12.0, 22.0, 108.0, 68.0)),
             squares: Vec::new(),
         };
@@ -2649,11 +2651,11 @@ mod tests {
 
     #[test]
     fn the_bind_hint_boxes_its_target_four_pixels_out_and_skips_an_unpainted_one() {
+        let [a, b] = ["a", "b"].map(|id| placemat_core::board::ElementId::new(id).unwrap());
         let items = [
-            placed("a", Rect::new(10.0, 20.0, 110.0, 70.0)),
-            placed("b", Rect::new(200.0, 20.0, 300.0, 70.0)),
+            placed(&a, Rect::new(10.0, 20.0, 110.0, 70.0)),
+            placed(&b, Rect::new(200.0, 20.0, 300.0, 70.0)),
         ];
-        let b = placemat_core::board::ElementId::new("b").unwrap();
         assert_eq!(
             hint_box(&items, &b),
             Some(Rect::new(196.0, 16.0, 304.0, 74.0))

@@ -164,6 +164,8 @@ pub(crate) fn build(e: &Element, board: &dyn Lookup, measure: &dyn TextMeasure) 
         Kind::Freedraw(p) => with_no_label(ink(p, &style)),
         Kind::Text(t) => return text(t, measure),
         Kind::Arrow(a) => arrow(a, e.stroke.width, board, &style, measure, |dx, dy, p| {
+            // An arrow jitters by its painted span, after the tips pull in, at either precision.
+            let style = style.sized(dx.abs(), dy.abs(), true);
             let (start, end) = (a.heads.start, a.heads.end);
             match p {
                 Precision::Single => shaft(dx as f32, dy as f32, start, end, &style),

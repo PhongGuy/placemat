@@ -1307,7 +1307,8 @@ fn a_far_shaft_end_matches_the_shaft_drawn_around_it() {
     let mut e = el(7, Kind::Arrow(a));
     e.stroke.roughness = 10;
     let b = built(&e);
-    let style = Style::of(&e);
+    // Sized by the painted span as `build` sizes an arrow, so both sides jitter alike.
+    let style = Style::of(&e).sized(l, h, true);
     let options = Some(super::options(&style, None, 0.0));
     let reference = Generator::default().line(-l, -h, 0.0, 0.0, &options);
     let ours: Vec<(f64, f64)> = b
@@ -1778,4 +1779,44 @@ fn small_boxes_and_short_lines_draw_at_reduced_roughness() {
         let want = super::sets(g.linear_path(&line, false, &o));
         assert_eq!(built(&e).geometry.rough, want, "{len}");
     }
+}
+
+#[test]
+fn an_arrow_draws_at_the_roughness_of_its_painted_span() {
+    let mut board = Board::new();
+    for (id, x) in [("a", 0), ("c", 254)] {
+        let body = Kind::Rect(boxed((x, 0), (200, 100), None));
+        board.insert(named(id, body)).unwrap();
+    }
+    // The anchors are 54 apart, but each bound end stops 5 short, so the shaft paints 44.
+    let mut e = straight(bound("a", 10_000, 5_000), bound("c", 0, 5_000));
+    e.stroke.roughness = 10;
+    let b = build(&e, &board, &STUB);
+    assert_eq!(
+        (b.origin, b.geometry.outline.clone()),
+        ((205.0, 50.0), shaft(44.0, 0.0))
+    );
+    let o = Some(super::options(&drawn_as(&e, 0.5, true), None, 0.0));
+    let want = super::sets(Generator::default().line(0.0_f32, 0.0, 44.0, 0.0, &o));
+    assert_eq!(b.geometry.rough.get(..want.len()), Some(&want[..]));
+}
+
+#[test]
+fn a_short_arrows_heads_draw_at_its_reduced_roughness() {
+    let mut a = Arrow::new(
+        ArrowEnd::Free(Point::new(0, 0)),
+        ArrowEnd::Free(Point::new(40, 0)),
+    );
+    (a.heads.start, a.heads.end) = (Head::Arrow, Head::Bar);
+    let mut e = el(7, Kind::Arrow(a));
+    e.stroke.roughness = 10;
+    let style = drawn_as(&e, 0.5, true);
+    // Width 2 gives heads max(4 * 2, 10) = 10 long, under half the 40 shaft.
+    let start = super::head(Head::Arrow, (0.0_f32, 0.0), (-1.0, 0.0), 10.0, &style);
+    let mut end = super::head(Head::Bar, (0.0_f32, 0.0), (1.0, 0.0), 10.0, &style);
+    for set in &mut end {
+        set.at = (40.0, 0.0);
+    }
+    let rough = built(&e).geometry.rough;
+    assert_eq!(rough.get(1..), Some(&[start, end].concat()[..]));
 }

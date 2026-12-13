@@ -9,12 +9,12 @@ use placemat_core::text;
 
 use crate::viewer::handles::Focus;
 
-/// A visible element placed on the canvas.
+/// A visible element placed on the canvas, borrowing its id from the scene for one prepaint.
 #[non_exhaustive]
 #[derive(Clone, Debug, PartialEq)]
-pub struct Item {
+pub struct Item<'a> {
     /// The element's id.
-    pub id: ElementId,
+    pub id: &'a ElementId,
     /// The element's position in the board's paint order.
     pub rank: u32,
     /// The element's bounds in canvas-relative logical pixels.
@@ -24,12 +24,12 @@ pub struct Item {
 }
 
 /// `v` mapped through `camera`, its detail chosen by its larger side on screen.
-fn item(v: &Visible<'_>, camera: Camera) -> Item {
+fn item<'a>(v: &Visible<'a>, camera: Camera) -> Item<'a> {
     let (x0, y0) = camera.to_screen((v.bounds.x0, v.bounds.y0));
     let (x1, y1) = camera.to_screen((v.bounds.x1, v.bounds.y1));
     let screen = Rect::new(x0, y0, x1, y1);
     Item {
-        id: v.id.clone(),
+        id: v.id,
         rank: v.rank,
         screen,
         detail: detail(screen.width().max(screen.height()) as f32),
@@ -45,7 +45,7 @@ pub fn cull_moved<'a>(
     viewport: (f64, f64),
     offset: (f64, f64),
     moved: impl Fn(&ElementId) -> bool + 'a,
-) -> impl Iterator<Item = (Visible<'a>, Item)> {
+) -> impl Iterator<Item = (Visible<'a>, Item<'a>)> {
     scene
         .visible_moved(camera.view(viewport), offset, moved)
         .map(move |v| {
@@ -142,7 +142,7 @@ pub struct Leaf {
 /// One leaf per item, in `items` order (paint order), marked selected when `selection` holds
 /// it; an item missing from `board` or wholly off `canvas` (window logical px) is skipped.
 pub fn leaves(
-    items: &[Item],
+    items: &[Item<'_>],
     board: &Board,
     selection: &Selection,
     canvas: Rect,
@@ -151,13 +151,13 @@ pub fn leaves(
     items
         .iter()
         .filter_map(|item| {
-            let e = board.get(&item.id)?;
+            let e = board.get(item.id)?;
             Some(Leaf {
-                author: leaf_id(&item.id),
+                author: leaf_id(item.id),
                 role: leaf_role(&e.kind),
                 name: leaf_name(e),
                 bounds: leaf_bounds(item.screen, canvas, scale)?,
-                selected: selection.contains(&item.id),
+                selected: selection.contains(item.id),
             })
         })
         .collect()

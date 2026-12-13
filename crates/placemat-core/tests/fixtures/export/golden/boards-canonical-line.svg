@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="560.87 201.92 37.03 136.1" width="37.03" height="136.1">
-<rect x="560.87" y="201.92" width="37.03" height="136.1" fill="#ffffff"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="560.54 203.5 36.12 133" width="36.12" height="133">
+<rect x="560.54" y="203.5" width="36.12" height="133" fill="#ffffff"/>
 <g transform="translate(580 220)">
-<path d="M0.63 -1.58 C-0.62 39.03 -2.63 74.83 -1.09 101.51 M-0.5 0.91 C-0.6 24 -0.45 46.56 0.93 99.23 M0.27 100.45 C-1.93 72.86 -1.6 45.31 1.4 -0.12 M0.11 99.52 C1.15 72.27 0.83 43.61 -1.36 0.79" fill="none" stroke="#868e96" stroke-width="1" stroke-linecap="butt" stroke-linejoin="bevel" stroke-dasharray="4 5"/>
+<path d="M0 0 C-0.25 36.43 -0.62 77.05 0 100 M0 0 C0.15 20.6 -0.93 41.57 0 100 M0 100 C-0.48 75.12 -2.96 52.62 -0.5 1.5 M0 100 C0.13 78.22 0.16 55.21 -0.5 1.5" fill="none" stroke="#868e96" stroke-width="1" stroke-linecap="butt" stroke-linejoin="bevel" stroke-dasharray="4 5"/>
 </g>
 </svg>

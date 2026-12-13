@@ -1,7 +1,7 @@
 //! The per-frame instance budget: how much detail and which labels a frame can afford before
 //! GPUI's instance buffer overflows.
 
-use placemat_core::scene::{Detail, LabelLine, Rect};
+use placemat_core::scene::{Detail, LabelLine, Rect, round_caps};
 
 /// The most label glyphs one frame paints: 7 MiB of 112-byte sprites.
 pub const GLYPHS_MAX: usize = 65_536;
@@ -11,7 +11,8 @@ pub const PATH_BYTES_MAX: u64 = 64 << 20;
 /// The most curves one flattened line segment becomes once stroked with bevel joins: two
 /// offset lines, the outer bevel and the inner pivot pair.
 pub const CURVES_PER_SEGMENT: u64 = 5;
-/// The most curves each open subpath adds once stroked: two butt caps and the close.
+/// The most curves each open subpath adds once stroked with butt caps: two cap lines and the
+/// close. Round caps cost [`round_cap_curves`] each instead.
 pub const CURVES_PER_SUBPATH: u64 = 3;
 
 /// Glyph slots one tag's background quad is charged: two 112-byte sprites hold a 160-byte quad.
@@ -43,16 +44,45 @@ pub fn cubic_curves(len_px: f32) -> u64 {
     (quads as u64).saturating_add(1).saturating_mul(3)
 }
 
-/// The most curves a stroked set of `segments` flattened line segments in `subpaths`
-/// subpaths becomes, cut into `dashes` dash periods (0 when solid).
-pub fn stroke_curves(segments: u64, subpaths: u64, dashes: f32) -> u64 {
+/// The most curves one round cap of a stroke `width` logical px wide becomes: tiny-skia draws it
+/// as two quarter conics, each cut into 2^p quadratics, which GPUI splits into monotone pieces.
+/// u64::MAX when `width` is not finite.
+pub fn round_cap_curves(width: f32) -> u64 {
+    if !width.is_finite() {
+        return u64::MAX;
+    }
+    // tiny-skia 0.12 picks p from a quarter circle's flatness error, quartering it per step up
+    // to four steps; the 0.1% margin covers its f32 rounding picking a larger power.
+    let mut error = 0.0303301 * f64::from(width) * 1.001;
+    let mut p = 0;
+    for _ in 0..4 {
+        if error <= 0.25 {
+            break;
+        }
+        error /= 4.0;
+        p += 1;
+    }
+    let p = p.max(1);
+    2 * ((1 << p) + 2)
+}
+
+/// The most curves a stroked set of `segments` flattened line segments in `subpaths` subpaths
+/// becomes, cut into `dashes` dash periods (0 when solid), with round caps when
+/// `round_caps(width)`; `width` in logical px as stroked.
+pub fn stroke_curves(segments: u64, subpaths: u64, dashes: f32, width: f32) -> u64 {
     if !dashes.is_finite() {
         return u64::MAX;
     }
     let pieces = dash_pieces(subpaths, dashes);
+    // Every end, a subpath's or a dash's, costs its two caps and the close.
+    let per_end = if round_caps(width) {
+        round_cap_curves(width).saturating_mul(2).saturating_add(1)
+    } else {
+        CURVES_PER_SUBPATH
+    };
     CURVES_PER_SEGMENT
         .saturating_mul(segments.saturating_add(pieces))
-        .saturating_add(CURVES_PER_SUBPATH.saturating_mul(subpaths.saturating_add(pieces)))
+        .saturating_add(per_end.saturating_mul(subpaths.saturating_add(pieces)))
 }
 
 /// The dashes a dashed stroke may start: each dash starts a subpath and may cut a segment in
@@ -67,12 +97,21 @@ fn dash_pieces(subpaths: u64, dashes: f32) -> u64 {
 
 /// The L1 length of a stroke's outline in device pixels, for the grid lines it crosses: both
 /// offset sides of the centre line `l1`, plus up to three `width`-long lines per join (bevel
-/// and inner pivot pair) and per subpath (two caps, each at most sqrt(2) width in L1).
-pub fn stroke_l1(l1: f64, width: f64, segments: u64, subpaths: u64, dashes: f32) -> f64 {
+/// and inner pivot pair) and per subpath (two caps, each at most sqrt(2) width in L1). The cap
+/// term is 4 `width` per end when `round` (a semicircle's L1 is 2 widths), else 3.
+pub fn stroke_l1(
+    l1: f64,
+    width: f64,
+    segments: u64,
+    subpaths: u64,
+    dashes: f32,
+    round: bool,
+) -> f64 {
     let pieces = dash_pieces(subpaths, dashes) as f64;
     let joins = segments as f64 + pieces;
     let ends = subpaths as f64 + pieces;
-    2.0 * l1 + width * (3.0 * joins + 3.0 * ends)
+    let per_end = if round { 4.0 } else { 3.0 };
+    2.0 * l1 + width * (3.0 * joins + per_end * ends)
 }
 
 /// The most cells GPUI's binner lays over one path.
@@ -252,7 +291,7 @@ mod tests {
     use std::mem::size_of;
 
     use gpui_kit::{MonochromeSprite, PathCurve, PathPaint, PathTile, Quad};
-    use placemat_core::scene::LabelLine;
+    use placemat_core::scene::{LabelLine, ROUND_CAP_MIN_PX};
     use proptest::prelude::{
         Just, ProptestConfig, Strategy, prop_assert, prop_assume, prop_oneof, proptest,
     };
@@ -361,20 +400,20 @@ mod tests {
 
     #[test]
     fn a_solid_stroke_costs_five_curves_a_segment_and_three_a_subpath() {
-        assert_eq!(stroke_curves(4, 1, 0.0), 5 * 4 + 3, "one open subpath");
-        assert_eq!(stroke_curves(4, 2, 0.0), 5 * 4 + 3 * 2, "two subpaths");
+        assert_eq!(stroke_curves(4, 1, 0.0, 1.0), 5 * 4 + 3, "one open subpath");
+        assert_eq!(stroke_curves(4, 2, 0.0, 1.0), 5 * 4 + 3 * 2, "two subpaths");
     }
 
     #[test]
     fn a_stroke_outline_crosses_both_sides_and_its_width_at_every_join_and_cap() {
         assert_eq!(
-            stroke_l1(100.0, 10.0, 2, 1, 0.0),
+            stroke_l1(100.0, 10.0, 2, 1, 0.0, false),
             200.0 + 10.0 * (6.0 + 3.0),
             "solid"
         );
         // 1.5 periods start 2 dashes plus 1 partial: 3 more joins and 3 more subpaths.
         assert_eq!(
-            stroke_l1(100.0, 10.0, 2, 1, 1.5),
+            stroke_l1(100.0, 10.0, 2, 1, 1.5, false),
             200.0 + 10.0 * (15.0 + 12.0),
             "dashed"
         );
@@ -384,11 +423,74 @@ mod tests {
     fn every_dash_is_a_subpath_that_may_split_a_segment() {
         // 2.5 periods may start 3 dashes, plus one partial dash per subpath.
         assert_eq!(
-            stroke_curves(1, 1, 2.5),
+            stroke_curves(1, 1, 2.5, 1.0),
             5 * (1 + 4) + 3 * (1 + 4),
             "dashed"
         );
-        assert_eq!(stroke_curves(1, 1, f32::NAN), u64::MAX, "fails closed");
+        assert_eq!(stroke_curves(1, 1, f32::NAN, 1.0), u64::MAX, "fails closed");
+    }
+
+    #[test]
+    fn a_round_cap_cuts_its_two_conics_as_tiny_skia_does() {
+        // p is 1 up to about 33 px, then rises by one at each quartering of the error, capped at 4.
+        for (width, p) in [
+            (3.0, 1),
+            (32.9, 1),
+            (33.0, 2),
+            (131.0, 2),
+            (132.0, 3),
+            (525.0, 3),
+            (528.0, 4),
+            (6000.0, 4),
+        ] {
+            assert_eq!(round_cap_curves(width), 2 * ((1 << p) + 2), "width {width}");
+        }
+        assert_eq!(round_cap_curves(f32::NAN), u64::MAX, "NaN fails closed");
+        assert_eq!(
+            round_cap_curves(f32::INFINITY),
+            u64::MAX,
+            "infinity fails closed"
+        );
+    }
+
+    #[test]
+    fn round_caps_replace_each_ends_butt_lines() {
+        let cap = round_cap_curves(40.0);
+        assert_eq!(cap, 12, "40 px quarters twice");
+        assert_eq!(
+            stroke_curves(2, 1, 0.0, 40.0),
+            5 * 2 + (2 * cap + 1),
+            "solid"
+        );
+        assert_eq!(
+            stroke_curves(1, 1, 2.5, 40.0),
+            5 * (1 + 4) + (2 * cap + 1) * (1 + 4),
+            "dashed: every dash ends in two round caps"
+        );
+        assert_eq!(
+            stroke_curves(2, 1, 0.0, ROUND_CAP_MIN_PX - 0.1),
+            5 * 2 + 3,
+            "under the threshold stays butt"
+        );
+        assert_eq!(
+            stroke_curves(1, 1, 0.0, f32::NAN),
+            5 + 3,
+            "a NaN width strokes butt"
+        );
+    }
+
+    #[test]
+    fn a_round_cap_crosses_up_to_two_widths_of_grid() {
+        assert_eq!(
+            stroke_l1(100.0, 10.0, 2, 1, 0.0, true),
+            200.0 + 10.0 * (6.0 + 4.0),
+            "solid"
+        );
+        assert_eq!(
+            stroke_l1(100.0, 10.0, 2, 1, 1.5, true),
+            200.0 + 10.0 * (15.0 + 16.0),
+            "dashed"
+        );
     }
 
     #[test]

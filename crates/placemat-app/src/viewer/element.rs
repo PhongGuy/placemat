@@ -657,7 +657,7 @@ fn shape(
     let curves = if filled {
         w.fill_curves
     } else {
-        stroke_curves(w.segments, w.subpaths, dashes)
+        stroke_curves(w.segments, w.subpaths, dashes, 0.0)
     };
     // A stroke reaches half its width past the control points.
     let half = f64::from(width) / 2.0;
@@ -677,6 +677,7 @@ fn shape(
             w.segments,
             w.subpaths,
             dashes,
+            false,
         )
     };
     Shape { curves, bounds, l1 }
@@ -1228,7 +1229,7 @@ mod tests {
             assert_eq!(ink_thin(e.stroke.width, zoom), thin, "zoom {zoom}");
             let want = if thin {
                 let w = paint::walk(spine.ops(), v.origin, view.camera, view.scale);
-                stroke_curves(w.segments, w.subpaths, 0.0)
+                stroke_curves(w.segments, w.subpaths, 0.0, 0.0)
             } else {
                 paint::walk(set.ops(), v.origin, view.camera, view.scale).fill_curves
             };
@@ -2822,7 +2823,7 @@ mod tests {
         let priced = shape(set, Some(spine), &e.stroke, v.origin, view).curves;
         assert_eq!(
             priced,
-            stroke_curves(kept, 1, 0.0),
+            stroke_curves(kept, 1, 0.0, 0.0),
             "pricing walks the thinned spine"
         );
         let (camera, scale) = (view.camera, view.scale);
@@ -2894,7 +2895,7 @@ mod tests {
         );
         let whole = paint::walk(spine.ops(), v.origin, view.camera, view.scale).segments;
         assert!(
-            near.0 < stroke_curves(whole, 1, 0.0),
+            near.0 < stroke_curves(whole, 1, 0.0, 0.0),
             "the pan test runs on a thinned spine"
         );
     }
@@ -2921,7 +2922,7 @@ mod tests {
             .count() as u64;
         assert_eq!(
             shape(set, Some(spine), &e.stroke, v.origin, view).curves,
-            stroke_curves(kept, 1, 0.0),
+            stroke_curves(kept, 1, 0.0, 0.0),
             "priced as the thinned spine with no dash pieces"
         );
         let (camera, scale) = (view.camera, view.scale);

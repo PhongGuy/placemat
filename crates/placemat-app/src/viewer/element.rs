@@ -436,10 +436,12 @@ impl Planned<'_> {
     }
 }
 
-/// One op set's estimated instance bytes this frame.
-#[derive(Clone, Copy, Debug)]
+/// One op set's estimated instance bytes and shade this frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Priced {
     bytes: u64,
+    /// Curve-pixel evaluations the set may cost the GPU.
+    shade: u64,
 }
 
 /// Where the frame paints: the canvas as the camera sees it, and the device scale.
@@ -507,7 +509,10 @@ fn plan<'a>(
         .map(|(v, item)| {
             let natural = item.detail;
             let (rough, outline) = price_sets(&v, natural, || board.get(v.id), view, prices);
-            let sum = |sets: &[Priced]| sets.iter().map(|p| p.bytes).fold(0, u64::saturating_add);
+            let sum = |sets: &[Priced], of: fn(&Priced) -> u64| {
+                sets.iter().map(of).fold(0, u64::saturating_add)
+            };
+            let (bytes, shade) = (|p: &Priced| p.bytes, |p: &Priced| p.shade);
             let simple: Vec<Priced> = v
                 .geometry
                 .outline
@@ -522,7 +527,14 @@ fn plan<'a>(
                 .as_ref()
                 .filter(|l| label_px(l.world_size, view.camera.zoom).is_some())
                 .map_or(0, label_cost);
-            let cost = Cost::new(natural, sum(&rough), sum(&simple), glyphs, 0, 0);
+            let cost = Cost::new(
+                natural,
+                sum(&rough, bytes),
+                sum(&simple, bytes),
+                glyphs,
+                sum(&rough, shade),
+                sum(&simple, shade),
+            );
             Planned {
                 v,
                 item,
@@ -590,8 +602,12 @@ fn cached_list<'b>(
     let clip = clip_of(view);
     entries
         .iter()
-        .map(|e| Priced {
-            bytes: e.cost(anchor, clip).bytes,
+        .map(|e| {
+            let c = e.cost(anchor, clip);
+            Priced {
+                bytes: c.bytes,
+                shade: c.shade,
+            }
         })
         .collect()
 }
@@ -717,8 +733,10 @@ fn price(
     view: View,
 ) -> Priced {
     let sh = shape(set, spine, stroke, origin, view);
+    let c = crate::viewer::budget::path_cost(sh.curves, sh.bounds, sh.l1, clip_of(view));
     Priced {
-        bytes: crate::viewer::budget::path_cost(sh.curves, sh.bounds, sh.l1, clip_of(view)).bytes,
+        bytes: c.bytes,
+        shade: c.shade,
     }
 }
 
@@ -1103,7 +1121,7 @@ mod tests {
     };
     use super::*;
     use crate::theme::THEME_JSON;
-    use crate::viewer::budget::{GLYPHS_MAX, PATH_BYTES_MAX};
+    use crate::viewer::budget::{GLYPHS_MAX, PATH_BYTES_MAX, SHADE_MAX, allocate_within};
     use crate::viewer::measure::{HAND_FACE, PLAIN_FACE};
 
     const VIEWPORT: (f64, f64) = (1280.0, 800.0);
@@ -1173,6 +1191,25 @@ mod tests {
             Detail::Simple => p.cost.simple,
             Detail::Dot | _ => 0,
         }
+    }
+
+    fn granted_shade(p: &Planned<'_>) -> u64 {
+        match p.grant.detail {
+            Detail::Full => p.cost.full_shade,
+            Detail::Simple => p.cost.simple_shade,
+            Detail::Dot | _ => 0,
+        }
+    }
+
+    /// `planned` re-granted by the glyph and byte pools alone, so the byte-pool checks keep
+    /// measuring the byte price whatever the shade pool cuts.
+    fn byte_only(mut planned: Vec<Planned<'_>>) -> Vec<Planned<'_>> {
+        let costs: Vec<Cost> = planned.iter().map(|p| p.cost).collect();
+        let grants = allocate_within(&costs, GLYPHS_MAX, PATH_BYTES_MAX, u64::MAX);
+        for (p, g) in planned.iter_mut().zip(grants) {
+            p.grant = g;
+        }
+        planned
     }
 
     fn grid(name: &str) -> Board {
@@ -1477,19 +1514,25 @@ mod tests {
             &BTreeSet::new(),
             &mut PriceCache::default(),
         );
-        let glyphs: usize = planned
+        let shade = planned
+            .iter()
+            .map(granted_shade)
+            .fold(0, u64::saturating_add);
+        assert!(shade <= SHADE_MAX, "{shade} shade granted");
+        let items: Vec<Item> = planned.iter().map(|p| p.item.clone()).collect();
+        let by_bytes = byte_only(planned);
+        let glyphs: usize = by_bytes
             .iter()
             .filter(|p| p.grant.label)
             .map(|p| p.cost.glyphs)
             .sum();
         assert!(glyphs <= GLYPHS_MAX, "{glyphs} glyphs granted");
         assert!(GLYPHS_MAX - glyphs < 105, "only {glyphs} glyphs granted");
-        let bytes = planned
+        let bytes = by_bytes
             .iter()
             .map(granted_bytes)
             .fold(0, u64::saturating_add);
         assert!(bytes <= PATH_BYTES_MAX, "{bytes} path bytes granted");
-        let items: Vec<Item> = planned.iter().map(|p| p.item.clone()).collect();
         let canvas = Rect::new(0.0, 0.0, VIEWPORT.0, VIEWPORT.1);
         let leaves = frame::leaves(&items, &board, &Selection::default(), canvas, SCALE);
         assert_eq!(
@@ -1500,31 +1543,38 @@ mod tests {
     }
 
     #[test]
-    fn the_perf_grids_at_fit_paint_whole() {
-        for name in ["grid-1000.board", "grid-10000.board"] {
-            let board = grid(name);
-            let scene = Scene::build(&board, &MEASURE);
-            for p in plan(
-                &scene,
-                &board,
-                fitted(&scene),
-                None,
-                &BTreeSet::new(),
-                &mut PriceCache::default(),
-            ) {
-                assert!(
-                    whole(&p.cost, &p.grant),
-                    "{name} {}: {:?} for {:?}",
-                    p.item.id,
-                    p.grant,
-                    p.cost
+    fn the_ordinary_boards_paint_whole_at_fit_and_full_zoom() {
+        let boards = [
+            ("grid-1000", grid("grid-1000.board"), ZOOM_ON_ELEMENT),
+            ("grid-10000", grid("grid-10000.board"), ZOOM_ON_ELEMENT),
+            ("all kinds", all_kinds_board(), ZOOM),
+        ];
+        for (name, board, zoom) in &boards {
+            let scene = Scene::build(board, &MEASURE);
+            for (at, frame) in [FIT, *zoom] {
+                let planned = plan(
+                    &scene,
+                    board,
+                    frame(&scene),
+                    None,
+                    &BTreeSet::new(),
+                    &mut PriceCache::default(),
                 );
+                for p in &planned {
+                    assert!(
+                        whole(&p.cost, &p.grant),
+                        "{name} at {at} {}: {:?} for {:?}",
+                        p.item.id,
+                        p.grant,
+                        p.cost
+                    );
+                }
             }
         }
     }
 
     #[test]
-    fn a_hachured_box_keeps_its_fill_at_full_zoom() {
+    fn a_hachured_box_keeps_its_fill_at_full_zoom_unless_its_shade_overflows() {
         let board = hachured_box(1000);
         let scene = Scene::build(&board, &MEASURE);
         let planned = plan(
@@ -1536,6 +1586,13 @@ mod tests {
             &mut PriceCache::default(),
         );
         let p = &planned[0];
+        assert!(
+            p.grant.detail == Detail::Full || p.cost.full_shade > SHADE_MAX,
+            "{:?}",
+            p.cost
+        );
+        let by_bytes = byte_only(planned);
+        let p = &by_bytes[0];
         assert_eq!(p.grant.detail, Detail::Full, "{:?}", p.cost);
         assert!(
             p.cost.full <= PATH_BYTES_MAX,
@@ -1574,24 +1631,31 @@ mod tests {
             .map(|p| p.cost.glyphs)
             .sum();
         assert!(glyphs <= GLYPHS_MAX, "{name}: {glyphs} glyphs granted");
-        let mut left = PATH_BYTES_MAX;
+        let (mut bytes, mut shade) = (PATH_BYTES_MAX, SHADE_MAX);
         for p in planned.iter().rev() {
             let up = match (p.cost.natural, p.grant.detail) {
-                (Detail::Full, Detail::Simple) => Some(p.cost.full),
-                (Detail::Full | Detail::Simple, Detail::Dot) => Some(p.cost.simple),
+                (Detail::Full, Detail::Simple) => Some((p.cost.full, p.cost.full_shade)),
+                (Detail::Full | Detail::Simple, Detail::Dot) => {
+                    Some((p.cost.simple, p.cost.simple_shade))
+                }
                 _ => None,
             };
-            if let Some(up) = up {
+            if let Some((b, s)) = up {
                 assert!(
-                    up > left,
-                    "{name} {}: cut with {left} left: {:?}",
+                    b > bytes || s > shade,
+                    "{name} {}: cut with {bytes} bytes and {shade} shade left: {:?}",
                     p.item.id,
                     p.cost
                 );
             }
-            let spent = granted_bytes(p);
-            assert!(spent <= left, "{name} {} overdrew the pool", p.item.id);
-            left -= spent;
+            let (b, s) = (granted_bytes(p), granted_shade(p));
+            assert!(
+                b <= bytes && s <= shade,
+                "{name} {} overdrew a pool",
+                p.item.id
+            );
+            bytes -= b;
+            shade -= s;
         }
     }
 
@@ -1607,12 +1671,13 @@ mod tests {
             &BTreeSet::new(),
             &mut PriceCache::default(),
         );
-        let top = planned.last().unwrap();
+        assert_the_rule("limits at zoom 30", &planned);
+        let by_bytes = byte_only(planned);
+        let top = by_bytes.last().unwrap();
         assert_eq!(
             top.grant.detail, top.cost.natural,
             "the topmost item is whole"
         );
-        assert_the_rule("limits at zoom 30", &planned);
     }
 
     #[test]
@@ -1645,6 +1710,7 @@ mod tests {
             &mut PriceCache::default(),
         );
         assert_the_rule("small stacked at zoom 30", &planned);
+        let planned = byte_only(planned);
         let full = planned
             .iter()
             .filter(|p| p.grant.detail == Detail::Full)
@@ -3109,6 +3175,14 @@ mod tests {
                                 cached.bytes,
                                 fresh.bytes
                             );
+                            prop_assert!(
+                                cached.shade >= fresh.shade,
+                                "{} {list:?}[{i}] at {:?}: cached shade {} < fresh {}",
+                                v.id,
+                                view.camera,
+                                cached.shade,
+                                fresh.shade
+                            );
                         }
                     }
                 }
@@ -3168,12 +3242,11 @@ mod tests {
             check(&board, &scene, far, fitted(&scene)).unwrap();
         }
 
-        /// The bytes each planned item's rough and simple sets were priced at, in plan order.
-        fn priced(planned: &[Planned<'_>]) -> Vec<(Vec<u64>, Vec<u64>)> {
-            let bytes = |p: &[Priced]| p.iter().map(|p| p.bytes).collect();
+        /// The prices of each planned item's rough and simple sets, in plan order.
+        fn priced(planned: &[Planned<'_>]) -> Vec<(Vec<Priced>, Vec<Priced>)> {
             planned
                 .iter()
-                .map(|p| (bytes(&p.rough), bytes(&p.simple)))
+                .map(|p| (p.rough.to_vec(), p.simple.to_vec()))
                 .collect()
         }
 
@@ -3219,11 +3292,7 @@ mod tests {
             assert_eq!(lookups.get(), 1, "both lists of a miss share one lookup");
             let hit = price_sets(&v, Detail::Full, lookup, view, &mut prices);
             assert_eq!(lookups.get(), 1, "a hit does not look the element up");
-            let bytes = |(r, o): &(Vec<Priced>, Vec<Priced>)| {
-                let b = |p: &[Priced]| p.iter().map(|p| p.bytes).collect::<Vec<_>>();
-                (b(r), b(o))
-            };
-            assert_eq!(bytes(&hit), bytes(&miss), "the hit reads back the miss");
+            assert_eq!(hit, miss, "the hit reads back the miss");
             assert_eq!(
                 miss.0.len(),
                 v.geometry.rough.len(),

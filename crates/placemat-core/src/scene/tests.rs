@@ -489,3 +489,49 @@ fn hidden_labels_follow_invalidate() {
     scene.invalidate(&board, &STUB, &id("a"));
     assert!(hidden_ids(&scene).is_empty());
 }
+
+#[test]
+fn every_flagged_label_shows_a_tag_even_past_the_cut() {
+    const ENGLAND: &str = "\u{1F3F4}\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}";
+    let sources = [
+        format!("{}\u{202E}", "a".repeat(300)),
+        format!("{}\u{202E}", "a\n".repeat(20)),
+        format!("{}b\nc\u{200B}", "a\n".repeat(15)),
+        format!("{}{ENGLAND}\u{202E}", "a".repeat(250)),
+        format!("{}\u{1F3F4}\u{E0067}\u{202E}", "a".repeat(255)),
+        "x\u{202E}y".to_owned(),
+    ];
+    let mut board = Board::new();
+    for (n, s) in sources.iter().enumerate() {
+        let z = format!("a{}", n + 1);
+        board
+            .insert(at_z(&format!("t{n}"), &z, text_kind(s)))
+            .unwrap();
+        board
+            .insert(at_z(&format!("b{n}"), &format!("{z}V"), labelled_box(s)))
+            .unwrap();
+    }
+    let scene = Scene::build(&board, &STUB);
+    let rows = rows(&scene);
+    let flagged = hidden_ids(&scene);
+    assert!(flagged.len() >= 10, "{flagged:?}");
+    for i in flagged {
+        let row = rows.iter().find(|r| r.0 == i).unwrap();
+        let label = row.4.label.as_ref().unwrap();
+        assert!(
+            label.lines.iter().any(|l| !l.hidden.is_empty()),
+            "{i} is flagged but shows no tag"
+        );
+    }
+}
+
+#[test]
+fn a_cut_label_counts_its_mark_and_tail_tag_as_glyphs() {
+    let mut board = Board::new();
+    let source = format!("{}\u{202E}", "a".repeat(300));
+    board.insert(at_z("t", "a1", text_kind(&source))).unwrap();
+    let rows = rows(&Scene::build(&board, &STUB));
+    let label = rows.first().and_then(|r| r.4.label.as_ref()).unwrap();
+    // 256 kept chars, the ellipsis and the eight chars of `<U+202E>`.
+    assert_eq!(label.glyphs(), 256 + 1 + 8);
+}

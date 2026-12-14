@@ -1,6 +1,7 @@
 //! The board canvas: one element that culls the scene once per frame, paints the visible
 //! elements hand-drawn and publishes an accessibility leaf for each of them.
 
+use std::cell::OnceCell;
 use std::collections::BTreeSet;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -505,7 +506,7 @@ fn plan<'a>(
         .filter(|(v, _)| !hidden.contains(v.id))
         .map(|(v, item)| {
             let natural = item.detail;
-            let (rough, outline) = price_sets(&v, natural, board, view, prices);
+            let (rough, outline) = price_sets(&v, natural, || board.get(v.id), view, prices);
             let sum = |sets: &[Priced]| sets.iter().map(|p| p.bytes).fold(0, u64::saturating_add);
             let simple: Vec<Priced> = v
                 .geometry
@@ -540,15 +541,19 @@ fn plan<'a>(
 }
 
 /// Prices the sets an item at `natural` detail could paint: `rough` for Full, `outline` for
-/// Full or Simple; a dot prices nothing.
-fn price_sets(
+/// Full or Simple; a dot prices nothing. `lookup` finds the element on the board, called at
+/// most once and only when a list misses.
+fn price_sets<'b>(
     v: &Visible<'_>,
     natural: Detail,
-    board: &Board,
+    lookup: impl Fn() -> Option<&'b BoardItem>,
     view: View,
     prices: &mut PriceCache,
 ) -> (Vec<Priced>, Vec<Priced>) {
-    let mut priced = |list| cached_list(prices, list, v, board, view);
+    // Both lists of a Full item share the one lookup, which a hit on both never makes.
+    let found = OnceCell::new();
+    let element = || *found.get_or_init(&lookup);
+    let mut priced = |list| cached_list(prices, list, v, element, view);
     match natural {
         Detail::Full => (priced(List::Rough), priced(List::Outline)),
         Detail::Simple => (Vec::new(), priced(List::Outline)),
@@ -556,13 +561,13 @@ fn price_sets(
     }
 }
 
-/// Prices every set of `list` of `v` in list order through `prices`. Only a miss looks the
-/// element up on `board` and walks its sets; an element gone from the board prices nothing.
-fn cached_list(
+/// Prices every set of `list` of `v` in list order through `prices`. Only a miss calls
+/// `element` and walks its sets; an element gone from the board prices nothing.
+fn cached_list<'b>(
     prices: &mut PriceCache,
     list: List,
     v: &Visible<'_>,
-    board: &Board,
+    element: impl FnOnce() -> Option<&'b BoardItem>,
     view: View,
 ) -> Vec<Priced> {
     let sets = match list {
@@ -574,7 +579,7 @@ fn cached_list(
     let (sx, sy) = view.camera.to_screen(v.origin);
     let anchor = (sx * view.scale, sy * view.scale);
     let entries = prices.list(v.rank, list, |out| {
-        let Some(e) = board.get(v.id) else {
+        let Some(e) = element() else {
             return;
         };
         out.extend(sets.iter().map(|set| {
@@ -3080,7 +3085,7 @@ mod tests {
                 ];
                 for (list, sets) in lists {
                     for view in [before, after] {
-                        let cached = cached_list(&mut prices, list, &v, board, view);
+                        let cached = cached_list(&mut prices, list, &v, || board.get(v.id), view);
                         prop_assert!(
                             cached.len() == sets.len(),
                             "{} {list:?} at {:?}: {} prices for {} sets",
@@ -3186,6 +3191,43 @@ mod tests {
                 priced(&hit),
                 priced(&warm),
                 "a hit prices from the cache alone"
+            );
+        }
+
+        #[test]
+        fn a_full_miss_looks_the_element_up_once_and_a_hit_never() {
+            let board = all_kinds_board();
+            let scene = Scene::build(&board, &MEASURE);
+            let view = fitted(&scene);
+            let v = scene
+                .visible(scene.bounds().unwrap())
+                .find(|v| !v.geometry.rough.is_empty() && !v.geometry.outline.is_empty())
+                .unwrap();
+            let mut prices = PriceCache::default();
+            prices.begin(Key::new(scene.generation(), view.camera.zoom, view.scale));
+            let lookups = std::cell::Cell::new(0);
+            let lookup = || {
+                lookups.set(lookups.get() + 1);
+                board.get(v.id)
+            };
+            let miss = price_sets(&v, Detail::Full, lookup, view, &mut prices);
+            assert_eq!(lookups.get(), 1, "both lists of a miss share one lookup");
+            let hit = price_sets(&v, Detail::Full, lookup, view, &mut prices);
+            assert_eq!(lookups.get(), 1, "a hit does not look the element up");
+            let bytes = |(r, o): &(Vec<Priced>, Vec<Priced>)| {
+                let b = |p: &[Priced]| p.iter().map(|p| p.bytes).collect::<Vec<_>>();
+                (b(r), b(o))
+            };
+            assert_eq!(bytes(&hit), bytes(&miss), "the hit reads back the miss");
+            assert_eq!(
+                miss.0.len(),
+                v.geometry.rough.len(),
+                "every rough set priced"
+            );
+            assert_eq!(
+                miss.1.len(),
+                v.geometry.outline.len(),
+                "every outline set priced"
             );
         }
 

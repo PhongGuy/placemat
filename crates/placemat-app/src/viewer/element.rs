@@ -591,7 +591,7 @@ fn cached_list<'b>(
     entries
         .iter()
         .map(|e| Priced {
-            bytes: e.bytes(anchor, clip),
+            bytes: e.cost(anchor, clip).bytes,
         })
         .collect()
 }
@@ -718,7 +718,7 @@ fn price(
 ) -> Priced {
     let sh = shape(set, spine, stroke, origin, view);
     Priced {
-        bytes: crate::viewer::budget::path_cost(sh.curves, sh.bounds, sh.l1, clip_of(view)),
+        bytes: crate::viewer::budget::path_cost(sh.curves, sh.bounds, sh.l1, clip_of(view)).bytes,
     }
 }
 

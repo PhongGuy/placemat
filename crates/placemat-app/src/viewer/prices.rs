@@ -2,11 +2,11 @@
 //!
 //! A walk's curves, L1 length and box relative to the item origin do not change with a pan, so
 //! one entry per set holds until the scene, the zoom or the device scale changes. The entries
-//! sit in one arena indexed by paint rank: 48 B per set plus 16 B per rank.
+//! sit in one arena indexed by paint rank: 56 B per set plus 16 B per rank.
 
 use placemat_core::scene::Rect;
 
-use crate::viewer::budget::path_cost_near;
+use crate::viewer::budget::{Bracket, NEAR_PX, PathCost, bracket, path_cost_near_in};
 
 /// The relative headroom a cached L1 length is priced with. The length is the same at every pan;
 /// the margin covers f64 rounding that flips its listing count at an exact cell multiple.
@@ -62,12 +62,14 @@ impl Span {
     }
 }
 
-/// One set's walk: curves, device L1 length and device box relative to `anchor`.
+/// One set's walk: curves, device L1 length, device box relative to `anchor`, and the cell
+/// bracket of a box that size, which a pan never changes.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Entry {
     curves: u64,
     l1: f64,
     rel: Rect,
+    bracket: Option<Bracket>,
 }
 
 impl Entry {
@@ -80,16 +82,29 @@ impl Entry {
             bounds.x1 - ax,
             bounds.y1 - ay,
         );
-        Entry { curves, l1, rel }
+        let bracket = bracket(
+            curves,
+            rel.width(),
+            rel.height(),
+            l1 * (1.0 + L1_EPS),
+            NEAR_PX,
+        );
+        Entry {
+            curves,
+            l1,
+            rel,
+            bracket,
+        }
     }
 
-    /// The set's instance bytes with its item origin at `anchor`, priced anchor-free so a
-    /// translation error under a pixel never undercuts a fresh walk.
-    pub(crate) fn bytes(&self, anchor: (f64, f64), clip: Rect) -> u64 {
+    /// The set's price with its item origin at `anchor`, priced anchor-free so a translation
+    /// error under a pixel never undercuts a fresh walk.
+    pub(crate) fn cost(&self, anchor: (f64, f64), clip: Rect) -> PathCost {
         let (ax, ay) = anchor;
         let r = self.rel;
         let bounds = Rect::new(r.x0 + ax, r.y0 + ay, r.x1 + ax, r.y1 + ay);
-        path_cost_near(self.curves, bounds, self.l1 * (1.0 + L1_EPS), clip)
+        let l1 = self.l1 * (1.0 + L1_EPS);
+        path_cost_near_in(self.curves, bounds, l1, clip, self.bracket)
     }
 }
 
@@ -156,8 +171,10 @@ impl PriceCache {
 
 #[cfg(test)]
 mod tests {
+    use proptest::prelude::{Just, ProptestConfig, prop_assert, prop_assume, prop_oneof, proptest};
+
     use super::*;
-    use crate::viewer::budget::path_cost_near;
+    use crate::viewer::budget::{NEAR_PX, path_cost, path_cost_near};
 
     #[test]
     fn an_entry_moves_with_its_anchor() {
@@ -171,11 +188,11 @@ mod tests {
         let l1 = 320.0 * (1.0 + L1_EPS);
         let at = |x0, y0| Rect::new(x0, y0, x0 + 160.0, y0 + 160.0);
         assert_eq!(
-            e.bytes((100.0, 200.0), clip),
+            e.cost((100.0, 200.0), clip),
             path_cost_near(4, at(110.0, 220.0), l1, clip)
         );
         assert_eq!(
-            e.bytes((-900.0, 200.0), clip),
+            e.cost((-900.0, 200.0), clip),
             path_cost_near(4, at(-890.0, 220.0), l1, clip)
         );
     }
@@ -309,11 +326,42 @@ mod tests {
     }
 
     #[test]
-    fn an_entry_is_48_bytes() {
+    fn an_entry_is_56_bytes() {
         assert_eq!(
             std::mem::size_of::<Entry>(),
-            48,
+            56,
             "the memory bound assumes it"
         );
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(2048))]
+        #[test]
+        fn a_cached_shade_covers_the_fresh_one_within_reach(
+            curves in 0_u64..5000,
+            w in prop_oneof![0.0_f64..64.0, 0.0_f64..2.0e4],
+            h in prop_oneof![0.0_f64..64.0, 0.0_f64..2.0e4],
+            fill in 0.0_f64..=1.0,
+            x0 in -3.0e3_f64..3.0e3, y0 in -3.0e3_f64..3.0e3,
+            ax in -1.0e6_f64..1.0e6, ay in -1.0e6_f64..1.0e6,
+            px in -3.0e3_f64..3.0e3, py in -3.0e3_f64..3.0e3,
+            n0 in prop_oneof![Just(-NEAR_PX), Just(NEAR_PX), -NEAR_PX..=NEAR_PX],
+            n1 in prop_oneof![Just(-NEAR_PX), Just(NEAR_PX), -NEAR_PX..=NEAR_PX],
+            n2 in prop_oneof![Just(-NEAR_PX), Just(NEAR_PX), -NEAR_PX..=NEAR_PX],
+            n3 in prop_oneof![Just(-NEAR_PX), Just(NEAR_PX), -NEAR_PX..=NEAR_PX],
+        ) {
+            // Filled at one anchor, read back after a pan of (px, py); the fresh walk finds the
+            // moved box with each edge within reach.
+            let l1 = fill * curves as f64 * (w + h);
+            let entry = Entry::new(curves, Rect::new(x0, y0, x0 + w, y0 + h), l1, (ax, ay));
+            let (mx, my) = (x0 + px, y0 + py);
+            let fresh = Rect::new(mx + n0, my + n1, mx + w + n2, my + h + n3);
+            prop_assume!(fresh.x0 <= fresh.x1 && fresh.y0 <= fresh.y1);
+            let clip = Rect::new(0.0, 0.0, 2560.0, 1600.0);
+            let cached = entry.cost((ax + px, ay + py), clip);
+            let exact = path_cost(curves, fresh, l1, clip);
+            prop_assert!(cached.shade >= exact.shade, "cached shade {} < fresh {} for {fresh:?}", cached.shade, exact.shade);
+            prop_assert!(cached.bytes >= exact.bytes, "cached bytes {} < fresh {} for {fresh:?}", cached.bytes, exact.bytes);
+        }
     }
 }

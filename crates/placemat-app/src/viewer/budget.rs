@@ -129,12 +129,35 @@ pub fn cell_min(w: f64, h: f64) -> f64 {
     c
 }
 
-/// The estimated instance bytes of a path of `curves` curves spanning `bounds` (device pixels,
-/// L1 length `l1`) painted under `clip`; `u64::MAX` when any input is not finite.
-pub fn path_cost(curves: u64, bounds: Rect, l1: f64, clip: Rect) -> u64 {
+/// A set's price: its instance bytes and its shade in curve-pixel evaluations.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PathCost {
+    /// Estimated instance bytes.
+    pub bytes: u64,
+    /// Estimated curve-pixel evaluations.
+    pub shade: u64,
+}
+
+impl PathCost {
+    /// The price of a set that cannot be priced: both pools overflow.
+    pub const MAX: PathCost = PathCost {
+        bytes: u64::MAX,
+        shade: u64::MAX,
+    };
+
+    /// A price of `bytes` instance bytes and `shade` evaluations.
+    pub fn new(bytes: u64, shade: u64) -> Self {
+        Self { bytes, shade }
+    }
+}
+
+/// The estimated price of a path of `curves` curves spanning `bounds` (device pixels, L1
+/// length `l1`) painted under `clip`; [`PathCost::MAX`] when any input is not finite.
+pub fn path_cost(curves: u64, bounds: Rect, l1: f64, clip: Rect) -> PathCost {
     let all = [bounds.x0, bounds.y0, bounds.x1, bounds.y1, l1];
     if !all.iter().all(|v| v.is_finite()) {
-        return u64::MAX;
+        return PathCost::MAX;
     }
     // Every curve is listed in the cells it crosses, uploaded whether visible or not; only
     // the tiles inside the clip survive, and never more than the grid holds. The listing
@@ -153,22 +176,37 @@ pub fn path_cost(curves: u64, bounds: Rect, l1: f64, clip: Rect) -> u64 {
         * span(bounds.y0, bounds.y1, clip.y0, clip.y1))
     .min(GRID_CELLS_MAX);
     let bytes = 112.0 + 40.0 * listings + 56.0 * tiles;
-    if bytes.is_finite() {
+    let bytes = if bytes.is_finite() {
         bytes as u64
     } else {
         u64::MAX
-    }
+    };
+    let br = bracket(curves, bounds.width(), bounds.height(), l1, 0.0);
+    PathCost::new(bytes, shade(curves, bounds, l1, clip, 0.0, br))
 }
 
 /// How far, in device px, a box priced from a cache may sit from the one a fresh walk finds.
 pub const NEAR_PX: f64 = 1.0;
 
 /// An upper bound on `path_cost(curves, b, l1, clip)` for every box `b` whose edges each lie
-/// within [`NEAR_PX`] of `bounds`'s; `u64::MAX` when any input is not finite.
-pub fn path_cost_near(curves: u64, bounds: Rect, l1: f64, clip: Rect) -> u64 {
+/// within [`NEAR_PX`] of `bounds`'s; [`PathCost::MAX`] when any input is not finite.
+pub fn path_cost_near(curves: u64, bounds: Rect, l1: f64, clip: Rect) -> PathCost {
+    let br = bracket(curves, bounds.width(), bounds.height(), l1, NEAR_PX);
+    path_cost_near_in(curves, bounds, l1, clip, br)
+}
+
+/// [`path_cost_near`] with a bracket computed earlier for this box's size, so a cached set
+/// prices without re-running the cell search.
+pub fn path_cost_near_in(
+    curves: u64,
+    bounds: Rect,
+    l1: f64,
+    clip: Rect,
+    bracket: Option<Bracket>,
+) -> PathCost {
     let all = [bounds.x0, bounds.y0, bounds.x1, bounds.y1, l1];
     if !all.iter().all(|v| v.is_finite()) {
-        return u64::MAX;
+        return PathCost::MAX;
     }
     let n = NEAR_PX;
     // The narrowest box in reach picks the finest cell, which lists and tiles the most.
@@ -182,11 +220,12 @@ pub fn path_cost_near(curves: u64, bounds: Rect, l1: f64, clip: Rect) -> u64 {
         * near_span(bounds.y0 - n, bounds.y1 + n, clip.y0, clip.y1, c))
     .min(GRID_CELLS_MAX);
     let bytes = 112.0 + 40.0 * listings + 56.0 * tiles;
-    if bytes.is_finite() {
+    let bytes = if bytes.is_finite() {
         bytes as u64
     } else {
         u64::MAX
-    }
+    };
+    PathCost::new(bytes, shade(curves, bounds, l1, clip, n, bracket))
 }
 
 /// The most `c` cells inside `clip_lo..clip_hi` that a grid over any box within `lo..hi` spans:
@@ -668,13 +707,13 @@ mod tests {
         let inside = Rect::new(0.0, 0.0, 160.0, 160.0);
         // 16 px cells over 160 px: 11 x 11 cells, all visible; L1 of 320 crosses 20 lines.
         assert_eq!(
-            path_cost(4, inside, 320.0, clip),
+            path_cost(4, inside, 320.0, clip).bytes,
             112 + 40 * (12 + 20) + 56 * 121,
             "inside"
         );
         let off = Rect::new(1000.0, 0.0, 1160.0, 160.0);
         assert_eq!(
-            path_cost(4, off, 320.0, clip),
+            path_cost(4, off, 320.0, clip).bytes,
             112 + 40 * (12 + 20),
             "no visible tile"
         );
@@ -684,7 +723,7 @@ mod tests {
     fn tiles_never_exceed_the_grid_cap() {
         let huge = Rect::new(-1e7, -1e7, 1e7, 1e7);
         let clip = Rect::new(0.0, 0.0, 2560.0, 1600.0);
-        let cost = path_cost(0, huge, 0.0, clip);
+        let cost = path_cost(0, huge, 0.0, clip).bytes;
         assert!(cost <= 112 + 56 * 4096, "{cost}");
     }
 
@@ -694,14 +733,18 @@ mod tests {
         let endless = Rect::new(f64::NEG_INFINITY, 0.0, 1.0, 1.0);
         assert_eq!(
             path_cost(1, endless, 1.0, clip),
-            u64::MAX,
+            PathCost::MAX,
             "infinite bounds"
         );
         let unit = Rect::new(0.0, 0.0, 1.0, 1.0);
-        assert_eq!(path_cost(1, unit, f64::NAN, clip), u64::MAX, "NaN length");
+        assert_eq!(
+            path_cost(1, unit, f64::NAN, clip),
+            PathCost::MAX,
+            "NaN length"
+        );
         assert_eq!(
             path_cost(1, unit, f64::INFINITY, clip),
-            u64::MAX,
+            PathCost::MAX,
             "infinite length"
         );
     }
@@ -722,10 +765,10 @@ mod tests {
         let at0 = Rect::new(0.0, 0.0, 100.0, 100.0);
         let shifted = Rect::new(-1.0, -1.0, 99.0, 99.0);
         assert!(
-            path_cost(0, at0, 0.0, clip) > path_cost(0, shifted, 0.0, clip),
+            path_cost(0, at0, 0.0, clip).bytes > path_cost(0, shifted, 0.0, clip).bytes,
             "the shift loses tiles"
         );
-        assert!(path_cost_near(0, shifted, 0.0, clip) >= path_cost(0, at0, 0.0, clip));
+        assert!(path_cost_near(0, shifted, 0.0, clip).bytes >= path_cost(0, at0, 0.0, clip).bytes);
     }
 
     #[test]
@@ -736,16 +779,18 @@ mod tests {
         let narrow = Rect::new(0.5, 0.5, 1024.0, 1024.0);
         assert_eq!(cell_min(wide.width(), wide.height()), 32.0);
         assert_eq!(cell_min(narrow.width(), narrow.height()), 16.0);
-        assert!(path_cost_near(0, wide, 1.0e5, clip) >= path_cost(0, narrow, 1.0e5, clip));
+        assert!(
+            path_cost_near(0, wide, 1.0e5, clip).bytes >= path_cost(0, narrow, 1.0e5, clip).bytes
+        );
     }
 
     #[test]
     fn a_non_finite_near_price_is_the_maximum() {
         let clip = Rect::new(0.0, 0.0, 10.0, 10.0);
         let endless = Rect::new(f64::NEG_INFINITY, 0.0, 1.0, 1.0);
-        assert_eq!(path_cost_near(1, endless, 1.0, clip), u64::MAX);
+        assert_eq!(path_cost_near(1, endless, 1.0, clip), PathCost::MAX);
         let unit = Rect::new(0.0, 0.0, 1.0, 1.0);
-        assert_eq!(path_cost_near(1, unit, f64::NAN, clip), u64::MAX);
+        assert_eq!(path_cost_near(1, unit, f64::NAN, clip), PathCost::MAX);
     }
 
     #[test]
@@ -756,7 +801,7 @@ mod tests {
         let near = Rect::new(100.0, 100.0, 100.0 + side, 100.0 + side);
         let n = NEAR_PX;
         let fresh = Rect::new(near.x0 - n, near.y0 - n, near.x1 + n, near.y1 + n);
-        assert!(path_cost_near(0, near, 0.0, clip) >= path_cost(0, fresh, 0.0, clip));
+        assert!(path_cost_near(0, near, 0.0, clip).bytes >= path_cost(0, fresh, 0.0, clip).bytes);
     }
 
     /// A shift within reach, its endpoints drawn as often as the interior.
@@ -789,7 +834,8 @@ mod tests {
                 path_cost_near(curves, near, l1, clip),
                 path_cost(curves, fresh, l1, clip),
             );
-            prop_assert!(n >= f, "near {n} < fresh {f} for {near:?} vs {fresh:?} in {clip:?}");
+            prop_assert!(n.bytes >= f.bytes, "near {} < fresh {} for {near:?} vs {fresh:?} in {clip:?}", n.bytes, f.bytes);
+            prop_assert!(n.shade >= f.shade, "near shade {} < fresh {} for {near:?} vs {fresh:?} in {clip:?}", n.shade, f.shade);
         }
     }
 
@@ -928,6 +974,31 @@ mod tests {
             shade(1, b, 1.0e6, clip, 0.0, long),
             2 * 102 * 102,
             "S2 wins"
+        );
+    }
+
+    #[test]
+    fn a_price_carries_the_shade_of_its_own_bracket() {
+        let clip = Rect::new(0.0, 0.0, 2560.0, 1600.0);
+        let b = Rect::new(10.0, 10.0, 110.0, 110.0);
+        let exact = path_cost(10, b, 0.0, clip);
+        assert_eq!(
+            exact.shade,
+            shade(10, b, 0.0, clip, 0.0, bracket(10, 100.0, 100.0, 0.0, 0.0)),
+            "fresh"
+        );
+        let near = path_cost_near(10, b, 0.0, clip);
+        let br = bracket(10, 100.0, 100.0, 0.0, NEAR_PX);
+        assert_eq!(near.shade, shade(10, b, 0.0, clip, NEAR_PX, br), "near");
+        assert_eq!(
+            near,
+            path_cost_near_in(10, b, 0.0, clip, br),
+            "near is near_in with its bracket"
+        );
+        assert_eq!(
+            near.bytes,
+            path_cost_near_in(10, b, 0.0, clip, None).bytes,
+            "bytes ignore the bracket"
         );
     }
 

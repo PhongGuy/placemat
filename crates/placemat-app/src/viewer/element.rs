@@ -21,7 +21,7 @@ use placemat_core::board::{Align, Appearance, Board, Element as BoardItem, Fill,
 use placemat_core::edit::{OUTLINE_GAP_PX, Selection};
 use placemat_core::scene::{
     Camera, Detail, Draft, Label, LabelLine, Op, OpSet, Paint, Rect, Scene, SetKind, Visible,
-    dash_array, fill_of, label_px, round_caps, set_colour, set_paint,
+    dash_array, fill_of, label_px, round_caps, set_colour, set_paint, stroke_px,
 };
 
 use crate::viewer::budget::{Cost, Grant, allocate, label_cost, stroke_curves, stroke_l1, whole};
@@ -656,7 +656,7 @@ fn shape(
         Paint::Stroke { width, .. } => (width, false),
         Paint::Fill { .. } | _ => (0.0, true),
     };
-    let dash = dash_of(painted, stroke, || len);
+    let dash = dash_of(painted, stroke, zoom, || len);
     let dashes = dash.map_or(0.0, |[on, off]| len / (on + off));
     let s = view.scale;
     // Fills list their own curves; strokes, thin ink included, their flattened outline.
@@ -690,13 +690,18 @@ fn shape(
 }
 
 /// The `[on, off]` pattern `paint` dashes with along a path `len` px long, decided as the
-/// export decides it: a stroke whose Paint is dashed, in the element's dash style.
-fn dash_of(paint: Paint, stroke: &Stroke, len: impl FnOnce() -> f32) -> Option<[f32; 2]> {
+/// export decides it: a stroke whose Paint is dashed, in the element's dash style, scaled from
+/// the stored width at `zoom` rather than the wider width the dash paints at.
+fn dash_of(
+    paint: Paint,
+    stroke: &Stroke,
+    zoom: f64,
+    len: impl FnOnce() -> f32,
+) -> Option<[f32; 2]> {
     match paint {
-        Paint::Stroke {
-            width,
-            dashed: true,
-        } => dash_array(stroke.dash, width, len()),
+        Paint::Stroke { dashed: true, .. } => {
+            dash_array(stroke.dash, stroke_px(stroke.width, zoom), len())
+        }
         Paint::Stroke { .. } | Paint::Fill { .. } | _ => None,
     }
 }
@@ -859,7 +864,7 @@ fn path_of(
     let ops = || paint::thinned(drawn.ops(), step);
     // The dash needs the path's screen length, so only a dashed stroke walks its ops for it.
     let len = || paint::walk(ops(), at, camera, scale).len as f32;
-    if let Some([on, off]) = dash_of(painted, stroke, len) {
+    if let Some([on, off]) = dash_of(painted, stroke, zoom, len) {
         b = b.dash_array(&[px(on), px(off)]);
     }
     trace(b, ops(), filled, at, camera, corner, scale)
@@ -1090,7 +1095,7 @@ mod tests {
     use placemat_core::edit::Selection;
     use placemat_core::scene::FixedAdvance;
     use placemat_core::scene::Framing;
-    use placemat_core::scene::{HAIRLINE_PX, LabelLine, ink_thin, stroke_px};
+    use placemat_core::scene::{HAIRLINE_PX, LabelLine, ink_thin};
 
     use super::board_util::{
         all_kinds_board, extremes_board, hachured_box, limits_board, stacked_hachure_board,
@@ -1116,7 +1121,7 @@ mod tests {
         let (drawn, at, painted) = painted_ops(set, spine, stroke, origin, view.camera.zoom);
         let step = thin_step_of(set, stroke, view.camera.zoom, view.scale);
         let ops = || paint::thinned(drawn.ops(), step);
-        dash_of(painted, stroke, || {
+        dash_of(painted, stroke, view.camera.zoom, || {
             paint::walk(ops(), at, view.camera, view.scale).len as f32
         })
     }

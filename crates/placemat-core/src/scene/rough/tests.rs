@@ -4,14 +4,14 @@ use roughr::generator::Generator;
 
 use super::coord::{PRECISE_EXTENT, Precision, local_extent};
 use super::{
-    Built, Style, arrow, build, checked, guarded, hachure_gap, path, points, resolve, tips,
+    Built, Style, arrow, build, checked, guarded, hachure_gap, options, path, points, resolve, tips,
 };
 use crate::board::{
     Anchor, Arrow, ArrowEnd, Board, Boxed, COORD_MAX, Colour, Dash, Element, ElementId, Fill,
     FillStyle, Head, Kind, Path, Point, Seed, Size, Text, ZKey,
 };
 use crate::scene::freehand::SIZE_FACTOR;
-use crate::scene::{FixedAdvance, Geometry, Op, Op32, OpSet, Rect, SetKind};
+use crate::scene::{FixedAdvance, Geometry, Op, Op32, OpSet, Paint, Rect, SetKind, set_paint};
 
 const M: i32 = 1 << 24;
 /// Ops one element may hold at the edge of every range, outline included.
@@ -621,6 +621,47 @@ fn a_dashed_or_dotted_arrow_keeps_its_shaft_a_stroke_and_draws_every_head_undash
 }
 
 #[test]
+fn dashed_and_dotted_strokes_draw_in_one_pass_half_a_unit_wider() {
+    // (one pass, painted width) per dash style for a 2-unit stroke, as Excalidraw draws them.
+    let line = Kind::Line(Path::new(
+        Point::new(0, 0),
+        vec![Point::new(0, 0), Point::new(4000, 0)],
+    ));
+    let mut passes = Vec::new();
+    for (dash, one_pass, wide) in [
+        (Dash::Solid, false, 2.0),
+        (Dash::Dashed, true, 2.5),
+        (Dash::Dotted, true, 2.5),
+    ] {
+        let mut e = el(7, line.clone());
+        e.stroke.dash = dash;
+        let o = options(&Style::of(&e), None, 0.0);
+        assert_eq!(o.disable_multi_stroke, Some(one_pass), "{dash:?}");
+        for kind in [SetKind::Stroke, SetKind::Undashed] {
+            let (paint, _) = set_paint(kind, &e.stroke, 1.0);
+            assert!(
+                matches!(paint, Paint::Stroke { width, .. } if width == wide),
+                "{dash:?} {kind:?}: {paint:?}"
+            );
+        }
+        let (paint, _) = set_paint(SetKind::Sketch, &e.stroke, 1.0);
+        assert!(
+            matches!(paint, Paint::Stroke { width, .. } if width == 1.0),
+            "{dash:?}: the fill keeps the stored width, {paint:?}"
+        );
+        let rough = built(&e).geometry.rough;
+        passes.push(rough.iter().map(|s| s.ops().len()).sum::<usize>());
+    }
+    let [solid, dashed, dotted]: [usize; 3] = passes.try_into().unwrap();
+    assert_eq!(
+        dashed * 2,
+        solid,
+        "one pass is half the rough ops: {solid} {dashed}"
+    );
+    assert_eq!(dashed, dotted);
+}
+
+#[test]
 fn a_solid_head_traces_its_outline_as_one_closed_path() {
     for head in [Head::Triangle, Head::Dot] {
         let mut e = headed(head, head);
@@ -806,8 +847,10 @@ fn flat(roughness: f32) -> Style {
     Style {
         seed: 7,
         width: 1.0,
+        drawn: 1.0,
         roughness,
         preserve_vertices: roughness < super::PRESERVE_VERTICES_BELOW,
+        one_pass: false,
     }
 }
 
@@ -1706,10 +1749,9 @@ fn a_rough_lines_two_passes_rarely_part_by_more_than_their_width() {
 /// The element's style with `roughness` as already adjusted for its size.
 fn drawn_as(e: &Element, roughness: f32, preserve_vertices: bool) -> Style {
     Style {
-        seed: u64::from(e.seed.get()),
-        width: f32::from(e.stroke.width) / 10.0,
         roughness,
         preserve_vertices,
+        ..Style::of(e)
     }
 }
 

@@ -21,11 +21,11 @@
 <path d="M1.11 -6.67 C0.55 -1.13 -0.52 2.57 -1.11 6.67 M1.11 -6.67 C0.56 -2.07 -0.07 3.95 -1.11 6.67" transform="translate(240 40)" fill="none" stroke="#1e1e1e" stroke-width="4" stroke-linecap="round" stroke-linejoin="bevel"/>
 </g>
 <g transform="translate(0 320)">
-<path d="M0 0 C59.94 11.06 122.37 23.03 240 40 M0 0 C58.5 9.05 118.94 18.86 240 40" fill="none" stroke="#1e1e1e" stroke-width="2" stroke-linecap="round" stroke-linejoin="bevel" stroke-dasharray="8 10"/>
+<path d="M0 0 C59.94 11.06 122.37 23.03 240 40" fill="none" stroke="#1e1e1e" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="bevel" stroke-dasharray="8 10"/>
 <path d="M0 0 C1.33 1.41 4.15 3.92 8.24 5.66 L8.24 5.66 C7.8 4.32 9.16 2.16 9.63 -2.68 L9.63 -2.68 C7.06 -1.46 4.99 -0.57 0 0" fill="#1e1e1e" fill-rule="evenodd"/>
-<path d="M0 0 C1.33 1.41 4.15 3.92 8.24 5.66 M8.24 5.66 C7.8 4.32 9.16 2.16 9.63 -2.68 M9.63 -2.68 C7.06 -1.46 4.99 -0.57 0 0" fill="none" stroke="#1e1e1e" stroke-width="2" stroke-linecap="round" stroke-linejoin="bevel"/>
+<path d="M0 0 C1.33 1.41 4.15 3.92 8.24 5.66 M8.24 5.66 C7.8 4.32 9.16 2.16 9.63 -2.68 M9.63 -2.68 C7.06 -1.46 4.99 -0.57 0 0" fill="none" stroke="#1e1e1e" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="bevel"/>
 <path d="M-0.34 -4.44 C0.58 -4.67 2.21 -4.39 3.02 -3.77 C3.84 -3.15 4.37 -1.66 4.54 -0.7 C4.71 0.26 4.56 1.29 4.03 2 C3.51 2.71 2.25 3.19 1.37 3.57 C0.49 3.94 -0.5 4.43 -1.24 4.25 C-1.99 4.07 -2.58 3.37 -3.1 2.49 C-3.61 1.61 -4.33 -0.06 -4.34 -1.03 C-4.35 -1.99 -3.86 -2.71 -3.18 -3.3 C-2.49 -3.89 -0.84 -4.37 -0.22 -4.59 C0.41 -4.81 0.46 -4.81 0.57 -4.63" transform="translate(240 40)" fill="#1e1e1e" fill-rule="evenodd"/>
-<path d="M-0.34 -4.44 C0.58 -4.67 2.21 -4.39 3.02 -3.77 C3.84 -3.15 4.37 -1.66 4.54 -0.7 C4.71 0.26 4.56 1.29 4.03 2 C3.51 2.71 2.25 3.19 1.37 3.57 C0.49 3.94 -0.5 4.43 -1.24 4.25 C-1.99 4.07 -2.58 3.37 -3.1 2.49 C-3.61 1.61 -4.33 -0.06 -4.34 -1.03 C-4.35 -1.99 -3.86 -2.71 -3.18 -3.3 C-2.49 -3.89 -0.84 -4.37 -0.22 -4.59 C0.41 -4.81 0.46 -4.81 0.57 -4.63" transform="translate(240 40)" fill="none" stroke="#1e1e1e" stroke-width="2" stroke-linecap="round" stroke-linejoin="bevel"/>
+<path d="M-0.34 -4.44 C0.58 -4.67 2.21 -4.39 3.02 -3.77 C3.84 -3.15 4.37 -1.66 4.54 -0.7 C4.71 0.26 4.56 1.29 4.03 2 C3.51 2.71 2.25 3.19 1.37 3.57 C0.49 3.94 -0.5 4.43 -1.24 4.25 C-1.99 4.07 -2.58 3.37 -3.1 2.49 C-3.61 1.61 -4.33 -0.06 -4.34 -1.03 C-4.35 -1.99 -3.86 -2.71 -3.18 -3.3 C-2.49 -3.89 -0.84 -4.37 -0.22 -4.59 C0.41 -4.81 0.46 -4.81 0.57 -4.63" transform="translate(240 40)" fill="none" stroke="#1e1e1e" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="bevel"/>
 </g>
 <g transform="translate(0 400)">
 <path d="M0 0 C92.44 14.9 187.82 29 240 40 M0 0 C84.09 15.35 167.04 28.91 240 40" fill="none" stroke="#1e1e1e" stroke-width="1" stroke-linecap="round" stroke-linejoin="bevel"/>

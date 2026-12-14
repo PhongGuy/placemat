@@ -1,7 +1,7 @@
 //! How each op set paints, decided once so the screen and the export agree: its stored colour,
 //! whether it fills or strokes, and the width floors that keep a stroke visible at any zoom.
 
-use crate::board::{Colour, Fill, Kind, Stroke};
+use crate::board::{Colour, Dash, Fill, Kind, Stroke};
 
 use super::{INK_SIZE_FACTOR, SetKind};
 
@@ -20,6 +20,18 @@ pub fn round_caps(width_px: f32) -> bool {
 /// A stroke `width_tenths` tenths of a world unit wide, in canvas pixels at `zoom`; never under 1.
 pub fn stroke_px(width_tenths: u16, zoom: f64) -> f32 {
     (f64::from(width_tenths) / 10.0 * zoom).max(1.0) as f32
+}
+
+/// How much wider, in tenths of a world unit, a dashed or dotted stroke draws than it is stored.
+pub(crate) const DASH_WIDEN_TENTHS: u16 = 5;
+
+/// The width `stroke`'s outline draws at, in tenths of a world unit: a dashed or dotted stroke
+/// draws in one rough pass, so it widens by [`DASH_WIDEN_TENTHS`] to weigh as much as a solid one.
+pub(crate) fn drawn_tenths(stroke: &Stroke) -> u16 {
+    match stroke.dash {
+        Dash::Solid => stroke.width,
+        Dash::Dashed | Dash::Dotted => stroke.width.saturating_add(DASH_WIDEN_TENTHS),
+    }
 }
 
 /// A sketch (hachure) line, half the stroke width as roughr draws it; never under 0.5 px.
@@ -72,17 +84,19 @@ pub struct SetStyle {
     pub spine: bool,
 }
 
-/// How a set paints at `zoom`, with whether thin ink paints its spine; needs no fill.
+/// How a set paints at `zoom`, with whether thin ink paints its spine; needs no fill. Outlines
+/// take the drawn width, half a unit wider when dashed; the sketch keeps half the stored width.
 pub fn set_paint(kind: SetKind, stroke: &Stroke, zoom: f64) -> (Paint, bool) {
     let line = |width, dashed| Paint::Stroke { width, dashed };
+    let outline = stroke_px(drawn_tenths(stroke), zoom);
     match kind {
         SetKind::Fill | SetKind::Solid => (Paint::Fill { nonzero: false }, false),
         SetKind::Ink if ink_thin(stroke.width, zoom) => (line(HAIRLINE_PX, false), true),
         // Ink is one self-crossing outline, so a loop in the stroke stays solid only by winding.
         SetKind::Ink => (Paint::Fill { nonzero: true }, false),
         SetKind::Sketch => (line(sketch_px(stroke.width, zoom), false), false),
-        SetKind::Undashed => (line(stroke_px(stroke.width, zoom), false), false),
-        SetKind::Stroke => (line(stroke_px(stroke.width, zoom), true), false),
+        SetKind::Undashed => (line(outline, false), false),
+        SetKind::Stroke => (line(outline, true), false),
     }
 }
 

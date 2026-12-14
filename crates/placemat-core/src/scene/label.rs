@@ -37,6 +37,15 @@ pub(crate) fn layout(
     (lines, w, h)
 }
 
+/// Whether `text`, split into lines the way [`layout`] splits it but never cut, would show a
+/// hidden-character tag.
+pub(crate) fn shows_hidden(text: &str) -> bool {
+    text.split('\n').any(|l| {
+        let l = l.strip_suffix('\r').unwrap_or(l);
+        text::pieces(l).any(|p| matches!(p, Piece::Hidden(_)))
+    })
+}
+
 impl Label {
     /// A label over laid-out `lines`, its glyph count taken here so no frame walks the text.
     pub(crate) fn new(

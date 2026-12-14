@@ -379,3 +379,113 @@ fn every_build_and_invalidation_draws_a_newer_generation() {
     scene.invalidate_many(&board, &STUB, &std::collections::BTreeSet::new());
     assert!(scene.generation() > before, "even an empty one");
 }
+
+/// An element of `kind` at paint key `z`.
+fn at_z(i: &str, z: &str, kind: Kind) -> Element {
+    Element::new(id(i), Seed::new(3).unwrap(), ZKey::new(z).unwrap(), kind)
+}
+
+fn labelled_box(label: &str) -> Kind {
+    let mut b = Boxed::new(Point::new(0, 0), Size::new(200, 100));
+    b.label = Some(label.to_owned());
+    Kind::Rect(b)
+}
+
+fn labelled_arrow(label: &str) -> Kind {
+    let mut a = Arrow::new(
+        ArrowEnd::Free(Point::new(0, 0)),
+        ArrowEnd::Free(Point::new(100, 0)),
+    );
+    a.label = Some(label.to_owned());
+    Kind::Arrow(a)
+}
+
+fn text_kind(content: &str) -> Kind {
+    Kind::Text(Text::new(Point::new(0, 0), content.to_owned()))
+}
+
+fn hidden_ids(scene: &Scene) -> Vec<&str> {
+    scene.hidden_labels().map(|i| i.as_str()).collect()
+}
+
+#[test]
+fn hidden_labels_cover_boxes_arrows_and_text_in_paint_order() {
+    let mut board = Board::new();
+    // Inserted out of paint order, so the result's order comes from z alone.
+    board
+        .insert(at_z("t", "a3", text_kind("x\u{202E}y")))
+        .unwrap();
+    board
+        .insert(at_z("b", "a1", labelled_box("\u{200B}")))
+        .unwrap();
+    board
+        .insert(at_z("plain", "Z1", labelled_box("plain")))
+        .unwrap();
+    board
+        .insert(at_z("x", "a2", labelled_arrow("go\u{2066}")))
+        .unwrap();
+    let scene = Scene::build(&board, &STUB);
+    assert_eq!(hidden_ids(&scene), ["b", "x", "t"]);
+}
+
+#[test]
+fn hidden_labels_count_a_character_past_the_display_cut() {
+    // The layout keeps 256 chars a line and 16 lines; the flag reads the whole source.
+    let long_line = format!("{}\u{202E}", "a".repeat(300));
+    let many_lines = format!("{}\u{202E}", "a\n".repeat(20));
+    let mut board = Board::new();
+    board
+        .insert(at_z("long", "a1", text_kind(&long_line)))
+        .unwrap();
+    board
+        .insert(at_z("deep", "a2", labelled_box(&many_lines)))
+        .unwrap();
+    let scene = Scene::build(&board, &STUB);
+    assert_eq!(hidden_ids(&scene), ["long", "deep"]);
+}
+
+#[test]
+fn hidden_labels_skip_context_kept_selectors_and_crlf() {
+    let mut board = Board::new();
+    // An emoji presentation selector and a CRLF line end draw no tag on the canvas.
+    board
+        .insert(at_z("emoji", "a1", text_kind("\u{2764}\u{FE0F}")))
+        .unwrap();
+    board
+        .insert(at_z("crlf", "a2", text_kind("a\r\nb")))
+        .unwrap();
+    // A selector opening a line, or a lone CR mid-line, is tagged, so it counts.
+    board
+        .insert(at_z("lone", "a3", text_kind("a\n\u{FE0F}")))
+        .unwrap();
+    board.insert(at_z("cr", "a4", text_kind("a\rb"))).unwrap();
+    let scene = Scene::build(&board, &STUB);
+    assert_eq!(hidden_ids(&scene), ["lone", "cr"]);
+}
+
+#[test]
+fn hidden_labels_follow_invalidate() {
+    let mut board = Board::new();
+    board
+        .insert(at_z("a", "a1", labelled_box("clean")))
+        .unwrap();
+    board
+        .insert(at_z("b", "a2", text_kind("\u{202E}")))
+        .unwrap();
+    let mut scene = Scene::build(&board, &STUB);
+    assert_eq!(hidden_ids(&scene), ["b"]);
+
+    board
+        .insert(at_z("a", "a1", labelled_box("\u{202E}")))
+        .unwrap();
+    scene.invalidate(&board, &STUB, &id("a"));
+    assert_eq!(hidden_ids(&scene), ["a", "b"]);
+
+    board.insert(at_z("b", "a2", text_kind("clean"))).unwrap();
+    scene.invalidate(&board, &STUB, &id("b"));
+    assert_eq!(hidden_ids(&scene), ["a"]);
+
+    board.remove(&id("a"));
+    scene.invalidate(&board, &STUB, &id("a"));
+    assert!(hidden_ids(&scene).is_empty());
+}

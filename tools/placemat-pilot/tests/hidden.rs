@@ -2,7 +2,10 @@
 
 mod common;
 
-use common::{Pilot, Shot, WINDOW_W, decode, fixture, launch_with, leaves, near, rect, segment};
+use common::{
+    Pilot, Shot, WINDOW_W, decode, find_node, fixture, launch_with, leaves, near, node, rect,
+    segment,
+};
 use serde_json::{Value, json};
 
 /// The dark theme's `muted.background`.
@@ -142,4 +145,86 @@ async fn a_tag_ending_an_aligned_line_is_banded_to_its_end() {
         right >= 10,
         "the right-aligned text's tag is banded to its end: {right} muted pixels"
     );
+}
+
+/// The centre of a logical rectangle.
+fn centre(r: (f64, f64, f64, f64)) -> (f64, f64) {
+    (r.0 + r.2 / 2.0, r.1 + r.3 / 2.0)
+}
+
+/// The banner counts the fixture's two tagged labels; Show selects and centres the first and
+/// Next the second; Dismiss hides it, and a reload of the file brings it back.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_banner_counts_steps_to_and_forgets_hidden_labels() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let path = dir.path().join("labels.board");
+    std::fs::copy(fixture("hidden/labels.board"), &path).unwrap();
+    let pilot = Pilot::start().await;
+    pilot.ok("launch", launch_with("headless", &[&path])).await;
+    let tree = pilot
+        .ok("tree", json!({"wait_for": {"id": ["board-hidden"]}}))
+        .await;
+    assert_eq!(
+        node(&tree, "board-hidden")["name"],
+        json!("2 labels hold hidden characters, shown as <U+...> tags."),
+        "{tree}"
+    );
+    assert_eq!(node(&tree, "board-hidden-next")["name"], json!("Show"));
+    let before = rect(node(&tree, "shape-hidRlo01"));
+
+    pilot
+        .ok("click", json!({"target": {"id": ["board-hidden-next"]}}))
+        .await;
+    let tree = pilot.ok("tree", json!({})).await;
+    assert_eq!(selected(&tree), ["shape-hidRlo01"], "{tree}");
+    assert_eq!(
+        node(&tree, "board-hidden-next")["name"],
+        json!("Next (1 of 2)")
+    );
+    let after = rect(node(&tree, "shape-hidRlo01"));
+    assert_ne!(before, after, "the camera moved to the label");
+    let (shape, canvas) = (centre(after), centre(rect(node(&tree, "board"))));
+    assert!(
+        (shape.0 - canvas.0).abs() < 4.0 && (shape.1 - canvas.1).abs() < 4.0,
+        "the label is centred: {shape:?} vs {canvas:?}"
+    );
+
+    pilot
+        .ok("click", json!({"target": {"id": ["board-hidden-next"]}}))
+        .await;
+    let tree = pilot.ok("tree", json!({})).await;
+    assert_eq!(selected(&tree), ["shape-hidTags1"], "{tree}");
+    assert_eq!(
+        node(&tree, "board-hidden-next")["name"],
+        json!("Next (2 of 2)")
+    );
+
+    pilot
+        .ok("click", json!({"target": {"id": ["board-hidden-dismiss"]}}))
+        .await;
+    let tree = pilot.ok("tree", json!({})).await;
+    assert!(find_node(&tree, "board-hidden").is_none(), "{tree}");
+
+    // An outside change reloads the board, which forgets the dismissal.
+    let text = std::fs::read_to_string(&path).unwrap();
+    let temp = path.with_extension("outside");
+    std::fs::write(&temp, text.replace("at 0 600", "at 0 700")).unwrap();
+    std::fs::rename(&temp, &path).unwrap();
+    pilot
+        .ok(
+            "wait",
+            json!({"target": {"id": ["board-hidden"]}, "timeout_ms": 8000}),
+        )
+        .await;
+    let tree = pilot.ok("tree", json!({})).await;
+    assert_eq!(node(&tree, "board-hidden-next")["name"], json!("Show"));
+}
+
+/// The ids of the selected shapes, in tree order.
+fn selected(tree: &Value) -> Vec<&str> {
+    leaves(tree)
+        .into_iter()
+        .filter(|n| n["selected"].as_bool().unwrap_or(false))
+        .map(segment)
+        .collect()
 }

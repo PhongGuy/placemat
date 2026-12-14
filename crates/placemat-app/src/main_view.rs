@@ -24,6 +24,7 @@ use crate::lifecycle::{self, Landing, Reaction, SaveStep};
 use crate::theme;
 use crate::updates::{self, NoticeButton, Updater, notice_buttons, notice_text};
 use crate::viewer::editor::BoardEditor;
+use crate::viewer::findings::hidden_text;
 use crate::viewer::measure::{Faces, GpuiMeasure};
 use crate::viewer::notice::{
     self, NoteKind, Tickets, WarningList, error_text, export_note, progress_text, readonly_text,
@@ -1194,6 +1195,62 @@ impl MainView {
         Some(row.test_support().into_any_element())
     }
 
+    /// How many labels hold hidden characters, with a button that steps to each in turn, until
+    /// dismissed; it comes back when more labels hold them than at the dismissal.
+    fn findings_banner(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let editor = self.board.as_ref()?.read(cx);
+        let count = editor.hidden_count();
+        let findings = editor.findings();
+        if !findings.visible(count) {
+            return None;
+        }
+        let text = SharedString::from(hidden_text(count));
+        let step = SharedString::from(findings.button_label(count));
+        let theme = cx.theme();
+        let row = banner(
+            "board-hidden",
+            Role::Status,
+            &text,
+            theme.warning,
+            theme.warning_foreground,
+        )
+        .flex()
+        .items_start()
+        .justify_between()
+        .gap_2()
+        .child(
+            div()
+                .flex_none()
+                .flex()
+                .gap_1()
+                .child(
+                    named_button("board-hidden-next")
+                        .ghost()
+                        .small()
+                        .label(step)
+                        .text_color(theme.warning_foreground)
+                        .on_click(cx.listener(|view, _, _, cx| {
+                            if let Some(editor) = view.board.clone() {
+                                editor.update(cx, |e, cx| e.show_next_finding(cx));
+                            }
+                        })),
+                )
+                .child(
+                    named_button("board-hidden-dismiss")
+                        .ghost()
+                        .small()
+                        .label("Dismiss")
+                        .text_color(theme.warning_foreground)
+                        .on_click(cx.listener(|view, _, _, cx| {
+                            if let Some(editor) = view.board.clone() {
+                                editor.update(cx, |e, cx| e.dismiss_findings(cx));
+                            }
+                        })),
+                ),
+        );
+        Some(row.test_support().into_any_element())
+    }
+
     /// The open board's editor, or the empty state offering to make or open one while there is
     /// none.
     fn content(&self, cx: &Context<Self>) -> AnyElement {
@@ -1316,6 +1373,7 @@ impl Render for MainView {
             .children(self.file_note_banner(cx))
             .children(self.readonly_banner(cx))
             .children(self.warnings_banner(cx))
+            .children(self.findings_banner(cx))
             .child(
                 div()
                     .id("main")

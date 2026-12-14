@@ -33,6 +33,7 @@ use crate::viewer::clipboard::{
     Pastes, READ_ONLY, copy_notice, duplicate_step, paste_notice, paste_offset,
 };
 use crate::viewer::element::{BoardElement, appearance};
+use crate::viewer::findings::{Findings, reveal_camera};
 use crate::viewer::input::{Wheel, move_pointer, no_bind, tool_button, wheel, window_px, world_at};
 use crate::viewer::measure::Faces;
 use crate::viewer::open::OpenedBoard;
@@ -164,6 +165,8 @@ pub struct BoardEditor {
     rng: Rng,
     /// Counts repeated pastes of the same text, so each lands one step further on.
     pastes: Pastes,
+    /// The hidden-character banner's step and dismissal, for this board as opened.
+    findings: Findings,
 }
 
 impl BoardEditor {
@@ -182,6 +185,7 @@ impl BoardEditor {
             text: None,
             rng: Rng::from_entropy(),
             pastes: Pastes::default(),
+            findings: Findings::default(),
         }
     }
 
@@ -204,6 +208,52 @@ impl BoardEditor {
     pub fn dismiss_edit_error(&mut self, cx: &mut Context<Self>) {
         self.edit_error = None;
         cx.notify();
+    }
+
+    /// The hidden-character banner's state.
+    pub(crate) fn findings(&self) -> &Findings {
+        &self.findings
+    }
+
+    /// How many labels hold hidden characters now.
+    pub(crate) fn hidden_count(&self) -> usize {
+        self.doc.scene().hidden_labels().count()
+    }
+
+    /// Hides the hidden-character banner until more labels hold hidden characters.
+    pub(crate) fn dismiss_findings(&mut self, cx: &mut Context<Self>) {
+        self.findings.dismiss(self.hidden_count());
+        cx.notify();
+    }
+
+    /// Selects the next label holding hidden characters, in paint order and wrapping, and
+    /// brings it into view. Selecting is no undo step.
+    pub(crate) fn show_next_finding(&mut self, cx: &mut Context<Self>) {
+        let Some(at) = self.findings.advance(self.hidden_count()) else {
+            return;
+        };
+        let Some(id) = self.doc.scene().hidden_labels().nth(at).cloned() else {
+            return;
+        };
+        self.doc.select(Selection::from_iter([id.clone()]));
+        self.reveal(&id, cx);
+        cx.notify();
+    }
+
+    /// Centres the element `id` in the canvas at the current zoom, zooming out (never past 1)
+    /// when it does not fit. Does nothing before the first frame has measured the canvas.
+    pub fn reveal(&mut self, id: &ElementId, cx: &mut Context<Self>) {
+        let (Some(bounds), Some(canvas)) = (self.doc.scene().bounds_of(id), self.view.canvas.get())
+        else {
+            return;
+        };
+        let viewport = (
+            f64::from(f32::from(canvas.size.width)),
+            f64::from(f32::from(canvas.size.height)),
+        );
+        if let Some(camera) = reveal_camera(self.view.framing.get(), viewport, bounds) {
+            self.set_camera(camera, cx);
+        }
     }
 
     /// The text measure the board is laid out with.

@@ -373,6 +373,8 @@ struct Entry {
     z: ZKey,
     targets: Vec<ElementId>,
     built: rough::Built,
+    /// Whether the source label or text, uncut, shows a hidden-character tag.
+    hidden: bool,
 }
 
 /// A board's cached geometry in paint order, culled by a flat bounds scan.
@@ -682,6 +684,13 @@ impl Scene {
             .map(|e| &e.id)
     }
 
+    /// Elements whose label or text holds a code point the canvas shows as a `<U+...>` tag, in
+    /// paint order. Box, arrow and free text labels count; the whole source is read, so a tag
+    /// past the display cut of lines or chars still counts.
+    pub fn hidden_labels(&self) -> impl Iterator<Item = &ElementId> {
+        self.entries.iter().filter(|e| e.hidden).map(|e| &e.id)
+    }
+
     /// One element's world bounds.
     pub fn bounds_of(&self, id: &ElementId) -> Option<Rect> {
         let &i = self.index.get(id)?;
@@ -711,11 +720,18 @@ fn entry(e: &Element, board: &Board, m: &dyn TextMeasure) -> Entry {
     } else {
         Vec::new()
     };
+    let source = match &e.kind {
+        Kind::Rect(b) | Kind::Ellipse(b) | Kind::Diamond(b) => b.label.as_deref(),
+        Kind::Arrow(a) => a.label.as_deref(),
+        Kind::Text(t) => Some(t.content.as_str()),
+        Kind::Line(_) | Kind::Freedraw(_) => None,
+    };
     Entry {
         id: e.id.clone(),
         z: e.z.clone(),
         targets,
         built: rough::build(e, board, m),
+        hidden: source.is_some_and(label::shows_hidden),
     }
 }
 

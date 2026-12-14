@@ -31,7 +31,7 @@ pub(crate) fn layout(
     let (mut dropped, mut dropped_hidden) = (false, None);
     for d in source {
         dropped |= !d.is_empty();
-        dropped_hidden = dropped_hidden.or_else(|| first_hidden_past(d, 0));
+        dropped_hidden = dropped_hidden.or_else(|| text::first_hidden_past(d, 0));
     }
     let last = kept.len().saturating_sub(1);
     let lines: Vec<LabelLine> = kept
@@ -47,7 +47,7 @@ pub(crate) fn layout(
                 (false, None)
             };
             if cut || below {
-                line.mark_cut(first_hidden_past(l, CHARS_MAX).or(below_hidden));
+                line.mark_cut(text::first_hidden_past(l, CHARS_MAX).or(below_hidden));
             }
             line
         })
@@ -58,22 +58,6 @@ pub(crate) fn layout(
         .fold(0.0, f32::max);
     let h = sane(sane(m.line_height(size, family)) * lines.len() as f32);
     (lines, w, h)
-}
-
-/// The first hidden code point of `line` at or after char `from`. The whole line is read so
-/// a context-kept code point just past `from` is judged by what stands before it.
-fn first_hidden_past(line: &str, from: usize) -> Option<char> {
-    let mut at = 0;
-    text::pieces(line).find_map(|p| match p {
-        Piece::Text(t) => {
-            at += t.chars().count();
-            None
-        }
-        Piece::Hidden(c) => {
-            at += 1;
-            (at > from).then_some(c)
-        }
-    })
 }
 
 /// Whether `text`, split into lines the way [`layout`] splits it but never cut, would show a

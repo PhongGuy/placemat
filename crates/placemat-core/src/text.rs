@@ -91,6 +91,23 @@ pub fn display(s: &str) -> String {
     out
 }
 
+/// The first hidden code point of `line` at char offset `from` or later, or None. The whole
+/// line is read, so a context-kept code point just past `from` is judged by what stands
+/// before it.
+pub fn first_hidden_past(line: &str, from: usize) -> Option<char> {
+    let mut at = 0;
+    pieces(line).find_map(|p| match p {
+        Piece::Text(t) => {
+            at += t.chars().count();
+            None
+        }
+        Piece::Hidden(c) => {
+            at += 1;
+            (at > from).then_some(c)
+        }
+    })
+}
+
 /// `s` with every "\r\n" and every lone '\r' turned into '\n'; borrowed when `s` has no '\r'.
 pub fn normalise_newlines(s: &str) -> std::borrow::Cow<'_, str> {
     if s.contains('\r') {

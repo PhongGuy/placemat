@@ -1820,3 +1820,62 @@ fn a_short_arrows_heads_draw_at_its_reduced_roughness() {
     let rough = built(&e).geometry.rough;
     assert_eq!(rough.get(1..), Some(&[start, end].concat()[..]));
 }
+
+/// The head's sets at shaft roughness `r` along +x, and the generator's sets for the same head
+/// under `want`, both at the same tip and size.
+fn head_against(kind: Head, r: f32, want: &roughr::core::Options) -> (Vec<OpSet>, Vec<OpSet>) {
+    use roughr::Point2D;
+    let style = flat(r);
+    let got = super::head_sets(kind, (0.0_f32, 0.0), (1.0, 0.0), 10.0, &style);
+    let (sin, cos) = 25f32.to_radians().sin_cos();
+    let (left, right) = (
+        Point2D::new(-10.0 * cos, -10.0 * sin),
+        Point2D::new(-10.0 * cos, 10.0 * sin),
+    );
+    let g = Generator::default();
+    let o = Some(want.clone());
+    let want = match kind {
+        Head::Arrow => {
+            super::sets(g.linear_path(&[left, Point2D::new(0.0, 0.0), right], false, &o))
+        }
+        Head::Bar => super::sets(g.line(0.0, -10.0 * sin, 0.0, 10.0 * sin, &o)),
+        Head::Triangle => {
+            super::solid_then_outline(g.polygon(&[Point2D::new(0.0, 0.0), left, right], &o))
+        }
+        Head::Dot => super::solid_then_outline(g.ellipse(0.0, 0.0, 20.0 * sin, 20.0 * sin, &o)),
+        Head::None => Vec::new(),
+    };
+    (got, want)
+}
+
+#[test]
+fn open_and_bar_heads_draw_at_most_at_roughness_one() {
+    for (r, cap) in [(0.0, 0.0), (1.0, 1.0), (2.0, 1.0), (3.0, 1.0)] {
+        let style = flat(r);
+        let line = super::line_head(&style);
+        assert_eq!(line.roughness, Some(cap), "roughness {r}");
+        // Only the jitter is capped: the vertex flag stays the stored one.
+        assert_eq!(line.preserve_vertices, Some(style.preserve_vertices));
+        let mut want = super::options(&style, None, 0.0);
+        want.roughness = Some(cap);
+        for kind in [Head::Arrow, Head::Bar] {
+            let (got, want) = head_against(kind, r, &want);
+            assert_eq!(got, want, "{kind:?} at roughness {r}");
+        }
+    }
+}
+
+#[test]
+fn filled_heads_keep_their_own_roughness_caps() {
+    for r in [0.0, 1.0, 2.0, 3.0] {
+        let style = flat(r);
+        let triangle = super::filled_head(&style, 1.0, true);
+        let dot = super::filled_head(&style, 0.5, false);
+        assert_eq!(triangle.roughness, Some(r.min(1.0)), "roughness {r}");
+        assert_eq!(dot.roughness, Some(r.min(0.5)), "roughness {r}");
+        for (kind, want) in [(Head::Triangle, triangle), (Head::Dot, dot)] {
+            let (got, want) = head_against(kind, r, &want);
+            assert_eq!(got, want, "{kind:?} at roughness {r}");
+        }
+    }
+}

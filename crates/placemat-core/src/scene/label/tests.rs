@@ -14,8 +14,9 @@ fn the_block_is_the_widest_of_the_first_16_lines() {
         .join("\n");
     let (lines, w, h) = layout(&text, 20.0, FontFamily::Hand, &STUB);
     assert_eq!(lines.len(), LINES_MAX);
-    assert_eq!(lines.last().map(|l| l.text.len()), Some(16));
-    assert_eq!((w, h), (16.0 * 0.5 * 20.0, 16.0 * 1.25 * 20.0));
+    let last = format!("{}\u{2026}", "x".repeat(16));
+    assert_eq!(lines.last().map(|l| l.text.as_str()), Some(last.as_str()));
+    assert_eq!((w, h), (17.0 * 0.5 * 20.0, 16.0 * 1.25 * 20.0));
 }
 
 #[test]
@@ -27,8 +28,10 @@ fn long_lines_are_cut_at_256_characters_and_crlf_is_one_break() {
         &STUB,
     );
     let counts: Vec<usize> = lines.iter().map(|l| l.text.chars().count()).collect();
-    assert_eq!(counts, [CHARS_MAX, 1]);
-    assert_eq!(w, 256.0 * 0.5 * 10.0);
+    assert_eq!(counts, [CHARS_MAX + 1, 1]);
+    let first = lines.first().map(|l| l.text.clone());
+    assert_eq!(first, Some(format!("{}\u{2026}", "é".repeat(CHARS_MAX))));
+    assert_eq!(w, 257.0 * 0.5 * 10.0);
 }
 
 struct Hostile(f32);
@@ -62,8 +65,9 @@ fn the_cap_counts_source_chars_and_expansion_follows() {
     let [line] = lines.as_slice() else {
         panic!("{lines:?}")
     };
-    assert_eq!(line.text, "<U+202E>".repeat(CHARS_MAX));
-    assert_eq!(line.hidden.len(), CHARS_MAX);
+    let want = format!("{}\u{2026}<U+202E>", "<U+202E>".repeat(CHARS_MAX));
+    assert_eq!(line.text, want);
+    assert_eq!(line.hidden.len(), CHARS_MAX + 1);
 }
 
 #[test]
@@ -101,8 +105,9 @@ fn a_cap_inside_a_flag_tags_its_leftover_tag_characters() {
         FontFamily::Hand,
         &STUB,
     );
+    // The cut cancel tag closes a whole flag in the source, so the tail adds no tag.
     let want = format!(
-        "{}\u{1F3F4}<U+E0067><U+E0062><U+E0065><U+E006E><U+E0067>",
+        "{}\u{1F3F4}<U+E0067><U+E0062><U+E0065><U+E006E><U+E0067>\u{2026}",
         "a".repeat(250)
     );
     assert_eq!(texts(&lines), [want.as_str()]);
@@ -118,4 +123,105 @@ fn a_label_line_of_plain_text_has_no_hidden_ranges() {
 fn a_label_line_reads_as_the_display_text() {
     let s = "a\tb\u{202E}\tc";
     assert_eq!(LabelLine::new(s).text, crate::text::display(s));
+}
+
+/// The display text a hidden range covers, for each range of `line`.
+fn tags(line: &LabelLine) -> Vec<&str> {
+    line.hidden
+        .iter()
+        .map(|r| line.text.get(r.clone()).unwrap())
+        .collect()
+}
+
+#[test]
+fn a_cut_line_ends_in_an_ellipsis_and_a_whole_one_does_not() {
+    let (lines, _, _) = layout(
+        &format!("{}\n{}", "a".repeat(CHARS_MAX + 1), "b".repeat(CHARS_MAX)),
+        10.0,
+        FontFamily::Hand,
+        &STUB,
+    );
+    let cut = format!("{}\u{2026}", "a".repeat(CHARS_MAX));
+    let whole = "b".repeat(CHARS_MAX);
+    assert_eq!(texts(&lines), [cut.as_str(), whole.as_str()]);
+    assert!(lines.iter().all(|l| l.hidden.is_empty()));
+}
+
+#[test]
+fn dropped_lines_put_an_ellipsis_on_the_last_kept_line() {
+    let text = format!("{}z", "a\n".repeat(LINES_MAX));
+    let (lines, _, _) = layout(&text, 10.0, FontFamily::Hand, &STUB);
+    assert_eq!(lines.len(), LINES_MAX);
+    assert_eq!(
+        texts(lines.get(LINES_MAX - 2..).unwrap()),
+        ["a", "a\u{2026}"]
+    );
+}
+
+#[test]
+fn a_trailing_empty_line_adds_no_mark() {
+    for text in [
+        "a\n".repeat(LINES_MAX),
+        "a\r\n".repeat(LINES_MAX),
+        format!("{}\n\n", "a\n".repeat(LINES_MAX - 1) + "a"),
+    ] {
+        let (lines, _, _) = layout(&text, 10.0, FontFamily::Hand, &STUB);
+        assert_eq!(lines.len(), LINES_MAX, "{text:?}");
+        assert!(lines.iter().all(|l| l.text == "a"), "{text:?}");
+    }
+}
+
+#[test]
+fn a_hidden_char_past_the_cut_is_tagged_after_the_ellipsis() {
+    let text = format!("{}bb\u{202E}c", "a".repeat(CHARS_MAX));
+    let (lines, _, _) = layout(&text, 10.0, FontFamily::Hand, &STUB);
+    let [line] = lines.as_slice() else {
+        panic!("{lines:?}")
+    };
+    assert_eq!(
+        line.text,
+        format!("{}\u{2026}<U+202E>", "a".repeat(CHARS_MAX))
+    );
+    assert_eq!(tags(line), ["<U+202E>"]);
+}
+
+#[test]
+fn a_hidden_char_in_a_dropped_line_is_tagged_on_the_last_kept_line() {
+    let text = format!("{}x\ny\u{200B}z", "a\n".repeat(LINES_MAX));
+    let (lines, _, _) = layout(&text, 10.0, FontFamily::Hand, &STUB);
+    let last = lines.last().unwrap();
+    assert_eq!(last.text, "a\u{2026}<U+200B>");
+    assert_eq!(tags(last), ["<U+200B>"]);
+    let above = lines.get(..LINES_MAX - 1).unwrap();
+    assert!(above.iter().all(|l| l.hidden.is_empty()));
+}
+
+#[test]
+fn only_the_first_hidden_char_past_the_cut_is_tagged() {
+    // The last kept line's own tail comes before the dropped lines.
+    let text = format!(
+        "{}{}\u{2066}b\u{202E}\nc\u{200B}",
+        "a\n".repeat(LINES_MAX - 1),
+        "a".repeat(CHARS_MAX)
+    );
+    let (lines, _, _) = layout(&text, 10.0, FontFamily::Hand, &STUB);
+    let last = lines.last().unwrap();
+    assert_eq!(
+        last.text,
+        format!("{}\u{2026}<U+2066>", "a".repeat(CHARS_MAX))
+    );
+    assert_eq!(tags(last), ["<U+2066>"]);
+}
+
+#[test]
+fn an_emoji_selector_in_the_tail_is_not_tagged() {
+    // The cut falls between the heart and its selector; read alone, the selector would tag.
+    let text = format!("{}\u{2764}\u{FE0F}", "a".repeat(CHARS_MAX - 1));
+    let (lines, _, _) = layout(&text, 10.0, FontFamily::Hand, &STUB);
+    let [line] = lines.as_slice() else {
+        panic!("{lines:?}")
+    };
+    let want = format!("{}\u{2764}\u{2026}", "a".repeat(CHARS_MAX - 1));
+    assert_eq!(line.text, want);
+    assert!(line.hidden.is_empty());
 }

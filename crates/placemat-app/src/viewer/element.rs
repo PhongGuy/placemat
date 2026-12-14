@@ -522,7 +522,7 @@ fn plan<'a>(
                 .as_ref()
                 .filter(|l| label_px(l.world_size, view.camera.zoom).is_some())
                 .map_or(0, label_cost);
-            let cost = Cost::new(natural, sum(&rough), sum(&simple), glyphs);
+            let cost = Cost::new(natural, sum(&rough), sum(&simple), glyphs, 0, 0);
             Planned {
                 v,
                 item,

@@ -15,6 +15,10 @@ pub const CURVES_PER_SEGMENT: u64 = 5;
 /// close. Round caps cost [`round_cap_curves`] each instead.
 pub const CURVES_PER_SUBPATH: u64 = 3;
 
+/// The shade one frame may paint, in curve-pixel evaluations: a placeholder until the GPU is timed.
+// Smallest round value above the ordinary boards' largest frame; see docs/research/2026-12-14-shading-cost.md.
+pub const SHADE_MAX: u64 = 1 << 30;
+
 /// Glyph slots one tag's background quad is charged: two 112-byte sprites hold a 160-byte quad.
 pub const QUAD_GLYPHS: usize = 2;
 
@@ -381,16 +385,29 @@ pub struct Cost {
     pub simple: u64,
     /// Glyphs of its label; 0 when it paints none.
     pub glyphs: usize,
+    /// Shade at `Full` detail, in curve-pixel evaluations.
+    pub full_shade: u64,
+    /// Shade at `Simple` detail, in curve-pixel evaluations.
+    pub simple_shade: u64,
 }
 
 impl Cost {
     /// The cost of an item at `natural` detail.
-    pub fn new(natural: Detail, full: u64, simple: u64, glyphs: usize) -> Self {
+    pub fn new(
+        natural: Detail,
+        full: u64,
+        simple: u64,
+        glyphs: usize,
+        full_shade: u64,
+        simple_shade: u64,
+    ) -> Self {
         Self {
             natural,
             full,
             simple,
             glyphs,
+            full_shade,
+            simple_shade,
         }
     }
 }
@@ -421,31 +438,38 @@ pub fn whole(cost: &Cost, grant: &Grant) -> bool {
 
 /// One grant per cost, in the same (paint) order, handed out topmost first.
 pub fn allocate(costs: &[Cost]) -> Vec<Grant> {
-    allocate_within(costs, GLYPHS_MAX, PATH_BYTES_MAX)
+    allocate_within(costs, GLYPHS_MAX, PATH_BYTES_MAX, SHADE_MAX)
 }
 
-fn allocate_within(costs: &[Cost], glyphs_max: usize, path_bytes_max: u64) -> Vec<Grant> {
-    // Walk from the top down: each item takes the richest detail its path bytes still fit,
-    // dots being free, then its whole label if the glyph pool still holds it.
-    let (mut glyphs, mut bytes) = (glyphs_max, path_bytes_max);
+/// One grant per cost, topmost first, from the given glyph, byte and shade pools.
+pub fn allocate_within(
+    costs: &[Cost],
+    glyphs_max: usize,
+    path_bytes_max: u64,
+    shade_max: u64,
+) -> Vec<Grant> {
+    // Walk from the top down: each item takes the richest detail whose path bytes and shade
+    // both still fit, dots being free, then its whole label if the glyph pool still holds it.
+    let (mut glyphs, mut bytes, mut shade) = (glyphs_max, path_bytes_max, shade_max);
     let mut grants: Vec<Grant> = costs
         .iter()
         .rev()
         .map(|c| {
             let steps = match c.natural {
                 Detail::Full => [
-                    Some((Detail::Full, c.full)),
-                    Some((Detail::Simple, c.simple)),
+                    Some((Detail::Full, c.full, c.full_shade)),
+                    Some((Detail::Simple, c.simple, c.simple_shade)),
                 ],
-                Detail::Simple => [Some((Detail::Simple, c.simple)), None],
+                Detail::Simple => [Some((Detail::Simple, c.simple, c.simple_shade)), None],
                 Detail::Dot | _ => [None, None],
             };
-            let (detail, cost) = steps
+            let (detail, cost, painted) = steps
                 .into_iter()
                 .flatten()
-                .find(|&(_, cost)| cost <= bytes)
-                .unwrap_or((Detail::Dot, 0));
+                .find(|&(_, cost, painted)| cost <= bytes && painted <= shade)
+                .unwrap_or((Detail::Dot, 0, 0));
             bytes -= cost;
+            shade -= painted;
             let label = detail != Detail::Dot && c.glyphs > 0 && c.glyphs <= glyphs;
             if label {
                 glyphs -= c.glyphs;
@@ -481,8 +505,8 @@ mod tests {
 
     #[test]
     fn labels_go_to_the_topmost_items_whole() {
-        let costs = [Cost::new(Detail::Full, 0, 0, 100); 3];
-        let labels: Vec<bool> = allocate_within(&costs, 250, u64::MAX)
+        let costs = [Cost::new(Detail::Full, 0, 0, 100, 0, 0); 3];
+        let labels: Vec<bool> = allocate_within(&costs, 250, u64::MAX, u64::MAX)
             .iter()
             .map(|g| g.label)
             .collect();
@@ -495,8 +519,8 @@ mod tests {
 
     #[test]
     fn detail_steps_down_from_the_top_as_the_path_pool_runs_out() {
-        let c = Cost::new(Detail::Full, 1000, 100, 0);
-        let details: Vec<Detail> = allocate_within(&[c; 3], 0, c.full + c.simple)
+        let c = Cost::new(Detail::Full, 1000, 100, 0, 0, 0);
+        let details: Vec<Detail> = allocate_within(&[c; 3], 0, c.full + c.simple, u64::MAX)
             .iter()
             .map(|g| g.detail)
             .collect();
@@ -509,19 +533,114 @@ mod tests {
 
     #[test]
     fn a_full_cost_equal_to_the_bytes_left_is_granted_full() {
-        let exact = Cost::new(Detail::Full, 1000, 100, 0);
-        let granted = allocate_within(&[exact], 0, 1000)[0].detail;
+        let exact = Cost::new(Detail::Full, 1000, 100, 0, 0, 0);
+        let granted = allocate_within(&[exact], 0, 1000, u64::MAX)[0].detail;
         assert_eq!(granted, Detail::Full, "an exact fit is a fit");
-        let over = Cost::new(Detail::Full, 1001, 100, 0);
-        let granted = allocate_within(&[over], 0, 1000)[0].detail;
+        let over = Cost::new(Detail::Full, 1001, 100, 0, 0, 0);
+        let granted = allocate_within(&[over], 0, 1000, u64::MAX)[0].detail;
         assert_eq!(granted, Detail::Simple, "one byte over steps down");
+    }
+
+    #[test]
+    fn shade_alone_steps_full_down_to_simple_and_to_a_dot() {
+        let c = Cost::new(Detail::Full, 0, 0, 0, 1000, 100);
+        let details: Vec<Detail> = allocate_within(&[c; 3], 0, u64::MAX, 1100)
+            .iter()
+            .map(|g| g.detail)
+            .collect();
+        assert_eq!(
+            details,
+            [Detail::Dot, Detail::Simple, Detail::Full],
+            "{c:?}"
+        );
+    }
+
+    #[test]
+    fn each_pool_is_debited_by_the_step_taken() {
+        let c = Cost::new(Detail::Full, 5, 1, 0, 5, 1);
+        let details = |bytes, shade| -> Vec<Detail> {
+            allocate_within(&[c; 3], 0, bytes, shade)
+                .iter()
+                .map(|g| g.detail)
+                .collect()
+        };
+        assert_eq!(
+            details(10, u64::MAX),
+            [Detail::Dot, Detail::Full, Detail::Full],
+            "bytes debited"
+        );
+        assert_eq!(
+            details(u64::MAX, 10),
+            [Detail::Dot, Detail::Full, Detail::Full],
+            "shade debited"
+        );
+        // Bytes fit Full for the bottom item but shade only fits Simple.
+        assert_eq!(
+            details(15, 11),
+            [Detail::Simple, Detail::Full, Detail::Full],
+            "both checked"
+        );
+    }
+
+    #[test]
+    fn a_dot_is_free_in_both_pools() {
+        let costs = [
+            Cost::new(Detail::Full, 10, 1, 0, 10, 1),
+            Cost::new(Detail::Dot, u64::MAX, u64::MAX, 0, u64::MAX, u64::MAX),
+        ];
+        let details: Vec<Detail> = allocate_within(&costs, 0, 10, 10)
+            .iter()
+            .map(|g| g.detail)
+            .collect();
+        assert_eq!(
+            details,
+            [Detail::Full, Detail::Dot],
+            "the dot above takes nothing"
+        );
+    }
+
+    #[test]
+    fn a_maximal_shade_paints_a_dot() {
+        let c = Cost::new(Detail::Full, 0, 0, 0, u64::MAX, u64::MAX);
+        assert_eq!(
+            allocate(&[c])[0].detail,
+            Detail::Dot,
+            "a non-finite shade never fits"
+        );
+    }
+
+    proptest! {
+        #[test]
+        fn granted_bytes_and_shade_never_exceed_their_pools(
+            items in proptest::collection::vec(
+                (0_u64..2000, 0_u64..2000, 0_u64..2000, 0_u64..2000, 0_usize..3), 0..40),
+            bytes_max in 0_u64..20_000, shade_max in 0_u64..20_000,
+        ) {
+            let natural = [Detail::Full, Detail::Simple, Detail::Dot];
+            let costs: Vec<Cost> = items
+                .iter()
+                .map(|&(f, s, fs, ss, d)| Cost::new(natural[d], f, s, 0, fs, ss))
+                .collect();
+            let (mut bytes, mut shade) = (0_u64, 0_u64);
+            for (c, g) in costs.iter().zip(allocate_within(&costs, 0, bytes_max, shade_max)) {
+                let (b, s) = match g.detail {
+                    Detail::Full => (c.full, c.full_shade),
+                    Detail::Simple => (c.simple, c.simple_shade),
+                    Detail::Dot | _ => (0, 0),
+                };
+                bytes += b;
+                shade += s;
+            }
+            prop_assert!(bytes <= bytes_max, "{bytes} bytes granted of {bytes_max}");
+            prop_assert!(shade <= shade_max, "{shade} shade granted of {shade_max}");
+        }
     }
 
     #[test]
     fn a_label_too_big_for_the_pool_leaves_it_to_the_next() {
         let costs = [
-            Cost::new(Detail::Full, 0, 0, 10),
-            Cost::new(Detail::Full, 0, 0, GLYPHS_MAX + 1),
+            Cost::new(Detail::Full, 0, 0, 10, 0, 0),
+            Cost::new(Detail::Full, 0, 0, GLYPHS_MAX + 1, 0, 0),
         ];
         let labels: Vec<bool> = allocate(&costs).iter().map(|g| g.label).collect();
         assert_eq!(
@@ -533,7 +652,7 @@ mod tests {
 
     #[test]
     fn a_dot_never_gets_a_label() {
-        let costs = [Cost::new(Detail::Dot, 0, 0, 10)];
+        let costs = [Cost::new(Detail::Dot, 0, 0, 10, 0, 0)];
         assert!(!allocate(&costs)[0].label, "a dot has no room for text");
     }
 
@@ -751,7 +870,7 @@ mod tests {
 
     #[test]
     fn a_dot_with_a_label_is_whole_without_it() {
-        let cost = Cost::new(Detail::Dot, 0, 0, 10);
+        let cost = Cost::new(Detail::Dot, 0, 0, 10, 0, 0);
         assert!(
             whole(&cost, &Grant::new(Detail::Dot, false)),
             "a dot never paints a label"

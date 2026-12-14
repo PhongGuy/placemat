@@ -19,10 +19,11 @@ use roughr::{Point2D, Srgba};
 use self::coord::{Coord, Precision, local_extent};
 use super::freehand::{self, SIZE_FACTOR, StrokeOptions};
 use super::label::layout;
+use super::style::drawn_tenths;
 use super::{Geometry, Label, Op, OpSet, Rect, SetKind, TextMeasure};
 use crate::board::{
-    Arrow, ArrowEnd, Board, Boxed, Element, ElementId, Fill, FillStyle, Head, Kind, LABEL_FONT,
-    Path, Text,
+    Arrow, ArrowEnd, Board, Boxed, Dash, Element, ElementId, Fill, FillStyle, Head, Kind,
+    LABEL_FONT, Path, Text,
 };
 
 /// Where arrow ends find their targets: the board itself, or edits not yet committed to it.
@@ -117,20 +118,26 @@ pub(crate) fn adjusted_roughness(roughness: f32, w: f64, h: f64, linear: bool) -
 struct Style {
     seed: u64,
     width: f32,
+    /// The width the outline paints at, wider than `width` for a dashed or dotted stroke.
+    drawn: f32,
     roughness: f32,
     preserve_vertices: bool,
+    /// Draw each rough line once: a second pass would set a dash's marks off their twins.
+    one_pass: bool,
 }
 
 impl Style {
     /// The element's stored style: roughness unadjusted, vertices kept below
-    /// [`PRESERVE_VERTICES_BELOW`].
+    /// [`PRESERVE_VERTICES_BELOW`], one pass for a dashed or dotted stroke as Excalidraw draws it.
     fn of(e: &Element) -> Style {
         let roughness = f32::from(e.stroke.roughness) / 10.0;
         Style {
             seed: u64::from(e.seed.get()),
             width: f32::from(e.stroke.width) / 10.0,
+            drawn: f32::from(drawn_tenths(&e.stroke)) / 10.0,
             roughness,
             preserve_vertices: roughness < PRESERVE_VERTICES_BELOW,
+            one_pass: e.stroke.dash != Dash::Solid,
         }
     }
 
@@ -173,7 +180,17 @@ pub(crate) fn build(e: &Element, board: &dyn Lookup, measure: &dyn TextMeasure) 
             }
         }),
     };
-    let bounds = bounds(origin, &geometry, style.width, block);
+    // Ink fills its own outline; every other kind pads by the width its outline paints at.
+    let pad = match e.kind {
+        Kind::Freedraw(_) => style.width,
+        Kind::Rect(_)
+        | Kind::Ellipse(_)
+        | Kind::Diamond(_)
+        | Kind::Line(_)
+        | Kind::Arrow(_)
+        | Kind::Text(_) => style.drawn,
+    };
+    let bounds = bounds(origin, &geometry, pad, block);
     Built {
         origin,
         bounds,
@@ -750,6 +767,7 @@ fn options(style: &Style, fill: Option<FillStyle>, extent: f32) -> Options {
         stroke_width: Some(style.width),
         roughness: Some(style.roughness),
         preserve_vertices: Some(style.preserve_vertices),
+        disable_multi_stroke: Some(style.one_pass),
         bowing: Some(BOWING),
         max_randomness_offset: Some(MAX_RANDOMNESS_OFFSET),
         ..Options::default()

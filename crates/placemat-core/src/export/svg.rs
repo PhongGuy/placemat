@@ -11,7 +11,7 @@ use crate::board::{Align, Board, Colour, FontFamily};
 use crate::font::{BundledMeasure, GlyphOp, MISSING_ADVANCE_EM};
 use crate::scene::{
     LINE_HEIGHT_EM, Label, Op, Paint, Rect, Scene, TextMeasure, Visible, dash_array, fill_of,
-    set_style,
+    set_style, stroke_px,
 };
 
 const M: BundledMeasure = BundledMeasure;
@@ -349,8 +349,11 @@ fn element<W: Write>(
                     r#" stroke-width="{}" stroke-linecap="round" stroke-linejoin="bevel""#,
                     Num(f64::from(width))
                 )?;
+                // The pattern scales from the stored width, not the wider width a dash draws at.
+                let len = || polygon_length(painted.ops()) as f32;
+                let base = stroke_px(e.stroke.width, 1.0);
                 let dash = dashed
-                    .then(|| dash_array(e.stroke.dash, width, polygon_length(painted.ops()) as f32))
+                    .then(|| dash_array(e.stroke.dash, base, len()))
                     .flatten();
                 if let Some([on, off]) = dash {
                     let (on, off) = (Num(f64::from(on)), Num(f64::from(off)));

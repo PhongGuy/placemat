@@ -283,6 +283,40 @@ fn a_description_is_cut_at_the_board_text_cap_with_newlines_counted() {
 }
 
 #[test]
+fn a_newline_is_one_char_of_the_cap() {
+    let cap = TEXT_LINES_MAX * TEXT_LINE_CHARS_MAX;
+    let label = format!("{}\nb", "a".repeat(cap - 1));
+    assert_eq!(described(&label), Some(format!("{}\n…", "a".repeat(cap - 1))));
+}
+
+#[test]
+fn a_cap_spent_at_a_newline_marks_the_later_lines_and_tags_their_hidden_code_point() {
+    let cap = TEXT_LINES_MAX * TEXT_LINE_CHARS_MAX;
+    let full = "a".repeat(cap);
+    assert_eq!(
+        described(&format!("{full}\nx\u{202E}")),
+        Some(format!("{full}…<U+202E>"))
+    );
+    assert_eq!(
+        described(&format!("{full}\n\ny")),
+        Some(format!("{full}…")),
+        "text past an empty line is still dropped text"
+    );
+}
+
+#[test]
+fn a_cap_spent_at_a_trailing_newline_is_not_marked() {
+    let full = "a".repeat(TEXT_LINES_MAX * TEXT_LINE_CHARS_MAX);
+    assert_eq!(described(&format!("{full}\n")), Some(full.clone()));
+    assert_eq!(described(&format!("{full}\n\n")), Some(full));
+}
+
+#[test]
+fn a_line_one_past_the_name_cap_is_described() {
+    assert_eq!(described(&"é".repeat(257)), Some("é".repeat(257)));
+}
+
+#[test]
 fn a_cut_description_leaves_the_lookalike_note_to_the_name() {
     let label = "p\u{430}ypal ".repeat(700);
     let got = described(&label).unwrap();

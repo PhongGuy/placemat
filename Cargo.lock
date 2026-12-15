@@ -5796,12 +5796,14 @@ version = "0.1.0"
 dependencies = [
  "gpui-kit",
  "image",
+ "lyon_path",
  "object 0.41.0",
  "placemat-core",
  "proptest",
  "rust-embed",
  "tempfile",
  "thiserror 2.0.21",
+ "tiny-skia-path",
  "ttf-parser",
  "winresource",
 ]

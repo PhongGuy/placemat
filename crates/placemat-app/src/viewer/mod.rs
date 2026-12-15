@@ -19,6 +19,11 @@ pub mod input;
 pub mod measure;
 pub mod notice;
 pub mod open;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the board paint takes it up next")
+)]
+mod outline;
 pub mod paint;
 pub mod palette;
 mod prices;

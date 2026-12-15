@@ -363,3 +363,34 @@ pub fn stage(dir: &Path, format: &str, body: &[u8]) -> Staged {
     let claim = Claim::new(dir).unwrap();
     download(&offer(&s, format, body), &claim, |_, _| {}).unwrap()
 }
+
+/// A schema-1 notes.json listing `releases` as (version, previous) pairs in the given order,
+/// each with one features group holding the item "change in <version>" (PR 1).
+pub fn notes_doc<S: AsRef<str>>(releases: &[(S, Option<S>)]) -> String {
+    let entries: Vec<serde_json::Value> = releases
+        .iter()
+        .map(|(v, p)| {
+            let v = v.as_ref();
+            serde_json::json!({
+                "version": v,
+                "previous": p.as_ref().map(AsRef::<str>::as_ref),
+                "groups": [{"kind": "features", "title": "New features",
+                            "items": [{"text": format!("change in {v}"), "pr": 1}]}]
+            })
+        })
+        .collect();
+    serde_json::json!({"schema": 1, "releases": entries}).to_string()
+}
+
+/// `n` releases 1.(n-1).0 down to 1.0.0, each naming the one below; 1.0.0 names none.
+pub fn chain(n: u64) -> Vec<(String, Option<String>)> {
+    (0..n)
+        .rev()
+        .map(|i| {
+            (
+                format!("1.{i}.0"),
+                i.checked_sub(1).map(|p| format!("1.{p}.0")),
+            )
+        })
+        .collect()
+}

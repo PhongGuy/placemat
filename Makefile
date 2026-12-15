@@ -8,7 +8,7 @@ JOBS ?= 4
 LOCKED :=
 
 .DEFAULT_GOAL := install
-.PHONY: run install uninstall check advisories fmt fmt-check lint test pilot-check pilot-check-ci pilot-perf core-perf app-perf icons-check notices-check script-test package clean workflows-lint windows-check
+.PHONY: run install uninstall check advisories fmt fmt-check lint test pilot-check pilot-check-ci pilot-perf pilot-gpu core-perf app-perf icons-check notices-check script-test package clean workflows-lint windows-check
 
 run:
 	CARGO_BUILD_JOBS="$(JOBS)" $(CARGO) run -p placemat-app
@@ -48,10 +48,11 @@ test:
 # The pilot package sits outside the workspace, with its own lock, so the gate never builds it.
 PILOT := --manifest-path tools/placemat-pilot/Cargo.toml
 # CI runs the scenarios lavapipe can bound; the local gate adds the ignored board scenarios,
-# which need a real GPU. The ignored perf scenario stays with pilot-perf.
+# which need a real GPU. The ignored perf scenario stays with pilot-perf. Neither may build the
+# gpu-stats feature, so clippy names no features.
 pilot-check-ci:
 	$(CARGO) fmt --check $(PILOT)
-	$(CARGO) clippy $(LOCKED) $(PILOT) --all-targets --all-features -- -Dwarnings
+	$(CARGO) clippy $(LOCKED) $(PILOT) --all-targets -- -Dwarnings
 	$(CARGO) build $(LOCKED) -p placemat-app --bin placemat --profile timing
 	env -u WAYLAND_DISPLAY -u DISPLAY $(CARGO) test $(LOCKED) $(PILOT) -- --show-output
 
@@ -63,6 +64,12 @@ pilot-check: pilot-check-ci
 pilot-perf:
 	$(CARGO) build $(LOCKED) -p placemat-app --bin placemat --profile timing
 	env -u WAYLAND_DISPLAY -u DISPLAY $(CARGO) test $(LOCKED) $(PILOT) --test perf -- --ignored --nocapture
+
+# GPU time and fragment counts of the perf boards on this machine's GPU, never in CI. Recording
+# GPU queries from several test threads crashed the NVIDIA driver, so the test runs on one.
+pilot-gpu:
+	$(CARGO) clippy $(LOCKED) $(PILOT) --all-targets --features gpu-stats -- -Dwarnings
+	env -u WAYLAND_DISPLAY -u DISPLAY $(CARGO) test $(LOCKED) $(PILOT) --features gpu-stats --test gpu -- --ignored --nocapture --test-threads=1
 
 # The scene's scan benchmark, timed in release on this machine and never in CI.
 core-perf:

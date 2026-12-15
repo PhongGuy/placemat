@@ -62,6 +62,16 @@ pub enum Notice<'a> {
     },
 }
 
+impl<'a> Notice<'a> {
+    /// The version this notice is about.
+    pub fn version(&self) -> &'a str {
+        match *self {
+            Self::Offered(v) | Self::Downloading(v) | Self::Ready(v) => v,
+            Self::DownloadFailed { version, .. } | Self::HowTo { version, .. } => version,
+        }
+    }
+}
+
 /// How a download failed: worth another try, or wrong in a way a retry cannot fix.
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -135,12 +145,17 @@ impl<A, S> UpdateModel<A, S> {
     }
 
     /// Records a check result. Only a found release changes anything, and only while the
-    /// notice is idle or still offering, so a newer release replaces the shown offer.
-    pub fn checked(&mut self, result: Result<Option<Offer<A>>, CheckError>) {
-        let Ok(Some(offer)) = result else { return };
-        if !self.dismissed && matches!(self.state, State::Idle | State::Offered(_)) {
-            self.state = State::Offered(offer);
+    /// notice is idle or still offering, so a newer release replaces the shown offer. True
+    /// when the found release became the offer.
+    pub fn checked(&mut self, result: Result<Option<Offer<A>>, CheckError>) -> bool {
+        let Ok(Some(offer)) = result else {
+            return false;
+        };
+        if self.dismissed || !matches!(self.state, State::Idle | State::Offered(_)) {
+            return false;
         }
+        self.state = State::Offered(offer);
+        true
     }
 
     /// What the notice shows, or `None` while idle or dismissed.

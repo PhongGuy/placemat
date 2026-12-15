@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, TitleBar};
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Div, Entity, FocusHandle, Hsla,
@@ -22,6 +22,7 @@ use placemat_core::scene::TextMeasure;
 use crate::export::{self, Failure, Format, default_name};
 use crate::lifecycle::{self, Landing, Reaction, SaveStep};
 use crate::theme;
+use crate::ui::named_button;
 use crate::updates::{self, NoticeButton, Updater, notice_buttons, notice_text};
 use crate::viewer::editor::BoardEditor;
 use crate::viewer::findings::findings_text;
@@ -913,7 +914,8 @@ impl MainView {
     /// The update notice with the buttons its state allows; absent without the updater or
     /// while nothing is offered.
     fn update_banner(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        let notice = cx.try_global::<Updater>()?.model().notice()?;
+        let updater = cx.try_global::<Updater>()?;
+        let notice = updater.model().notice()?;
         let theme = cx.theme();
         let fg = theme.info_foreground;
         let buttons = notice_buttons(&notice).iter().map(|&which| {
@@ -935,13 +937,22 @@ impl MainView {
             };
             button.on_click(move |_, _, cx| click(cx))
         });
+        // The cache is keyed by version, so What's new shows in every state of a listed offer.
+        let whats_new = updater.notes().listed(notice.version()).then(|| {
+            named_button("update-whats-new")
+                .ghost()
+                .small()
+                .label("What's new")
+                .text_color(fg)
+                .on_click(|_, window, cx| updates::open_notes(window, cx))
+        });
         let text = SharedString::from(notice_text(&notice));
         let row = banner("update-notice", Role::Status, &text, theme.info, fg)
             .flex()
             .items_start()
             .justify_between()
             .gap_2()
-            .child(div().flex().gap_1().children(buttons));
+            .child(div().flex().gap_1().children(buttons).children(whats_new));
         Some(row.test_support().into_any_element())
     }
 
@@ -1420,13 +1431,6 @@ fn frame(id: &'static str, role: Role, label: SharedString, bg: Hsla, fg: Hsla) 
         .text_sm()
         .bg(bg)
         .text_color(fg)
-}
-
-/// A kit button whose session (accessibility) id equals its element id `id`, so session and
-/// headless trees name it alike.
-#[allow(clippy::disallowed_methods)]
-fn named_button(id: &'static str) -> Button {
-    Button::new(id).accessibility_id(id)
 }
 
 /// One row per repair: a fixed marker, then a text column that shrinks and wraps on its own so

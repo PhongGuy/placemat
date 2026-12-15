@@ -1,8 +1,10 @@
 //! The words the user sees about updates: the notice per state and reason, and the README's
 //! account of what the check sends.
 
-use placemat_app::updates::{Notice, NoticeButton, notice_buttons, notice_text};
-use placemat_core::update::Reason;
+use placemat_app::updates::{
+    Notice, NoticeButton, notes_body, notice_buttons, notice_text, release_id,
+};
+use placemat_core::update::{Reason, ReleaseNotes};
 
 #[test]
 fn notice_text_per_state_and_reason() {
@@ -125,4 +127,71 @@ fn the_readme_says_what_the_update_check_sends_and_how_to_stop_it() {
     ] {
         assert!(readme.contains(needle), "README.md lacks {needle:?}");
     }
+}
+
+const TWO: &[u8] = br#"{"schema":1,"releases":[
+  {"version":"0.3.0","previous":"0.2.0","date":"2026-12-20",
+   "groups":[{"kind":"features","title":"New features",
+              "items":[{"text":"Draw arrows","pr":123},{"text":"Snap"}]}]},
+  {"version":"0.2.0","previous":"0.1.0","intro":"Boards.",
+   "groups":[{"kind":"fixes","title":"","items":[{"text":"No crash","pr":7}]}]}]}"#;
+
+#[test]
+fn the_body_lists_each_newer_release_with_its_groups() {
+    let notes = ReleaseNotes::parse(TWO).unwrap();
+    let body = notes_body(&notes, "0.1.0");
+    assert!(!body.older, "0.2.0 follows the install");
+    let [a, b] = body.releases.as_slice() else {
+        panic!("{body:?}")
+    };
+    assert_eq!(a.heading, "Placemat 0.3.0 (2026-12-20)");
+    assert_eq!(a.intro, None);
+    assert_eq!(a.groups.len(), 1);
+    assert_eq!(a.groups[0].title, "New features");
+    assert_eq!(
+        a.groups[0].items,
+        ["\u{2022} Draw arrows (#123)", "\u{2022} Snap"]
+    );
+    assert_eq!(b.heading, "Placemat 0.2.0");
+    assert_eq!(b.intro.as_deref(), Some("Boards."));
+    assert_eq!(
+        b.groups[0].title, "Fixes",
+        "an empty title falls back to the kind's"
+    );
+    assert_eq!(b.groups[0].items, ["\u{2022} No crash (#7)"]);
+}
+
+#[test]
+fn a_gap_before_the_oldest_listed_release_offers_the_release_page() {
+    let notes = ReleaseNotes::parse(TWO).unwrap();
+    let gap = notes_body(&notes, "0.0.5");
+    assert!(gap.older, "0.1.0 is missing between the install and 0.2.0");
+    assert_eq!(gap.releases.len(), 2);
+    let between = notes_body(&notes, "0.2.0");
+    assert!(!between.older);
+    assert_eq!(between.releases.len(), 1);
+    let odd = notes_body(&notes, "dev");
+    assert!(
+        odd.older,
+        "an install that is not semver cannot tell what is missing"
+    );
+    assert_eq!(odd.releases.len(), 2);
+}
+
+#[test]
+fn release_ids_count_from_the_newest() {
+    assert_eq!(release_id(0), "update-notes-release:0");
+    assert_eq!(release_id(11), "update-notes-release:11");
+}
+
+#[test]
+fn hidden_code_points_reach_the_body_as_visible_tags() {
+    let json = "{\"schema\":1,\"releases\":[{\"version\":\"0.3.0\",\"groups\":[{\"kind\":\"other\",\
+                \"items\":[{\"text\":\"evil\u{202E}txt\"}]}]}]}";
+    let notes = ReleaseNotes::parse(json.as_bytes()).unwrap();
+    let body = notes_body(&notes, "0.1.0");
+    assert_eq!(
+        body.releases[0].groups[0].items,
+        ["\u{2022} evil<U+202E>txt"]
+    );
 }

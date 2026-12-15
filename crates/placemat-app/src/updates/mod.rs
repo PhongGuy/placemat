@@ -1,7 +1,9 @@
 //! The in-app updater: one notice offering a newer release, staged on Install and swapped
 //! in at quit.
 
+mod dialog;
 mod model;
+mod notes;
 mod quit;
 mod text;
 
@@ -10,15 +12,20 @@ use std::time::Duration;
 
 use gpui_kit::{App, AppContext as _, BorrowAppContext as _, Global, Task};
 use placemat_core::update::{
-    self, Available, Claim, InstallKind, Os, Reason, Staged, UpdateConfig, install_kind,
-    staging_dir, sweep_staged,
+    self, Available, Claim, InstallKind, Os, Reason, ReleaseNotes, Staged, UpdateConfig,
+    install_kind, staging_dir, sweep_staged,
 };
 
+pub use dialog::open_notes;
 pub use model::{Armed, Failed, Notice, Offer, UpdateModel};
+pub use notes::{Notes, NotesView};
 pub use quit::{
     Launcher, QuitInstall, SystemLauncher, install_at_quit, installer_command, relaunch_command,
 };
-pub use text::{NoticeButton, notice_buttons, notice_text};
+pub use text::{
+    GroupLines, NotesBody, NoticeButton, ReleaseLines, notes_body, notice_buttons, notice_text,
+    release_id,
+};
 
 /// How long the checker waits between feed checks.
 const CHECK_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
@@ -29,10 +36,12 @@ const CHECK_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
 #[rustfmt::skip]
 const _: () = assert!(!update::RELEASE_BUILD, "the pilot seam is not for release builds");
 
-/// The running updater: the notice model, the config its checks use, the staging claim
-/// from the first Install and the tick loop. It exists only when update checks are enabled.
+/// The running updater: the notice model, the offer's release notes, the config its checks
+/// use, the staging claim from the first Install and the tick loop. It exists only when update
+/// checks are enabled.
 pub struct Updater {
     model: UpdateModel<Available, Staged>,
+    notes: Notes<Available, ReleaseNotes>,
     cfg: UpdateConfig,
     claim: Option<Arc<Claim>>,
     launcher: Arc<dyn Launcher>,
@@ -45,6 +54,16 @@ impl Updater {
     /// The notice model the main view renders.
     pub fn model(&self) -> &UpdateModel<Available, Staged> {
         &self.model
+    }
+
+    /// The offered version's release notes, as far as they are fetched.
+    pub fn notes(&self) -> &Notes<Available, ReleaseNotes> {
+        &self.notes
+    }
+
+    /// The version of this build, which the notes dialog lists releases after.
+    pub fn installed(&self) -> &str {
+        self.cfg.current_version()
     }
 }
 
@@ -106,6 +125,7 @@ fn start(cx: &mut App, kind: InstallKind, launcher: Arc<dyn Launcher>) {
     // The global exists before the loop first runs, so the launch check is not skipped.
     cx.set_global(Updater {
         model: UpdateModel::new(kind),
+        notes: Notes::new(),
         cfg,
         claim: None,
         launcher,
@@ -126,9 +146,26 @@ fn start(cx: &mut App, kind: InstallKind, launcher: Arc<dyn Launcher>) {
                 if let Err(e) = &found {
                     eprintln!("placemat: update check failed: {e}");
                 }
+                // The notes payload is taken before the release moves into the offer; the cache
+                // hears of it only when the model took the offer.
+                let listed = found.as_ref().ok().and_then(Option::as_ref).map(|a| {
+                    let fetch = a
+                        .notes_asset()
+                        .is_some_and(|n| n.is_ok())
+                        .then(|| a.clone());
+                    (a.version().to_owned(), fetch)
+                });
                 let offer =
                     found.map(|f| f.map(|a| Offer::new(a.version().to_owned(), a.format(), a)));
-                cx.update(|cx| cx.update_global::<Updater, _>(|u, _| u.model.checked(offer)));
+                cx.update(|cx| {
+                    cx.update_global::<Updater, _>(|u, _| {
+                        if u.model.checked(offer)
+                            && let Some((version, fetch)) = listed
+                        {
+                            u.notes.offered(&version, fetch);
+                        }
+                    });
+                });
             }
             cx.background_executor().timer(CHECK_EVERY).await;
         }
@@ -193,6 +230,29 @@ pub fn start_install(cx: &mut App) {
             }
         });
         cx.update(|cx| cx.update_global::<Updater, _>(|u, _| u.model.downloaded(outcome)));
+    })
+    .detach();
+}
+
+/// What's new: starts the notes fetch for the shown offer if it has not run, and records
+/// its result, a failure as `None`; nothing without the global or with nothing to fetch.
+pub fn start_notes(cx: &mut App) {
+    if !cx.has_global::<Updater>() {
+        return;
+    }
+    let Some((version, available)) = cx.update_global::<Updater, _>(|u, _| u.notes.start()) else {
+        return;
+    };
+    cx.spawn(async move |cx| {
+        let result = cx
+            .background_spawn(async move { update::release_notes(&available) })
+            .await;
+        if let Err(e) = &result {
+            eprintln!("placemat: release notes failed: {e}");
+        }
+        cx.update(|cx| {
+            cx.update_global::<Updater, _>(|u, _| u.notes.finished(&version, result.ok()));
+        });
     })
     .detach();
 }

@@ -46,6 +46,20 @@ pub const MANIFEST_URL: &str =
 /// The page a user downloads releases from by hand.
 pub const DOWNLOAD_PAGE: &str = "https://github.com/PhongGuy/placemat/releases/latest";
 
+/// The list of every published release.
+pub const RELEASES_URL: &str = "https://github.com/PhongGuy/placemat/releases";
+
+/// The release page of `version` when it is plain `X.Y.Z` semver, else [`RELEASES_URL`].
+pub fn release_page(version: &str) -> String {
+    // The URL is rebuilt from the parsed numbers, so no text from the feed reaches it.
+    match semver::Version::parse(version) {
+        Ok(v) if v.pre.is_empty() && v.build.is_empty() => {
+            format!("{RELEASES_URL}/tag/v{}.{}.{}", v.major, v.minor, v.patch)
+        }
+        _ => RELEASES_URL.to_owned(),
+    }
+}
+
 /// The keys file compiled into this build: one base64 minisign public key per line.
 pub const COMPILED_KEYS: &str = include_str!("../../../../assets/update/keys.txt");
 

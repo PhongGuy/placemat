@@ -1,6 +1,7 @@
 //! The update notice in the running app, against a loopback feed signed with a throwaway key.
 //! A source build under the test feed is not an install the updater owns, so the notice offers
-//! the download page, never Install. Never clicks the download page, which opens a browser.
+//! the download page, never Install. Never clicks the download page or a release-page link,
+//! which open a browser.
 
 mod common;
 
@@ -211,13 +212,40 @@ async fn poll_tree(
     }
 }
 
+/// The path the manifest's notes_asset names; the URL rule wants it under `v<version>`.
+const NOTES_PATH: &str = "/releases/download/v99.0.0/notes.json";
+
+/// Notes for the manifest to list: the bytes its size and SHA-256 describe, and what the
+/// route answers, which may differ.
+struct Listed<'a> {
+    bytes: &'a [u8],
+    replies: Vec<Reply>,
+}
+
 /// A signed 99.0.0 manifest whose target lists `listed`'s size and SHA-256 at this feed's
 /// `http://127.0.0.1:<port>/artifact`, which answers `artifact`; and the key line.
 fn feed(listed: &[u8], artifact: Vec<Reply>) -> (Feed, String) {
+    feed_with_notes(listed, artifact, None)
+}
+
+/// [`feed`], and when `notes` is given the manifest also lists them as its signed
+/// notes_asset at [`NOTES_PATH`], which answers their replies.
+fn feed_with_notes(
+    listed: &[u8],
+    artifact: Vec<Reply>,
+    notes: Option<Listed<'_>>,
+) -> (Feed, String) {
     let key = minisign::KeyPair::generate_unencrypted_keypair().unwrap();
     let server = Feed::serve(|port| {
+        let notes_asset = notes.as_ref().map_or_else(String::new, |n| {
+            format!(
+                r#""notes_asset":{{"url":"http://127.0.0.1:{port}{NOTES_PATH}","size":{},"sha256":"{}"}},"#,
+                n.bytes.len(),
+                hex::encode(Sha256::digest(n.bytes))
+            )
+        });
         let manifest = format!(
-            r#"{{"version":"99.0.0","targets":{{"{}":{{"url":"http://127.0.0.1:{port}/artifact","format":"appimage","size":{},"sha256":"{}"}}}}}}"#,
+            r#"{{"version":"99.0.0",{notes_asset}"targets":{{"{}":{{"url":"http://127.0.0.1:{port}/artifact","format":"appimage","size":{},"sha256":"{}"}}}}}}"#,
             target_id().expect("a release target for this host"),
             listed.len(),
             hex::encode(Sha256::digest(listed))
@@ -230,14 +258,16 @@ fn feed(listed: &[u8], artifact: Vec<Reply>) -> (Feed, String) {
             None,
         )
         .unwrap();
-        vec![
+        let mut routes = vec![
             ("/latest.json", vec![Reply::Body(manifest.into_bytes())]),
             (
                 "/latest.json.sig",
                 vec![Reply::Body(STANDARD.encode(sig.to_string()).into_bytes())],
             ),
             ("/artifact", artifact),
-        ]
+        ];
+        routes.extend(notes.map(|n| (NOTES_PATH, n.replies)));
+        routes
     });
     (
         server,
@@ -270,6 +300,10 @@ async fn notice_only_for_unowned() {
     );
     node(&tree, "update-download-page");
     node(&tree, "update-later");
+    assert!(
+        find_node(&tree, "update-whats-new").is_none(),
+        "a manifest without notes offered What's new: {tree}"
+    );
     assert!(
         find_node(&tree, "update-install").is_none(),
         "a source build offered to install: {tree}"
@@ -726,4 +760,199 @@ fn dropping_the_feed_releases_a_held_reply() {
         "drop waited on the hold"
     );
     assert!(client.join().unwrap().ends_with(b"\r\n\r\nlate"));
+}
+
+#[test]
+fn a_feed_with_notes_lists_and_serves_them() {
+    let notes = br#"{"schema":1}"#;
+    let (served, _) = feed_with_notes(
+        b"unused",
+        vec![Reply::Status(404)],
+        Some(Listed {
+            bytes: notes,
+            replies: vec![Reply::Body(notes.to_vec())],
+        }),
+    );
+    let response = get(served.port(), "/latest.json");
+    let at = response.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
+    let doc: Value = serde_json::from_slice(&response[at..]).unwrap();
+    let asset = &doc["notes_asset"];
+    assert_eq!(
+        asset["url"],
+        json!(format!("http://127.0.0.1:{}{NOTES_PATH}", served.port()))
+    );
+    assert_eq!(asset["size"], json!(notes.len()));
+    assert_eq!(asset["sha256"], json!(hex::encode(Sha256::digest(notes))));
+    assert!(doc["targets"].is_object(), "{doc}");
+    assert!(get(served.port(), NOTES_PATH).ends_with(notes));
+
+    let (plain, _) = feed(b"unused", vec![Reply::Status(404)]);
+    let manifest = text(&get(plain.port(), "/latest.json"));
+    assert!(!manifest.contains("notes_asset"), "{manifest}");
+}
+
+/// Two releases that reach back past this build: 98.0.0's predecessor 0.0.1 is older than any
+/// Placemat, so nothing is missing.
+const NOTES_TWO: &str = r#"{"schema":1,"releases":[{"version":"99.0.0","previous":"98.0.0","date":"2026-12-20","groups":[{"kind":"features","title":"New features","items":[{"text":"Draw arrows","pr":123}]}]},{"version":"98.0.0","previous":"0.0.1","intro":"Boards.","groups":[{"kind":"fixes","items":[{"text":"No crash","pr":7}]}]}]}"#;
+
+/// Headless launch args for a source build that checks `server`.
+fn source_launch(server: &Feed, key_line: &str) -> Value {
+    let mut args = launch_args("headless");
+    args["env"] = json!({
+        "PLACEMAT_UPDATE_MANIFEST_URL": format!("http://127.0.0.1:{}/latest.json", server.port()),
+        "PLACEMAT_TEST_UPDATE_KEYS": key_line,
+    });
+    args
+}
+
+fn notes_requests(server: &Feed) -> usize {
+    server.seen().iter().filter(|p| *p == NOTES_PATH).count()
+}
+
+/// Polls until `id` is in the tree; the tree, or a panic with what the feed saw.
+async fn shows(pilot: &Pilot, server: &Feed, id: &str) -> Value {
+    let found = |tree: &Value| find_node(tree, id).is_some();
+    if let Some(tree) = poll_tree(pilot, Duration::from_secs(20), found).await {
+        return tree;
+    }
+    let last = pilot.ok("tree", json!({})).await;
+    panic!(
+        "{id} never showed; the feed saw {:?}; last tree {last}",
+        server.seen()
+    );
+}
+
+async fn dialog_gone(pilot: &Pilot) {
+    pilot
+        .ok(
+            "wait",
+            json!({"target": {"id": ["update-notes-dialog"]}, "gone": true}),
+        )
+        .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn whats_new_loads_the_listed_notes_once() {
+    let gate = Gate::default();
+    let held = Reply::Held(
+        gate.clone(),
+        Box::new(Reply::Body(NOTES_TWO.as_bytes().to_vec())),
+    );
+    let (server, key_line) = feed_with_notes(
+        b"unused",
+        vec![Reply::Status(404)],
+        Some(Listed {
+            bytes: NOTES_TWO.as_bytes(),
+            replies: vec![held],
+        }),
+    );
+    let pilot = Pilot::start().await;
+    pilot.ok("launch", source_launch(&server, &key_line)).await;
+    shows(&pilot, &server, "update-whats-new").await;
+    assert_eq!(
+        notes_requests(&server),
+        0,
+        "notes fetched before anyone asked"
+    );
+
+    click(&pilot, "update-whats-new").await;
+    let tree = shows(&pilot, &server, "update-notes-loading").await;
+    node(&tree, "update-notes-dialog");
+    node(&tree, "update-notes-scroll");
+    // Focus must land inside the dialog (the kit's focus trap), not stay behind it. The
+    // headless tree reports no focus, so prove it by use: Space presses only a focused button,
+    // and Close is the dialog's one tab stop.
+    pilot.ok("key", json!({"keys": "tab"})).await;
+    pilot.ok("key", json!({"keys": "space"})).await;
+    dialog_gone(&pilot).await;
+    click(&pilot, "update-whats-new").await;
+    shows(&pilot, &server, "update-notes-loading").await;
+    gate.open();
+    let tree = shows(&pilot, &server, "update-notes-release:1").await;
+    assert_eq!(
+        node(&tree, "update-notes-release:0")["name"],
+        json!("Placemat 99.0.0 (2026-12-20)")
+    );
+    assert_eq!(
+        node(&tree, "update-notes-release:1")["name"],
+        json!("Placemat 98.0.0")
+    );
+    assert!(find_node(&tree, "update-notes-loading").is_none(), "{tree}");
+    let shot = Path::new(env!("CARGO_TARGET_TMPDIR")).join("update-notes.png");
+    pilot.ok("screenshot", json!({"save_to": shot})).await;
+    assert!(std::fs::metadata(&shot).unwrap().len() > 0);
+
+    pilot.ok("key", json!({"keys": "escape"})).await;
+    dialog_gone(&pilot).await;
+
+    click(&pilot, "update-whats-new").await;
+    shows(&pilot, &server, "update-notes-release:0").await;
+    click(&pilot, "update-notes-close").await;
+    dialog_gone(&pilot).await;
+    assert_eq!(notes_requests(&server), 1, "{:?}", server.seen());
+    node(&pilot.ok("tree", json!({})).await, "update-notice");
+}
+
+/// One release whose predecessor 98.0.0 is newer than this build, so releases are missing.
+const NOTES_GAP: &str = r#"{"schema":1,"releases":[{"version":"99.0.0","previous":"98.0.0","groups":[{"kind":"features","items":[{"text":"Draw arrows"}]}]}]}"#;
+
+#[tokio::test(flavor = "multi_thread")]
+async fn tampered_notes_fail_and_install_still_works() {
+    let artifact = b"placemat 99.0.0 pilot artifact\n".to_vec();
+    let tampered = NOTES_TWO.replace("Draw", "Drew").into_bytes();
+    assert_eq!(tampered.len(), NOTES_TWO.len());
+    let (server, key_line) = feed_with_notes(
+        &artifact,
+        vec![Reply::Body(artifact.clone())],
+        Some(Listed {
+            bytes: NOTES_TWO.as_bytes(),
+            replies: vec![Reply::Body(tampered)],
+        }),
+    );
+    let pilot = Pilot::start().await;
+    pilot.ok("launch", owned_launch(&server, &key_line)).await;
+    notice_reads(&pilot, &server, VERSION_AVAILABLE).await;
+
+    click(&pilot, "update-whats-new").await;
+    let tree = shows(&pilot, &server, "update-notes-failed").await;
+    assert!(
+        find_node(&tree, "update-notes-release:0").is_none(),
+        "tampered notes were shown: {tree}"
+    );
+    click(&pilot, "update-notes-close").await;
+    dialog_gone(&pilot).await;
+
+    let tree = pilot.ok("tree", json!({})).await;
+    assert_ne!(
+        node(&tree, "update-install")["disabled"].as_bool(),
+        Some(true),
+        "{tree}"
+    );
+    click(&pilot, "update-install").await;
+    notice_reads(&pilot, &server, "Placemat 99.0.0 installs when you quit.").await;
+    assert_eq!(notes_requests(&server), 1, "{:?}", server.seen());
+    pilot.ok("close", json!({})).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_gap_before_the_listed_notes_offers_the_release_page() {
+    let (server, key_line) = feed_with_notes(
+        b"unused",
+        vec![Reply::Status(404)],
+        Some(Listed {
+            bytes: NOTES_GAP.as_bytes(),
+            replies: vec![Reply::Body(NOTES_GAP.as_bytes().to_vec())],
+        }),
+    );
+    let pilot = Pilot::start().await;
+    pilot.ok("launch", source_launch(&server, &key_line)).await;
+    shows(&pilot, &server, "update-whats-new").await;
+    click(&pilot, "update-whats-new").await;
+    let tree = shows(&pilot, &server, "update-notes-older").await;
+    node(&tree, "update-notes-release:0");
+    assert!(
+        find_node(&tree, "update-notes-release:1").is_none(),
+        "{tree}"
+    );
+    assert!(find_node(&tree, "update-notes-failed").is_none(), "{tree}");
 }

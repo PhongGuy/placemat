@@ -2,6 +2,7 @@
 //! in at quit.
 
 mod model;
+mod notes;
 mod quit;
 mod text;
 
@@ -15,6 +16,7 @@ use placemat_core::update::{
 };
 
 pub use model::{Armed, Failed, Notice, Offer, UpdateModel};
+pub use notes::{Notes, NotesView};
 pub use quit::{
     Launcher, QuitInstall, SystemLauncher, install_at_quit, installer_command, relaunch_command,
 };

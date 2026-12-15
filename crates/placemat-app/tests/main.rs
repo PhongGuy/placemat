@@ -24,6 +24,7 @@ mod text_edit;
 mod text_session;
 mod update_launch;
 mod update_model;
+mod update_notes;
 mod update_quit;
 mod update_text;
 mod window;

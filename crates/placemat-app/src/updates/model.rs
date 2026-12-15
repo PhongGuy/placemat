@@ -62,6 +62,16 @@ pub enum Notice<'a> {
     },
 }
 
+impl<'a> Notice<'a> {
+    /// The version this notice is about.
+    pub fn version(&self) -> &'a str {
+        match *self {
+            Self::Offered(v) | Self::Downloading(v) | Self::Ready(v) => v,
+            Self::DownloadFailed { version, .. } | Self::HowTo { version, .. } => version,
+        }
+    }
+}
+
 /// How a download failed: worth another try, or wrong in a way a retry cannot fix.
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -292,3 +292,23 @@ fn a_failed_download_stops_the_feed_checks() {
         assert!(!m.should_check(), "{how:?} re-opened the feed checks");
     }
 }
+
+#[test]
+fn every_notice_names_its_version() {
+    let notices = [
+        Notice::Offered("1.2.0"),
+        Notice::Downloading("1.2.0"),
+        Notice::Ready("1.2.0"),
+        Notice::DownloadFailed {
+            version: "1.2.0",
+            retry: true,
+        },
+        Notice::HowTo {
+            version: "1.2.0",
+            reason: None,
+        },
+    ];
+    for n in notices {
+        assert_eq!(n.version(), "1.2.0", "{n:?}");
+    }
+}

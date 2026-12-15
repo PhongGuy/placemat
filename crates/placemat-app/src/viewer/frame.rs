@@ -79,8 +79,12 @@ pub fn leaf_role(kind: &Kind) -> Role {
 /// The longest leaf name, in chars.
 const NAME_MAX_CHARS: usize = 256;
 
+/// The mark that ends a name whose label goes on past what the name shows.
+const CUT_MARK: char = '\u{2026}';
+
 /// The first line of the element's label or content, cut to 256 source chars with hidden code
-/// points shown as tags; `<Kind> <id>` when it has none or it is empty.
+/// points shown as tags; `<Kind> <id>` when that line is empty. When the line is cut or a later
+/// line has text, the name ends in `…` and the tag of the first hidden code point it drops.
 pub fn leaf_name(e: &Element) -> String {
     let (kind, text) = match &e.kind {
         Kind::Rect(b) => ("Rect", b.label.as_deref()),
@@ -92,16 +96,29 @@ pub fn leaf_name(e: &Element) -> String {
         Kind::Freedraw(_) => ("Freedraw", None),
         _ => ("Shape", None),
     };
-    let first = text
-        .and_then(|t| t.split('\n').next())
-        .map(|line| line.strip_suffix('\r').unwrap_or(line))
-        .unwrap_or_default();
-    if first.is_empty() {
+    let mut lines = text
+        .unwrap_or_default()
+        .split('\n')
+        .map(|line| line.strip_suffix('\r').unwrap_or(line));
+    let first = lines.next().unwrap_or_default();
+    let capped: String = first.chars().take(NAME_MAX_CHARS).collect();
+    let mut name = if first.is_empty() {
         format!("{kind} {}", e.id.as_str())
     } else {
-        let capped: String = first.chars().take(NAME_MAX_CHARS).collect();
         text::display(&capped)
+    };
+    // What the name drops is the first line's tail and every later line; the first hidden
+    // code point in it, in reading order, is tagged after the mark.
+    let later: Vec<&str> = lines.filter(|l| !l.is_empty()).collect();
+    if capped.len() < first.len() || !later.is_empty() {
+        name.push(CUT_MARK);
+        let hidden = text::first_hidden_past(first, NAME_MAX_CHARS)
+            .or_else(|| later.iter().find_map(|l| text::first_hidden_past(l, 0)));
+        if let Some(c) = hidden {
+            name.push_str(&text::tag(c));
+        }
     }
+    name
 }
 
 /// `screen` moved onto the window by the canvas corner, a zero-extent axis widened to 1 px

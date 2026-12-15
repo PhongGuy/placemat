@@ -143,7 +143,8 @@ fn leaves_are_named_by_label_or_content_else_by_kind_and_id() {
     );
     assert_eq!(
         leaf_name(el(&canonical("text.board"), "q1Nf3jTb")),
-        "Sketch of the v1 request path."
+        "Sketch of the v1 request path.…",
+        "a later line is marked"
     );
     assert_eq!(
         leaf_name(el(&canonical("freedraw.board"), "f7Hj2kLm")),
@@ -155,12 +156,44 @@ fn leaves_are_named_by_label_or_content_else_by_kind_and_id() {
     );
 }
 
-#[test]
-fn a_long_label_names_its_leaf_by_its_first_256_chars() {
+/// The leaf name of the canonical rect relabelled `label`.
+fn named(label: &str) -> String {
     let mut board = canonical("rect.board");
     let id = ElementId::new("3kTq8wZp").unwrap();
-    board.set_label(&id, Some("é".repeat(300))).unwrap();
-    assert_eq!(leaf_name(board.get(&id).unwrap()), "é".repeat(256));
+    board.set_label(&id, Some(label.to_owned())).unwrap();
+    leaf_name(board.get(&id).unwrap())
+}
+
+#[test]
+fn a_long_label_names_its_leaf_by_its_first_256_chars_and_marks_the_cut() {
+    assert_eq!(named(&"é".repeat(300)), format!("{}…", "é".repeat(256)));
+}
+
+#[test]
+fn a_label_of_exactly_256_chars_is_not_marked() {
+    assert_eq!(named(&"é".repeat(256)), "é".repeat(256));
+}
+
+#[test]
+fn a_trailing_empty_line_is_not_a_dropped_line() {
+    assert_eq!(named("a\n"), "a");
+}
+
+#[test]
+fn a_hidden_code_point_on_a_dropped_line_is_tagged_after_the_mark() {
+    assert_eq!(named("a\n\u{202E}"), "a…<U+202E>");
+}
+
+#[test]
+fn the_cut_tail_is_tagged_before_a_later_line() {
+    let label = format!("{}\u{200B}\n\u{202E}", "a".repeat(300));
+    assert_eq!(named(&label), format!("{}…<U+200B>", "a".repeat(256)));
+}
+
+#[test]
+fn an_empty_first_line_over_later_text_names_the_kind_and_marks_it() {
+    assert_eq!(named("\nlater"), "Rect 3kTq8wZp…");
+    assert_eq!(named("\n\u{202E}"), "Rect 3kTq8wZp…<U+202E>");
 }
 
 /// Three overlapping rects whose paint order (z) is the reverse of their top-to-bottom order.
@@ -374,12 +407,12 @@ fn a_leaf_name_shows_hidden_characters_as_tags() {
         leaf_name(board.get(&id).unwrap())
     };
     assert_eq!(name("report\u{202E}txt.exe"), "report<U+202E>txt.exe");
-    assert_eq!(name("a\tb\r\nsecond"), "a b");
+    assert_eq!(name("a\tb\r\nsecond"), "a b…");
     assert_eq!(name("a\rb"), "a<U+000D>b");
     assert_eq!(name("\u{645}\u{631}\u{200F}"), "\u{645}\u{631}\u{200F}");
     assert_eq!(
         name("\u{202E}".repeat(300).as_str()),
-        "<U+202E>".repeat(256),
+        format!("{}…<U+202E>", "<U+202E>".repeat(256)),
         "cap the source, then expand"
     );
 }

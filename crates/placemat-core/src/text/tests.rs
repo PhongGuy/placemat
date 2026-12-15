@@ -1,6 +1,8 @@
 //! The hidden set: every table edge, the kept contexts, flags, and the round trip.
 
-use super::{HIDDEN, Piece, UNIFIED_IDEOGRAPH, display, is_hidden, pieces, shown, tag};
+use super::{
+    HIDDEN, Piece, UNIFIED_IDEOGRAPH, display, first_hidden_past, is_hidden, pieces, shown, tag,
+};
 
 const ENGLAND: &str = "\u{1F3F4}\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}";
 
@@ -237,4 +239,32 @@ fn shown_draws_a_tab_as_a_space_and_keeps_everything_else() {
     assert_eq!(shown('\t'), ' ');
     assert_eq!(shown('\n'), '\n');
     assert_eq!(shown('a'), 'a');
+}
+
+#[test]
+fn first_hidden_past_finds_the_first_hidden_code_point_at_or_after_the_offset() {
+    let s = "\u{202E}ab\u{200B}c\u{7}";
+    assert_eq!(first_hidden_past(s, 0), Some('\u{202E}'));
+    assert_eq!(first_hidden_past(s, 1), Some('\u{200B}'));
+    assert_eq!(first_hidden_past(s, 3), Some('\u{200B}'));
+    assert_eq!(first_hidden_past(s, 4), Some('\u{7}'));
+    assert_eq!(first_hidden_past(s, 6), None);
+    assert_eq!(first_hidden_past("", 0), None);
+    assert_eq!(first_hidden_past("plain", 0), None);
+}
+
+#[test]
+fn first_hidden_past_judges_a_selector_by_what_stands_before_the_offset() {
+    // The heart's emoji selector is kept, even though the heart sits before the offset.
+    assert_eq!(first_hidden_past("ab\u{2764}\u{FE0F}", 3), None);
+    assert_eq!(
+        first_hidden_past("ab\u{2764}\u{FE0F}\u{202E}", 3),
+        Some('\u{202E}')
+    );
+    // A selector after a tab or after another selector is hidden.
+    assert_eq!(first_hidden_past("ab\t\u{FE0F}", 3), Some('\u{FE0F}'));
+    assert_eq!(
+        first_hidden_past("\u{2764}\u{FE0F}\u{FE0F}", 2),
+        Some('\u{FE0F}')
+    );
 }

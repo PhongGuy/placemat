@@ -211,13 +211,40 @@ async fn poll_tree(
     }
 }
 
+/// The path the manifest's notes_asset names; the URL rule wants it under `v<version>`.
+const NOTES_PATH: &str = "/releases/download/v99.0.0/notes.json";
+
+/// Notes for the manifest to list: the bytes its size and SHA-256 describe, and what the
+/// route answers, which may differ.
+struct Listed<'a> {
+    bytes: &'a [u8],
+    replies: Vec<Reply>,
+}
+
 /// A signed 99.0.0 manifest whose target lists `listed`'s size and SHA-256 at this feed's
 /// `http://127.0.0.1:<port>/artifact`, which answers `artifact`; and the key line.
 fn feed(listed: &[u8], artifact: Vec<Reply>) -> (Feed, String) {
+    feed_with_notes(listed, artifact, None)
+}
+
+/// [`feed`], and when `notes` is given the manifest also lists them as its signed
+/// notes_asset at [`NOTES_PATH`], which answers their replies.
+fn feed_with_notes(
+    listed: &[u8],
+    artifact: Vec<Reply>,
+    notes: Option<Listed<'_>>,
+) -> (Feed, String) {
     let key = minisign::KeyPair::generate_unencrypted_keypair().unwrap();
     let server = Feed::serve(|port| {
+        let notes_asset = notes.as_ref().map_or_else(String::new, |n| {
+            format!(
+                r#""notes_asset":{{"url":"http://127.0.0.1:{port}{NOTES_PATH}","size":{},"sha256":"{}"}},"#,
+                n.bytes.len(),
+                hex::encode(Sha256::digest(n.bytes))
+            )
+        });
         let manifest = format!(
-            r#"{{"version":"99.0.0","targets":{{"{}":{{"url":"http://127.0.0.1:{port}/artifact","format":"appimage","size":{},"sha256":"{}"}}}}}}"#,
+            r#"{{"version":"99.0.0",{notes_asset}"targets":{{"{}":{{"url":"http://127.0.0.1:{port}/artifact","format":"appimage","size":{},"sha256":"{}"}}}}}}"#,
             target_id().expect("a release target for this host"),
             listed.len(),
             hex::encode(Sha256::digest(listed))
@@ -230,14 +257,16 @@ fn feed(listed: &[u8], artifact: Vec<Reply>) -> (Feed, String) {
             None,
         )
         .unwrap();
-        vec![
+        let mut routes = vec![
             ("/latest.json", vec![Reply::Body(manifest.into_bytes())]),
             (
                 "/latest.json.sig",
                 vec![Reply::Body(STANDARD.encode(sig.to_string()).into_bytes())],
             ),
             ("/artifact", artifact),
-        ]
+        ];
+        routes.extend(notes.map(|n| (NOTES_PATH, n.replies)));
+        routes
     });
     (
         server,
@@ -726,4 +755,33 @@ fn dropping_the_feed_releases_a_held_reply() {
         "drop waited on the hold"
     );
     assert!(client.join().unwrap().ends_with(b"\r\n\r\nlate"));
+}
+
+#[test]
+fn a_feed_with_notes_lists_and_serves_them() {
+    let notes = br#"{"schema":1}"#;
+    let (served, _) = feed_with_notes(
+        b"unused",
+        vec![Reply::Status(404)],
+        Some(Listed {
+            bytes: notes,
+            replies: vec![Reply::Body(notes.to_vec())],
+        }),
+    );
+    let response = get(served.port(), "/latest.json");
+    let at = response.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
+    let doc: Value = serde_json::from_slice(&response[at..]).unwrap();
+    let asset = &doc["notes_asset"];
+    assert_eq!(
+        asset["url"],
+        json!(format!("http://127.0.0.1:{}{NOTES_PATH}", served.port()))
+    );
+    assert_eq!(asset["size"], json!(notes.len()));
+    assert_eq!(asset["sha256"], json!(hex::encode(Sha256::digest(notes))));
+    assert!(doc["targets"].is_object(), "{doc}");
+    assert!(get(served.port(), NOTES_PATH).ends_with(notes));
+
+    let (plain, _) = feed(b"unused", vec![Reply::Status(404)]);
+    let manifest = text(&get(plain.port(), "/latest.json"));
+    assert!(!manifest.contains("notes_asset"), "{manifest}");
 }

@@ -2731,7 +2731,7 @@ mod tests {
         ];
         println!(
             "PHASE board view scale | items dots paths curves ink-curves entries | plan build \
-             feed bin append total plan-hit cull cached, median ms [max]"
+             feed bin append total plan-hit cull cached rekey, median ms [max]"
         );
         for (name, board) in &boards {
             let scene = Scene::build(board, &MEASURE);
@@ -2751,10 +2751,15 @@ mod tests {
                         ),
                     };
                     let colour = Background::from(Rgba::default());
-                    // plan (a miss), build, feed, bin, append, total, plan-hit, cull, cached
-                    let mut t: [Vec<f64>; 9] = Default::default();
-                    // One outline cache for the pans: the first frame misses, the rest re-place.
+                    // plan (a miss), build, feed, bin, append, total, plan-hit, cull, cached,
+                    // rekey
+                    let mut t: [Vec<f64>; 10] = Default::default();
+                    // One outline cache for the pans: it paints the first frame direct, admits on
+                    // the second and re-places the rest, so its median is the pan hit and its max
+                    // the admission frame.
                     let mut outlines = OutlineCache::default();
+                    // A second cache fed the re-keying view, so every frame is the re-key frame.
+                    let mut rekeyed = OutlineCache::default();
                     let mut counts = [0_usize; 5];
                     // One untimed plan warms the cache the hit column reuses across pans.
                     let mut warm = PriceCache::default();
@@ -2800,7 +2805,8 @@ mod tests {
                                         .is_some()
                                 })
                         };
-                        // Paths as `build` makes them, labels left out, each flagged when ink.
+                        // Paths by `path_of`, the direct route master paints every frame, labels
+                        // left out, each flagged when ink.
                         let start = Instant::now();
                         let mut paths = Vec::new();
                         for (p, e, _, set) in painting() {
@@ -2890,6 +2896,21 @@ mod tests {
                             std::hint::black_box(path);
                         }
                         t[8].push(ms(start));
+                        // The re-key frame as prepaint runs it: `missed` alternates the key, so
+                        // each frame drops what is held and paints every set by the direct route.
+                        let start = Instant::now();
+                        rekeyed.begin(Key::new(scene.generation(), missed.camera.zoom, scale));
+                        for (p, e, index, set) in painting() {
+                            let path =
+                                cached_path(&mut rekeyed, p, index, set, e, missed, (0.0, 0.0));
+                            std::hint::black_box(path);
+                        }
+                        t[9].push(ms(start));
+                        assert_eq!(
+                            (rekeyed.len(), rekeyed.traces()),
+                            (0, 0),
+                            "a re-key frame traces and holds nothing"
+                        );
                         let dots = planned
                             .iter()
                             .filter(|p| matches!(p.grant.detail, Detail::Dot))

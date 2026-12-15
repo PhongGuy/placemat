@@ -312,3 +312,41 @@ fn every_notice_names_its_version() {
         assert_eq!(n.version(), "1.2.0", "{n:?}");
     }
 }
+
+#[test]
+fn a_check_that_is_not_taken_reports_false() {
+    let mut m = Model::new(appimage());
+    assert!(
+        m.checked(found("1.2.0", Format::AppImage)),
+        "idle takes the offer"
+    );
+    assert!(
+        m.checked(found("1.3.0", Format::AppImage)),
+        "an offer is replaced"
+    );
+    assert!(!m.checked(Ok(None)), "an empty check is not an offer");
+
+    let mut downloading = Model::new(appimage());
+    downloading.checked(found("1.2.0", Format::AppImage));
+    assert_eq!(downloading.start_download(), Some("1.2.0"));
+    let mut ready = Model::new(appimage());
+    ready.checked(found("1.2.0", Format::AppImage));
+    ready.start_download();
+    ready.downloaded(Ok("staged-1.2.0"));
+    let mut dismissed = Model::new(appimage());
+    dismissed.checked(found("1.2.0", Format::AppImage));
+    dismissed.later();
+    for (name, mut m) in [
+        ("downloading", downloading),
+        ("ready", ready),
+        ("failed", failed(Failed::Retryable)),
+        ("dismissed", dismissed),
+    ] {
+        let before = format!("{:?}", m.notice());
+        assert!(
+            !m.checked(found("1.4.0", Format::AppImage)),
+            "{name} took it"
+        );
+        assert_eq!(format!("{:?}", m.notice()), before, "{name} notice moved");
+    }
+}

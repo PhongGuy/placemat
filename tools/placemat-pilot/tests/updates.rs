@@ -1,6 +1,7 @@
 //! The update notice in the running app, against a loopback feed signed with a throwaway key.
 //! A source build under the test feed is not an install the updater owns, so the notice offers
-//! the download page, never Install. Never clicks the download page, which opens a browser.
+//! the download page, never Install. Never clicks the download page or a release-page link,
+//! which open a browser.
 
 mod common;
 
@@ -784,4 +785,106 @@ fn a_feed_with_notes_lists_and_serves_them() {
     let (plain, _) = feed(b"unused", vec![Reply::Status(404)]);
     let manifest = text(&get(plain.port(), "/latest.json"));
     assert!(!manifest.contains("notes_asset"), "{manifest}");
+}
+
+/// Two releases that reach back past this build: 98.0.0's predecessor 0.0.1 is older than any
+/// Placemat, so nothing is missing.
+const NOTES_TWO: &str = r#"{"schema":1,"releases":[{"version":"99.0.0","previous":"98.0.0","date":"2026-12-20","groups":[{"kind":"features","title":"New features","items":[{"text":"Draw arrows","pr":123}]}]},{"version":"98.0.0","previous":"0.0.1","intro":"Boards.","groups":[{"kind":"fixes","items":[{"text":"No crash","pr":7}]}]}]}"#;
+
+/// Headless launch args for a source build that checks `server`.
+fn source_launch(server: &Feed, key_line: &str) -> Value {
+    let mut args = launch_args("headless");
+    args["env"] = json!({
+        "PLACEMAT_UPDATE_MANIFEST_URL": format!("http://127.0.0.1:{}/latest.json", server.port()),
+        "PLACEMAT_TEST_UPDATE_KEYS": key_line,
+    });
+    args
+}
+
+fn notes_requests(server: &Feed) -> usize {
+    server.seen().iter().filter(|p| *p == NOTES_PATH).count()
+}
+
+/// Polls until `id` is in the tree; the tree, or a panic with what the feed saw.
+async fn shows(pilot: &Pilot, server: &Feed, id: &str) -> Value {
+    let found = |tree: &Value| find_node(tree, id).is_some();
+    if let Some(tree) = poll_tree(pilot, Duration::from_secs(20), found).await {
+        return tree;
+    }
+    let last = pilot.ok("tree", json!({})).await;
+    panic!(
+        "{id} never showed; the feed saw {:?}; last tree {last}",
+        server.seen()
+    );
+}
+
+async fn dialog_gone(pilot: &Pilot) {
+    pilot
+        .ok(
+            "wait",
+            json!({"target": {"id": ["update-notes-dialog"]}, "gone": true}),
+        )
+        .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn whats_new_loads_the_listed_notes_once() {
+    let gate = Gate::default();
+    let held = Reply::Held(
+        gate.clone(),
+        Box::new(Reply::Body(NOTES_TWO.as_bytes().to_vec())),
+    );
+    let (server, key_line) = feed_with_notes(
+        b"unused",
+        vec![Reply::Status(404)],
+        Some(Listed {
+            bytes: NOTES_TWO.as_bytes(),
+            replies: vec![held],
+        }),
+    );
+    let pilot = Pilot::start().await;
+    pilot.ok("launch", source_launch(&server, &key_line)).await;
+    shows(&pilot, &server, "update-whats-new").await;
+    assert_eq!(
+        notes_requests(&server),
+        0,
+        "notes fetched before anyone asked"
+    );
+
+    click(&pilot, "update-whats-new").await;
+    let tree = shows(&pilot, &server, "update-notes-loading").await;
+    node(&tree, "update-notes-dialog");
+    node(&tree, "update-notes-scroll");
+    // Focus must land inside the dialog (the kit's focus trap), not stay behind it. The
+    // headless tree reports no focus, so prove it by use: Space presses only a focused button,
+    // and Close is the dialog's one tab stop.
+    pilot.ok("key", json!({"keys": "tab"})).await;
+    pilot.ok("key", json!({"keys": "space"})).await;
+    dialog_gone(&pilot).await;
+    click(&pilot, "update-whats-new").await;
+    shows(&pilot, &server, "update-notes-loading").await;
+    gate.open();
+    let tree = shows(&pilot, &server, "update-notes-release:1").await;
+    assert_eq!(
+        node(&tree, "update-notes-release:0")["name"],
+        json!("Placemat 99.0.0 (2026-12-20)")
+    );
+    assert_eq!(
+        node(&tree, "update-notes-release:1")["name"],
+        json!("Placemat 98.0.0")
+    );
+    assert!(find_node(&tree, "update-notes-loading").is_none(), "{tree}");
+    let shot = Path::new(env!("CARGO_TARGET_TMPDIR")).join("update-notes.png");
+    pilot.ok("screenshot", json!({"save_to": shot})).await;
+    assert!(std::fs::metadata(&shot).unwrap().len() > 0);
+
+    pilot.ok("key", json!({"keys": "escape"})).await;
+    dialog_gone(&pilot).await;
+
+    click(&pilot, "update-whats-new").await;
+    shows(&pilot, &server, "update-notes-release:0").await;
+    click(&pilot, "update-notes-close").await;
+    dialog_gone(&pilot).await;
+    assert_eq!(notes_requests(&server), 1, "{:?}", server.seen());
+    node(&pilot.ok("tree", json!({})).await, "update-notice");
 }

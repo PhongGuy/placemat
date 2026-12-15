@@ -206,6 +206,16 @@ test_generate_and_markdown_split_the_old_form() {
   if (cd "$d" && bash "$SCRIPT" markdown v0.1.0 2>/dev/null); then fail "markdown without a body file succeeded"; fi
 }
 
+# A body file that cannot be read stops markdown with a message instead of printing an empty draft.
+test_markdown_refuses_an_unreadable_body_file() {
+  local out err status=0
+  out=$(bash "$SCRIPT" markdown v0.1.0 "$WORK/no-such-body" 2>"$WORK/err") || status=$?
+  err=$(<"$WORK/err")
+  [[ $status == 1 ]] || fail "markdown on a missing body exited $status"
+  [[ -z $out ]] || fail "markdown on a missing body printed: $out"
+  [[ $err == *"release-notes: cannot read $WORK/no-such-body"* ]] || fail "markdown stderr: $err"
+}
+
 for t in $(declare -F | awk '{print $3}' | grep '^test_'); do "$t"; done
 if ((FAILS > 0)); then echo "$FAILS failure(s)" >&2; exit 1; fi
 echo "release notes tests passed"

@@ -2,10 +2,14 @@
 # Usage: release-notes.sh <tag> [template]
 #        release-notes.sh generate <tag>
 #        release-notes.sh markdown <tag> <generated-file> [template]
+#        release-notes.sh json <tag> <generated-file>
+#        release-notes.sh files <tag> <outdir>
 # The old form prints the draft release notes for <tag>: the template with {version} filled in and {changes}
 # replaced by GitHub's generated notes since the previous v* tag, grouped by PR label through .github/release.yml
-# and ending in a Full Changelog link. `generate` prints only GitHub's body, and `markdown` splices a saved body
-# into the template. Runs in the repo's directory and needs gh with a token that can read the repo's contents.
+# and ending in a Full Changelog link. `generate` prints only GitHub's body, `markdown` splices a saved body into
+# the template, and `json` prints notes.json (at most 20 releases, capped at $NOTES_CAP bytes) from that draft
+# plus the published releases. `files` writes notes.md and notes.json into <outdir> from one generate call.
+# Runs in the repo's directory and needs gh with a token that can read the repo's contents.
 set -euo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 TEMPLATE=$ROOT/packaging/release-notes.md
@@ -45,11 +49,76 @@ markdown_of() {
     { gsub(/\{version\}/, version); print }' <(printf '%s\n' "$changes") "$template"
 }
 
+# jq_notes <filter> [jq args...]: runs a release-notes.jq filter, compact, with the module loaded.
+jq_notes() {
+  local filter=$1
+  shift
+  jq -c -L "$ROOT/scripts" "$@" "include \"release-notes\"; $filter"
+}
+
+# json_of <tag> <generated-file>: notes.json, built only once every input is in hand so a failure prints nothing.
+json_of() {
+  local tag=$1 cap=${NOTES_CAP:-49152} draft listing full out keep cut lo hi total
+  # Plain assignments, so a failing gh or template step stops the script; the body goes by file, being too
+  # long for one argument on a large release.
+  draft=$(markdown_of "$tag" "$(<"$2")" "$TEMPLATE")
+  listing=$(gh api --paginate --slurp 'repos/{owner}/{repo}/releases')
+  full=$(jq_notes 'notes($tag; $date; $body)' --arg tag "$tag" --arg date "${NOTES_DATE:-$(date -u +%F)}" \
+    --rawfile body <(printf '%s' "$draft") <<<"$listing")
+  # candidate <keep> <cut> prints that cut of the document; size_of is its exact byte count, newline included.
+  candidate() { jq_notes 'shrink($keep; $cut)' --argjson keep "$1" --argjson cut "$2" <<<"$full"; }
+  size_of() { candidate "$1" "$2" | wc -c; }
+  # Drop the oldest entries first; only a newest entry that is too big on its own loses items.
+  keep=$(jq '.releases | length' <<<"$full")
+  while ((keep > 1)) && (($(size_of "$keep" 0) > cap)); do keep=$((keep - 1)); done
+  cut=0
+  if (($(size_of "$keep" 0) > cap)); then
+    # Binary-search the fewest items to cut, since a large release has too many to try one at a time.
+    total=$(jq '[.releases[0].groups[].items[]] | length' <<<"$full")
+    lo=1 hi=$total
+    while ((lo < hi)); do
+      cut=$(((lo + hi) / 2))
+      if (($(size_of "$keep" "$cut") > cap)); then lo=$((cut + 1)); else hi=$cut; fi
+    done
+    cut=$lo
+  fi
+  out=$(candidate "$keep" "$cut")
+  if (($(printf '%s\n' "$out" | wc -c) > cap)); then
+    echo "release-notes: the newest release does not fit in $cap bytes" >&2
+    exit 1
+  fi
+  printf '%s\n' "$out"
+}
+
+# files_of <tag> <outdir>: the draft body and notes.json from one generate call.
+files_of() {
+  local tag=$1 dir=$2
+  mkdir -p "$dir"
+  generate "$tag" >"$dir/generated.md"
+  markdown_of "$tag" "$(<"$dir/generated.md")" "$TEMPLATE" >"$dir/notes.md"
+  json_of "$tag" "$dir/generated.md" >"$dir/notes.json"
+  rm -f "$dir/generated.md"
+}
+
+# readable <file>: stops the script when a saved body cannot be read, since $(<file) inside an argument would
+# otherwise yield an empty body and an empty draft without tripping errexit.
+readable() { [[ -r $1 ]] || { echo "release-notes: cannot read $1" >&2; exit 1; }; }
+
 case ${1:-} in
   generate) generate "${2:?usage: release-notes.sh generate <tag>}" ;;
   markdown)
     [[ $# -ge 3 ]] || { echo "usage: release-notes.sh markdown <tag> <generated-file> [template]" >&2; exit 2; }
+    readable "$3"
     markdown_of "$2" "$(<"$3")" "${4:-$TEMPLATE}"
+    ;;
+  json)
+    [[ $# -ge 3 ]] || { echo "usage: release-notes.sh json <tag> <generated-file>" >&2; exit 2; }
+    readable "$3"
+    json_of "$2" "$3"
+    ;;
+  files)
+    [[ $# -ge 3 ]] || { echo "usage: release-notes.sh files <tag> <outdir>" >&2; exit 2; }
+    files_of "$2" "$3"
     ;;
   *)
     tag=${1:?usage: release-notes.sh <tag> [template]}

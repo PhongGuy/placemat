@@ -283,3 +283,25 @@ fn selected(tree: &Value) -> Vec<&str> {
         .map(segment)
         .collect()
 }
+
+/// A label cut from its leaf name reaches a reader whole through the description: every line,
+/// joined by `\n`, with its hidden character as a tag. A short one-line label carries none.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cut_label_is_described_whole_and_a_short_one_not_at_all() {
+    let pilot = Pilot::start().await;
+    pilot
+        .ok(
+            "launch",
+            launch_with("headless", &[&fixture("hidden/described.board")]),
+        )
+        .await;
+    let tree = pilot
+        .ok("tree", json!({"wait_for": {"id": ["board"]}}))
+        .await;
+    let long = node(&tree, "shape-descLong");
+    let want = format!("Plan{}<U+202E>end\nOwner: ops", " step".repeat(60));
+    assert_eq!(long["description"], json!(want), "{long}");
+    assert!(long.get("description_cut").is_none(), "{long}");
+    let short = node(&tree, "shape-descNone");
+    assert!(short.get("description").is_none(), "{short}");
+}

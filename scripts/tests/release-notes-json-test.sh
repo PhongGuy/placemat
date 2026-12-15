@@ -273,6 +273,34 @@ test_json_refuses_an_unreadable_body_file() {
   [[ $status == 1 ]] || fail "json on a missing body exited $status"
   [[ -z $out ]] || fail "json on a missing body printed: $out"
   [[ $err == *"release-notes: cannot read $WORK/no-such-body"* ]] || fail "json stderr: $err"
+  [[ ! -s $WORK/gh-log ]] || fail "json on a missing body called gh: $(<"$WORK/gh-log")"
+}
+
+# The script's output for a fixed history is the fixture core's round-trip test parses; when the
+# script changes on purpose, rewrite the fixture with UPDATE_NOTES_FIXTURE=1 and rerun core's tests.
+test_the_core_fixture_is_what_the_script_writes() {
+  local fixture=$ROOT/crates/placemat-core/tests/fixtures/notes/pipeline.json hidden generated
+  hidden=$(printf '\xe2\x80\xae')
+  generated="<!-- Release notes generated using configuration in .github/release.yml at master -->
+
+## What's Changed
+### New features
+* feat(app): draw **arrows** on a [board](https://example.com) by @someone in https://github.com/PhongGuy/placemat/pull/123
+### Fixes
+* fix: keep \`snap\` steady by @someone in https://github.com/PhongGuy/placemat/pull/124
+* fix: a title with a hidden $hidden mark by @someone in https://github.com/PhongGuy/placemat/pull/125
+### Something new
+* odd title by @someone in https://github.com/PhongGuy/placemat/pull/126
+
+## New Contributors
+* @someone made their first contribution in https://github.com/PhongGuy/placemat/pull/123
+
+**Full Changelog**: https://github.com/PhongGuy/placemat/compare/v0.2.0...v0.3.0
+"
+  two_published
+  run_json v0.3.0 "$generated" >"$WORK/roundtrip.json" || { fail "json failed"; return 0; }
+  if [[ -n ${UPDATE_NOTES_FIXTURE:-} ]]; then mkdir -p "${fixture%/*}"; command cp -f "$WORK/roundtrip.json" "$fixture"; fi
+  cmp -s "$WORK/roundtrip.json" "$fixture" || fail "the script no longer writes $fixture: $(cat "$WORK/roundtrip.json")"
 }
 
 for t in $(declare -F | awk '{print $3}' | grep '^test_'); do "$t"; done

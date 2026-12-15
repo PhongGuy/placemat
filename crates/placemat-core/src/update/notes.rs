@@ -59,6 +59,8 @@ pub(crate) fn clean(s: &str) -> String {
         *pending = false;
         true
     };
+    // Leading spacing is dropped before judging, so a selector it precedes is judged stray.
+    let s = s.trim_start_matches([' ', '\n', '\t', '\r']);
     for piece in text::pieces(s) {
         match piece {
             Piece::Text(t) => {
@@ -138,6 +140,14 @@ mod tests {
         assert_eq!(clean("a\n\u{FE0F}b"), "a <U+FE0F>b");
         assert_eq!(clean("a\t\u{FE0F}b"), "a <U+FE0F>b");
         assert_eq!(clean("a\r\n\u{FE0F}b"), "a <U+FE0F>b");
+    }
+
+    // Trimmed leading spacing must not make a selector look attached to it.
+    #[test]
+    fn a_selector_at_the_start_is_tagged() {
+        assert_eq!(clean(" \u{FE0F}b"), "<U+FE0F>b");
+        assert_eq!(clean("\n\u{FE0F}b"), "<U+FE0F>b");
+        assert_eq!(clean("\t\u{FE0F}b"), "<U+FE0F>b");
     }
 
     #[test]

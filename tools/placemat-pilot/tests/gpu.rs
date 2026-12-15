@@ -54,13 +54,13 @@ async fn zoom_to_max(pilot: &Pilot, at: (f64, f64)) {
         .await;
 }
 
-/// Records the frames of a 100-step, 100 px vertical middle-button pan at `(cx, cy)`; no
-/// screenshot falls inside, so every frame is measured.
-async fn pan(pilot: &Pilot, (cx, cy): (f64, f64)) -> Value {
+/// Records the frames of a 100-step, 100 px vertical middle-button pan at `(cx, cy)`, downward
+/// when `dir` is 1.0 and upward when -1.0; no screenshot falls inside, so every frame is measured.
+async fn pan(pilot: &Pilot, (cx, cy): (f64, f64), dir: f64) -> Value {
     pilot.ok("frames", json!({"action": "start"})).await;
     let (from, to) = (
-        json!({"x": cx, "y": cy - 50.0}),
-        json!({"x": cx, "y": cy + 50.0}),
+        json!({"x": cx, "y": cy - 50.0 * dir}),
+        json!({"x": cx, "y": cy + 50.0 * dir}),
     );
     pilot
         .ok(
@@ -72,19 +72,19 @@ async fn pan(pilot: &Pilot, (cx, cy): (f64, f64)) -> Value {
     pilot.ok("frames", json!({"action": "stop"})).await
 }
 
-/// Pans the current view and checks that its GPU time was measured and stays within the bound.
-/// A short unrecorded drag first stands in for dropping the first frames, since the report
-/// carries only aggregates.
-async fn measure(pilot: &Pilot, cell: &str, (cx, cy): (f64, f64)) {
+/// Makes one recorded run in direction `dir`, checks that its GPU time was measured and returns
+/// its p95 in ms. A short unrecorded drag first stands in for dropping the first frames, since
+/// the report carries only aggregates.
+async fn run(pilot: &Pilot, cell: &str, (cx, cy): (f64, f64), dir: f64) -> f64 {
     pilot
         .ok(
             "drag",
-            json!({"from": {"x": cx, "y": cy}, "to": {"x": cx, "y": cy + 10.0},
+            json!({"from": {"x": cx, "y": cy}, "to": {"x": cx, "y": cy + 10.0 * dir},
                 "button": "middle", "steps": 10, "settle_ms": 0}),
         )
         .await;
     pilot.ok("wait", json!({"ms": 300})).await;
-    let report = pan(pilot, (cx, cy)).await;
+    let report = pan(pilot, (cx, cy), dir).await;
     let warnings = &report["warnings"];
     assert!(
         !warnings.as_array().is_some_and(|w| w
@@ -98,7 +98,7 @@ async fn measure(pilot: &Pilot, cell: &str, (cx, cy): (f64, f64)) {
         "{cell}: no measured frame in {report}"
     );
     println!(
-        "GPU {cell} frames={} time median={}ms p95={}ms fragments median={} p95={} max={}",
+        "GPU run {cell} frames={} time median={}ms p95={}ms fragments median={} p95={} max={}",
         fragments["count"],
         time["median_ms"],
         time["p95_ms"],
@@ -106,14 +106,34 @@ async fn measure(pilot: &Pilot, cell: &str, (cx, cy): (f64, f64)) {
         fragments["p95"],
         fragments["max"]
     );
+    let Some(p95) = time["p95_ms"].as_f64() else {
+        panic!(
+            "{cell}: the run reported no GPU time p95: {}",
+            report["gpu"]
+        )
+    };
+    p95
+}
+
+/// Pans the current view in three runs and checks the median of their p95 GPU times against the
+/// bound, the statistic the pool was calibrated with. The runs alternate direction, so the view
+/// ends one run's travel from where it started rather than three.
+async fn measure(pilot: &Pilot, cell: &str, at: (f64, f64)) {
+    let mut p95s = Vec::with_capacity(3);
+    for dir in [1.0, -1.0, 1.0] {
+        p95s.push(run(pilot, cell, at, dir).await);
+    }
+    let mut sorted = p95s.clone();
+    sorted.sort_by(f64::total_cmp);
+    let median = sorted[1];
+    println!("GPU {cell} p95s={p95s:?}ms median={median}ms");
     assert!(
-        matches!(time["p95_ms"].as_f64(), Some(p) if p <= MAX_P95_MS),
-        "{cell}: GPU time p95 {} ms is over {MAX_P95_MS} ms",
-        time["p95_ms"]
+        median <= MAX_P95_MS,
+        "{cell}: median GPU time p95 {median} ms of runs {p95s:?} is over {MAX_P95_MS} ms"
     );
 }
 
-/// The p95 GPU time of a measured frame on the dev GPU must stay within this.
+/// The median over three runs of each run's p95 GPU time on the dev GPU must stay within this.
 const MAX_P95_MS: f64 = 8.0;
 
 #[tokio::test]

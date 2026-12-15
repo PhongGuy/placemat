@@ -67,10 +67,7 @@ impl<P, N> Notes<P, N> {
 
     /// The one fetch the current offer allows, as its version and payload; `None` when
     /// nothing is listed or the fetch already started.
-    pub fn start(&mut self) -> Option<(String, P)>
-    where
-        P: Clone,
-    {
+    pub fn start(&mut self) -> Option<(String, P)> {
         // Move the payload out so a second call finds Loading and fetches nothing.
         match mem::replace(&mut self.slot, Slot::Loading) {
             Slot::Ready(payload) => Some((self.version.clone()?, payload)),

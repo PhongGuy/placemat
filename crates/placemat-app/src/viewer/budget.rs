@@ -15,6 +15,10 @@ pub const CURVES_PER_SEGMENT: u64 = 5;
 /// close. Round caps cost [`round_cap_curves`] each instead.
 pub const CURVES_PER_SUBPATH: u64 = 3;
 
+/// The shade one frame may paint, in curve-pixel evaluations: a placeholder until the GPU is timed.
+// Smallest round value above the ordinary boards' largest frame; see docs/research/2026-12-14-shading-cost.md.
+pub const SHADE_MAX: u64 = 1 << 30;
+
 /// Glyph slots one tag's background quad is charged: two 112-byte sprites hold a 160-byte quad.
 pub const QUAD_GLYPHS: usize = 2;
 
@@ -129,12 +133,35 @@ pub fn cell_min(w: f64, h: f64) -> f64 {
     c
 }
 
-/// The estimated instance bytes of a path of `curves` curves spanning `bounds` (device pixels,
-/// L1 length `l1`) painted under `clip`; `u64::MAX` when any input is not finite.
-pub fn path_cost(curves: u64, bounds: Rect, l1: f64, clip: Rect) -> u64 {
+/// A set's price: its instance bytes and its shade in curve-pixel evaluations.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PathCost {
+    /// Estimated instance bytes.
+    pub bytes: u64,
+    /// Estimated curve-pixel evaluations.
+    pub shade: u64,
+}
+
+impl PathCost {
+    /// The price of a set that cannot be priced: both pools overflow.
+    pub const MAX: PathCost = PathCost {
+        bytes: u64::MAX,
+        shade: u64::MAX,
+    };
+
+    /// A price of `bytes` instance bytes and `shade` evaluations.
+    pub fn new(bytes: u64, shade: u64) -> Self {
+        Self { bytes, shade }
+    }
+}
+
+/// The estimated price of a path of `curves` curves spanning `bounds` (device pixels, L1
+/// length `l1`) painted under `clip`; [`PathCost::MAX`] when any input is not finite.
+pub fn path_cost(curves: u64, bounds: Rect, l1: f64, clip: Rect) -> PathCost {
     let all = [bounds.x0, bounds.y0, bounds.x1, bounds.y1, l1];
     if !all.iter().all(|v| v.is_finite()) {
-        return u64::MAX;
+        return PathCost::MAX;
     }
     // Every curve is listed in the cells it crosses, uploaded whether visible or not; only
     // the tiles inside the clip survive, and never more than the grid holds. The listing
@@ -153,22 +180,37 @@ pub fn path_cost(curves: u64, bounds: Rect, l1: f64, clip: Rect) -> u64 {
         * span(bounds.y0, bounds.y1, clip.y0, clip.y1))
     .min(GRID_CELLS_MAX);
     let bytes = 112.0 + 40.0 * listings + 56.0 * tiles;
-    if bytes.is_finite() {
+    let bytes = if bytes.is_finite() {
         bytes as u64
     } else {
         u64::MAX
-    }
+    };
+    let br = bracket(curves, bounds.width(), bounds.height(), l1, 0.0);
+    PathCost::new(bytes, shade(curves, bounds, l1, clip, 0.0, br))
 }
 
 /// How far, in device px, a box priced from a cache may sit from the one a fresh walk finds.
 pub const NEAR_PX: f64 = 1.0;
 
 /// An upper bound on `path_cost(curves, b, l1, clip)` for every box `b` whose edges each lie
-/// within [`NEAR_PX`] of `bounds`'s; `u64::MAX` when any input is not finite.
-pub fn path_cost_near(curves: u64, bounds: Rect, l1: f64, clip: Rect) -> u64 {
+/// within [`NEAR_PX`] of `bounds`'s; [`PathCost::MAX`] when any input is not finite.
+pub fn path_cost_near(curves: u64, bounds: Rect, l1: f64, clip: Rect) -> PathCost {
+    let br = bracket(curves, bounds.width(), bounds.height(), l1, NEAR_PX);
+    path_cost_near_in(curves, bounds, l1, clip, br)
+}
+
+/// [`path_cost_near`] with a bracket computed earlier for this box's size, so a cached set
+/// prices without re-running the cell search.
+pub fn path_cost_near_in(
+    curves: u64,
+    bounds: Rect,
+    l1: f64,
+    clip: Rect,
+    bracket: Option<Bracket>,
+) -> PathCost {
     let all = [bounds.x0, bounds.y0, bounds.x1, bounds.y1, l1];
     if !all.iter().all(|v| v.is_finite()) {
-        return u64::MAX;
+        return PathCost::MAX;
     }
     let n = NEAR_PX;
     // The narrowest box in reach picks the finest cell, which lists and tiles the most.
@@ -177,23 +219,156 @@ pub fn path_cost_near(curves: u64, bounds: Rect, l1: f64, clip: Rect) -> u64 {
         (bounds.height() - 2.0 * n).max(0.0),
     );
     let listings = (curves as f64) * 3.0 + (l1 / c).ceil();
-    // Any box in reach lies in the grown one. Its clipped span covers at most floor(len / c) + 2
-    // cells wherever its grid starts, and never more cells than its own grid holds.
-    let span = |lo: f64, hi: f64, clip_lo: f64, clip_hi: f64| {
-        let (lo, hi) = (lo - n, hi + n);
-        let (a, b) = (lo.max(clip_lo), hi.min(clip_hi));
-        if a > b {
-            0.0
-        } else {
-            (((b - a) / c).floor() + 2.0).min(((hi - lo) / c).floor() + 1.0)
-        }
-    };
-    let tiles = (span(bounds.x0, bounds.x1, clip.x0, clip.x1)
-        * span(bounds.y0, bounds.y1, clip.y0, clip.y1))
+    // Any box in reach lies in the grown one.
+    let tiles = (near_span(bounds.x0 - n, bounds.x1 + n, clip.x0, clip.x1, c)
+        * near_span(bounds.y0 - n, bounds.y1 + n, clip.y0, clip.y1, c))
     .min(GRID_CELLS_MAX);
     let bytes = 112.0 + 40.0 * listings + 56.0 * tiles;
-    if bytes.is_finite() {
+    let bytes = if bytes.is_finite() {
         bytes as u64
+    } else {
+        u64::MAX
+    };
+    PathCost::new(bytes, shade(curves, bounds, l1, clip, n, bracket))
+}
+
+/// The most `c` cells inside `clip_lo..clip_hi` that a grid over any box within `lo..hi` spans:
+/// floor(len / c) + 2 wherever the grid starts, never more than the box's own grid holds.
+fn near_span(lo: f64, hi: f64, clip_lo: f64, clip_hi: f64, c: f64) -> f64 {
+    let (a, b) = (lo.max(clip_lo), hi.min(clip_hi));
+    if a > b {
+        0.0
+    } else {
+        (((b - a) / c).floor() + 2.0).min(((hi - lo) / c).floor() + 1.0)
+    }
+}
+
+/// GPUI's binner margin: it grows a path's box by this much a side before sizing its grid.
+pub const MARGIN_PX: f64 = 0.5 + 1.0 / 256.0;
+
+/// The power-of-two cells GPUI may pick for every box within some reach of a priced one,
+/// as base-2 exponents: cells from `2^lo` to `2^hi` px.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Bracket {
+    /// The exponent of the finest cell.
+    pub lo: u16,
+    /// The exponent of the coarsest cell.
+    pub hi: u16,
+}
+
+impl Bracket {
+    /// The bracket of cells `2^lo` to `2^hi` px.
+    pub fn new(lo: u16, hi: u16) -> Self {
+        Self { lo, hi }
+    }
+
+    /// The finest cell, `2^lo` px.
+    pub fn lo_cell(self) -> f64 {
+        2.0_f64.powi(i32::from(self.lo))
+    }
+
+    /// The coarsest cell, `2^hi` px.
+    pub fn hi_cell(self) -> f64 {
+        2.0_f64.powi(i32::from(self.hi))
+    }
+}
+
+/// The base-2 exponent of a cell, an exact power of two of at least 1 px; None when the cell is
+/// not finite or below 1 px.
+fn cell_exponent(c: f64) -> Option<u16> {
+    if !c.is_finite() || c < 1.0 {
+        return None;
+    }
+    // A power of two's biased exponent field is its whole value.
+    u16::try_from(((c.to_bits() >> 52) & 0x7ff).checked_sub(1023)?).ok()
+}
+
+/// GPUI's cell bracket for a `w` by `h` device-px box of `curves` curves and L1 length `l1`,
+/// covering every box whose edges each lie within `near` px of it; None when an input is not
+/// finite or a cell overflows f64.
+pub fn bracket(curves: u64, w: f64, h: f64, l1: f64, near: f64) -> Option<Bracket> {
+    if ![w, h, l1, near].iter().all(|v| v.is_finite()) {
+        return None;
+    }
+    // GPUI sizes its grid from the margined box, whose floored left edge adds up to 1 px more.
+    let (wn, hn) = (
+        (w + 2.0 * MARGIN_PX - 2.0 * near).max(0.0),
+        (h + 2.0 * MARGIN_PX - 2.0 * near).max(0.0),
+    );
+    let (wg, hg) = (
+        w + 2.0 * MARGIN_PX + 2.0 * near + 1.0,
+        h + 2.0 * MARGIN_PX + 2.0 * near + 1.0,
+    );
+    let n = curves as f64;
+    let c_lo = cell_min(wn, hn);
+    let c_ref = cell_min(wg, hg);
+    // GPUI's pick costs no more than c_ref's cost on the grown box, U, and at least n curves
+    // over its own area, which bounds that area; past the whole narrow box it bounds nothing.
+    let extent = wg.max(hg);
+    let listings = if c_ref >= extent { n } else { n + l1 / c_ref };
+    let grid = ((wg / c_ref).floor() + 1.0) * ((hg / c_ref).floor() + 1.0);
+    let u = listings * (320.0 + c_ref.min(wg) * c_ref.min(hg) / 2.0) + grid * 95.0;
+    let t = 2.0 * u / n.max(1.0) - 640.0;
+    if t.is_nan() {
+        return None;
+    }
+    let c_hi = if t >= wn * hn {
+        let mut c = c_ref;
+        while c < extent && c.is_finite() {
+            c *= 2.0;
+        }
+        c
+    } else {
+        let mut c = c_lo;
+        while (2.0 * c).min(wn) * (2.0 * c).min(hn) <= t && c.is_finite() {
+            c *= 2.0;
+        }
+        c
+    };
+    Some(Bracket::new(
+        cell_exponent(c_lo)?,
+        cell_exponent(c_hi.max(c_lo))?,
+    ))
+}
+
+/// The shade charge of a set spanning `bounds` under `clip`, for any box within `near` px,
+/// using `bracket`; u64::MAX when `bracket` is None or any input is not finite.
+pub fn shade(
+    curves: u64,
+    bounds: Rect,
+    l1: f64,
+    clip: Rect,
+    near: f64,
+    bracket: Option<Bracket>,
+) -> u64 {
+    let all = [
+        bounds.x0, bounds.y0, bounds.x1, bounds.y1, l1, near, clip.x0, clip.y0, clip.x1, clip.y1,
+    ];
+    let Some(bracket) = bracket.filter(|_| all.iter().all(|v| v.is_finite())) else {
+        return u64::MAX;
+    };
+    // d: the set's box grown past the margin and pixel rounding, then clipped.
+    let g = near + 1.0;
+    let (x0, x1, y0, y1) = (bounds.x0 - g, bounds.x1 + g, bounds.y0 - g, bounds.y1 + g);
+    let dw = (x1.min(clip.x1) - x0.max(clip.x0)).max(0.0);
+    let dh = (y1.min(clip.y1) - y0.max(clip.y0)).max(0.0);
+    let n = curves as f64;
+    // Each visible cell evaluates its listed curves at each of its pixels, plus every pixel once;
+    // the worst cell in the bracket covers GPUI's pick, and no pixel sees a curve twice.
+    let worst = (bracket.lo..=bracket.hi)
+        .map(|e| {
+            let c = 2.0_f64.powi(i32::from(e));
+            let listings = n * 3.0 + (l1 / c).ceil();
+            let cells = (near_span(x0, x1, clip.x0, clip.x1, c)
+                * near_span(y0, y1, clip.y0, clip.y1, c))
+            .min(GRID_CELLS_MAX);
+            listings.min(n * cells) * c.min(dw) * c.min(dh) + dw * dh
+        })
+        .fold(0.0_f64, f64::max);
+    let charge = worst.min((n + 1.0) * dw * dh);
+    if charge.is_finite() {
+        charge as u64
     } else {
         u64::MAX
     }
@@ -211,16 +386,29 @@ pub struct Cost {
     pub simple: u64,
     /// Glyphs of its label; 0 when it paints none.
     pub glyphs: usize,
+    /// Shade at `Full` detail, in curve-pixel evaluations.
+    pub full_shade: u64,
+    /// Shade at `Simple` detail, in curve-pixel evaluations.
+    pub simple_shade: u64,
 }
 
 impl Cost {
     /// The cost of an item at `natural` detail.
-    pub fn new(natural: Detail, full: u64, simple: u64, glyphs: usize) -> Self {
+    pub fn new(
+        natural: Detail,
+        full: u64,
+        simple: u64,
+        glyphs: usize,
+        full_shade: u64,
+        simple_shade: u64,
+    ) -> Self {
         Self {
             natural,
             full,
             simple,
             glyphs,
+            full_shade,
+            simple_shade,
         }
     }
 }
@@ -251,31 +439,38 @@ pub fn whole(cost: &Cost, grant: &Grant) -> bool {
 
 /// One grant per cost, in the same (paint) order, handed out topmost first.
 pub fn allocate(costs: &[Cost]) -> Vec<Grant> {
-    allocate_within(costs, GLYPHS_MAX, PATH_BYTES_MAX)
+    allocate_within(costs, GLYPHS_MAX, PATH_BYTES_MAX, SHADE_MAX)
 }
 
-fn allocate_within(costs: &[Cost], glyphs_max: usize, path_bytes_max: u64) -> Vec<Grant> {
-    // Walk from the top down: each item takes the richest detail its path bytes still fit,
-    // dots being free, then its whole label if the glyph pool still holds it.
-    let (mut glyphs, mut bytes) = (glyphs_max, path_bytes_max);
+/// One grant per cost, topmost first, from the given glyph, byte and shade pools.
+pub fn allocate_within(
+    costs: &[Cost],
+    glyphs_max: usize,
+    path_bytes_max: u64,
+    shade_max: u64,
+) -> Vec<Grant> {
+    // Walk from the top down: each item takes the richest detail whose path bytes and shade
+    // both still fit, dots being free, then its whole label if the glyph pool still holds it.
+    let (mut glyphs, mut bytes, mut shade) = (glyphs_max, path_bytes_max, shade_max);
     let mut grants: Vec<Grant> = costs
         .iter()
         .rev()
         .map(|c| {
             let steps = match c.natural {
                 Detail::Full => [
-                    Some((Detail::Full, c.full)),
-                    Some((Detail::Simple, c.simple)),
+                    Some((Detail::Full, c.full, c.full_shade)),
+                    Some((Detail::Simple, c.simple, c.simple_shade)),
                 ],
-                Detail::Simple => [Some((Detail::Simple, c.simple)), None],
+                Detail::Simple => [Some((Detail::Simple, c.simple, c.simple_shade)), None],
                 Detail::Dot | _ => [None, None],
             };
-            let (detail, cost) = steps
+            let (detail, cost, painted) = steps
                 .into_iter()
                 .flatten()
-                .find(|&(_, cost)| cost <= bytes)
-                .unwrap_or((Detail::Dot, 0));
+                .find(|&(_, cost, painted)| cost <= bytes && painted <= shade)
+                .unwrap_or((Detail::Dot, 0, 0));
             bytes -= cost;
+            shade -= painted;
             let label = detail != Detail::Dot && c.glyphs > 0 && c.glyphs <= glyphs;
             if label {
                 glyphs -= c.glyphs;
@@ -296,6 +491,7 @@ mod tests {
     use proptest::prelude::{
         Just, ProptestConfig, Strategy, prop_assert, prop_assume, prop_oneof, proptest,
     };
+    use proptest::test_runner::TestCaseError;
 
     use super::*;
 
@@ -310,8 +506,8 @@ mod tests {
 
     #[test]
     fn labels_go_to_the_topmost_items_whole() {
-        let costs = [Cost::new(Detail::Full, 0, 0, 100); 3];
-        let labels: Vec<bool> = allocate_within(&costs, 250, u64::MAX)
+        let costs = [Cost::new(Detail::Full, 0, 0, 100, 0, 0); 3];
+        let labels: Vec<bool> = allocate_within(&costs, 250, u64::MAX, u64::MAX)
             .iter()
             .map(|g| g.label)
             .collect();
@@ -324,8 +520,8 @@ mod tests {
 
     #[test]
     fn detail_steps_down_from_the_top_as_the_path_pool_runs_out() {
-        let c = Cost::new(Detail::Full, 1000, 100, 0);
-        let details: Vec<Detail> = allocate_within(&[c; 3], 0, c.full + c.simple)
+        let c = Cost::new(Detail::Full, 1000, 100, 0, 0, 0);
+        let details: Vec<Detail> = allocate_within(&[c; 3], 0, c.full + c.simple, u64::MAX)
             .iter()
             .map(|g| g.detail)
             .collect();
@@ -338,19 +534,114 @@ mod tests {
 
     #[test]
     fn a_full_cost_equal_to_the_bytes_left_is_granted_full() {
-        let exact = Cost::new(Detail::Full, 1000, 100, 0);
-        let granted = allocate_within(&[exact], 0, 1000)[0].detail;
+        let exact = Cost::new(Detail::Full, 1000, 100, 0, 0, 0);
+        let granted = allocate_within(&[exact], 0, 1000, u64::MAX)[0].detail;
         assert_eq!(granted, Detail::Full, "an exact fit is a fit");
-        let over = Cost::new(Detail::Full, 1001, 100, 0);
-        let granted = allocate_within(&[over], 0, 1000)[0].detail;
+        let over = Cost::new(Detail::Full, 1001, 100, 0, 0, 0);
+        let granted = allocate_within(&[over], 0, 1000, u64::MAX)[0].detail;
         assert_eq!(granted, Detail::Simple, "one byte over steps down");
+    }
+
+    #[test]
+    fn shade_alone_steps_full_down_to_simple_and_to_a_dot() {
+        let c = Cost::new(Detail::Full, 0, 0, 0, 1000, 100);
+        let details: Vec<Detail> = allocate_within(&[c; 3], 0, u64::MAX, 1100)
+            .iter()
+            .map(|g| g.detail)
+            .collect();
+        assert_eq!(
+            details,
+            [Detail::Dot, Detail::Simple, Detail::Full],
+            "{c:?}"
+        );
+    }
+
+    #[test]
+    fn each_pool_is_debited_by_the_step_taken() {
+        let c = Cost::new(Detail::Full, 5, 1, 0, 5, 1);
+        let details = |bytes, shade| -> Vec<Detail> {
+            allocate_within(&[c; 3], 0, bytes, shade)
+                .iter()
+                .map(|g| g.detail)
+                .collect()
+        };
+        assert_eq!(
+            details(10, u64::MAX),
+            [Detail::Dot, Detail::Full, Detail::Full],
+            "bytes debited"
+        );
+        assert_eq!(
+            details(u64::MAX, 10),
+            [Detail::Dot, Detail::Full, Detail::Full],
+            "shade debited"
+        );
+        // Bytes fit Full for the bottom item but shade only fits Simple.
+        assert_eq!(
+            details(15, 11),
+            [Detail::Simple, Detail::Full, Detail::Full],
+            "both checked"
+        );
+    }
+
+    #[test]
+    fn a_dot_is_free_in_both_pools() {
+        let costs = [
+            Cost::new(Detail::Full, 10, 1, 0, 10, 1),
+            Cost::new(Detail::Dot, u64::MAX, u64::MAX, 0, u64::MAX, u64::MAX),
+        ];
+        let details: Vec<Detail> = allocate_within(&costs, 0, 10, 10)
+            .iter()
+            .map(|g| g.detail)
+            .collect();
+        assert_eq!(
+            details,
+            [Detail::Full, Detail::Dot],
+            "the dot above takes nothing"
+        );
+    }
+
+    #[test]
+    fn a_maximal_shade_paints_a_dot() {
+        let c = Cost::new(Detail::Full, 0, 0, 0, u64::MAX, u64::MAX);
+        assert_eq!(
+            allocate(&[c])[0].detail,
+            Detail::Dot,
+            "a non-finite shade never fits"
+        );
+    }
+
+    proptest! {
+        #[test]
+        fn granted_bytes_and_shade_never_exceed_their_pools(
+            items in proptest::collection::vec(
+                (0_u64..2000, 0_u64..2000, 0_u64..2000, 0_u64..2000, 0_usize..3), 0..40),
+            bytes_max in 0_u64..20_000, shade_max in 0_u64..20_000,
+        ) {
+            let natural = [Detail::Full, Detail::Simple, Detail::Dot];
+            let costs: Vec<Cost> = items
+                .iter()
+                .map(|&(f, s, fs, ss, d)| Cost::new(natural[d], f, s, 0, fs, ss))
+                .collect();
+            let (mut bytes, mut shade) = (0_u64, 0_u64);
+            for (c, g) in costs.iter().zip(allocate_within(&costs, 0, bytes_max, shade_max)) {
+                let (b, s) = match g.detail {
+                    Detail::Full => (c.full, c.full_shade),
+                    Detail::Simple => (c.simple, c.simple_shade),
+                    Detail::Dot | _ => (0, 0),
+                };
+                bytes += b;
+                shade += s;
+            }
+            prop_assert!(bytes <= bytes_max, "{bytes} bytes granted of {bytes_max}");
+            prop_assert!(shade <= shade_max, "{shade} shade granted of {shade_max}");
+        }
     }
 
     #[test]
     fn a_label_too_big_for_the_pool_leaves_it_to_the_next() {
         let costs = [
-            Cost::new(Detail::Full, 0, 0, 10),
-            Cost::new(Detail::Full, 0, 0, GLYPHS_MAX + 1),
+            Cost::new(Detail::Full, 0, 0, 10, 0, 0),
+            Cost::new(Detail::Full, 0, 0, GLYPHS_MAX + 1, 0, 0),
         ];
         let labels: Vec<bool> = allocate(&costs).iter().map(|g| g.label).collect();
         assert_eq!(
@@ -362,7 +653,7 @@ mod tests {
 
     #[test]
     fn a_dot_never_gets_a_label() {
-        let costs = [Cost::new(Detail::Dot, 0, 0, 10)];
+        let costs = [Cost::new(Detail::Dot, 0, 0, 10, 0, 0)];
         assert!(!allocate(&costs)[0].label, "a dot has no room for text");
     }
 
@@ -536,13 +827,13 @@ mod tests {
         let inside = Rect::new(0.0, 0.0, 160.0, 160.0);
         // 16 px cells over 160 px: 11 x 11 cells, all visible; L1 of 320 crosses 20 lines.
         assert_eq!(
-            path_cost(4, inside, 320.0, clip),
+            path_cost(4, inside, 320.0, clip).bytes,
             112 + 40 * (12 + 20) + 56 * 121,
             "inside"
         );
         let off = Rect::new(1000.0, 0.0, 1160.0, 160.0);
         assert_eq!(
-            path_cost(4, off, 320.0, clip),
+            path_cost(4, off, 320.0, clip).bytes,
             112 + 40 * (12 + 20),
             "no visible tile"
         );
@@ -552,7 +843,7 @@ mod tests {
     fn tiles_never_exceed_the_grid_cap() {
         let huge = Rect::new(-1e7, -1e7, 1e7, 1e7);
         let clip = Rect::new(0.0, 0.0, 2560.0, 1600.0);
-        let cost = path_cost(0, huge, 0.0, clip);
+        let cost = path_cost(0, huge, 0.0, clip).bytes;
         assert!(cost <= 112 + 56 * 4096, "{cost}");
     }
 
@@ -562,21 +853,25 @@ mod tests {
         let endless = Rect::new(f64::NEG_INFINITY, 0.0, 1.0, 1.0);
         assert_eq!(
             path_cost(1, endless, 1.0, clip),
-            u64::MAX,
+            PathCost::MAX,
             "infinite bounds"
         );
         let unit = Rect::new(0.0, 0.0, 1.0, 1.0);
-        assert_eq!(path_cost(1, unit, f64::NAN, clip), u64::MAX, "NaN length");
+        assert_eq!(
+            path_cost(1, unit, f64::NAN, clip),
+            PathCost::MAX,
+            "NaN length"
+        );
         assert_eq!(
             path_cost(1, unit, f64::INFINITY, clip),
-            u64::MAX,
+            PathCost::MAX,
             "infinite length"
         );
     }
 
     #[test]
     fn a_dot_with_a_label_is_whole_without_it() {
-        let cost = Cost::new(Detail::Dot, 0, 0, 10);
+        let cost = Cost::new(Detail::Dot, 0, 0, 10, 0, 0);
         assert!(
             whole(&cost, &Grant::new(Detail::Dot, false)),
             "a dot never paints a label"
@@ -590,10 +885,10 @@ mod tests {
         let at0 = Rect::new(0.0, 0.0, 100.0, 100.0);
         let shifted = Rect::new(-1.0, -1.0, 99.0, 99.0);
         assert!(
-            path_cost(0, at0, 0.0, clip) > path_cost(0, shifted, 0.0, clip),
+            path_cost(0, at0, 0.0, clip).bytes > path_cost(0, shifted, 0.0, clip).bytes,
             "the shift loses tiles"
         );
-        assert!(path_cost_near(0, shifted, 0.0, clip) >= path_cost(0, at0, 0.0, clip));
+        assert!(path_cost_near(0, shifted, 0.0, clip).bytes >= path_cost(0, at0, 0.0, clip).bytes);
     }
 
     #[test]
@@ -604,16 +899,18 @@ mod tests {
         let narrow = Rect::new(0.5, 0.5, 1024.0, 1024.0);
         assert_eq!(cell_min(wide.width(), wide.height()), 32.0);
         assert_eq!(cell_min(narrow.width(), narrow.height()), 16.0);
-        assert!(path_cost_near(0, wide, 1.0e5, clip) >= path_cost(0, narrow, 1.0e5, clip));
+        assert!(
+            path_cost_near(0, wide, 1.0e5, clip).bytes >= path_cost(0, narrow, 1.0e5, clip).bytes
+        );
     }
 
     #[test]
     fn a_non_finite_near_price_is_the_maximum() {
         let clip = Rect::new(0.0, 0.0, 10.0, 10.0);
         let endless = Rect::new(f64::NEG_INFINITY, 0.0, 1.0, 1.0);
-        assert_eq!(path_cost_near(1, endless, 1.0, clip), u64::MAX);
+        assert_eq!(path_cost_near(1, endless, 1.0, clip), PathCost::MAX);
         let unit = Rect::new(0.0, 0.0, 1.0, 1.0);
-        assert_eq!(path_cost_near(1, unit, f64::NAN, clip), u64::MAX);
+        assert_eq!(path_cost_near(1, unit, f64::NAN, clip), PathCost::MAX);
     }
 
     #[test]
@@ -624,7 +921,7 @@ mod tests {
         let near = Rect::new(100.0, 100.0, 100.0 + side, 100.0 + side);
         let n = NEAR_PX;
         let fresh = Rect::new(near.x0 - n, near.y0 - n, near.x1 + n, near.y1 + n);
-        assert!(path_cost_near(0, near, 0.0, clip) >= path_cost(0, fresh, 0.0, clip));
+        assert!(path_cost_near(0, near, 0.0, clip).bytes >= path_cost(0, fresh, 0.0, clip).bytes);
     }
 
     /// A shift within reach, its endpoints drawn as often as the interior.
@@ -657,7 +954,224 @@ mod tests {
                 path_cost_near(curves, near, l1, clip),
                 path_cost(curves, fresh, l1, clip),
             );
-            prop_assert!(n >= f, "near {n} < fresh {f} for {near:?} vs {fresh:?} in {clip:?}");
+            prop_assert!(n.bytes >= f.bytes, "near {} < fresh {} for {near:?} vs {fresh:?} in {clip:?}", n.bytes, f.bytes);
+            prop_assert!(n.shade >= f.shade, "near shade {} < fresh {} for {near:?} vs {fresh:?} in {clip:?}", n.shade, f.shade);
         }
+    }
+
+    /// gpui-pre 0.3.16's cell pick for a path whose curves span `x0..x1` by `y0..y1` device px:
+    /// `Grid::covering`'s sizing, floor included, then `cell_size`, in f32 as GPUI runs them.
+    fn gpui_pick(curves: u64, l1: f64, x0: f64, y0: f64, x1: f64, y1: f64) -> f64 {
+        const MARGIN: f32 = 0.5 + 1.0 / 256.0;
+        let left = (x0 as f32 - MARGIN).floor();
+        let top = (y0 as f32 - MARGIN).floor();
+        let (sx, sy) = (x1 as f32 + MARGIN - left, y1 as f32 + MARGIN - top);
+        let (curves, length) = (curves as f32, l1 as f32);
+        let grid_cells = |c: f32| ((sx / c).floor() + 1.0) * ((sy / c).floor() + 1.0);
+        let extent = sx.max(sy);
+        let mut c: f32 = 16.0;
+        while grid_cells(c) > 4096.0 {
+            c *= 2.0;
+        }
+        let mut best = (f32::INFINITY, c);
+        loop {
+            let listings = if c >= extent {
+                curves
+            } else {
+                curves + length / c
+            };
+            let area = c.min(sx) * c.min(sy) / 2.0;
+            let empty = (grid_cells(c) - listings).max(0.0);
+            let cost = listings * (320.0 + area) + empty * 95.0;
+            if cost < best.0 {
+                best = (cost, c);
+            }
+            if c >= extent {
+                return f64::from(best.1);
+            }
+            c *= 2.0;
+        }
+    }
+
+    /// Checks GPUI's pick for the box at `(x0, y0)` sized `w` by `h`, each edge moved by its
+    /// entry of `moves` (left, top, right, bottom), lies in the box's near bracket. An
+    /// inverted box is skipped.
+    fn pick_in_bracket(
+        curves: u64,
+        l1: f64,
+        (x0, y0, w, h): (f64, f64, f64, f64),
+        moves: [f64; 4],
+    ) -> Result<(), TestCaseError> {
+        let [l, t, r, b] = moves;
+        let (fx0, fy0, fx1, fy1) = (x0 + l, y0 + t, x0 + w + r, y0 + h + b);
+        if fx0 > fx1 || fy0 > fy1 {
+            return Ok(());
+        }
+        let Some(br) = bracket(curves, w, h, l1, NEAR_PX) else {
+            return Err(TestCaseError::fail(format!(
+                "no bracket: {curves} curves, {w} x {h}"
+            )));
+        };
+        let pick = gpui_pick(curves, l1, fx0, fy0, fx1, fy1);
+        prop_assert!(
+            br.lo_cell() <= pick && pick <= br.hi_cell(),
+            "pick {pick} outside {}..{} for {curves} curves, l1 {l1}, {w} x {h} at ({x0}, {y0}) moved {moves:?}",
+            br.lo_cell(),
+            br.hi_cell()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_box_its_margined_grid_and_a_thin_box_pick_inside_their_bracket_at_every_origin() {
+        // A 144 x 28 box, the box whose margined grid is 144 x 28, and a thin 28.53 x 6.71 box.
+        let cases = [
+            (4, 179.0, 144.0, 28.0),
+            (4, 179.0, 144.0 - 2.0 * MARGIN_PX, 28.0 - 2.0 * MARGIN_PX),
+            (2, 52.4, 28.53, 6.71),
+        ];
+        let moves = [-NEAR_PX, -0.5, 0.0, 0.5, NEAR_PX];
+        for (curves, l1, w, h) in cases {
+            for i in 0..16 {
+                for j in 0..16 {
+                    let origin = (100.0 + f64::from(i) / 16.0, 50.0 + f64::from(j) / 16.0);
+                    for m in 0..625_u32 {
+                        let at = |k: u32| moves[(m / 5_u32.pow(k) % 5) as usize];
+                        let edges = [at(0), at(1), at(2), at(3)];
+                        pick_in_bracket(curves, l1, (origin.0, origin.1, w, h), edges).unwrap();
+                    }
+                }
+            }
+        }
+    }
+
+    /// A box side: thin, small, screen-sized and far past the screen, each as often.
+    fn extent() -> impl Strategy<Value = f64> {
+        prop_oneof![0.0_f64..2.0, 0.0_f64..64.0, 0.0_f64..3000.0, 0.0_f64..3.0e4]
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(4096))]
+        #[test]
+        fn gpui_picks_inside_the_bracket_for_every_box_within_reach(
+            curves in prop_oneof![1_u64..=16, 1_u64..=5000],
+            w in extent(), h in extent(),
+            fill in 0.0_f64..=1.0,
+            x0 in -4096.0_f64..4096.0, y0 in -4096.0_f64..4096.0,
+            n0 in reach(), n1 in reach(), n2 in reach(), n3 in reach(),
+        ) {
+            // A monotone curve inside the box crosses at most its half-perimeter in L1.
+            let l1 = fill * curves as f64 * (w + h);
+            pick_in_bracket(curves, l1, (x0, y0, w, h), [n0, n1, n2, n3])?;
+            let exact = bracket(curves, w, h, l1, 0.0).unwrap();
+            let pick = gpui_pick(curves, l1, x0, y0, x0 + w, y0 + h);
+            prop_assert!(
+                exact.lo_cell() <= pick && pick <= exact.hi_cell(),
+                "exact box: pick {pick} outside {exact:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_bracket_and_charge_match_the_hand_count() {
+        // 100 x 100 at (10, 10), exact reach: d is 102 x 102; narrow 101.008 keeps 16 px cells.
+        let clip = Rect::new(0.0, 0.0, 2560.0, 1600.0);
+        let b = Rect::new(10.0, 10.0, 110.0, 110.0);
+        // Ten curves, no length: U = 10 (320 + 128) + 49 * 95, t = 1187, so 32 px is the last fit.
+        let tight = bracket(10, 100.0, 100.0, 0.0, 0.0);
+        assert_eq!(tight, Some(Bracket::new(4, 5)), "non-vacuous bracket");
+        // S1(32) = 30 listings * 32^2 + 102^2 beats S1(16) and stays under S2 = 11 * 102^2.
+        assert_eq!(
+            shade(10, b, 0.0, clip, 0.0, tight),
+            30 * 32 * 32 + 102 * 102,
+            "S1 wins"
+        );
+        // One long curve: the bound is vacuous, so c_hi is the loop end on grown, 128.
+        let long = bracket(1, 100.0, 100.0, 1.0e6, 0.0);
+        assert_eq!(long, Some(Bracket::new(4, 7)), "vacuous bracket");
+        // S1 peaks at 16 * 32^2 + 102^2 = 26788 over S2 = 2 * 102^2.
+        assert_eq!(
+            shade(1, b, 1.0e6, clip, 0.0, long),
+            2 * 102 * 102,
+            "S2 wins"
+        );
+    }
+
+    #[test]
+    fn a_price_carries_the_shade_of_its_own_bracket() {
+        let clip = Rect::new(0.0, 0.0, 2560.0, 1600.0);
+        let b = Rect::new(10.0, 10.0, 110.0, 110.0);
+        let exact = path_cost(10, b, 0.0, clip);
+        assert_eq!(
+            exact.shade,
+            shade(10, b, 0.0, clip, 0.0, bracket(10, 100.0, 100.0, 0.0, 0.0)),
+            "fresh"
+        );
+        let near = path_cost_near(10, b, 0.0, clip);
+        let br = bracket(10, 100.0, 100.0, 0.0, NEAR_PX);
+        assert_eq!(near.shade, shade(10, b, 0.0, clip, NEAR_PX, br), "near");
+        assert_eq!(
+            near,
+            path_cost_near_in(10, b, 0.0, clip, br),
+            "near is near_in with its bracket"
+        );
+        assert_eq!(
+            near.bytes,
+            path_cost_near_in(10, b, 0.0, clip, None).bytes,
+            "bytes ignore the bracket"
+        );
+    }
+
+    #[test]
+    fn a_set_off_the_canvas_shades_nothing() {
+        let clip = Rect::new(0.0, 0.0, 2560.0, 1600.0);
+        let far = Rect::new(5000.0, 5000.0, 5100.0, 5100.0);
+        let br = bracket(4, 100.0, 100.0, 100.0, NEAR_PX);
+        assert_eq!(
+            shade(4, far, 100.0, clip, NEAR_PX, br),
+            0,
+            "d misses the clip"
+        );
+    }
+
+    #[test]
+    fn non_finite_input_shades_at_the_maximum() {
+        let clip = Rect::new(0.0, 0.0, 10.0, 10.0);
+        let unit = Rect::new(0.0, 0.0, 1.0, 1.0);
+        assert_eq!(bracket(1, f64::NAN, 1.0, 1.0, NEAR_PX), None, "NaN side");
+        assert_eq!(
+            bracket(1, 1.0, 1.0, f64::INFINITY, NEAR_PX),
+            None,
+            "infinite length"
+        );
+        let br = bracket(1, 1.0, 1.0, 1.0, NEAR_PX);
+        let endless = Rect::new(f64::NEG_INFINITY, 0.0, 1.0, 1.0);
+        assert_eq!(
+            shade(1, endless, 1.0, clip, NEAR_PX, br),
+            u64::MAX,
+            "infinite bounds"
+        );
+        assert_eq!(
+            shade(1, unit, f64::NAN, clip, NEAR_PX, br),
+            u64::MAX,
+            "NaN length"
+        );
+        assert_eq!(
+            shade(1, unit, 1.0, clip, NEAR_PX, None),
+            u64::MAX,
+            "no bracket"
+        );
+    }
+
+    #[test]
+    fn a_shade_past_u64_saturates() {
+        let clip = Rect::new(0.0, 0.0, 2560.0, 1600.0);
+        let br = bracket(u64::MAX, 2560.0, 1600.0, 0.0, 0.0);
+        assert!(br.is_some(), "a finite box brackets");
+        assert_eq!(
+            shade(u64::MAX, clip, 0.0, clip, 0.0, br),
+            u64::MAX,
+            "saturates"
+        );
     }
 }

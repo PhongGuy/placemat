@@ -102,7 +102,7 @@ pub fn leaf_name(e: &Element) -> String {
     let later: Vec<&str> = lines.filter(|l| !l.is_empty()).collect();
     if capped.len() < first.len() || !later.is_empty() {
         let hidden = text::first_hidden_past(first, NAME_MAX_CHARS)
-            .or_else(|| later.iter().find_map(|l| text::first_hidden_past(l, 0)));
+            .or_else(|| first_hidden(&later));
         push_cut(&mut name, hidden);
     }
     name.push_str(&mixed_scripts(text.unwrap_or_default()));
@@ -126,16 +126,11 @@ pub fn leaf_description(e: &Element) -> Option<String> {
     let mut left = DESCRIPTION_MAX_CHARS;
     let mut out = String::new();
     for (i, line) in lines.iter().enumerate() {
-        let rest = &lines[i + 1..];
         if i > 0 {
             if left == 0 {
-                if lines[i..].iter().any(|l| !l.is_empty()) {
-                    push_cut(
-                        &mut out,
-                        lines[i..]
-                            .iter()
-                            .find_map(|l| text::first_hidden_past(l, 0)),
-                    );
+                let dropped = &lines[i..];
+                if dropped.iter().any(|l| !l.is_empty()) {
+                    push_cut(&mut out, first_hidden(dropped));
                 }
                 break;
             }
@@ -145,8 +140,8 @@ pub fn leaf_description(e: &Element) -> Option<String> {
         let kept: String = line.chars().take(left).collect();
         out.push_str(&text::display(&kept));
         if kept.len() < line.len() {
-            let hidden = text::first_hidden_past(line, left)
-                .or_else(|| rest.iter().find_map(|l| text::first_hidden_past(l, 0)));
+            let hidden =
+                text::first_hidden_past(line, left).or_else(|| first_hidden(&lines[i + 1..]));
             push_cut(&mut out, hidden);
             break;
         }
@@ -173,6 +168,11 @@ fn label_of(e: &Element) -> (&'static str, Option<&str>) {
 fn source_lines(text: &str) -> impl Iterator<Item = &str> {
     text.split('\n')
         .map(|line| line.strip_suffix('\r').unwrap_or(line))
+}
+
+/// The first hidden code point of `lines`, in reading order.
+fn first_hidden(lines: &[&str]) -> Option<char> {
+    lines.iter().find_map(|l| text::first_hidden_past(l, 0))
 }
 
 /// Ends `out` with the cut mark and, when the cut dropped one, the hidden code point's tag.

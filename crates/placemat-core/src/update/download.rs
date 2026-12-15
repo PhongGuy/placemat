@@ -171,6 +171,7 @@ mod tests {
                 artifact: Duration::from_secs(2),
             },
             allow_loopback_http: false,
+            notes_asset: None,
         };
         let claim = crate::update::Claim::new(dir.path()).unwrap();
         let got = download(&a, &claim, |_, _| {});
@@ -211,6 +212,7 @@ mod tests {
                 artifact: Duration::from_secs(2),
             },
             allow_loopback_http: false,
+            notes_asset: None,
         };
         let claim = crate::update::Claim::new(dir.path()).unwrap();
         let text = download(&a, &claim, |_, _| {}).unwrap_err().to_string();
@@ -254,6 +256,7 @@ mod tests {
                 artifact: Duration::from_secs(5),
             },
             allow_loopback_http: true,
+            notes_asset: None,
         };
         let claim = crate::update::Claim::new(dir.path()).unwrap();
         let staged = download(&a, &claim, |_, _| {}).unwrap();

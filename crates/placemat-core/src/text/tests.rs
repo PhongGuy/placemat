@@ -1,7 +1,9 @@
-//! The hidden set: every table edge, the kept contexts, flags, and the round trip.
+//! The hidden set: every table edge, the kept contexts, flags, and the round trip; then the
+//! words that mix lookalike scripts.
 
 use super::{
-    HIDDEN, Piece, UNIFIED_IDEOGRAPH, display, first_hidden_past, is_hidden, pieces, shown, tag,
+    HIDDEN, Piece, UNIFIED_IDEOGRAPH, common_letter_script, display, first_hidden_past, is_hidden,
+    lookalike_scripts, lookalike_words, pieces, shown, tag,
 };
 
 const ENGLAND: &str = "\u{1F3F4}\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}";
@@ -267,4 +269,85 @@ fn first_hidden_past_judges_a_selector_by_what_stands_before_the_offset() {
         first_hidden_past("\u{2764}\u{FE0F}\u{FE0F}", 2),
         Some('\u{FE0F}')
     );
+}
+
+/// The flagged words of `s`, as text.
+fn flagged(s: &str) -> Vec<&str> {
+    lookalike_words(s).map(|r| &s[r]).collect()
+}
+
+#[test]
+fn a_word_mixing_latin_with_cyrillic_or_greek_is_flagged() {
+    // Cyrillic U+0430 and Greek U+03BF stand for Latin a and o.
+    let cases = [
+        ("p\u{430}ypal", vec!["p\u{430}ypal"]),
+        ("go to g\u{3BF}ogle.com now", vec!["g\u{3BF}ogle"]),
+        (
+            "\u{43F}\u{440}\u{438}\u{3B2}\u{3B5}\u{442}",
+            vec!["\u{43F}\u{440}\u{438}\u{3B2}\u{3B5}\u{442}"],
+        ),
+        ("ok, p\u{430}y; \u{3BF}k!", vec!["p\u{430}y", "\u{3BF}k"]),
+    ];
+    for (s, want) in cases {
+        assert_eq!(flagged(s), want, "{s:?}");
+    }
+}
+
+#[test]
+fn the_ranges_are_byte_ranges_of_whole_words() {
+    let s = "see p\u{430}ypal and c\u{430}t";
+    let ranges: Vec<_> = lookalike_words(s).collect();
+    assert_eq!(ranges, [4..11, 16..20]);
+}
+
+#[test]
+fn single_script_words_and_allowed_mixes_are_quiet() {
+    for s in [
+        "plain ascii, with punctuation!",
+        "Hello \u{41F}\u{440}\u{438}\u{432}\u{435}\u{442}",
+        "\u{6771}\u{4EAC}Tokyo",
+        "\u{30E9}\u{30FC}\u{30E1}\u{30F3}",
+        "\u{6642}\u{3005}",
+        "\u{645}\u{631}\u{62D}\u{628}\u{627} abc",
+        "\u{E6}\u{F8}\u{E5}",
+        "cafe\u{301}",
+        "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467} family",
+        "\u{2211}x\u{B2}",
+        "\u{663}4",
+        "",
+    ] {
+        assert_eq!(flagged(s), Vec::<&str>::new(), "{s:?}");
+    }
+}
+
+#[test]
+fn punctuation_ends_a_word_and_a_combining_mark_never_does() {
+    // Each side of the hyphen is one script, so nothing mixes.
+    assert!(flagged("abc-\u{430}\u{431}\u{432}").is_empty());
+    // A combining acute on the Cyrillic letter stays inside the word.
+    assert_eq!(flagged("p\u{430}\u{301}y"), ["p\u{430}\u{301}y"]);
+}
+
+#[test]
+fn lookalike_scripts_names_the_mixed_scripts_in_reading_order() {
+    assert!(lookalike_scripts("plain").is_empty());
+    assert!(lookalike_scripts("Hello \u{41F}\u{440}\u{438}").is_empty());
+    assert_eq!(lookalike_scripts("p\u{430}ypal"), ["Latin", "Cyrillic"]);
+    assert_eq!(
+        lookalike_scripts("\u{3BF}k p\u{430}y \u{3BF}\u{430}"),
+        ["Greek", "Latin", "Cyrillic"]
+    );
+}
+
+#[test]
+fn the_letter_fast_path_agrees_with_the_script_tables() {
+    use unicode_script::{ScriptExtension, UnicodeScript};
+    let mut covered = 0;
+    for c in (0xC0..=0x4FF).filter_map(char::from_u32) {
+        if let Some(script) = common_letter_script(c) {
+            assert_eq!(c.script_extension(), ScriptExtension::from(script), "{c:?}");
+            covered += 1;
+        }
+    }
+    assert!(covered > 500, "{covered}");
 }

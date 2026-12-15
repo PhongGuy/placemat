@@ -375,6 +375,8 @@ struct Entry {
     built: rough::Built,
     /// Whether the source label or text, uncut, shows a hidden-character tag.
     hidden: bool,
+    /// Whether a word of the source label or text, uncut, mixes lookalike scripts.
+    lookalike: bool,
 }
 
 /// A board's cached geometry in paint order, culled by a flat bounds scan.
@@ -691,6 +693,21 @@ impl Scene {
         self.entries.iter().filter(|e| e.hidden).map(|e| &e.id)
     }
 
+    /// Elements whose label or text has a word mixing lookalike scripts, as
+    /// [`crate::text::lookalike_words`] judges it, in paint order; the whole source is read.
+    pub fn lookalike_labels(&self) -> impl Iterator<Item = &ElementId> {
+        self.entries.iter().filter(|e| e.lookalike).map(|e| &e.id)
+    }
+
+    /// The elements in [`Scene::hidden_labels`] or [`Scene::lookalike_labels`], each once, in
+    /// paint order.
+    pub fn findings(&self) -> impl Iterator<Item = &ElementId> {
+        self.entries
+            .iter()
+            .filter(|e| e.hidden || e.lookalike)
+            .map(|e| &e.id)
+    }
+
     /// One element's world bounds.
     pub fn bounds_of(&self, id: &ElementId) -> Option<Rect> {
         let &i = self.index.get(id)?;
@@ -732,6 +749,7 @@ fn entry(e: &Element, board: &Board, m: &dyn TextMeasure) -> Entry {
         targets,
         built: rough::build(e, board, m),
         hidden: source.is_some_and(label::shows_hidden),
+        lookalike: source.is_some_and(|s| crate::text::lookalike_words(s).next().is_some()),
     }
 }
 

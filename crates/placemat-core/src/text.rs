@@ -217,5 +217,10 @@ impl<'a> Iterator for Pieces<'a> {
     }
 }
 
+mod lookalike;
+#[cfg(test)]
+use lookalike::common_letter_script;
+pub use lookalike::{lookalike_scripts, lookalike_words};
+
 #[cfg(test)]
 mod tests;

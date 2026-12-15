@@ -1,4 +1,5 @@
-//! The perf fixtures, pinned to their generator, and a printed 10,000-element scan timing.
+//! The perf fixtures, pinned to their generator, and printed timings of the 10,000-element
+//! scan and of the lookalike-script scan over as many labels.
 
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -102,6 +103,38 @@ fn scan_benchmark() {
     println!(
         "scan of 10,000 elements, {expected} visible: median {:?}",
         times[50]
+    );
+}
+
+/// The median time of 101 lookalike scans over every label in `labels`, checking each scan
+/// finds `expected` flagged words.
+fn time_lookalike_scan(labels: &[String], expected: usize) -> std::time::Duration {
+    let mut times = Vec::new();
+    for _ in 0..101 {
+        let start = Instant::now();
+        let n: usize = labels
+            .iter()
+            .map(|l| placemat_core::text::lookalike_words(l).count())
+            .sum();
+        times.push(start.elapsed());
+        assert_eq!(n, expected, "flagged words in one scan");
+    }
+    times.sort();
+    times[50]
+}
+
+#[test]
+#[ignore = "release timing: heavy make core-perf"]
+fn lookalike_scan_benchmark() {
+    // The grid's own labels are ASCII; a second set of 10,000 makes every label walk its words.
+    let ascii: Vec<String> = (0..10_000).map(|i| format!("Label {i}")).collect();
+    let mixed: Vec<String> = (0..10_000)
+        .map(|i| format!("Caf\u{e9} {i} \u{41f}\u{440}\u{438}\u{432}\u{435}\u{442} p\u{430}ypal \u{6771}\u{4eac}"))
+        .collect();
+    println!(
+        "lookalike scan of 10,000 labels: ascii median {:?}, non-ascii median {:?}",
+        time_lookalike_scan(&ascii, 0),
+        time_lookalike_scan(&mixed, 10_000)
     );
 }
 

@@ -189,3 +189,109 @@ fn every_text_is_cleaned() {
     assert_eq!(g.items()[0].text(), "<U+202E>evil");
     assert_eq!(g.items()[1].text().chars().count(), 500);
 }
+
+#[test]
+fn wrong_typed_fields_and_an_empty_previous_are_invalid() {
+    let release = |extra: serde_json::Value| {
+        let mut r =
+            json!({"version": "1.0.0", "groups": [{"kind": "features", "items": [{"text": "a"}]}]});
+        for (k, v) in extra.as_object().unwrap() {
+            r[k] = v.clone();
+        }
+        json!({"schema": 1, "releases": [r]})
+    };
+    let item = |pr: serde_json::Value| json!({"groups": [{"kind": "features", "items": [{"text": "a", "pr": pr}]}]});
+    for doc in [
+        release(json!({"version": 1})),
+        release(item(json!("1"))),
+        release(item(json!(-1))),
+        release(json!({"date": 5})),
+        release(json!({"previous": ""})),
+    ] {
+        assert!(
+            matches!(parse(doc.clone()), Err(NotesError::Invalid(_))),
+            "{doc}"
+        );
+    }
+}
+
+fn versions(b: &placemat_core::update::Between) -> Vec<&str> {
+    b.releases().iter().map(|e| e.version()).collect()
+}
+
+fn notes(pairs: &[(&str, Option<&str>)]) -> ReleaseNotes {
+    ReleaseNotes::parse(notes_doc(pairs).as_bytes()).unwrap()
+}
+
+#[test]
+fn between_lists_only_newer_releases_newest_first() {
+    let n = notes(&[
+        ("1.3.0", Some("1.2.0")),
+        ("1.2.0", Some("1.1.0")),
+        ("1.1.0", Some("1.0.0")),
+    ]);
+    let b = n.between("1.0.0");
+    assert_eq!(
+        (versions(&b), b.older_on_release_page()),
+        (vec!["1.3.0", "1.2.0", "1.1.0"], false)
+    );
+    let b = n.between("1.1.0");
+    assert_eq!(
+        (versions(&b), b.older_on_release_page()),
+        (vec!["1.3.0", "1.2.0"], false)
+    );
+    let b = n.between("1.3.0");
+    assert_eq!(
+        (versions(&b), b.older_on_release_page()),
+        (Vec::<&str>::new(), false)
+    );
+}
+
+#[test]
+fn a_gap_below_the_oldest_shown_points_at_the_release_page() {
+    let n = notes(&[("1.3.0", Some("1.2.0")), ("1.2.0", Some("1.1.0"))]);
+    let b = n.between("1.0.0");
+    assert_eq!(
+        (versions(&b), b.older_on_release_page()),
+        (vec!["1.3.0", "1.2.0"], true)
+    );
+    let b = n.between("1.1.0");
+    assert!(!b.older_on_release_page());
+}
+
+#[test]
+fn twenty_listed_and_an_older_install_shows_the_older_link() {
+    let n = ReleaseNotes::parse(notes_doc(&chain(20)[..19]).as_bytes()).unwrap();
+    let b = n.between("1.0.0");
+    assert_eq!(b.releases().len(), 19);
+    assert!(!b.older_on_release_page());
+    let b = n.between("0.9.0");
+    assert!(b.older_on_release_page());
+}
+
+#[test]
+fn the_first_release_has_nothing_older() {
+    let n = notes(&[("0.2.0", Some("0.1.0")), ("0.1.0", None)]);
+    let b = n.between("0.0.1");
+    assert_eq!(
+        (versions(&b), b.older_on_release_page()),
+        (vec!["0.2.0", "0.1.0"], false)
+    );
+}
+
+#[test]
+fn an_install_that_is_not_semver_sees_everything_and_the_link() {
+    let n = notes(&[("1.1.0", Some("1.0.0")), ("1.0.0", None)]);
+    let b = n.between("dev");
+    assert_eq!(
+        (versions(&b), b.older_on_release_page()),
+        (vec!["1.1.0", "1.0.0"], true)
+    );
+}
+
+#[test]
+fn build_metadata_and_pre_releases_follow_semver_precedence() {
+    let n = notes(&[("1.2.0", Some("1.1.0"))]);
+    assert!(n.between("1.2.0+local").releases().is_empty());
+    assert_eq!(versions(&n.between("1.2.0-dev")), ["1.2.0"]);
+}

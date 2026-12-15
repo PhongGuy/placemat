@@ -44,7 +44,7 @@ const TEXT_CAP: usize = 500;
 /// the ends are trimmed, hidden code points become visible tags, and the result is cut to
 /// TEXT_CAP chars without splitting a tag.
 pub(crate) fn clean(s: &str) -> String {
-    // Pieces judges the raw string, so a selector after a line break stays stray. Spacing is
+    // Pieces judges the left-trimmed string, before any folding, so a selector after a line break stays stray. Spacing is
     // folded during the walk: a pending space is written only before the next shown unit,
     // which trims both ends and collapses runs, and the cap counts that space with the unit.
     let mut out = String::new();
@@ -134,6 +134,27 @@ pub struct ReleaseNotes {
     releases: Vec<ReleaseEntry>,
 }
 
+/// The releases newer than an install, and whether the list reaches back to it.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Between {
+    releases: Vec<ReleaseEntry>,
+    older_on_release_page: bool,
+}
+
+impl Between {
+    /// The releases strictly newer than the install, newest first.
+    pub fn releases(&self) -> &[ReleaseEntry] {
+        &self.releases
+    }
+
+    /// Whether releases between the install and the oldest shown one are missing, so the
+    /// release page should be offered for them.
+    pub fn older_on_release_page(&self) -> bool {
+        self.older_on_release_page
+    }
+}
+
 /// One release in the notes.
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -141,6 +162,7 @@ pub struct ReleaseEntry {
     version: String,
     parsed: Version,
     previous: Option<String>,
+    parsed_previous: Option<Version>,
     date: Option<String>,
     intro: Option<String>,
     groups: Vec<Group>,
@@ -213,7 +235,7 @@ impl ReleaseNotes {
             .find(|w| w[0].parsed.cmp_precedence(&w[1].parsed) != Ordering::Greater)
         {
             return Err(NotesError::Invalid(format!(
-                "{} is listed before {}",
+                "{:?} is listed before {:?}",
                 pair[0].version, pair[1].version
             )));
         }
@@ -224,6 +246,35 @@ impl ReleaseNotes {
     pub fn releases(&self) -> &[ReleaseEntry] {
         &self.releases
     }
+
+    /// The releases strictly newer than `installed`, newest first. `older_on_release_page` is
+    /// true when `installed` is not semver, or the oldest shown release's `previous` is newer
+    /// than `installed`.
+    pub fn between(&self, installed: &str) -> Between {
+        let installed = Version::parse(installed).ok();
+        let newer = |v: &Version| {
+            installed
+                .as_ref()
+                .is_none_or(|i| v.cmp_precedence(i) == Ordering::Greater)
+        };
+        // Parse already holds the releases newest first, so filtering keeps that order.
+        let releases: Vec<ReleaseEntry> = self
+            .releases
+            .iter()
+            .filter(|e| newer(&e.parsed))
+            .cloned()
+            .collect();
+        // The list reaches the install unless its oldest release names a predecessor still
+        // newer than it; an empty list has nothing missing, and no predecessor means the first.
+        let older_on_release_page = installed.is_none()
+            || releases
+                .last()
+                .is_some_and(|oldest| oldest.parsed_previous.as_ref().is_some_and(newer));
+        Between {
+            releases,
+            older_on_release_page,
+        }
+    }
 }
 
 impl ReleaseEntry {
@@ -231,13 +282,12 @@ impl ReleaseEntry {
         let version = clean(&raw.version);
         let parsed = semver(&version)?;
         let previous = raw.previous.as_deref().map(clean);
-        if let Some(p) = &previous {
-            semver(p)?;
-        }
+        let parsed_previous = previous.as_deref().map(semver).transpose()?;
         Ok(ReleaseEntry {
             version,
             parsed,
             previous,
+            parsed_previous,
             date: non_empty(raw.date.as_deref()),
             intro: non_empty(raw.intro.as_deref()),
             groups: raw.groups.into_iter().filter_map(Group::from_raw).collect(),

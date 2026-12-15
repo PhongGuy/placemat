@@ -1,5 +1,7 @@
 //! The words and buttons of the update notice.
 
+use placemat_core::update::ReleaseNotes;
+
 use super::Notice;
 use crate::viewer::notice::clean;
 
@@ -88,4 +90,77 @@ pub fn notice_buttons(notice: &Notice<'_>) -> &'static [NoticeButton] {
             &[DownloadPage, Later]
         }
     }
+}
+
+/// One group of changes in the notes dialog.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GroupLines {
+    /// The group's title.
+    pub title: String,
+    /// One bulleted line per change, with its pull request number when present.
+    pub items: Vec<String>,
+}
+
+/// One release in the notes dialog.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReleaseLines {
+    /// "Placemat X.Y.Z", with the date in brackets when the notes give one.
+    pub heading: String,
+    /// The release's opening sentence, if any.
+    pub intro: Option<String>,
+    /// The groups of changes, in the notes' order.
+    pub groups: Vec<GroupLines>,
+}
+
+/// The words of the notes dialog.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotesBody {
+    /// The releases newer than the install, newest first.
+    pub releases: Vec<ReleaseLines>,
+    /// Whether some releases are missing and the dialog points at the release list.
+    pub older: bool,
+}
+
+/// The dialog's words for the releases in `notes` newer than `installed`. Core has already
+/// cleaned the text, so this only lays it out.
+pub fn notes_body(notes: &ReleaseNotes, installed: &str) -> NotesBody {
+    let between = notes.between(installed);
+    let releases = between
+        .releases()
+        .iter()
+        .map(|r| ReleaseLines {
+            heading: match r.date() {
+                Some(date) => format!("Placemat {} ({date})", r.version()),
+                None => format!("Placemat {}", r.version()),
+            },
+            intro: r.intro().map(str::to_owned),
+            groups: r
+                .groups()
+                .iter()
+                .map(|g| GroupLines {
+                    title: g.title().to_owned(),
+                    items: g
+                        .items()
+                        .iter()
+                        .map(|i| match i.pr() {
+                            Some(pr) => format!("\u{2022} {} (#{pr})", i.text()),
+                            None => format!("\u{2022} {}", i.text()),
+                        })
+                        .collect(),
+                })
+                .collect(),
+        })
+        .collect();
+    NotesBody {
+        releases,
+        older: between.older_on_release_page(),
+    }
+}
+
+/// The element id of the `n`th release in the dialog, counting from the newest.
+pub fn release_id(n: usize) -> String {
+    format!("update-notes-release:{n}")
 }

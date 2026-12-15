@@ -20,7 +20,10 @@ pub use notes::{Notes, NotesView};
 pub use quit::{
     Launcher, QuitInstall, SystemLauncher, install_at_quit, installer_command, relaunch_command,
 };
-pub use text::{NoticeButton, notice_buttons, notice_text};
+pub use text::{
+    GroupLines, NotesBody, NoticeButton, ReleaseLines, notes_body, notice_buttons, notice_text,
+    release_id,
+};
 
 /// How long the checker waits between feed checks.
 const CHECK_EVERY: Duration = Duration::from_secs(24 * 60 * 60);

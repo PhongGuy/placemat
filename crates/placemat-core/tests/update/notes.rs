@@ -1,7 +1,7 @@
 //! `ReleaseNotes::parse` and `between`: the notes.json contract.
 
 use crate::support::{chain, notes_doc};
-use placemat_core::update::{NotesError, NotesKind, ReleaseNotes};
+use placemat_core::update::{NotesError, NotesKind, RELEASES_URL, ReleaseNotes, release_page};
 use serde_json::json;
 
 fn parse(v: serde_json::Value) -> Result<ReleaseNotes, NotesError> {
@@ -380,4 +380,30 @@ fn the_release_scripts_notes_json_parses() {
     let b = n.between("0.1.0");
     assert_eq!(b.releases().len(), 2);
     assert!(!b.older_on_release_page());
+}
+
+#[test]
+fn release_page_links_only_plain_versions_to_their_tag() {
+    assert_eq!(
+        RELEASES_URL,
+        "https://github.com/PhongGuy/placemat/releases"
+    );
+    assert_eq!(
+        release_page("0.3.0"),
+        "https://github.com/PhongGuy/placemat/releases/tag/v0.3.0"
+    );
+    for odd in [
+        "",
+        "v0.3.0",
+        "0.3",
+        "01.2.3",
+        "0.3.0-rc.1",
+        "0.3.0+build",
+        "0.3.0/../../evil",
+        "0.3.0<U+202E>",
+        " 0.3.0",
+        "http://127.0.0.1/x",
+    ] {
+        assert_eq!(release_page(odd), RELEASES_URL, "{odd:?}");
+    }
 }

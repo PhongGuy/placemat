@@ -298,3 +298,86 @@ fn build_metadata_and_pre_releases_follow_semver_precedence() {
     assert!(n.between("1.2.0+local").releases().is_empty());
     assert_eq!(versions(&n.between("1.2.0-dev")), ["1.2.0"]);
 }
+
+// The fixture is what scripts/release-notes.sh writes for a fixed history; its bash test keeps
+// the two in step, so this pins the release pipeline's output to the parser's contract.
+#[test]
+fn the_release_scripts_notes_json_parses() {
+    let n = ReleaseNotes::parse(include_bytes!("../fixtures/notes/pipeline.json")).unwrap();
+    let heads: Vec<_> = n
+        .releases()
+        .iter()
+        .map(|e| (e.version(), e.previous(), e.date(), e.intro()))
+        .collect();
+    assert_eq!(
+        heads,
+        [
+            ("0.3.0", Some("0.2.0"), Some("2026-12-01"), None),
+            (
+                "0.2.0",
+                Some("0.1.0"),
+                Some("2026-11-20"),
+                Some("Two headline changes in one sentence.")
+            ),
+            ("0.1.0", None, Some("2026-11-01"), Some("First release.")),
+        ]
+    );
+    type Row = (NotesKind, String, Vec<(String, Option<u64>)>);
+    let groups = |i: usize| -> Vec<Row> {
+        n.releases()[i]
+            .groups()
+            .iter()
+            .map(|g| {
+                let items = g
+                    .items()
+                    .iter()
+                    .map(|it| (it.text().to_owned(), it.pr()))
+                    .collect();
+                (g.kind(), g.title().to_owned(), items)
+            })
+            .collect()
+    };
+    let s = |t: &str| t.to_owned();
+    assert_eq!(
+        groups(0),
+        [
+            (
+                NotesKind::Features,
+                s("New features"),
+                vec![(s("feat(app): draw arrows on a board"), Some(123))]
+            ),
+            (
+                NotesKind::Fixes,
+                s("Fixes"),
+                vec![
+                    (s("fix: keep snap steady"), Some(124)),
+                    (s("fix: a title with a hidden <U+202E> mark"), Some(125)),
+                ]
+            ),
+            (
+                NotesKind::Other,
+                s("Something new"),
+                vec![(s("odd title"), Some(126))]
+            ),
+        ]
+    );
+    assert_eq!(
+        groups(1),
+        [
+            (
+                NotesKind::Features,
+                s("New features"),
+                vec![(s("feat(grid): sort columns"), Some(200))]
+            ),
+            (
+                NotesKind::Usability,
+                s("Usability and accessibility"),
+                vec![(s("ux: bigger hit targets"), Some(201))]
+            ),
+        ]
+    );
+    assert!(groups(2).is_empty());
+    let b = n.between("0.1.0");
+    assert_eq!(b.releases().len(), 2);
+    assert!(!b.older_on_release_page());
+}

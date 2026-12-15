@@ -92,6 +92,7 @@ test_write_manifest_lists_every_app_target() {
   for f in Placemat_1.2.3_aarch64.app.tar.gz Placemat_1.2.3_x86_64.app.tar.gz; do
     printf '%s' "$f" >"$WORK/update/$f"
   done
+  printf '{"schema":1,"releases":[]}\n' >"$WORK/dist/notes.json"
   write_manifest "$WORK/dist" "$WORK/update" 1.2.3 https://example.invalid/v1.2.3/ || { fail "manifest failed"; return 0; }
   [[ $(jq -r .version "$WORK/update/latest.json") == 1.2.3 ]] || fail "manifest version"
   [[ $(jq -r '.targets | keys | join(",")' "$WORK/update/latest.json") == app-linux-aarch64,app-linux-x86_64,app-macos-aarch64,app-macos-x86_64,app-windows-x86_64 ]] \
@@ -112,6 +113,49 @@ test_linux_container_trusts_its_checkout_before_packaging() {
   trust=$(grep -n 'safe.directory' "$wf" | head -1 | cut -d: -f1 || true)
   pkg=$(grep -n 'run: make package' "$wf" | head -1 | cut -d: -f1 || true)
   [[ -n $trust && -n $pkg && $trust -lt $pkg ]] || fail "release.yml packages Linux before trusting the checkout"
+}
+
+# manifest_fixture <dir>: every update target file for 1.2.3, plus a notes.json in dist/.
+manifest_fixture() {
+  local d=$1 f
+  mkdir -p "$d/dist" "$d/update"
+  for f in placemat_1.2.3_x86_64.AppImage placemat_1.2.3_aarch64.AppImage placemat_1.2.3_x64-setup.exe; do
+    printf '%s' "$f" >"$d/dist/$f"
+  done
+  for f in Placemat_1.2.3_aarch64.app.tar.gz Placemat_1.2.3_x86_64.app.tar.gz; do
+    printf '%s' "$f" >"$d/update/$f"
+  done
+  printf '{"schema":1,"releases":[]}\n' >"$d/dist/notes.json"
+}
+
+test_write_manifest_names_the_release_notes() {
+  local d=$WORK/manifest-notes base=https://github.com/PhongGuy/placemat/releases/download/v1.2.3 m
+  manifest_fixture "$d"
+  bash "$RELEASE_SH" manifest "$d/dist" "$d/update" 1.2.3 "$base" || { fail "manifest failed"; return 0; }
+  m=$d/update/latest.json
+  [[ $(jq -r .notes_asset.url "$m") == "$base/notes.json" ]] || fail "notes url: $(jq -r .notes_asset.url "$m")"
+  [[ $(jq -r .notes_asset.size "$m") == "$(wc -c <"$d/dist/notes.json" | tr -d ' ')" ]] || fail "notes size"
+  [[ $(jq -r '.notes_asset.size | type' "$m") == number ]] || fail "notes size is not a number"
+  [[ $(jq -r .notes_asset.sha256 "$m") == "$(sha256sum "$d/dist/notes.json" | cut -d' ' -f1)" ]] || fail "notes sha256"
+  [[ $(jq -r 'keys | join(" ")' "$m") == "notes_asset pub_date targets version" ]] || fail "manifest keys: $(jq -r 'keys | join(" ")' "$m")"
+  [[ $(jq -r '.notes_asset | keys | join(" ")' "$m") == "sha256 size url" ]] || fail "notes_asset keys"
+}
+
+test_write_manifest_refuses_a_release_without_notes() {
+  local d=$WORK/manifest-nonotes msg
+  manifest_fixture "$d"
+  rm "$d/dist/notes.json"
+  if msg=$(bash "$RELEASE_SH" manifest "$d/dist" "$d/update" 1.2.3 https://example.invalid/v1.2.3 2>&1); then fail "no notes still got a manifest"; fi
+  [[ $msg == *"needs $d/dist/notes.json"* ]] || fail "message: $msg"
+  [[ ! -e $d/update/latest.json ]] || fail "a manifest was left"
+}
+
+test_sums_list_the_release_notes() {
+  local d=$WORK/sums-notes
+  mkdir -p "$d"
+  printf a >"$d/placemat_1.2.3_amd64.deb"; printf '{}\n' >"$d/notes.json"; printf x >"$d/other.json"
+  bash "$RELEASE_SH" sums "$d" || { fail "sums failed"; return 0; }
+  [[ $(cut -d' ' -f3 "$d/SHA256SUMS" | tr '\n' ' ') == "notes.json placemat_1.2.3_amd64.deb " ]] || fail "sums: $(cat "$d/SHA256SUMS")"
 }
 
 for t in $(declare -F | awk '{print $3}' | grep '^test_'); do "$t"; done

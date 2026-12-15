@@ -213,11 +213,12 @@ impl<I> Thinned<I> {
 impl<I: Iterator<Item = Op>> Iterator for Thinned<I> {
     type Item = Op;
 
-    /// At most every op still ahead plus the held and queued ones; at least the queued one.
+    /// At most every op still ahead plus the queued one; at least the queued one. `next`
+    /// never returns with a Line held, so the held one needs no room.
     fn size_hint(&self) -> (usize, Option<usize>) {
-        let waiting = usize::from(self.held.is_some()) + usize::from(self.queued.is_some());
-        let high = self.ops.size_hint().1.and_then(|h| h.checked_add(waiting));
-        (usize::from(self.queued.is_some()), high)
+        let queued = usize::from(self.queued.is_some());
+        let high = self.ops.size_hint().1.and_then(|h| h.checked_add(queued));
+        (queued, high)
     }
 
     fn next(&mut self) -> Option<Op> {
@@ -285,9 +286,10 @@ mod tests {
 
     #[test]
     fn the_size_hint_bounds_what_thinning_still_yields() {
-        let ops = run(&[(0.0, 0.0), (0.5, 0.0), (1.0, 0.0), (2.5, 0.0), (2.6, 0.0)]);
-        // Taken after each op yielded, a Line held back mid-run included, so the hint covers
-        // every state the iterator passes through.
+        let mut ops = run(&[(0.0, 0.0), (0.5, 0.0), (1.0, 0.0), (2.5, 0.0), (2.6, 0.0)]);
+        // The Move ends a run whose last Line was held back, so it waits queued behind that
+        // Line; the hint is read after each yield, that queued state included.
+        ops.push(Op::Move(10.0, 0.0));
         for taken in 0..=kept(&ops, 2.0).len() {
             let mut it = thinned(ops.iter().copied(), 2.0);
             it.by_ref().take(taken).for_each(drop);

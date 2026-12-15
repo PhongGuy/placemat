@@ -119,6 +119,12 @@ async fn run(pilot: &Pilot, cell: &str, (cx, cy): (f64, f64), dir: f64) -> (f64,
         fragments["count"].as_u64().is_some_and(|n| n > 0),
         "{cell}: no measured frame in {report}"
     );
+    let Some(p95) = time["p95_ms"].as_f64() else {
+        panic!(
+            "{cell}: the run reported no GPU time p95: {}",
+            report["gpu"]
+        )
+    };
     println!(
         "GPU run {cell} frames={} time median={}ms p95={}ms fragments median={} p95={} max={} {} {}",
         fragments["count"],
@@ -128,20 +134,14 @@ async fn run(pilot: &Pilot, cell: &str, (cx, cy): (f64, f64), dir: f64) -> (f64,
         fragments["p95"],
         fragments["max"],
         clocks.summary(),
-        if clocks.full() { "valid" } else { "invalid" }
+        verdict(p95, &clocks)
     );
-    let Some(p95) = time["p95_ms"].as_f64() else {
-        panic!(
-            "{cell}: the run reported no GPU time p95: {}",
-            report["gpu"]
-        )
-    };
     (p95, clocks)
 }
 
-/// Pans the current view until three runs at full clocks, retrying up to three invalid ones,
-/// and checks the median of their p95 GPU times against the bound, the statistic the pool was
-/// calibrated with. The runs alternate direction, so the view stays within one run's travel.
+/// Pans the current view until three runs count, retrying up to three low-clock runs over the
+/// bound, and checks the median of their p95 GPU times against the bound, the statistic the pool
+/// was calibrated with. The runs alternate direction, so the view stays within one run's travel.
 async fn measure(pilot: &Pilot, cell: &str, at: (f64, f64)) {
     let mut p95s = Vec::with_capacity(3);
     let mut invalid = Vec::new();
@@ -149,7 +149,7 @@ async fn measure(pilot: &Pilot, cell: &str, at: (f64, f64)) {
     while p95s.len() < 3 && invalid.len() <= MAX_RETRIES {
         let (p95, clocks) = run(pilot, cell, at, dir).await;
         dir = -dir;
-        if clocks.full() {
+        if counts(p95, &clocks) {
             p95s.push(p95);
         } else {
             invalid.push(format!("p95={p95}ms {}", clocks.summary()));
@@ -283,6 +283,22 @@ fn clocks(output: &str) -> Option<Clocks> {
     })
 }
 
+/// Whether a run with GPU time `p95` ms sampled at `clocks` counts toward its cell: one at full
+/// clocks always does, and one at low clocks only when already within the bound, since lower
+/// clocks only lengthen frames of the same work.
+fn counts(p95: f64, clocks: &Clocks) -> bool {
+    clocks.full() || p95 <= MAX_P95_MS
+}
+
+/// The validity word printed with each run.
+fn verdict(p95: f64, clocks: &Clocks) -> &'static str {
+    match (clocks.full(), counts(p95, clocks)) {
+        (true, _) => "valid",
+        (false, true) => "valid (low clock, within bound)",
+        (false, false) => "invalid",
+    }
+}
+
 impl Clocks {
     /// Whether the run was measured at full clocks: more than half its samples in P0 and the
     /// median SM clock at least `MIN_SM_MHZ`.
@@ -354,4 +370,36 @@ fn clocks_needs_the_median_sm_clock_at_the_threshold() {
 fn clocks_cannot_judge_without_samples() {
     assert_eq!(clocks(""), None);
     assert_eq!(clocks("[N/A], [N/A], [N/A]\n"), None);
+}
+
+/// Samples at the given P0 share and median SM clock, for the counting tests.
+fn sampled(p0: usize, sm: u32) -> Clocks {
+    Clocks {
+        samples: 4,
+        p0,
+        sm: [sm; 3],
+        mem: [10501; 3],
+    }
+}
+
+#[test]
+fn counts_a_low_clock_run_within_the_bound() {
+    assert!(counts(0.7, &sampled(0, 210)));
+}
+
+#[test]
+fn counts_no_low_clock_run_over_the_bound() {
+    assert!(!counts(12.4, &sampled(0, 210)));
+    assert!(!counts(12.4, &sampled(4, MIN_SM_MHZ - 1)));
+}
+
+#[test]
+fn counts_a_full_clock_run_over_the_bound() {
+    assert!(counts(15.7, &sampled(4, 2730)));
+}
+
+#[test]
+fn counts_a_low_clock_run_exactly_at_the_bound() {
+    assert!(counts(MAX_P95_MS, &sampled(0, 210)));
+    assert!(!counts(MAX_P95_MS + 0.001, &sampled(0, 210)));
 }

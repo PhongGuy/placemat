@@ -983,7 +983,10 @@ fn trace(ops: impl IntoIterator<Item = Op>, filled: bool, zoom: f64, scale: f64)
     // `walk` counts, so the outline paints as many lines as the budget priced.
     let mut current = (0.0_f32, 0.0_f32);
     let mut last = (0.0, 0.0);
-    let mut segs = Vec::new();
+    // One seg per op covers a fill; a stroke's flattened cubics grow past it.
+    let ops = ops.into_iter();
+    let (low, high) = ops.size_hint();
+    let mut segs = Vec::with_capacity(high.unwrap_or(low));
     for op in ops {
         match op {
             Op::Move(x, y) => {
@@ -1941,7 +1944,11 @@ mod tests {
             .build((0.0, 0.0))
             .unwrap();
         let walked = paint::walk(bare, (0.0, 0.0), far_cam, 1.0).segments;
-        assert_eq!(curve_count(&path), walked, "far out, walk counts a bare cubic");
+        assert_eq!(
+            curve_count(&path),
+            walked,
+            "far out, walk counts a bare cubic"
+        );
     }
 
     /// The monotone curves a built path holds. `Path` keeps its curves private, so this

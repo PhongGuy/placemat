@@ -213,6 +213,13 @@ impl<I> Thinned<I> {
 impl<I: Iterator<Item = Op>> Iterator for Thinned<I> {
     type Item = Op;
 
+    /// At most every op still ahead plus the held and queued ones; at least the queued one.
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let waiting = usize::from(self.held.is_some()) + usize::from(self.queued.is_some());
+        let high = self.ops.size_hint().1.and_then(|h| h.checked_add(waiting));
+        (usize::from(self.queued.is_some()), high)
+    }
+
     fn next(&mut self) -> Option<Op> {
         if let Some(op) = self.queued.take() {
             return Some(op);
@@ -274,6 +281,24 @@ mod tests {
 
     fn kept(ops: &[Op], step: f64) -> Vec<Op> {
         thinned(ops.iter().copied(), step).collect()
+    }
+
+    #[test]
+    fn the_size_hint_bounds_what_thinning_still_yields() {
+        let ops = run(&[(0.0, 0.0), (0.5, 0.0), (1.0, 0.0), (2.5, 0.0), (2.6, 0.0)]);
+        // Taken after each op yielded, a Line held back mid-run included, so the hint covers
+        // every state the iterator passes through.
+        for taken in 0..=kept(&ops, 2.0).len() {
+            let mut it = thinned(ops.iter().copied(), 2.0);
+            it.by_ref().take(taken).for_each(drop);
+            let (low, high) = it.size_hint();
+            let left = it.count();
+            assert!(low <= left, "taken {taken}: {low} > {left}");
+            assert!(
+                high.is_some_and(|h| left <= h),
+                "taken {taken}: {left} > {high:?}"
+            );
+        }
     }
 
     #[test]

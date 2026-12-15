@@ -68,7 +68,16 @@ impl Outline {
         }
         // The same tiny-skia calls GPUI makes from its lyon path; lyon turns a draw before
         // any move into a move to that draw's end, so the skia path starts there too.
-        let mut b = tiny_skia_path::PathBuilder::new();
+        let points = path
+            .iter()
+            .map(|s| match s {
+                Seg::Move(..) | Seg::Line(..) => 1,
+                Seg::Quad(_) => 2,
+                Seg::Cubic(_) => 3,
+                Seg::Close => 0,
+            })
+            .sum();
+        let mut b = tiny_skia_path::PathBuilder::with_capacity(path.len(), points);
         let mut started = false;
         for seg in path {
             match *seg {
@@ -107,16 +116,15 @@ impl Outline {
         let Some(outline) = outline else {
             return Self::default();
         };
-        let segs = outline
-            .segments()
-            .map(|s| match s {
-                PathSegment::MoveTo(p) => Seg::Move(p.x, p.y),
-                PathSegment::LineTo(p) => Seg::Line(p.x, p.y),
-                PathSegment::QuadTo(c, p) => Seg::Quad([c.x, c.y, p.x, p.y]),
-                PathSegment::CubicTo(a, c, p) => Seg::Cubic([a.x, a.y, c.x, c.y, p.x, p.y]),
-                PathSegment::Close => Seg::Close,
-            })
-            .collect();
+        // One seg per verb, so the outline's length reserves exactly.
+        let mut segs = Vec::with_capacity(outline.len());
+        segs.extend(outline.segments().map(|s| match s {
+            PathSegment::MoveTo(p) => Seg::Move(p.x, p.y),
+            PathSegment::LineTo(p) => Seg::Line(p.x, p.y),
+            PathSegment::QuadTo(c, p) => Seg::Quad([c.x, c.y, p.x, p.y]),
+            PathSegment::CubicTo(a, c, p) => Seg::Cubic([a.x, a.y, c.x, c.y, p.x, p.y]),
+            PathSegment::Close => Seg::Close,
+        }));
         Self::fill(segs, false)
     }
 

@@ -788,9 +788,9 @@ fn build(
     }
 }
 
-/// `set`, the `index`th set `p` paints, as a path in window px through `outlines`: traced
-/// by `outline_of` only on a miss, placed at `offset_of(corner, anchor_of(..))` every frame.
-/// An index past u32 builds uncached through `path_of`.
+/// `set`, the `index`th set `p` paints, as a path in window px through `outlines`: under a
+/// new key built direct by `path_of`; once the key holds, traced by `outline_of` on a miss and
+/// placed at `offset_of(corner, anchor_of(..))`. An index past u32 builds uncached.
 fn cached_path(
     outlines: &mut OutlineCache,
     p: &Planned<'_>,
@@ -811,9 +811,12 @@ fn cached_path(
         Detail::Full | Detail::Dot | _ => List::Rough,
     };
     let anchor = anchor_of(set, spine, &e.stroke, v.origin, camera);
-    outlines.path((v.rank, list, index), offset_of(corner, anchor), || {
-        outline_of(set, spine, &e.stroke, v.origin, camera, scale)
-    })
+    outlines.path(
+        (v.rank, list, index),
+        offset_of(corner, anchor),
+        || outline_of(set, spine, &e.stroke, v.origin, camera, scale),
+        || path_of(set, spine, &e.stroke, v.origin, camera, corner, scale),
+    )
 }
 
 /// The paths a shape being drawn paints: every `rough` set at Full detail, inked as a
@@ -1200,6 +1203,8 @@ mod board_util;
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
+
     use gpui_kit::{Background, PaintedPath, PathPaint, PathTile};
     use placemat_core::board::Colour;
     use placemat_core::board::{FillStyle, read_file};
@@ -1218,6 +1223,7 @@ mod tests {
         GLYPHS_MAX, PATH_BYTES_MAX, SHADE_MAX, SHADE_SOLO_MAX, allocate_within,
     };
     use crate::viewer::measure::{HAND_FACE, PLAIN_FACE};
+    use crate::viewer::outline_cache::Slot;
 
     const VIEWPORT: (f64, f64) = (1280.0, 800.0);
     const SCALE: f64 = 2.0;
@@ -2908,63 +2914,82 @@ mod tests {
     }
 
     #[test]
-    fn a_cached_frame_paints_what_path_of_builds_at_every_pan() {
+    fn a_frame_paints_direct_under_a_new_key_and_cached_once_it_holds() {
         let board = grid("grid-1000.board");
         let scene = Scene::build(&board, &MEASURE);
         let mut view = fitted(&scene);
         let start = view.camera.origin;
         let (mut prices, mut outlines) = (PriceCache::default(), OutlineCache::default());
         let corner = (8.0, 40.0);
-        let (zoom, mut painted, mut later_full) = (view.camera.zoom, Vec::new(), 0);
-        // The third frame repeats the second's camera exactly; the last zooms in until items
-        // paint Full with more than one set, so the slot's list and index both matter.
+        let (zoom, mut later_full) = (view.camera.zoom, 0);
+        // New key, admission, exact repeat, zoom step (new key), admission, pan hit. The
+        // zoomed frames paint Full items with more than one set, so list and index matter.
         let frames = [
             (0.0, 1.0),
             (0.37, 1.0),
             (0.37, 1.0),
-            (40.0, 1.0),
             (0.0, 3.0),
+            (40.0, 3.0),
+            (0.37, 3.0),
         ];
-        for (pan, times) in frames {
+        let (mut last_key, mut held) = (None, HashSet::<Slot>::new());
+        for (frame, (pan, times)) in frames.into_iter().enumerate() {
             let origin = (start.0 + pan / (zoom * view.scale), start.1);
             view.camera = Camera::new(origin, zoom * times);
             let planned = plan(&scene, &board, view, None, &BTreeSet::new(), &mut prices);
-            outlines.begin(Key::new(scene.generation(), view.camera.zoom, view.scale));
-            let mut n = 0;
+            let key = Key::new(scene.generation(), view.camera.zoom, view.scale);
+            let settled = last_key == Some(key);
+            assert_eq!(
+                settled,
+                matches!(frame, 1 | 2 | 4 | 5),
+                "frame {frame}'s key"
+            );
+            last_key = Some(key);
+            outlines.begin(key);
+            let (traces, builds) = (outlines.traces(), outlines.builds());
+            let mut slots = HashSet::new();
             for p in &planned {
                 let e = board.get(p.item.id).unwrap();
                 let spine = p.v.geometry.spine.as_ref();
+                let list = if p.grant.detail == Detail::Simple {
+                    List::Outline
+                } else {
+                    List::Rough
+                };
                 for (index, set) in p.sets().enumerate() {
                     later_full += usize::from(index > 0 && p.grant.detail == Detail::Full);
-                    let cached = cached_path(&mut outlines, p, index, set, e, view, corner);
-                    let fresh = placed_path(
-                        set,
-                        spine,
-                        &e.stroke,
-                        p.v.origin,
-                        view.camera,
-                        corner,
-                        view.scale,
-                    );
+                    slots.insert((p.v.rank, list, u32::try_from(index).unwrap()));
+                    let got = cached_path(&mut outlines, p, index, set, e, view, corner);
+                    let (camera, scale) = (view.camera, view.scale);
+                    let want = if settled {
+                        placed_path(set, spine, &e.stroke, p.v.origin, camera, corner, scale)
+                    } else {
+                        path_of(set, spine, &e.stroke, p.v.origin, camera, corner, scale)
+                    };
                     assert_eq!(
-                        format!("{cached:?}"),
-                        format!("{fresh:?}"),
-                        "{} {:?} pan {pan}",
+                        format!("{got:?}"),
+                        format!("{want:?}"),
+                        "frame {frame}: {} {:?}",
                         p.item.id,
                         set.kind
                     );
-                    n += 1;
                 }
             }
-            painted.push(n);
+            assert!(!slots.is_empty(), "frame {frame} paints");
+            let traced = outlines.traces() - traces;
+            let built = outlines.builds() - builds;
+            let want = match frame {
+                0 | 2 | 3 => (0, 0),
+                1 | 4 => (slots.len(), slots.len()),
+                _ => (slots.difference(&held).count(), slots.len()),
+            };
+            assert_eq!((traced, built), want, "frame {frame}: traces and builds");
+            if !settled {
+                assert_eq!(outlines.len(), 0, "frame {frame} holds nothing");
+            }
+            held = slots;
         }
-        assert!(painted[2] > 0, "the repeated frame paints");
-        assert!(later_full > 0, "the zoomed frame paints a second Full set");
-        assert_eq!(
-            outlines.builds(),
-            painted.iter().sum::<usize>() - painted[2],
-            "the exact repeat rebuilt nothing"
-        );
+        assert!(later_full > 0, "the zoomed frames paint a second Full set");
     }
 
     #[test]

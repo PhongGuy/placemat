@@ -40,46 +40,42 @@ const TEXT_CAP: usize = 500;
 /// TEXT_CAP chars without splitting a tag.
 #[allow(dead_code, reason = "unused until the notes parser calls it")]
 pub(crate) fn clean(s: &str) -> String {
-    // Spacing is folded on the source first, since CR would otherwise be tagged as hidden.
-    // Only U+0020 is trimmed, so other separators survive to be tagged.
-    let spaced: String = s
-        .chars()
-        .map(|c| {
-            if matches!(c, '\r' | '\n' | '\t') {
-                ' '
-            } else {
-                c
-            }
-        })
-        .collect();
-    let folded = spaced
-        .split(' ')
-        .filter(|w| !w.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ");
-
-    // Count the shown chars against the cap; a tag goes in whole or the text ends before it.
-    let mut out = String::with_capacity(folded.len().min(TEXT_CAP * 4));
+    // Pieces judges the raw string, so a selector after a line break stays stray. Spacing is
+    // folded during the walk: a pending space is written only before the next shown unit,
+    // which trims both ends and collapses runs, and the cap counts that space with the unit.
+    let mut out = String::new();
     let mut count = 0;
-    for piece in text::pieces(&folded) {
+    let mut pending = false;
+    let mut put = |unit: &str, len: usize, pending: &mut bool| -> bool {
+        let space = usize::from(*pending && count > 0);
+        if count + space + len > TEXT_CAP {
+            return false;
+        }
+        if space == 1 {
+            out.push(' ');
+        }
+        out.push_str(unit);
+        count += space + len;
+        *pending = false;
+        true
+    };
+    for piece in text::pieces(s) {
         match piece {
             Piece::Text(t) => {
                 for c in t.chars() {
-                    if count == TEXT_CAP {
+                    if matches!(c, ' ' | '\n' | '\t') {
+                        pending = true;
+                    } else if !put(text::shown(c).encode_utf8(&mut [0; 4]), 1, &mut pending) {
                         return out;
                     }
-                    out.push(text::shown(c));
-                    count += 1;
                 }
             }
+            Piece::Hidden('\r') => pending = true,
             Piece::Hidden(c) => {
-                let shown = text::tag(c);
-                let len = shown.chars().count();
-                if count + len > TEXT_CAP {
+                let tag = text::tag(c);
+                if !put(&tag, tag.chars().count(), &mut pending) {
                     return out;
                 }
-                out.push_str(&shown);
-                count += len;
             }
         }
     }
@@ -134,5 +130,20 @@ mod tests {
         let out = clean(&s);
         assert!(out.chars().count() <= 500, "{}", out.chars().count());
         assert_eq!(out, "<U+202E>".repeat(62));
+    }
+
+    // A selector straight after a line break or tab is stray, as the viewer judges it.
+    #[test]
+    fn a_selector_after_a_line_break_or_tab_is_still_tagged() {
+        assert_eq!(clean("a\n\u{FE0F}b"), "a <U+FE0F>b");
+        assert_eq!(clean("a\t\u{FE0F}b"), "a <U+FE0F>b");
+        assert_eq!(clean("a\r\n\u{FE0F}b"), "a <U+FE0F>b");
+    }
+
+    #[test]
+    fn a_cut_after_a_space_leaves_no_trailing_space() {
+        assert_eq!(clean(&format!("{} y", "x".repeat(499))), "x".repeat(499));
+        let s = format!("{} \u{202E}", "x".repeat(495));
+        assert_eq!(clean(&s), "x".repeat(495));
     }
 }

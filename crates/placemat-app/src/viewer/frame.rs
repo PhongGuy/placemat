@@ -85,6 +85,8 @@ const CUT_MARK: char = '\u{2026}';
 /// The first line of the element's label or content, cut to 256 source chars with hidden code
 /// points shown as tags; `<Kind> <id>` when that line is empty. When the line is cut or a later
 /// line has text, the name ends in `…` and the tag of the first hidden code point it drops.
+/// A label with a word mixing lookalike scripts ends in the scripts, such as
+/// ` (mixes Latin and Cyrillic)`.
 pub fn leaf_name(e: &Element) -> String {
     let (kind, text) = match &e.kind {
         Kind::Rect(b) => ("Rect", b.label.as_deref()),
@@ -118,7 +120,23 @@ pub fn leaf_name(e: &Element) -> String {
             name.push_str(&text::tag(c));
         }
     }
+    name.push_str(&mixed_scripts(text.unwrap_or_default()));
     name
+}
+
+/// ` (mixes A and B)` or ` (mixes A, B and C)` for the scripts a label's flagged words mix, or
+/// a generic form when they name fewer than two; empty when no word is flagged.
+fn mixed_scripts(label: &str) -> String {
+    let names = text::lookalike_scripts(label);
+    match names.split_last() {
+        Some((last, head)) if !head.is_empty() => {
+            format!(" (mixes {} and {last})", head.join(", "))
+        }
+        _ if text::lookalike_words(label).next().is_some() => {
+            " (mixes lookalike scripts)".to_owned()
+        }
+        _ => String::new(),
+    }
 }
 
 /// `screen` moved onto the window by the canvas corner, a zero-extent axis widened to 1 px

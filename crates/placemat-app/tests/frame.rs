@@ -196,6 +196,31 @@ fn an_empty_first_line_over_later_text_names_the_kind_and_marks_it() {
     assert_eq!(named("\n\u{202E}"), "Rect 3kTq8wZp…<U+202E>");
 }
 
+#[test]
+fn a_label_mixing_lookalike_scripts_names_them_after_the_text() {
+    assert_eq!(
+        named("p\u{430}ypal"),
+        "p\u{430}ypal (mixes Latin and Cyrillic)"
+    );
+    assert_eq!(
+        named("\u{3BF}k p\u{430}y"),
+        "\u{3BF}k p\u{430}y (mixes Greek, Latin and Cyrillic)"
+    );
+    assert_eq!(
+        named("Hello \u{41F}\u{440}\u{438}"),
+        "Hello \u{41F}\u{440}\u{438}"
+    );
+}
+
+#[test]
+fn the_scripts_follow_the_cut_mark_and_its_tag() {
+    // The mixed word sits on a dropped line, so the scripts still name the whole label.
+    assert_eq!(
+        named("a\n\u{202E}p\u{430}y"),
+        "a…<U+202E> (mixes Latin and Cyrillic)"
+    );
+}
+
 /// Three overlapping rects whose paint order (z) is the reverse of their top-to-bottom order.
 const STACKED: &str = r##"placemat-board version=1
 

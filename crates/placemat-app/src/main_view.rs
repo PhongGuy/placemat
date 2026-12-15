@@ -24,7 +24,7 @@ use crate::lifecycle::{self, Landing, Reaction, SaveStep};
 use crate::theme;
 use crate::updates::{self, NoticeButton, Updater, notice_buttons, notice_text};
 use crate::viewer::editor::BoardEditor;
-use crate::viewer::findings::hidden_text;
+use crate::viewer::findings::findings_text;
 use crate::viewer::measure::{Faces, GpuiMeasure};
 use crate::viewer::notice::{
     self, NoteKind, Tickets, WarningList, error_text, export_note, progress_text, readonly_text,
@@ -1195,16 +1195,18 @@ impl MainView {
         Some(row.test_support().into_any_element())
     }
 
-    /// How many labels hold hidden characters, with a button that steps to each in turn, until
-    /// dismissed; it comes back when more labels hold them than at the dismissal.
+    /// How many labels hold hidden characters or mix lookalike scripts, with a button that
+    /// steps to each in turn, until dismissed; it comes back when more labels are findings than
+    /// at the dismissal.
     fn findings_banner(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let editor = self.board.as_ref()?.read(cx);
-        let count = editor.hidden_count();
+        let count = editor.finding_count();
+        let (hidden, lookalike) = editor.finding_counts();
         let findings = editor.findings();
         if !findings.visible(count) {
             return None;
         }
-        let text = SharedString::from(hidden_text(count));
+        let text = SharedString::from(findings_text(hidden, lookalike));
         let step = SharedString::from(findings.button_label(count));
         let theme = cx.theme();
         let row = banner(

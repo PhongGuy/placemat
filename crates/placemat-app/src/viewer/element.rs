@@ -1821,7 +1821,7 @@ mod tests {
         else {
             panic!("Undashed strokes");
         };
-        // The route before this change: every point placed on the canvas, then stroked by gpui.
+        // Every point placed on the canvas, then stroked by gpui.
         let mut b = stroked(width);
         for op in set.ops() {
             let at = |x, y| {
@@ -1929,7 +1929,7 @@ mod tests {
         let near = lines(Camera::new((-10.0, -10.0), 1.0));
         assert_eq!(near, (6 + 1, 6), "six lines and the fill's closing one");
         let far = lines(Camera::new((-1.0e6 - 0.37, 1.0e6 + 0.81), 1.0));
-        assert_eq!(far, near, "a million px out, trace and walk still agree");
+        assert_eq!(far, near, "a million px out, walk counts the same");
         // Zoom 10 tolerates 0.3 px: ceil(sqrt(6 * 565.7 / (8 * 0.3))) = ceil(37.6) = 38 lines.
         let close = lines(Camera::new((-10.0, -10.0), 10.0));
         assert_eq!(close, (38 + 1, 38), "zoom 10: trace and walk agree");
@@ -1941,7 +1941,7 @@ mod tests {
             .build((0.0, 0.0))
             .unwrap();
         let walked = paint::walk(bare, (0.0, 0.0), far_cam, 1.0).segments;
-        assert_eq!(curve_count(&path), walked, "a bare cubic far out");
+        assert_eq!(curve_count(&path), walked, "far out, walk counts a bare cubic");
     }
 
     /// The monotone curves a built path holds. `Path` keeps its curves private, so this

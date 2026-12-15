@@ -9,6 +9,8 @@ use gpui_kit::{
     px,
 };
 
+use placemat_core::update::{RELEASES_URL, release_page};
+
 use super::{NotesView, ReleaseLines, Updater, notes_body, release_id, start_notes};
 use crate::ui::named_button;
 
@@ -27,15 +29,22 @@ fn build(dialog: Dialog, _window: &mut Window, cx: &mut App) -> Dialog {
         return dialog;
     };
     let body: Vec<AnyElement> = match u.notes().view() {
-        Some(NotesView::Loaded(notes)) => notes_body(notes, u.installed())
-            .releases
-            .iter()
-            .enumerate()
-            .map(|(n, r)| release(n, r, cx))
-            .collect(),
+        Some(NotesView::Loaded(notes)) => {
+            let lines = notes_body(notes, u.installed());
+            let mut body: Vec<AnyElement> = lines
+                .releases
+                .iter()
+                .enumerate()
+                .map(|(n, r)| release(n, r, cx))
+                .collect();
+            if lines.older {
+                body.push(older());
+            }
+            body
+        }
         Some(NotesView::Loading) => vec![loading()],
-        // The failed state and absent notes render nothing yet.
-        Some(NotesView::Failed) | None => Vec::new(),
+        Some(NotesView::Failed) => vec![failed(u.model().notice().map(|n| n.version()))],
+        None => Vec::new(),
     };
     let close = named_button("update-notes-close")
         .label("Close")
@@ -64,6 +73,23 @@ fn build(dialog: Dialog, _window: &mut Window, cx: &mut App) -> Dialog {
         .close_button(false)
         .title("What's new")
         .child(column)
+}
+
+/// The failed fetch's link: the offered release's page, or the release list with no notice.
+fn failed(version: Option<&str>) -> AnyElement {
+    let url = version.map_or_else(|| RELEASES_URL.to_owned(), release_page);
+    named_button("update-notes-failed")
+        .label("Release notes couldn't be loaded. Open the release page")
+        .on_click(move |_, _, cx| cx.open_url(&url))
+        .into_any_element()
+}
+
+/// The link to the release list, for releases the notes file does not reach back to.
+fn older() -> AnyElement {
+    named_button("update-notes-older")
+        .label("Older releases are on the release page")
+        .on_click(|_, _, cx| cx.open_url(RELEASES_URL))
+        .into_any_element()
 }
 
 fn loading() -> AnyElement {

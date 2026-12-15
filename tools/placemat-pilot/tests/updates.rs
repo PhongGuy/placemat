@@ -301,6 +301,10 @@ async fn notice_only_for_unowned() {
     node(&tree, "update-download-page");
     node(&tree, "update-later");
     assert!(
+        find_node(&tree, "update-whats-new").is_none(),
+        "a manifest without notes offered What's new: {tree}"
+    );
+    assert!(
         find_node(&tree, "update-install").is_none(),
         "a source build offered to install: {tree}"
     );
@@ -887,4 +891,68 @@ async fn whats_new_loads_the_listed_notes_once() {
     dialog_gone(&pilot).await;
     assert_eq!(notes_requests(&server), 1, "{:?}", server.seen());
     node(&pilot.ok("tree", json!({})).await, "update-notice");
+}
+
+/// One release whose predecessor 98.0.0 is newer than this build, so releases are missing.
+const NOTES_GAP: &str = r#"{"schema":1,"releases":[{"version":"99.0.0","previous":"98.0.0","groups":[{"kind":"features","items":[{"text":"Draw arrows"}]}]}]}"#;
+
+#[tokio::test(flavor = "multi_thread")]
+async fn tampered_notes_fail_and_install_still_works() {
+    let artifact = b"placemat 99.0.0 pilot artifact\n".to_vec();
+    let tampered = NOTES_TWO.replace("Draw", "Drew").into_bytes();
+    assert_eq!(tampered.len(), NOTES_TWO.len());
+    let (server, key_line) = feed_with_notes(
+        &artifact,
+        vec![Reply::Body(artifact.clone())],
+        Some(Listed {
+            bytes: NOTES_TWO.as_bytes(),
+            replies: vec![Reply::Body(tampered)],
+        }),
+    );
+    let pilot = Pilot::start().await;
+    pilot.ok("launch", owned_launch(&server, &key_line)).await;
+    notice_reads(&pilot, &server, VERSION_AVAILABLE).await;
+
+    click(&pilot, "update-whats-new").await;
+    let tree = shows(&pilot, &server, "update-notes-failed").await;
+    assert!(
+        find_node(&tree, "update-notes-release:0").is_none(),
+        "tampered notes were shown: {tree}"
+    );
+    click(&pilot, "update-notes-close").await;
+    dialog_gone(&pilot).await;
+
+    let tree = pilot.ok("tree", json!({})).await;
+    assert_ne!(
+        node(&tree, "update-install")["disabled"].as_bool(),
+        Some(true),
+        "{tree}"
+    );
+    click(&pilot, "update-install").await;
+    notice_reads(&pilot, &server, "Placemat 99.0.0 installs when you quit.").await;
+    assert_eq!(notes_requests(&server), 1, "{:?}", server.seen());
+    pilot.ok("close", json!({})).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_gap_before_the_listed_notes_offers_the_release_page() {
+    let (server, key_line) = feed_with_notes(
+        b"unused",
+        vec![Reply::Status(404)],
+        Some(Listed {
+            bytes: NOTES_GAP.as_bytes(),
+            replies: vec![Reply::Body(NOTES_GAP.as_bytes().to_vec())],
+        }),
+    );
+    let pilot = Pilot::start().await;
+    pilot.ok("launch", source_launch(&server, &key_line)).await;
+    shows(&pilot, &server, "update-whats-new").await;
+    click(&pilot, "update-whats-new").await;
+    let tree = shows(&pilot, &server, "update-notes-older").await;
+    node(&tree, "update-notes-release:0");
+    assert!(
+        find_node(&tree, "update-notes-release:1").is_none(),
+        "{tree}"
+    );
+    assert!(find_node(&tree, "update-notes-failed").is_none(), "{tree}");
 }

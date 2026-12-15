@@ -6,6 +6,7 @@
 // #[test] functions, not the helpers they call.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+mod a11y_description;
 mod clipboard;
 mod clipboard_editor;
 mod export;

@@ -29,7 +29,7 @@ pub use error::{CheckError, DownloadError, InstallError, NotesError};
 pub use fetch::check;
 pub use install::{InstallKind, Reason, install_kind, staging_dir};
 pub use manifest::evaluate;
-pub use notes::{NOTES_CAP, NotesAsset};
+pub use notes::{Group, Item, NOTES_CAP, NotesAsset, NotesKind, ReleaseEntry, ReleaseNotes};
 pub use sign::{Verified, verify_manifest};
 
 /// The marker line `assets/update/keys.txt` held before a real key existed. A release build

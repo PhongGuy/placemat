@@ -10,6 +10,7 @@ mod download;
 mod evaluate;
 mod install;
 mod install_kind;
+mod notes;
 mod server;
 mod signature;
 mod support;

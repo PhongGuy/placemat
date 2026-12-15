@@ -248,12 +248,14 @@ pub fn leaves(
         .iter()
         .filter_map(|item| {
             let e = board.get(item.id)?;
+            // Cull before building the label text, so an item off the canvas costs nothing.
+            let bounds = leaf_bounds(item.screen, canvas, scale)?;
             Some(Leaf {
                 author: leaf_id(item.id),
                 role: leaf_role(&e.kind),
                 name: leaf_name(e),
                 description: leaf_description(e),
-                bounds: leaf_bounds(item.screen, canvas, scale)?,
+                bounds,
                 selected: selection.contains(item.id),
             })
         })

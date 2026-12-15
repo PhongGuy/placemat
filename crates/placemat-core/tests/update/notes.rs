@@ -200,7 +200,10 @@ fn wrong_typed_fields_and_an_empty_previous_are_invalid() {
         }
         json!({"schema": 1, "releases": [r]})
     };
-    let item = |pr: serde_json::Value| json!({"groups": [{"kind": "features", "items": [{"text": "a", "pr": pr}]}]});
+    let item = |pr: serde_json::Value| {
+        let items = json!([{"text": "a", "pr": pr}]);
+        json!({"groups": [{"kind": "features", "items": items}]})
+    };
     for doc in [
         release(json!({"version": 1})),
         release(item(json!("1"))),

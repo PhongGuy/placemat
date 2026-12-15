@@ -44,9 +44,9 @@ const TEXT_CAP: usize = 500;
 /// the ends are trimmed, hidden code points become visible tags, and the result is cut to
 /// TEXT_CAP chars without splitting a tag.
 pub(crate) fn clean(s: &str) -> String {
-    // Pieces judges the left-trimmed string, before any folding, so a selector after a line break stays stray. Spacing is
-    // folded during the walk: a pending space is written only before the next shown unit,
-    // which trims both ends and collapses runs, and the cap counts that space with the unit.
+    // Spacing is folded during the walk: a pending space is written only before the next
+    // shown unit, which trims both ends and collapses runs, and the cap counts that space
+    // with the unit.
     let mut out = String::new();
     let mut count = 0;
     let mut pending = false;

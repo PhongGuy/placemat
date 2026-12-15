@@ -210,29 +210,38 @@ impl BoardEditor {
         cx.notify();
     }
 
-    /// The hidden-character banner's state.
+    /// The findings banner's state.
     pub(crate) fn findings(&self) -> &Findings {
         &self.findings
     }
 
-    /// How many labels hold hidden characters now.
-    pub(crate) fn hidden_count(&self) -> usize {
-        self.doc.scene().hidden_labels().count()
+    /// How many labels hold hidden characters, and how many mix lookalike scripts, now.
+    pub(crate) fn finding_counts(&self) -> (usize, usize) {
+        let scene = self.doc.scene();
+        (
+            scene.hidden_labels().count(),
+            scene.lookalike_labels().count(),
+        )
     }
 
-    /// Hides the hidden-character banner until more labels hold hidden characters.
+    /// How many labels the banner steps through: those of either kind, each once.
+    pub(crate) fn finding_count(&self) -> usize {
+        self.doc.scene().findings().count()
+    }
+
+    /// Hides the findings banner until more labels are findings than now.
     pub(crate) fn dismiss_findings(&mut self, cx: &mut Context<Self>) {
-        self.findings.dismiss(self.hidden_count());
+        self.findings.dismiss(self.finding_count());
         cx.notify();
     }
 
-    /// Selects the next label holding hidden characters, in paint order and wrapping, and
-    /// brings it into view. Selecting is no undo step.
+    /// Selects the next label holding hidden characters or mixing lookalike scripts, in paint
+    /// order and wrapping, and brings it into view. Selecting is no undo step.
     pub(crate) fn show_next_finding(&mut self, cx: &mut Context<Self>) {
-        let Some(at) = self.findings.advance(self.hidden_count()) else {
+        let Some(at) = self.findings.advance(self.finding_count()) else {
             return;
         };
-        let Some(id) = self.doc.scene().hidden_labels().nth(at).cloned() else {
+        let Some(id) = self.doc.scene().findings().nth(at).cloned() else {
             return;
         };
         self.doc.select(Selection::from_iter([id.clone()]));

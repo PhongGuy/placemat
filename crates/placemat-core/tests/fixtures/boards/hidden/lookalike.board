@@ -1,0 +1,31 @@
+placemat-board version=1
+
+rect "lkMix001" {
+    at 0 0
+    seed 1
+    size 600 120
+    fill none
+    stroke "#e03131" width=2 roughness=0 dash=solid
+    label "pаypal.com login"
+    z "a1"
+}
+
+rect "lkTag001" {
+    at 0 200
+    seed 2
+    size 600 120
+    fill none
+    stroke "#e03131" width=2 roughness=0 dash=solid
+    label "report\u{202e}txt.exe"
+    z "a2"
+}
+
+rect "lkPlain1" {
+    at 0 400
+    seed 3
+    size 600 120
+    fill none
+    stroke "#1e1e1e" width=2 roughness=0 dash=solid
+    label "Hello Привет"
+    z "a3"
+}

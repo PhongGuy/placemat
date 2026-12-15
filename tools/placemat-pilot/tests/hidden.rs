@@ -1,4 +1,5 @@
-//! Hidden characters on a real canvas: tags in the leaf names and a painted tag background.
+//! Hidden characters on a real canvas: tags in the leaf names and a painted tag background;
+//! and labels that mix lookalike scripts, named and stepped to beside them.
 
 mod common;
 
@@ -218,6 +219,60 @@ async fn the_banner_counts_steps_to_and_forgets_hidden_labels() {
         .await;
     let tree = pilot.ok("tree", json!({})).await;
     assert_eq!(node(&tree, "board-hidden-next")["name"], json!("Show"));
+}
+
+/// The banner counts a mixed-script label and a tagged one together and names each kind; Show
+/// and Next visit both in paint order, the leaf name names the mixed scripts, and Dismiss hides
+/// the banner.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_banner_steps_through_lookalike_and_hidden_labels() {
+    let pilot = Pilot::start().await;
+    pilot
+        .ok(
+            "launch",
+            launch_with("headless", &[&fixture("hidden/lookalike.board")]),
+        )
+        .await;
+    let tree = pilot
+        .ok("tree", json!({"wait_for": {"id": ["board-hidden"]}}))
+        .await;
+    assert_eq!(
+        node(&tree, "board-hidden")["name"],
+        json!(
+            "1 label holds hidden characters, shown as <U+...> tags; \
+             1 label mixes lookalike scripts."
+        ),
+        "{tree}"
+    );
+    assert_eq!(
+        node(&tree, "shape-lkMix001")["name"],
+        json!("p\u{430}ypal.com login (mixes Latin and Cyrillic)")
+    );
+    assert_eq!(
+        node(&tree, "shape-lkPlain1")["name"],
+        json!("Hello \u{41F}\u{440}\u{438}\u{432}\u{435}\u{442}"),
+        "a script per word is no finding"
+    );
+
+    let mut visited = Vec::new();
+    for label in ["Next (1 of 2)", "Next (2 of 2)", "Next (1 of 2)"] {
+        pilot
+            .ok("click", json!({"target": {"id": ["board-hidden-next"]}}))
+            .await;
+        let tree = pilot.ok("tree", json!({})).await;
+        assert_eq!(node(&tree, "board-hidden-next")["name"], json!(label));
+        visited.push(selected(&tree).join(","));
+    }
+    assert_eq!(
+        visited,
+        ["shape-lkMix001", "shape-lkTag001", "shape-lkMix001"]
+    );
+
+    pilot
+        .ok("click", json!({"target": {"id": ["board-hidden-dismiss"]}}))
+        .await;
+    let tree = pilot.ok("tree", json!({})).await;
+    assert!(find_node(&tree, "board-hidden").is_none(), "{tree}");
 }
 
 /// The ids of the selected shapes, in tree order.

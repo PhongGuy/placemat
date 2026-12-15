@@ -490,6 +490,49 @@ fn hidden_labels_follow_invalidate() {
     assert!(hidden_ids(&scene).is_empty());
 }
 
+fn finding_ids(scene: &Scene) -> Vec<&str> {
+    scene.findings().map(|i| i.as_str()).collect()
+}
+
+#[test]
+fn findings_join_hidden_and_lookalike_labels_once_each_in_paint_order() {
+    let mut board = Board::new();
+    board
+        .insert(at_z("both", "a3", text_kind("p\u{430}y\u{202E}")))
+        .unwrap();
+    board
+        .insert(at_z("mix", "a1", labelled_box("p\u{430}ypal")))
+        .unwrap();
+    board
+        .insert(at_z(
+            "plain",
+            "a2",
+            labelled_box("Hello \u{41F}\u{440}\u{438}"),
+        ))
+        .unwrap();
+    board
+        .insert(at_z("tag", "a4", labelled_arrow("go\u{2066}")))
+        .unwrap();
+    // A mix past the display cut still counts: the whole source is read.
+    let deep = format!("{}p\u{430}y", "a\n".repeat(20));
+    board.insert(at_z("deep", "a5", text_kind(&deep))).unwrap();
+    let mut scene = Scene::build(&board, &STUB);
+    let lookalike: Vec<&str> = scene.lookalike_labels().map(|i| i.as_str()).collect();
+    assert_eq!(lookalike, ["mix", "both", "deep"]);
+    assert_eq!(hidden_ids(&scene), ["both", "tag"]);
+    assert_eq!(finding_ids(&scene), ["mix", "both", "tag", "deep"]);
+
+    board
+        .insert(at_z("mix", "a1", labelled_box("paypal")))
+        .unwrap();
+    scene.invalidate(&board, &STUB, &id("mix"));
+    board
+        .insert(at_z("plain", "a2", labelled_box("\u{3BF}k")))
+        .unwrap();
+    scene.invalidate(&board, &STUB, &id("plain"));
+    assert_eq!(finding_ids(&scene), ["plain", "both", "tag", "deep"]);
+}
+
 #[test]
 fn every_flagged_label_shows_a_tag_even_past_the_cut() {
     const ENGLAND: &str = "\u{1F3F4}\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}";

@@ -1,6 +1,7 @@
-//! What the board banner says it found in the open board (labels holding hidden characters),
-//! which of them the user stepped to last, and whether the user dismissed it. The state lives
-//! with the editor, so opening or reloading a board starts it afresh.
+//! What the board banner says it found in the open board (labels holding hidden characters or
+//! mixing lookalike scripts), which of them the user stepped to last, and whether the user
+//! dismissed it. The state lives with the editor, so opening or reloading a board starts it
+//! afresh.
 
 use placemat_core::scene::{Camera, Framing, Rect};
 
@@ -53,14 +54,26 @@ impl Findings {
     }
 }
 
-/// The banner text for `count` labels holding hidden characters.
-pub fn hidden_text(count: usize) -> String {
-    let (noun, verb) = if count == 1 {
-        ("label", "holds")
-    } else {
-        ("labels", "hold")
-    };
-    format!("{count} {noun} {verb} hidden characters, shown as <U+...> tags.")
+/// The banner text for `hidden` labels holding hidden characters and `lookalike` labels mixing
+/// lookalike scripts; one label may count in both. Empty when both are zero.
+pub fn findings_text(hidden: usize, lookalike: usize) -> String {
+    let noun = |n: usize| if n == 1 { "label" } else { "labels" };
+    let hidden_part = (hidden > 0).then(|| {
+        let verb = if hidden == 1 { "holds" } else { "hold" };
+        format!(
+            "{hidden} {} {verb} hidden characters, shown as <U+...> tags",
+            noun(hidden)
+        )
+    });
+    let lookalike_part = (lookalike > 0).then(|| {
+        let verb = if lookalike == 1 { "mixes" } else { "mix" };
+        format!("{lookalike} {} {verb} lookalike scripts", noun(lookalike))
+    });
+    match (hidden_part, lookalike_part) {
+        (Some(h), Some(l)) => format!("{h}; {l}."),
+        (Some(one), None) | (None, Some(one)) => format!("{one}."),
+        (None, None) => String::new(),
+    }
 }
 
 /// The camera that brings `bounds` into a `viewport` shown through `framing`: centred at the
@@ -89,18 +102,49 @@ pub fn reveal_camera(framing: Framing, viewport: (f64, f64), bounds: Rect) -> Op
 mod tests {
     use placemat_core::scene::{Camera, Framing, Rect};
 
-    use super::{Findings, hidden_text, reveal_camera};
+    use super::{Findings, findings_text, reveal_camera};
 
     #[test]
-    fn the_text_counts_labels_in_the_singular_and_plural() {
+    fn the_text_counts_hidden_labels_in_the_singular_and_plural() {
         assert_eq!(
-            hidden_text(1),
+            findings_text(1, 0),
             "1 label holds hidden characters, shown as <U+...> tags."
         );
         assert_eq!(
-            hidden_text(3),
+            findings_text(3, 0),
             "3 labels hold hidden characters, shown as <U+...> tags."
         );
+    }
+
+    #[test]
+    fn the_text_counts_lookalike_labels_in_the_singular_and_plural() {
+        assert_eq!(findings_text(0, 1), "1 label mixes lookalike scripts.");
+        assert_eq!(findings_text(0, 2), "2 labels mix lookalike scripts.");
+    }
+
+    #[test]
+    fn the_text_joins_both_kinds_in_every_number() {
+        assert_eq!(
+            findings_text(1, 1),
+            "1 label holds hidden characters, shown as <U+...> tags; \
+             1 label mixes lookalike scripts."
+        );
+        assert_eq!(
+            findings_text(2, 1),
+            "2 labels hold hidden characters, shown as <U+...> tags; \
+             1 label mixes lookalike scripts."
+        );
+        assert_eq!(
+            findings_text(1, 4),
+            "1 label holds hidden characters, shown as <U+...> tags; \
+             4 labels mix lookalike scripts."
+        );
+        assert_eq!(
+            findings_text(5, 6),
+            "5 labels hold hidden characters, shown as <U+...> tags; \
+             6 labels mix lookalike scripts."
+        );
+        assert_eq!(findings_text(0, 0), "");
     }
 
     #[test]

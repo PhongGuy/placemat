@@ -70,6 +70,12 @@ fn a_result_for_a_replaced_offer_is_dropped() {
         Some(("99.1.0".to_owned(), "new")),
         "the new offer fetches its own"
     );
+    n.finished("99.0.0", Some("stale"));
+    assert_eq!(
+        n.view(),
+        Some(NotesView::Loading),
+        "a late result for the old offer never lands on the new fetch"
+    );
     n.finished("99.1.0", Some("fresh"));
     assert_eq!(n.view(), Some(NotesView::Loaded(&"fresh")));
 }

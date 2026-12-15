@@ -2010,8 +2010,9 @@ mod tests {
         worst: f64,
         /// How many sets binned any bytes.
         sets: usize,
-        /// The granted sets' e1 (inked sets only) and cached shade.
+        /// The granted sets' summed e1, counting inked sets only.
         frame_e1: f64,
+        /// The granted sets' summed cached shade.
         frame_shade: f64,
     }
 
@@ -2063,7 +2064,7 @@ mod tests {
 
     /// Bins every set of `board` in `view` and checks its bytes and shade against GPUI's. A
     /// Full item is binned at Simple too, since the allocator can step it down to those sets.
-    fn listing_overruns(name: &str, scene: &Scene, board: &Board, view: View) -> Binned {
+    fn bin_frame(name: &str, scene: &Scene, board: &Board, view: View) -> Binned {
         let mut binned = Binned::default();
         for p in plan(
             scene,
@@ -2140,7 +2141,7 @@ mod tests {
     fn assert_binned_within(name: &str, board: &Board, at: (&str, fn(&Scene) -> View)) -> usize {
         let scene = Scene::build(board, &MEASURE);
         let name = format!("{name} at {}", at.0);
-        let b = listing_overruns(&name, &scene, board, (at.1)(&scene));
+        let b = bin_frame(&name, &scene, board, (at.1)(&scene));
         eprintln!("PERF binned {name}: worst real/estimate {:.3}", b.worst);
         assert!(
             b.overruns.is_empty(),
@@ -2172,7 +2173,7 @@ mod tests {
         let mut first = None;
         for ((dx, dy), v) in std::iter::once(((0.0, 0.0), view)).chain(panned) {
             let label = format!("{name} at {} pan ({dx}, {dy})", at.0);
-            let b = listing_overruns(&label, &scene, board, v);
+            let b = bin_frame(&label, &scene, board, v);
             // A frame with no inked e1 has no meaningful ratio, so say so rather than divide.
             let ratio = if b.frame_e1 > 0.0 {
                 format!("{:.2}", b.frame_shade / b.frame_e1)
@@ -2335,7 +2336,7 @@ mod tests {
                 let half = (VIEWPORT.0 / 2.0, VIEWPORT.1 / 2.0);
                 view.camera = Camera::new((-half.0 / zoom, -half.1 / zoom), zoom);
                 let name = format!("caps {dash} {tenths} tenths at zoom {zoom}");
-                let b = listing_overruns(&name, &scene, &board, view);
+                let b = bin_frame(&name, &scene, &board, view);
                 eprintln!("PERF binned {name}: worst real/estimate {:.3}", b.worst);
                 assert!(
                     b.overruns.is_empty(),

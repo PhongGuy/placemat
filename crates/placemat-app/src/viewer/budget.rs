@@ -274,7 +274,8 @@ impl Bracket {
     }
 }
 
-/// The base-2 exponent of a cell, an exact power of two of at least 1 px; None when infinite.
+/// The base-2 exponent of a cell, an exact power of two of at least 1 px; None when the cell is
+/// not finite or below 1 px.
 fn cell_exponent(c: f64) -> Option<u16> {
     if !c.is_finite() || c < 1.0 {
         return None;
@@ -1022,8 +1023,8 @@ mod tests {
     }
 
     #[test]
-    fn the_review_cases_pick_inside_their_bracket_at_every_origin_and_reach() {
-        // Round 1: 144 x 28 both as the box and as the margined grid; round 2 is a thin box.
+    fn a_box_its_margined_grid_and_a_thin_box_pick_inside_their_bracket_at_every_origin() {
+        // A 144 x 28 box, the box whose margined grid is 144 x 28, and a thin 28.53 x 6.71 box.
         let cases = [
             (4, 179.0, 144.0, 28.0),
             (4, 179.0, 144.0 - 2.0 * MARGIN_PX, 28.0 - 2.0 * MARGIN_PX),

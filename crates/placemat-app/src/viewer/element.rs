@@ -1107,7 +1107,7 @@ mod board_util;
 
 #[cfg(test)]
 mod tests {
-    use gpui_kit::{Background, PaintedPath};
+    use gpui_kit::{Background, PaintedPath, PathPaint, PathTile};
     use placemat_core::board::Colour;
     use placemat_core::board::{FillStyle, read_file};
     use placemat_core::edit::Selection;
@@ -1999,9 +1999,54 @@ mod tests {
         );
     }
 
-    /// The bytes GPUI uploads for `path` once binned on the CPU under the canvas clip, in
-    /// the units `path_cost` estimates: one paint, each curve listing and each kept tile.
-    fn binned_bytes(path: Path, view: View) -> u64 {
+    /// What one binning pass over a frame found.
+    #[derive(Debug, Default)]
+    struct Binned {
+        /// Sets whose binned bytes exceed their estimate.
+        overruns: Vec<String>,
+        /// Sets whose cached or fresh shade falls under GPUI's evaluations.
+        under: Vec<String>,
+        /// The worst ratio of binned bytes to estimate.
+        worst: f64,
+        /// How many sets binned any bytes.
+        sets: usize,
+        /// The granted sets' e1 (inked sets only) and cached shade.
+        frame_e1: f64,
+        frame_shade: f64,
+    }
+
+    /// GPUI's shader evaluations for one binned path: per tile, one per covered pixel inside
+    /// the content mask plus one per listed curve at each pixel inside the curves' box.
+    fn e1_of(paints: &[PathPaint], tiles: &[PathTile]) -> f64 {
+        let Some(paint) = paints.first() else {
+            return 0.0;
+        };
+        let mb = paint.content_mask.bounds;
+        let (mx0, my0) = (f64::from(mb.origin.x.0), f64::from(mb.origin.y.0));
+        let (mx1, my1) = (
+            mx0 + f64::from(mb.size.width.0),
+            my0 + f64::from(mb.size.height.0),
+        );
+        // Pixel centres in [lo, hi).
+        let n = |lo: f64, hi: f64| ((hi - 0.5).ceil() - (lo - 0.5).ceil()).max(0.0);
+        let mut e1 = 0.0;
+        for t in tiles {
+            let qx0 = f64::from(t.top_left.x).clamp(mx0, mx1);
+            let qy0 = f64::from(t.top_left.y).clamp(my0, my1);
+            let qx1 = f64::from(t.bottom_right.x).clamp(qx0, mx1);
+            let qy1 = f64::from(t.bottom_right.y).clamp(qy0, my1);
+            let bx0 = qx0.max(f64::from(t.curves_top_left.x));
+            let by0 = qy0.max(f64::from(t.curves_top_left.y));
+            let bx1 = qx1.min(f64::from(t.curves_bottom_right.x) + 1e-3);
+            let by1 = qy1.min(f64::from(t.curves_bottom_right.y) + 1e-3);
+            e1 += n(qx0, qx1) * n(qy0, qy1) + n(bx0, bx1) * n(by0, by1) * f64::from(t.curve_count);
+        }
+        e1
+    }
+
+    /// The bytes and e1 GPUI's CPU binning gives `path` under the canvas clip. Bytes are in the
+    /// units `path_cost` estimates: one paint, each curve listing and each kept tile.
+    fn bin(path: Path, view: View) -> (u64, f64) {
         let clip = ContentMask {
             bounds: Bounds::new(
                 point(px(0.0), px(0.0)),
@@ -2012,19 +2057,14 @@ mod tests {
         let painted = PaintedPath::new(path, view.scale as f32, clip, ink);
         let (mut paints, mut curves, mut tiles) = (Vec::new(), Vec::new(), Vec::new());
         painted.append_to(&mut paints, &mut curves, &mut tiles);
-        112 * paints.len() as u64 + 40 * curves.len() as u64 + 56 * tiles.len() as u64
+        let bytes = 112 * paints.len() as u64 + 40 * curves.len() as u64 + 56 * tiles.len() as u64;
+        (bytes, e1_of(&paints, &tiles))
     }
 
-    /// The sets of `board` in `view` whose binned bytes exceed their estimate, the worst
-    /// ratio of binned bytes to estimate seen, and how many sets binned any bytes. A Full item
-    /// is binned at Simple too, since the allocator can step it down to those sets.
-    fn listing_overruns(
-        name: &str,
-        scene: &Scene,
-        board: &Board,
-        view: View,
-    ) -> (Vec<String>, f64, usize) {
-        let (mut overruns, mut worst, mut binned) = (Vec::new(), 0.0_f64, 0);
+    /// Bins every set of `board` in `view` and checks its bytes and shade against GPUI's. A
+    /// Full item is binned at Simple too, since the allocator can step it down to those sets.
+    fn listing_overruns(name: &str, scene: &Scene, board: &Board, view: View) -> Binned {
+        let mut binned = Binned::default();
         for p in plan(
             scene,
             board,
@@ -2040,41 +2080,59 @@ mod tests {
                 Detail::Full => Some(Detail::Simple),
                 Detail::Simple | Detail::Dot | _ => None,
             };
-            let details = std::iter::once(p.cost.natural).chain(step_down);
-            for (detail, set) in
-                details.flat_map(|d| paint::painted(p.v.geometry, d).map(move |s| (d, s)))
-            {
-                let estimate = price(
-                    set,
-                    p.v.geometry.spine.as_ref(),
-                    &e.stroke,
-                    p.v.origin,
-                    view,
-                );
-                let built = path_of(
-                    set,
-                    p.v.geometry.spine.as_ref(),
-                    &e.stroke,
-                    p.v.origin,
-                    view.camera,
-                    (0.0, 0.0),
-                    view.scale,
-                );
-                let Some(path) = built else {
-                    continue;
+            for detail in std::iter::once(p.cost.natural).chain(step_down) {
+                // Each detail's sets pair with the prices the plan cached for that detail.
+                let cached: &[Priced] = match detail {
+                    Detail::Full => &p.rough,
+                    Detail::Simple => &p.simple,
+                    Detail::Dot | _ => &[],
                 };
-                let real = binned_bytes(path, view);
-                binned += usize::from(real > 0);
-                worst = worst.max(real as f64 / estimate.bytes.max(1) as f64);
-                if real > estimate.bytes {
-                    overruns.push(format!(
-                        "{name} {} {detail:?} {:?}: {real} bytes binned over an estimate of {}",
-                        p.item.id, set.kind, estimate.bytes
-                    ));
+                let granted = detail == p.grant.detail;
+                for (set, cached) in paint::painted(p.v.geometry, detail).zip(cached) {
+                    let estimate = price(
+                        set,
+                        p.v.geometry.spine.as_ref(),
+                        &e.stroke,
+                        p.v.origin,
+                        view,
+                    );
+                    let built = path_of(
+                        set,
+                        p.v.geometry.spine.as_ref(),
+                        &e.stroke,
+                        p.v.origin,
+                        view.camera,
+                        (0.0, 0.0),
+                        view.scale,
+                    );
+                    let Some(path) = built else {
+                        continue;
+                    };
+                    let (real, e1) = bin(path, view);
+                    binned.sets += usize::from(real > 0);
+                    binned.worst = binned.worst.max(real as f64 / estimate.bytes.max(1) as f64);
+                    if real > estimate.bytes {
+                        binned.overruns.push(format!(
+                            "{name} {} {detail:?} {:?}: {real} bytes binned over an estimate of {}",
+                            p.item.id, set.kind, estimate.bytes
+                        ));
+                    }
+                    if (cached.shade as f64) < e1 || (estimate.shade as f64) < e1 {
+                        binned.under.push(format!(
+                            "{name} {} {detail:?} {:?}: e1 {e1:.0} over cached {} / fresh {}",
+                            p.item.id, set.kind, cached.shade, estimate.shade
+                        ));
+                    }
+                    if granted {
+                        let inked =
+                            ink(set.kind, &e.stroke, fill_of(&e.kind), view.appearance).is_some();
+                        binned.frame_shade += cached.shade as f64;
+                        binned.frame_e1 += if inked { e1 } else { 0.0 };
+                    }
                 }
             }
         }
-        (overruns, worst, binned)
+        binned
     }
 
     /// Asserts every set of `board` bins within its estimate in the view `at` frames, prints
@@ -2082,14 +2140,69 @@ mod tests {
     fn assert_binned_within(name: &str, board: &Board, at: (&str, fn(&Scene) -> View)) -> usize {
         let scene = Scene::build(board, &MEASURE);
         let name = format!("{name} at {}", at.0);
-        let (overruns, ratio, binned) = listing_overruns(&name, &scene, board, (at.1)(&scene));
-        eprintln!("PERF binned {name}: worst real/estimate {ratio:.3}");
+        let b = listing_overruns(&name, &scene, board, (at.1)(&scene));
+        eprintln!("PERF binned {name}: worst real/estimate {:.3}", b.worst);
         assert!(
-            overruns.is_empty(),
-            "{} overruns: {overruns:#?}",
-            overruns.len()
+            b.overruns.is_empty(),
+            "{} overruns: {:#?}",
+            b.overruns.len(),
+            b.overruns
         );
-        binned
+        b.sets
+    }
+
+    /// The two sub-pixel pans the shade guard also runs at, in logical px.
+    const PANS: &[(f64, f64)] = &[(0.125, 0.25), (0.3, 0.45)];
+
+    /// Asserts every set of `board` bins within its byte estimate and its cached and fresh
+    /// shade cover e1, in the view `at` frames and at each of `pans`. Returns the unpanned pass.
+    fn assert_shaded_within(
+        name: &str,
+        board: &Board,
+        at: (&str, fn(&Scene) -> View),
+        pans: &[(f64, f64)],
+    ) -> Binned {
+        let scene = Scene::build(board, &MEASURE);
+        let view = (at.1)(&scene);
+        let panned = pans.iter().map(|&(dx, dy)| {
+            let mut v = view;
+            v.camera.pan(dx, dy);
+            ((dx, dy), v)
+        });
+        let mut first = None;
+        for ((dx, dy), v) in std::iter::once(((0.0, 0.0), view)).chain(panned) {
+            let label = format!("{name} at {} pan ({dx}, {dy})", at.0);
+            let b = listing_overruns(&label, &scene, board, v);
+            eprintln!(
+                "PERF shaded {label}: worst real/estimate {:.3}, frame shade/e1 {:.2}",
+                b.worst,
+                b.frame_shade / b.frame_e1.max(1.0)
+            );
+            assert!(
+                b.overruns.is_empty(),
+                "{} overruns: {:#?}",
+                b.overruns.len(),
+                b.overruns
+            );
+            assert!(
+                b.under.is_empty(),
+                "{} sets shade under e1: {:#?}",
+                b.under.len(),
+                b.under
+            );
+            first.get_or_insert(b);
+        }
+        first.unwrap()
+    }
+
+    /// Asserts the unpanned frame's shade over e1 stays within 1.5 times the measured ratio.
+    fn assert_ratio_within(name: &str, b: &Binned, measured: f64) {
+        let ratio = b.frame_shade / b.frame_e1.max(1.0);
+        assert!(b.frame_e1 > 0.0, "{name}: no inked set binned");
+        assert!(
+            ratio <= 1.5 * measured,
+            "{name}: shade/e1 {ratio:.2} over 1.5 x {measured}"
+        );
     }
 
     const FIT: (&str, fn(&Scene) -> View) = ("fit", fitted);
@@ -2108,39 +2221,45 @@ mod tests {
 
     #[test]
     fn binned_grids_stay_within_their_estimate() {
-        for name in ["grid-1000.board", "grid-10000.board"] {
+        for (name, fit, zoom) in [
+            ("grid-1000.board", 5.00, 60.9),
+            ("grid-10000.board", 1.60, 33.7),
+        ] {
             let board = grid(name);
-            assert_binned_within(name, &board, FIT);
-            let binned = assert_binned_within(name, &board, ZOOM_ON_ELEMENT);
-            assert!(binned > 0, "{name} at zoom 30 binned no set");
+            assert_ratio_within(name, &assert_shaded_within(name, &board, FIT, PANS), fit);
+            let b = assert_shaded_within(name, &board, ZOOM_ON_ELEMENT, PANS);
+            assert!(b.sets > 0, "{name} at zoom 30 binned no set");
+            assert_ratio_within(name, &b, zoom);
         }
     }
 
     #[test]
     fn binned_limits_at_fit_stay_within_their_estimate() {
-        assert_binned_within("limits", &limits_board(), FIT);
+        assert_shaded_within("limits", &limits_board(), FIT, PANS);
     }
 
     #[test]
     fn binned_limits_at_full_zoom_stay_within_their_estimate() {
-        assert_binned_within("limits", &limits_board(), ZOOM);
+        assert_shaded_within("limits", &limits_board(), ZOOM, &[]);
     }
 
     #[test]
     fn binned_kinds_stay_within_their_estimate() {
         let board = all_kinds_board();
-        assert_binned_within("all kinds", &board, FIT);
-        assert_binned_within("all kinds", &board, ZOOM);
+        let fit = assert_shaded_within("all kinds", &board, FIT, PANS);
+        assert_ratio_within("all kinds fit", &fit, 3.00);
+        let zoom = assert_shaded_within("all kinds", &board, ZOOM, PANS);
+        assert_ratio_within("all kinds zoom 30", &zoom, 16.8);
     }
 
     #[test]
     fn binned_extremes_at_fit_stay_within_their_estimate() {
-        assert_binned_within("extremes", &extremes_board(), FIT);
+        assert_shaded_within("extremes", &extremes_board(), FIT, &[]);
     }
 
     #[test]
     fn binned_extremes_at_full_zoom_stay_within_their_estimate() {
-        assert_binned_within("extremes", &extremes_board(), ZOOM);
+        assert_shaded_within("extremes", &extremes_board(), ZOOM, &[]);
     }
 
     #[test]
@@ -2150,8 +2269,8 @@ mod tests {
             ("small stacked", stacked_hachure_boxes(1000)),
         ] {
             let board = three_of(&stack);
-            assert_binned_within(name, &board, FIT);
-            assert_binned_within(name, &board, ZOOM);
+            assert_shaded_within(name, &board, FIT, PANS);
+            assert_shaded_within(name, &board, ZOOM, PANS);
         }
     }
 
@@ -2206,14 +2325,15 @@ mod tests {
                 let half = (VIEWPORT.0 / 2.0, VIEWPORT.1 / 2.0);
                 view.camera = Camera::new((-half.0 / zoom, -half.1 / zoom), zoom);
                 let name = format!("caps {dash} {tenths} tenths at zoom {zoom}");
-                let (overruns, ratio, binned) = listing_overruns(&name, &scene, &board, view);
-                eprintln!("PERF binned {name}: worst real/estimate {ratio:.3}");
+                let b = listing_overruns(&name, &scene, &board, view);
+                eprintln!("PERF binned {name}: worst real/estimate {:.3}", b.worst);
                 assert!(
-                    overruns.is_empty(),
-                    "{} overruns: {overruns:#?}",
-                    overruns.len()
+                    b.overruns.is_empty(),
+                    "{} overruns: {:#?}",
+                    b.overruns.len(),
+                    b.overruns
                 );
-                assert!(binned >= 4, "{name}: only {binned} sets binned");
+                assert!(b.sets >= 4, "{name}: only {} sets binned", b.sets);
             }
         }
     }

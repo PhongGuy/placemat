@@ -164,6 +164,26 @@ pub fn launch_with(mode: &str, paths: &[&Path]) -> Value {
     args
 }
 
+/// `launch_with(mode, paths)` at device `scale`.
+pub fn launch_scaled(mode: &str, paths: &[&Path], scale: f64) -> Value {
+    let mut args = launch_with(mode, paths);
+    args["scale"] = json!(scale);
+    args
+}
+
+/// Zooms in by `notches` wheel notches about `at`, one notch per `scroll` call, so each step
+/// lands as the app's own single-notch zoom.
+pub async fn zoom_to(pilot: &Pilot, at: (f64, f64), notches: u32) {
+    for _ in 0..notches {
+        pilot
+            .ok(
+                "scroll",
+                json!({"target": {"x": at.0, "y": at.1}, "notches": -1}),
+            )
+            .await;
+    }
+}
+
 /// Gives a directory its mode back on drop, even when an assertion panics, so its TempDir
 /// can be removed.
 pub struct Writable<'a>(&'a Path);

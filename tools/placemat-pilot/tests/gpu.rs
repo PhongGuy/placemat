@@ -5,7 +5,7 @@ mod common;
 
 use std::path::{Path, PathBuf};
 
-use common::{Pilot, fixture, launch_with, node, rect};
+use common::{Pilot, fixture, launch_scaled, node, rect, zoom_to};
 use serde_json::{Value, json};
 
 #[allow(dead_code)]
@@ -19,29 +19,48 @@ fn written(dir: &Path, name: &str, board: &placemat_core::board::Board) -> PathB
     path
 }
 
-/// Opens `board` headless at scale 1, waits for its fitted view and returns the canvas centre.
-async fn open_at_fit(pilot: &Pilot, board: &Path) -> (f64, f64) {
-    let mut args = launch_with("headless", &[board]);
+/// Launches with `args` on a fresh app, waits for the fitted board and returns the tree.
+async fn open(pilot: &Pilot, mut args: Value) -> Value {
     args["replace"] = json!(true);
     args["settle_ms"] = json!(20_000);
     pilot.ok("launch", args).await;
-    let tree = pilot
+    pilot
         .ok(
             "tree",
             json!({"wait_for": {"id": ["board"]}, "timeout_ms": 30_000}),
         )
-        .await;
-    let b = rect(node(&tree, "board"));
+        .await
+}
+
+/// The centre of the board canvas in `tree`.
+fn centre(tree: &Value) -> (f64, f64) {
+    let b = rect(node(tree, "board"));
     (b.0 + b.2 / 2.0, b.1 + b.3 / 2.0)
 }
 
-/// Records the frames of a 100-step, 100 px vertical middle-button pan at `(cx, cy)`; no
-/// screenshot falls inside, so every frame is measured.
-async fn pan(pilot: &Pilot, (cx, cy): (f64, f64)) -> Value {
+/// Opens `board` headless at device `scale`, waits for its fitted view and returns the canvas
+/// centre.
+async fn open_at_fit(pilot: &Pilot, board: &Path, scale: f64) -> (f64, f64) {
+    centre(&open(pilot, launch_scaled("headless", &[board], scale)).await)
+}
+
+/// Scrolls 60 notches in at `at`, past the maximum zoom from any fit, so the camera clamps.
+async fn zoom_to_max(pilot: &Pilot, at: (f64, f64)) {
+    pilot
+        .ok(
+            "scroll",
+            json!({"target": {"x": at.0, "y": at.1}, "notches": -60}),
+        )
+        .await;
+}
+
+/// Records the frames of a 100-step, 100 px vertical middle-button pan at `(cx, cy)`, downward
+/// when `dir` is 1.0 and upward when -1.0; no screenshot falls inside, so every frame is measured.
+async fn pan(pilot: &Pilot, (cx, cy): (f64, f64), dir: f64) -> Value {
     pilot.ok("frames", json!({"action": "start"})).await;
     let (from, to) = (
-        json!({"x": cx, "y": cy - 50.0}),
-        json!({"x": cx, "y": cy + 50.0}),
+        json!({"x": cx, "y": cy - 50.0 * dir}),
+        json!({"x": cx, "y": cy + 50.0 * dir}),
     );
     pilot
         .ok(
@@ -53,51 +72,399 @@ async fn pan(pilot: &Pilot, (cx, cy): (f64, f64)) -> Value {
     pilot.ok("frames", json!({"action": "stop"})).await
 }
 
-#[tokio::test(flavor = "multi_thread")]
+/// The nvidia-smi clock sampler, killed and reaped however the run ends: std leaves a dropped
+/// child running.
+struct Sampler(std::process::Child);
+
+impl Drop for Sampler {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// Makes one recorded run in direction `dir`, checks that its GPU time was measured and returns
+/// its p95 in ms with the GPU clocks sampled during it. A short unrecorded drag first stands in
+/// for dropping the first frames, since the report carries only aggregates.
+async fn run(pilot: &Pilot, cell: &str, (cx, cy): (f64, f64), dir: f64) -> (f64, Clocks) {
+    pilot
+        .ok(
+            "drag",
+            json!({"from": {"x": cx, "y": cy}, "to": {"x": cx, "y": cy + 10.0 * dir},
+                "button": "middle", "steps": 10, "settle_ms": 0}),
+        )
+        .await;
+    pilot.ok("wait", json!({"ms": 300})).await;
+    // Sample the GPU's clock state through the recorded pan: a run at idle clocks measures the
+    // power state, not the frame.
+    let sampler = std::process::Command::new("nvidia-smi")
+        .args([
+            "--query-gpu=pstate,clocks.sm,clocks.mem",
+            "--format=csv,noheader,nounits",
+            // One GPU only, so a multi-GPU host does not mix its samples.
+            "-i",
+            "0",
+            "-lms",
+            "100",
+        ])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn();
+    let mut sampler = match sampler {
+        Ok(child) => Sampler(child),
+        Err(e) => panic!("cannot judge: clocks: {cell}: nvidia-smi did not start: {e}"),
+    };
+    let report = pan(pilot, (cx, cy), dir).await;
+    // Stop the sampler before reading, so the read ends at its last sample.
+    let stdout = sampler.0.stdout.take();
+    drop(sampler);
+    let mut output = String::new();
+    if let Some(mut stdout) = stdout {
+        let _ = std::io::Read::read_to_string(&mut stdout, &mut output);
+    }
+    let Some(clocks) = clocks(&output) else {
+        panic!("cannot judge: clocks: {cell}: nvidia-smi gave no parsable sample")
+    };
+    let warnings = &report["warnings"];
+    assert!(
+        !warnings.as_array().is_some_and(|w| w
+            .iter()
+            .any(|w| w.as_str().is_some_and(|w| w.starts_with("gpu_stats")))),
+        "{cell}: GPU stats were not measured: {warnings}"
+    );
+    let (time, fragments) = (&report["gpu"]["time"], &report["gpu"]["fragments"]);
+    assert!(
+        fragments["count"].as_u64().is_some_and(|n| n > 0),
+        "{cell}: no measured frame in {report}"
+    );
+    let Some(p95) = time["p95_ms"].as_f64() else {
+        panic!(
+            "{cell}: the run reported no GPU time p95: {}",
+            report["gpu"]
+        )
+    };
+    println!(
+        "GPU run {cell} frames={} time median={}ms p95={}ms fragments median={} p95={} max={} {} {}",
+        fragments["count"],
+        time["median_ms"],
+        time["p95_ms"],
+        fragments["median"],
+        fragments["p95"],
+        fragments["max"],
+        clocks.summary(),
+        verdict(p95, &clocks)
+    );
+    (p95, clocks)
+}
+
+/// Pans the current view until three runs count, retrying up to three low-clock runs over the
+/// bound, and checks the median of their p95 GPU times against the bound, the statistic the pool
+/// was calibrated with. The runs alternate direction, so the view stays within one run's travel.
+async fn measure(pilot: &Pilot, cell: &str, at: (f64, f64)) {
+    let mut p95s = Vec::with_capacity(3);
+    let mut invalid = Vec::new();
+    let mut dir = 1.0;
+    while wants_run(p95s.len(), invalid.len()) {
+        let (p95, clocks) = run(pilot, cell, at, dir).await;
+        dir = -dir;
+        if counts(p95, &clocks) {
+            p95s.push(p95);
+        } else {
+            invalid.push(format!("p95={p95}ms {}", clocks.summary()));
+        }
+    }
+    assert!(
+        p95s.len() == 3,
+        "cannot judge: clocks: {cell}: {} valid runs, invalid: {invalid:?}",
+        p95s.len()
+    );
+    let mut sorted = p95s.clone();
+    sorted.sort_by(f64::total_cmp);
+    let median = sorted[1];
+    println!("GPU {cell} p95s={p95s:?}ms median={median}ms");
+    assert!(
+        median <= MAX_P95_MS,
+        "{cell}: median GPU time p95 {median} ms of runs {p95s:?} is over {MAX_P95_MS} ms"
+    );
+}
+
+/// Whether a cell with `valid` counted and `invalid` uncounted runs so far makes another run.
+fn wants_run(valid: usize, invalid: usize) -> bool {
+    valid < 3 && invalid <= MAX_RETRIES
+}
+
+/// The median over three runs of each run's p95 GPU time on the dev GPU must stay within this.
+const MAX_P95_MS: f64 = 8.0;
+
+/// A run counts only when its median SM clock in MHz is at least this.
+const MIN_SM_MHZ: u32 = 2000;
+
+/// Runs at low clocks a cell may retry before it cannot be judged.
+const MAX_RETRIES: usize = 3;
+
+#[tokio::test]
 #[ignore = "records GPU queries; run alone with heavy make pilot-gpu"]
 async fn board_gpu_calibration() {
     let dir = tempfile::TempDir::new().unwrap();
+    let file = |name: &str, board: &placemat_core::board::Board| {
+        written(dir.path(), &format!("{name}.board"), board)
+    };
+    // The notch counts reach zoom 4 from each board's fit (39 where fit clamps at zoom 0.1).
     let boards = [
-        ("grid-1000", fixture("perf/grid-1000.board")),
-        ("grid-10000", fixture("perf/grid-10000.board")),
-        (
-            "limits",
-            written(dir.path(), "limits.board", &board_util::limits_board()),
-        ),
+        ("grid-1000", fixture("perf/grid-1000.board"), 32),
+        ("grid-10000", fixture("perf/grid-10000.board"), 39),
+        ("limits", file("limits", &board_util::limits_board()), 15),
         (
             "stacked",
-            written(
-                dir.path(),
-                "stacked.board",
-                &board_util::stacked_hachure_board(),
-            ),
+            file("stacked", &board_util::stacked_hachure_board()),
+            39,
+        ),
+        (
+            "small-stacked",
+            file("small-stacked", &board_util::stacked_hachure_boxes(1000)),
+            18,
+        ),
+        (
+            "extremes",
+            file("extremes", &board_util::extremes_board()),
+            39,
+        ),
+        (
+            "all-kinds",
+            file("all-kinds", &board_util::all_kinds_board()),
+            39,
         ),
     ];
     let pilot = Pilot::start().await;
-    for (name, board) in &boards {
-        let at = open_at_fit(&pilot, board).await;
-        let report = pan(&pilot, at).await;
-        let warnings = &report["warnings"];
-        assert!(
-            !warnings.as_array().is_some_and(|w| w
-                .iter()
-                .any(|w| w.as_str().is_some_and(|w| w.starts_with("gpu_stats")))),
-            "{name}: GPU stats were not measured: {warnings}"
-        );
-        let (time, fragments) = (&report["gpu"]["time"], &report["gpu"]["fragments"]);
-        assert!(
-            fragments["count"].as_u64().is_some_and(|n| n > 0),
-            "{name}: no measured frame in {report}"
-        );
-        println!(
-            "GPU {name} scale=1 frames={} time median={}ms p95={}ms fragments median={} p95={} max={}",
-            fragments["count"],
-            time["median_ms"],
-            time["p95_ms"],
-            fragments["median"],
-            fragments["p95"],
-            fragments["max"]
-        );
+    for scale in [1.0, 2.0] {
+        for (name, board, notches) in &boards {
+            for view in ["fit", "zoom4", "zoom30"] {
+                let at = open_at_fit(&pilot, board, scale).await;
+                match view {
+                    "zoom4" => zoom_to(&pilot, at, *notches).await,
+                    "zoom30" => zoom_to_max(&pilot, at).await,
+                    _ => {}
+                }
+                measure(&pilot, &format!("{name} view={view} scale={scale}"), at).await;
+            }
+        }
+    }
+    // One shape filling a large window at maximum zoom: the frame whose first item may take
+    // more than the pool.
+    for (name, id) in [("grid-1000", "g00000"), ("extremes", "x89")] {
+        let Some((_, board, _)) = boards.iter().find(|b| b.0 == name) else {
+            panic!("no {name} board")
+        };
+        let mut args = launch_scaled("headless", &[board], 2.0);
+        args["width"] = json!(2560);
+        args["height"] = json!(1440);
+        let tree = open(&pilot, args).await;
+        let leaf = rect(node(&tree, &format!("shape-{id}")));
+        zoom_to_max(&pilot, (leaf.0, leaf.1)).await;
+        let cell = format!("{name} view=solo-{id} scale=2 window=2560x1440");
+        measure(&pilot, &cell, centre(&tree)).await;
     }
     pilot.ok("close", json!({})).await;
+}
+
+/// The clock states nvidia-smi sampled during one run: sample count, P0 count, and the
+/// min/median/max SM and memory clocks in MHz.
+#[derive(Debug, PartialEq)]
+struct Clocks {
+    samples: usize,
+    p0: usize,
+    sm: [u32; 3],
+    mem: [u32; 3],
+}
+
+/// Reads `pstate, sm, mem` CSV lines, skipping any that do not parse; `None` when none does.
+fn clocks(output: &str) -> Option<Clocks> {
+    let samples: Vec<(bool, u32, u32)> = output
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split(',').map(str::trim);
+            let (state, sm, mem) = (fields.next()?, fields.next()?, fields.next()?);
+            if fields.next().is_some() || !state.starts_with('P') {
+                return None;
+            }
+            Some((state == "P0", sm.parse().ok()?, mem.parse().ok()?))
+        })
+        .collect();
+    if samples.is_empty() {
+        return None;
+    }
+    // The lower median, so an even split between two clock bands judges by the slower one.
+    let spread = |mut v: Vec<u32>| {
+        v.sort_unstable();
+        [v[0], v[(v.len() - 1) / 2], v[v.len() - 1]]
+    };
+    Some(Clocks {
+        samples: samples.len(),
+        p0: samples.iter().filter(|s| s.0).count(),
+        sm: spread(samples.iter().map(|s| s.1).collect()),
+        mem: spread(samples.iter().map(|s| s.2).collect()),
+    })
+}
+
+/// Whether a run with GPU time `p95` ms sampled at `clocks` counts toward its cell: one at full
+/// clocks always does, and one at low clocks only when already within the bound, since lower
+/// clocks only lengthen frames of the same work.
+fn counts(p95: f64, clocks: &Clocks) -> bool {
+    clocks.full() || p95 <= MAX_P95_MS
+}
+
+/// The validity word printed with each run.
+fn verdict(p95: f64, clocks: &Clocks) -> &'static str {
+    match (clocks.full(), counts(p95, clocks)) {
+        (true, _) => "valid",
+        (false, true) => "valid (low clock, within bound)",
+        (false, false) => "invalid",
+    }
+}
+
+impl Clocks {
+    /// Whether the run was measured at full clocks: more than half its samples in P0 and the
+    /// median SM clock at least `MIN_SM_MHZ`.
+    fn full(&self) -> bool {
+        self.p0 * 2 > self.samples && self.sm[1] >= MIN_SM_MHZ
+    }
+
+    /// The one-line summary printed with each run.
+    fn summary(&self) -> String {
+        let [s0, s1, s2] = self.sm;
+        let [m0, m1, m2] = self.mem;
+        format!(
+            "clocks samples={} p0={:.2} sm={s0}/{s1}/{s2}MHz mem={m0}/{m1}/{m2}MHz",
+            self.samples,
+            self.p0 as f64 / self.samples as f64
+        )
+    }
+}
+
+#[test]
+fn clocks_reads_well_formed_p0_lines() {
+    let c = clocks("P0, 2805, 10501\nP0, 2790, 10501\nP0, 2820, 10251\n").unwrap();
+    assert_eq!(
+        c,
+        Clocks {
+            samples: 3,
+            p0: 3,
+            sm: [2790, 2805, 2820],
+            mem: [10251, 10501, 10501]
+        }
+    );
+    assert!(c.full());
+}
+
+#[test]
+fn clocks_counts_p0_among_mixed_states() {
+    let c = clocks("P0, 2805, 10501\nP2, 2400, 9501\nP8, 210, 405\nP0, 2800, 10501\n").unwrap();
+    assert_eq!((c.samples, c.p0), (4, 2));
+    assert_eq!(c.sm, [210, 2400, 2805]);
+    assert!(!c.full(), "exactly half P0 is not more than half");
+}
+
+#[test]
+fn clocks_skips_malformed_empty_and_unavailable_lines() {
+    let c = clocks("\nP0, 2805\ngarbage\nP0, [N/A], [N/A]\n[N/A], 2805, 10501\nP0, x, 1\n  \nP0, 2805, 10501\n")
+        .unwrap();
+    assert_eq!((c.samples, c.p0), (1, 1));
+}
+
+#[test]
+fn clocks_needs_more_than_half_p0() {
+    let three_of_five =
+        "P0, 2805, 10501\nP0, 2805, 10501\nP0, 2805, 10501\nP2, 2805, 9501\nP2, 2805, 9501\n";
+    assert!(clocks(three_of_five).unwrap().full());
+    let two_of_four = "P0, 2805, 10501\nP0, 2805, 10501\nP2, 2805, 9501\nP2, 2805, 9501\n";
+    assert!(!clocks(two_of_four).unwrap().full());
+}
+
+#[test]
+fn clocks_needs_the_median_sm_clock_at_the_threshold() {
+    let at = |sm: u32| format!("P0, 3000, 10501\nP0, {sm}, 10501\nP0, 100, 10501\n");
+    let c = clocks(&at(MIN_SM_MHZ)).unwrap();
+    assert_eq!(c.sm[1], MIN_SM_MHZ);
+    assert!(c.full());
+    assert!(!clocks(&at(MIN_SM_MHZ - 1)).unwrap().full());
+}
+
+#[test]
+fn clocks_cannot_judge_without_samples() {
+    assert_eq!(clocks(""), None);
+    assert_eq!(clocks("[N/A], [N/A], [N/A]\n"), None);
+}
+
+/// Samples at the given P0 share and median SM clock, for the counting tests.
+fn sampled(p0: usize, sm: u32) -> Clocks {
+    Clocks {
+        samples: 4,
+        p0,
+        sm: [sm; 3],
+        mem: [10501; 3],
+    }
+}
+
+#[test]
+fn counts_a_low_clock_run_within_the_bound() {
+    assert!(counts(0.7, &sampled(0, 210)));
+}
+
+#[test]
+fn counts_no_low_clock_run_over_the_bound() {
+    assert!(!counts(12.4, &sampled(0, 210)));
+    assert!(!counts(12.4, &sampled(4, MIN_SM_MHZ - 1)));
+}
+
+#[test]
+fn counts_a_full_clock_run_over_the_bound() {
+    assert!(counts(15.7, &sampled(4, 2730)));
+}
+
+#[test]
+fn counts_a_low_clock_run_exactly_at_the_bound() {
+    assert!(counts(MAX_P95_MS, &sampled(0, 210)));
+    assert!(!counts(MAX_P95_MS + 0.001, &sampled(0, 210)));
+}
+
+/// Feeds run outcomes (true when a run counts) to the attempt loop and returns how many runs it
+/// made and whether it reached three counted ones.
+fn attempts(outcomes: &[bool]) -> (usize, bool) {
+    let (mut valid, mut invalid, mut made) = (0, 0, 0);
+    while wants_run(valid, invalid) {
+        if outcomes[made] {
+            valid += 1;
+        } else {
+            invalid += 1;
+        }
+        made += 1;
+    }
+    (made, valid == 3)
+}
+
+#[test]
+fn attempts_stop_at_three_counted_runs() {
+    assert_eq!(attempts(&[true; 6]), (3, true));
+}
+
+#[test]
+fn attempts_retry_up_to_three_uncounted_runs() {
+    assert_eq!(
+        attempts(&[false, false, false, true, true, true]),
+        (6, true)
+    );
+    assert_eq!(
+        attempts(&[true, false, true, false, false, true]),
+        (6, true)
+    );
+}
+
+#[test]
+fn attempts_give_up_after_a_fourth_uncounted_run() {
+    assert_eq!(attempts(&[false; 6]), (4, false));
+    assert_eq!(
+        attempts(&[true, false, true, false, false, false]),
+        (6, false)
+    );
 }

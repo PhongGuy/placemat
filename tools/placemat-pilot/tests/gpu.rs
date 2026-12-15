@@ -72,6 +72,17 @@ async fn pan(pilot: &Pilot, (cx, cy): (f64, f64), dir: f64) -> Value {
     pilot.ok("frames", json!({"action": "stop"})).await
 }
 
+/// The nvidia-smi clock sampler, killed and reaped however the run ends: std leaves a dropped
+/// child running.
+struct Sampler(std::process::Child);
+
+impl Drop for Sampler {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
 /// Makes one recorded run in direction `dir`, checks that its GPU time was measured and returns
 /// its p95 in ms with the GPU clocks sampled during it. A short unrecorded drag first stands in
 /// for dropping the first frames, since the report carries only aggregates.
@@ -90,6 +101,9 @@ async fn run(pilot: &Pilot, cell: &str, (cx, cy): (f64, f64), dir: f64) -> (f64,
         .args([
             "--query-gpu=pstate,clocks.sm,clocks.mem",
             "--format=csv,noheader,nounits",
+            // One GPU only, so a multi-GPU host does not mix its samples.
+            "-i",
+            "0",
             "-lms",
             "100",
         ])
@@ -98,13 +112,18 @@ async fn run(pilot: &Pilot, cell: &str, (cx, cy): (f64, f64), dir: f64) -> (f64,
         .stderr(std::process::Stdio::null())
         .spawn();
     let mut sampler = match sampler {
-        Ok(child) => child,
+        Ok(child) => Sampler(child),
         Err(e) => panic!("cannot judge: clocks: {cell}: nvidia-smi did not start: {e}"),
     };
     let report = pan(pilot, (cx, cy), dir).await;
-    let _ = sampler.kill();
-    let output = sampler.wait_with_output().unwrap();
-    let Some(clocks) = clocks(&String::from_utf8_lossy(&output.stdout)) else {
+    // Stop the sampler before reading, so the read ends at its last sample.
+    let stdout = sampler.0.stdout.take();
+    drop(sampler);
+    let mut output = String::new();
+    if let Some(mut stdout) = stdout {
+        let _ = std::io::Read::read_to_string(&mut stdout, &mut output);
+    }
+    let Some(clocks) = clocks(&output) else {
         panic!("cannot judge: clocks: {cell}: nvidia-smi gave no parsable sample")
     };
     let warnings = &report["warnings"];
@@ -146,7 +165,7 @@ async fn measure(pilot: &Pilot, cell: &str, at: (f64, f64)) {
     let mut p95s = Vec::with_capacity(3);
     let mut invalid = Vec::new();
     let mut dir = 1.0;
-    while p95s.len() < 3 && invalid.len() <= MAX_RETRIES {
+    while wants_run(p95s.len(), invalid.len()) {
         let (p95, clocks) = run(pilot, cell, at, dir).await;
         dir = -dir;
         if counts(p95, &clocks) {
@@ -168,6 +187,11 @@ async fn measure(pilot: &Pilot, cell: &str, at: (f64, f64)) {
         median <= MAX_P95_MS,
         "{cell}: median GPU time p95 {median} ms of runs {p95s:?} is over {MAX_P95_MS} ms"
     );
+}
+
+/// Whether a cell with `valid` counted and `invalid` uncounted runs so far makes another run.
+fn wants_run(valid: usize, invalid: usize) -> bool {
+    valid < 3 && invalid <= MAX_RETRIES
 }
 
 /// The median over three runs of each run's p95 GPU time on the dev GPU must stay within this.
@@ -402,4 +426,45 @@ fn counts_a_full_clock_run_over_the_bound() {
 fn counts_a_low_clock_run_exactly_at_the_bound() {
     assert!(counts(MAX_P95_MS, &sampled(0, 210)));
     assert!(!counts(MAX_P95_MS + 0.001, &sampled(0, 210)));
+}
+
+/// Feeds run outcomes (true when a run counts) to the attempt loop and returns how many runs it
+/// made and whether it reached three counted ones.
+fn attempts(outcomes: &[bool]) -> (usize, bool) {
+    let (mut valid, mut invalid, mut made) = (0, 0, 0);
+    while wants_run(valid, invalid) {
+        if outcomes[made] {
+            valid += 1;
+        } else {
+            invalid += 1;
+        }
+        made += 1;
+    }
+    (made, valid == 3)
+}
+
+#[test]
+fn attempts_stop_at_three_counted_runs() {
+    assert_eq!(attempts(&[true; 6]), (3, true));
+}
+
+#[test]
+fn attempts_retry_up_to_three_uncounted_runs() {
+    assert_eq!(
+        attempts(&[false, false, false, true, true, true]),
+        (6, true)
+    );
+    assert_eq!(
+        attempts(&[true, false, true, false, false, true]),
+        (6, true)
+    );
+}
+
+#[test]
+fn attempts_give_up_after_a_fourth_uncounted_run() {
+    assert_eq!(attempts(&[false; 6]), (4, false));
+    assert_eq!(
+        attempts(&[true, false, true, false, false, false]),
+        (6, false)
+    );
 }

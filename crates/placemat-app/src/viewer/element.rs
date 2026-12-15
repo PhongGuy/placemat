@@ -2173,10 +2173,20 @@ mod tests {
         for ((dx, dy), v) in std::iter::once(((0.0, 0.0), view)).chain(panned) {
             let label = format!("{name} at {} pan ({dx}, {dy})", at.0);
             let b = listing_overruns(&label, &scene, board, v);
+            // A frame with no inked e1 has no meaningful ratio, so say so rather than divide.
+            let ratio = if b.frame_e1 > 0.0 {
+                format!("{:.2}", b.frame_shade / b.frame_e1)
+            } else {
+                "no e1".to_owned()
+            };
             eprintln!(
-                "PERF shaded {label}: worst real/estimate {:.3}, frame shade/e1 {:.2}",
-                b.worst,
-                b.frame_shade / b.frame_e1.max(1.0)
+                "PERF shaded {label}: worst real/estimate {:.3}, frame shade/e1 {ratio}",
+                b.worst
+            );
+            assert!(
+                b.frame_shade <= SHADE_MAX as f64,
+                "{label}: granted frame shade {} over the pool of {SHADE_MAX}",
+                b.frame_shade
             );
             assert!(
                 b.overruns.is_empty(),

@@ -127,6 +127,17 @@ fn a_body_of_any_other_length_is_a_size_mismatch() {
     assert_eq!(release_notes(&a).unwrap_err(), NotesError::SizeMismatch);
 }
 
+// A body past the size + 1 read limit is cut off on the wire and is still a size mismatch.
+#[test]
+fn a_body_past_the_read_limit_is_a_size_mismatch() {
+    let s = Server::start();
+    let body = head_doc();
+    let mut longer = body.clone();
+    longer.extend_from_slice(&[b' '; 1024]);
+    let a = offer_with(&s, &body, Reply::Body(longer));
+    assert_eq!(release_notes(&a).unwrap_err(), NotesError::SizeMismatch);
+}
+
 #[test]
 fn a_wrong_digest_is_a_hash_mismatch() {
     let s = Server::start();

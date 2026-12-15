@@ -19,6 +19,8 @@ pub mod input;
 pub mod measure;
 pub mod notice;
 pub mod open;
+mod outline;
+mod outline_cache;
 pub mod paint;
 pub mod palette;
 mod prices;

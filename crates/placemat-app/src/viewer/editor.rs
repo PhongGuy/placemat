@@ -37,6 +37,7 @@ use crate::viewer::findings::{Findings, reveal_camera};
 use crate::viewer::input::{Wheel, move_pointer, no_bind, tool_button, wheel, window_px, world_at};
 use crate::viewer::measure::Faces;
 use crate::viewer::open::OpenedBoard;
+use crate::viewer::outline_cache::OutlineCache;
 use crate::viewer::paint;
 use crate::viewer::palette::card_rows;
 use crate::viewer::prices::PriceCache;
@@ -130,6 +131,8 @@ pub(crate) struct ViewState {
     pub(crate) budget_hit: Cell<bool>,
     /// Each priced set's walk at the current zoom, borrowed by the canvas while it plans.
     pub(crate) prices: RefCell<PriceCache>,
+    /// Each set painted last frame as an outline under the same key, borrowed while it paints.
+    pub(crate) outlines: RefCell<OutlineCache>,
 }
 
 /// An open text editor: the text it edits, what it opened with, and the kit input it types in.

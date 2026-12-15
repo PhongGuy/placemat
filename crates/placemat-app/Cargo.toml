@@ -18,7 +18,9 @@ path = "src/main.rs"
 [dependencies]
 placemat-core = { path = "../placemat-core" }
 gpui-kit.workspace = true
+lyon_path.workspace = true
 thiserror.workspace = true
+tiny-skia-path.workspace = true
 # Unused directly: turns on `debug-embed` for the kit's icon set, so debug builds carry
 # their SVGs instead of reading them from the cargo registry at runtime.
 rust-embed = { version = "=8.14.0", features = ["debug-embed"] }

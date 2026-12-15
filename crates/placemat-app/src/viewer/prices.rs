@@ -32,7 +32,7 @@ impl Key {
 }
 
 /// Which of an item's two set lists is priced; the discriminant is its column in the index.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum List {
     /// The rough sets, painted at Full.
     Rough = 0,

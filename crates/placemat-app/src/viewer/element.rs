@@ -31,7 +31,7 @@ use crate::viewer::frame::{self, Item, Leaf};
 use crate::viewer::glyphs;
 use crate::viewer::handles::{self, Focus};
 use crate::viewer::measure::{Faces, LINE_HEIGHT_EM};
-use crate::viewer::outline::{Outline, Seg};
+use crate::viewer::outline::{Outline, Seg, stroke_at};
 use crate::viewer::outline_cache::OutlineCache;
 use crate::viewer::paint;
 use crate::viewer::prices::{Entry, Key, List, PriceCache};
@@ -897,8 +897,9 @@ fn ink(kind: SetKind, stroke: &Stroke, fill: Fill, appearance: Appearance) -> Op
     set_colour(kind, stroke, fill).map(|c| paint::rgba(c.shown(appearance)))
 }
 
-/// Builds one op set as a canvas path in window pixels, thin ink as its `spine` stroke and
-/// dashed as its Paint says; None when the builder rejects it.
+/// Builds one op set as a canvas path in window pixels in one pass: strokes (thin ink as its
+/// `spine`) are their placed points stroked by GPUI, dashed as their Paint says; fills build
+/// their outline at the offset. None when the builder rejects it.
 fn path_of(
     set: &OpSet,
     spine: Option<&OpSet>,
@@ -908,12 +909,15 @@ fn path_of(
     corner: (f32, f32),
     scale: f64,
 ) -> Option<Path> {
-    let anchor = anchor_of(set, spine, stroke, origin, camera);
-    outline_of(set, spine, stroke, origin, camera, scale).build(offset_of(corner, anchor))
+    let offset = offset_of(corner, anchor_of(set, spine, stroke, origin, camera));
+    match traced(set, spine, stroke, origin, camera, scale) {
+        Traced::Stroke(segs, width, dash) => stroke_at(&segs, width, dash, offset),
+        Traced::Fill(segs, even_odd) => Outline::fill(segs, even_odd).build(offset),
+    }
 }
 
-/// `set`'s outline as `path_of` paints it (thin ink strokes its spine, strokes dash as their
-/// Paint says, fills keep their rule), relative to `anchor_of`.
+/// `set`'s outline for the cache: strokes stroked once by tiny-skia as GPUI would, fills
+/// keeping their rule, relative to `anchor_of`. Paints what `path_of` does, to rounding.
 fn outline_of(
     set: &OpSet,
     spine: Option<&OpSet>,
@@ -922,6 +926,28 @@ fn outline_of(
     camera: Camera,
     scale: f64,
 ) -> Outline {
+    match traced(set, spine, stroke, origin, camera, scale) {
+        Traced::Stroke(segs, width, dash) => Outline::stroke(&segs, width, dash),
+        Traced::Fill(segs, even_odd) => Outline::fill(segs, even_odd),
+    }
+}
+
+/// A set's painted ops traced relative to its anchor, as a stroke of that width and dash
+/// or a fill under the even-odd rule or not.
+enum Traced {
+    Stroke(Vec<Seg>, f32, Option<[f32; 2]>),
+    Fill(Vec<Seg>, bool),
+}
+
+/// What `path_of` and `outline_of` both paint for `set`: thin ink its spine, thinned.
+fn traced(
+    set: &OpSet,
+    spine: Option<&OpSet>,
+    stroke: &Stroke,
+    origin: (f64, f64),
+    camera: Camera,
+    scale: f64,
+) -> Traced {
     let zoom = camera.zoom;
     let (drawn, at, painted) = painted_ops(set, spine, stroke, origin, zoom);
     // Thin ink drops spine points closer than a device step, priced the same way by `shape`.
@@ -932,10 +958,10 @@ fn outline_of(
             // The dash needs the path's screen length, so only a dashed stroke walks for it.
             let len = || paint::walk(ops(), at, camera, scale).len as f32;
             let dash = dash_of(painted, stroke, zoom, len);
-            Outline::stroke(&trace(ops(), false, zoom, scale), width, dash)
+            Traced::Stroke(trace(ops(), false, zoom, scale), width, dash)
         }
-        Paint::Fill { nonzero } => Outline::fill(trace(ops(), true, zoom, scale), !nonzero),
-        _ => Outline::fill(trace(ops(), true, zoom, scale), true),
+        Paint::Fill { nonzero } => Traced::Fill(trace(ops(), true, zoom, scale), !nonzero),
+        _ => Traced::Fill(trace(ops(), true, zoom, scale), true),
     }
 }
 
@@ -1337,6 +1363,66 @@ mod tests {
         read_file(&path).unwrap().board
     }
 
+    /// The cache's route for `set`: its outline built at `offset_of(corner, anchor_of(..))`.
+    fn placed_path(
+        set: &OpSet,
+        spine: Option<&OpSet>,
+        stroke: &Stroke,
+        origin: (f64, f64),
+        camera: Camera,
+        corner: (f32, f32),
+        scale: f64,
+    ) -> Option<Path> {
+        let anchor = anchor_of(set, spine, stroke, origin, camera);
+        outline_of(set, spine, stroke, origin, camera, scale).build(offset_of(corner, anchor))
+    }
+
+    #[test]
+    fn path_of_strokes_the_placed_points_through_gpui() {
+        let text = "placemat-board version=1\n\narrow \"aHead002\" {\n    from 0 0\n    seed 7\n    \
+                    to 100 100\n    head start=none end=arrow\n    stroke \"#1e1e1e\" width=2 roughness=1 dash=solid\n    \
+                    z \"a1\"\n}\n";
+        let board = placemat_core::board::load(text.as_bytes()).unwrap().board;
+        let stroke = board.paint_order().next().unwrap().stroke;
+        let set = OpSet::new(
+            SetKind::Undashed,
+            vec![
+                Op::Move(0.0, 0.0),
+                Op::Line(40.5, 3.25),
+                Op::Line(41.0, 60.0),
+                Op::Move(-10.0, 5.0),
+                Op::Line(-30.0, 25.0),
+            ],
+        );
+        // Far out and off the f32 grid, so stroking then moving rounds apart from moving
+        // then stroking.
+        let (origin, corner, scale) = ((1.0e6 + 0.37, -3.0e5 - 0.81), (12.0, 34.0), 2.0);
+        let camera = Camera::new((-0.81, 0.5), 1.7);
+        let (Paint::Stroke { width, .. }, _) = set_paint(SetKind::Undashed, &stroke, camera.zoom)
+        else {
+            panic!("Undashed strokes");
+        };
+        let (drawn, _, _) = painted_ops(&set, None, &stroke, origin, camera.zoom);
+        let step = thin_step_of(&set, &stroke, camera.zoom, scale);
+        let segs = trace(paint::thinned(drawn.ops(), step), false, camera.zoom, scale);
+        let offset = offset_of(corner, anchor_of(&set, None, &stroke, origin, camera));
+        let direct = format!("{:?}", stroke_at(&segs, width, None, offset));
+        let cached = format!(
+            "{:?}",
+            placed_path(&set, None, &stroke, origin, camera, corner, scale)
+        );
+        assert!(direct.starts_with("Some"), "the direct route builds");
+        assert_ne!(
+            direct, cached,
+            "precondition: at this place the two routes round apart"
+        );
+        let got = format!(
+            "{:?}",
+            path_of(&set, None, &stroke, origin, camera, corner, scale)
+        );
+        assert_eq!(got, direct, "path_of strokes the placed points");
+    }
+
     #[test]
     fn thin_ink_paints_only_its_spine_and_wide_ink_only_its_fill() {
         let board = freedraw_board();
@@ -1369,13 +1455,12 @@ mod tests {
                 let drawn = if thin_ok { spine } else { set };
                 let (camera, scale) = (view.camera, view.scale);
                 let segs = trace(drawn.ops(), !thin_ok, camera.zoom, scale);
-                let outline = if thin_ok {
-                    Outline::stroke(&segs, HAIRLINE_PX, None)
-                } else {
-                    Outline::fill(segs, false)
-                };
                 let offset = offset_of((0.0, 0.0), camera.to_screen(drawn.origin_in(v.origin)));
-                format!("{:?}", outline.build(offset).unwrap())
+                if thin_ok {
+                    format!("{:?}", stroke_at(&segs, HAIRLINE_PX, None, offset).unwrap())
+                } else {
+                    format!("{:?}", Outline::fill(segs, false).build(offset).unwrap())
+                }
             };
             assert_eq!(
                 format!("{path:?}"),
@@ -2852,7 +2937,7 @@ mod tests {
                 for (index, set) in p.sets().enumerate() {
                     later_full += usize::from(index > 0 && p.grant.detail == Detail::Full);
                     let cached = cached_path(&mut outlines, p, index, set, e, view, corner);
-                    let fresh = path_of(
+                    let fresh = placed_path(
                         set,
                         spine,
                         &e.stroke,

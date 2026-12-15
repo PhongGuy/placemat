@@ -2633,9 +2633,10 @@ mod tests {
                                 .filter(|p| !matches!(p.grant.detail, Detail::Dot))
                                 .flat_map(|p| {
                                     let e = board.get(p.item.id).unwrap();
-                                    p.sets().map(move |set| (p, e, set))
+                                    // Indexed before the ink skip, as `build` counts slots.
+                                    p.sets().enumerate().map(move |(i, set)| (p, e, i, set))
                                 })
-                                .filter(|(_, e, set)| {
+                                .filter(|(_, e, _, set)| {
                                     ink(set.kind, &e.stroke, fill_of(&e.kind), view.appearance)
                                         .is_some()
                                 })
@@ -2643,7 +2644,7 @@ mod tests {
                         // Paths as `build` makes them, labels left out, each flagged when ink.
                         let start = Instant::now();
                         let mut paths = Vec::new();
-                        for (p, e, set) in painting() {
+                        for (p, e, _, set) in painting() {
                             let spine = p.v.geometry.spine.as_ref();
                             let corner = (0.0, 0.0);
                             let built = path_of(
@@ -2662,7 +2663,7 @@ mod tests {
                         t[1].push(ms(start));
                         // The same points into a fill builder: feeding and flattening, no stroking.
                         let start = Instant::now();
-                        for (p, e, set) in painting() {
+                        for (p, e, _, set) in painting() {
                             let spine = p.v.geometry.spine.as_ref();
                             let zoom = view.camera.zoom;
                             let (drawn, _, painted) =
@@ -2724,26 +2725,10 @@ mod tests {
                         // `build`'s cached route under the unchanged key, labels left out.
                         let start = Instant::now();
                         outlines.begin(Key::new(scene.generation(), view.camera.zoom, scale));
-                        for p in &planned {
-                            if matches!(p.grant.detail, Detail::Dot) {
-                                continue;
-                            }
-                            let e = board.get(p.item.id).unwrap();
-                            let fill = fill_of(&e.kind);
-                            for (index, set) in p.sets().enumerate() {
-                                if ink(set.kind, &e.stroke, fill, view.appearance).is_some() {
-                                    let corner = (0.0, 0.0);
-                                    std::hint::black_box(cached_path(
-                                        &mut outlines,
-                                        p,
-                                        index,
-                                        set,
-                                        e,
-                                        view,
-                                        corner,
-                                    ));
-                                }
-                            }
+                        for (p, e, index, set) in painting() {
+                            let corner = (0.0, 0.0);
+                            let path = cached_path(&mut outlines, p, index, set, e, view, corner);
+                            std::hint::black_box(path);
                         }
                         t[8].push(ms(start));
                         let dots = planned
@@ -2777,10 +2762,19 @@ mod tests {
         let start = view.camera.origin;
         let (mut prices, mut outlines) = (PriceCache::default(), OutlineCache::default());
         let corner = (8.0, 40.0);
-        let mut painted = Vec::new();
-        // The third frame repeats the second's camera exactly.
-        for pan in [0.0, 0.37, 0.37, 40.0] {
-            view.camera.origin = (start.0 + pan / (view.camera.zoom * view.scale), start.1);
+        let (zoom, mut painted, mut later_full) = (view.camera.zoom, Vec::new(), 0);
+        // The third frame repeats the second's camera exactly; the last zooms in until items
+        // paint Full with more than one set, so the slot's list and index both matter.
+        let frames = [
+            (0.0, 1.0),
+            (0.37, 1.0),
+            (0.37, 1.0),
+            (40.0, 1.0),
+            (0.0, 3.0),
+        ];
+        for (pan, times) in frames {
+            let origin = (start.0 + pan / (zoom * view.scale), start.1);
+            view.camera = Camera::new(origin, zoom * times);
             let planned = plan(&scene, &board, view, None, &BTreeSet::new(), &mut prices);
             outlines.begin(Key::new(scene.generation(), view.camera.zoom, view.scale));
             let mut n = 0;
@@ -2788,6 +2782,7 @@ mod tests {
                 let e = board.get(p.item.id).unwrap();
                 let spine = p.v.geometry.spine.as_ref();
                 for (index, set) in p.sets().enumerate() {
+                    later_full += usize::from(index > 0 && p.grant.detail == Detail::Full);
                     let cached = cached_path(&mut outlines, p, index, set, e, view, corner);
                     let fresh = path_of(
                         set,
@@ -2811,6 +2806,7 @@ mod tests {
             painted.push(n);
         }
         assert!(painted[2] > 0, "the repeated frame paints");
+        assert!(later_full > 0, "the zoomed frame paints a second Full set");
         assert_eq!(
             outlines.builds(),
             painted.iter().sum::<usize>() - painted[2],

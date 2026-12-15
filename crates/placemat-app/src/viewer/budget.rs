@@ -306,9 +306,19 @@ pub fn bracket(curves: u64, w: f64, h: f64, l1: f64, near: f64) -> Option<Bracke
     // GPUI's pick costs no more than c_ref's cost on the grown box, U, and at least n curves
     // over its own area, which bounds that area; past the whole narrow box it bounds nothing.
     let extent = wg.max(hg);
-    let listings = if c_ref >= extent { n } else { n + l1 / c_ref };
-    let grid = ((wg / c_ref).floor() + 1.0) * ((hg / c_ref).floor() + 1.0);
-    let u = listings * (320.0 + c_ref.min(wg) * c_ref.min(hg) / 2.0) + grid * 95.0;
+    let u_at = |c: f64| {
+        let listings = if c >= extent { n } else { n + l1 / c };
+        let grid = ((wg / c).floor() + 1.0) * ((hg / c).floor() + 1.0);
+        listings * (320.0 + c.min(wg) * c.min(hg) / 2.0) + grid * 95.0
+    };
+    // A box in reach may size its reference cell finer than c_ref, so U takes the largest
+    // cost over every reference cell in reach, keeping the bracket over each box's own.
+    let mut c = cell_min(wn + 1.0, hn + 1.0);
+    let mut u = u_at(c);
+    while c < c_ref && c.is_finite() {
+        c *= 2.0;
+        u = u.max(u_at(c));
+    }
     let t = 2.0 * u / n.max(1.0) - 640.0;
     if t.is_nan() {
         return None;
@@ -326,9 +336,14 @@ pub fn bracket(curves: u64, w: f64, h: f64, l1: f64, near: f64) -> Option<Bracke
         }
         c
     };
+    // The widest box in reach starts its own bracket no finer than this.
+    let c_floor = cell_min(
+        w + 2.0 * MARGIN_PX + 2.0 * near,
+        h + 2.0 * MARGIN_PX + 2.0 * near,
+    );
     Some(Bracket::new(
         cell_exponent(c_lo)?,
-        cell_exponent(c_hi.max(c_lo))?,
+        cell_exponent(c_hi.max(c_floor))?,
     ))
 }
 
@@ -922,6 +937,25 @@ mod tests {
         let n = NEAR_PX;
         let fresh = Rect::new(near.x0 - n, near.y0 - n, near.x1 + n, near.y1 + n);
         assert!(path_cost_near(0, near, 0.0, clip).bytes >= path_cost(0, fresh, 0.0, clip).bytes);
+    }
+
+    #[test]
+    fn a_near_shade_covers_a_tall_box_whose_grid_cell_shrinks_in_reach() {
+        // The grown box needs 32 px cells to fit the grid where this narrower one keeps 16 px,
+        // and the finer cell's cost bound lets its pick reach a coarser cell.
+        let clip = Rect::new(0.0, 0.0, 2560.0, 1600.0);
+        let near = Rect::new(0.0, 0.0, 60.47301722230071, 14989.447089433792);
+        let fresh = Rect::new(1.0, -1.0, 59.47301722230071, 14988.447089433792);
+        let (n, f) = (
+            path_cost_near(10, near, 0.0, clip),
+            path_cost(10, fresh, 0.0, clip),
+        );
+        assert!(
+            n.shade >= f.shade,
+            "near shade {} < fresh {}",
+            n.shade,
+            f.shade
+        );
     }
 
     /// A shift within reach, its endpoints drawn as often as the interior.

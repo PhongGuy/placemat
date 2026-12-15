@@ -31,6 +31,7 @@ pub use install::{InstallKind, Reason, install_kind, staging_dir};
 pub use manifest::evaluate;
 pub use notes::{
     Between, Group, Item, NOTES_CAP, NotesAsset, NotesKind, ReleaseEntry, ReleaseNotes,
+    release_notes,
 };
 pub use sign::{Verified, verify_manifest};
 

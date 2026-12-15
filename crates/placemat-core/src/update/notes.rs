@@ -4,8 +4,11 @@ use std::cmp::Ordering;
 
 use semver::Version;
 use serde::Deserialize;
+use sha2::{Digest as _, Sha256};
 
-use super::NotesError;
+use super::config::without_userinfo;
+use super::fetch::agent;
+use super::{Available, NotesError};
 use crate::text::{self, Piece};
 
 /// The largest notes file any manifest may list, in bytes.
@@ -394,9 +397,72 @@ fn semver(s: &str) -> Result<Version, NotesError> {
     Version::parse(s).map_err(|e| NotesError::Invalid(format!("version {s:?}: {e}")))
 }
 
+/// Fetches the notes the offer lists, at most `size` bytes, checks size and SHA-256, parses
+/// them and checks that the newest entry is the offered version. Blocks.
+pub fn release_notes(a: &Available) -> Result<ReleaseNotes, NotesError> {
+    let listed = match &a.notes_asset {
+        None => return Err(NotesError::NotPublished),
+        Some(Err(m)) => return Err(NotesError::Invalid(m.clone())),
+        Some(Ok(n)) => n,
+    };
+    // The manifest check already refuses this; kept so no request can go out uncapped.
+    if listed.size > NOTES_CAP {
+        return Err(NotesError::TooLarge);
+    }
+    let response = agent(&a.timeouts, a.timeouts.manifest, !a.allow_loopback_http)
+        .get(&listed.url)
+        .call()
+        .map_err(notes_transport)?;
+    if !response.status().is_success() {
+        return Err(NotesError::Http(response.status().as_u16()));
+    }
+    // One byte over the listed size is allowed onto the wire, so a longer body is told apart
+    // from an exact one.
+    let body = response
+        .into_body()
+        .into_with_config()
+        .limit(listed.size + 1)
+        .read_to_vec()
+        .map_err(|e| {
+            if matches!(e, ureq::Error::BodyExceedsLimit(_)) {
+                NotesError::SizeMismatch
+            } else {
+                notes_transport(e)
+            }
+        })?;
+    if body.len() as u64 != listed.size {
+        return Err(NotesError::SizeMismatch);
+    }
+    if hex::encode(Sha256::digest(&body)) != listed.sha256 {
+        return Err(NotesError::HashMismatch);
+    }
+    let notes = ReleaseNotes::parse(&body)?;
+    let newest = notes.releases.first().map_or("", ReleaseEntry::version);
+    if newest != a.version() {
+        return Err(NotesError::Invalid(format!(
+            "the newest notes are for {newest:?}, not the offered {:?}",
+            a.version()
+        )));
+    }
+    Ok(notes)
+}
+
+/// A time limit is `Timeout`; any other transport failure is `Offline`, its URL stripped of
+/// credentials.
+fn notes_transport(e: ureq::Error) -> NotesError {
+    if matches!(e, ureq::Error::Timeout(_)) {
+        NotesError::Timeout
+    } else {
+        NotesError::Offline(without_userinfo(&e.to_string()))
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::clean;
+    use super::{NOTES_CAP, NotesAsset, clean, release_notes};
+    use crate::update::{Available, Format, NotesError, Timeouts};
+    use std::net::TcpListener;
+    use std::time::Duration;
 
     #[test]
     fn line_breaks_and_tabs_become_single_spaces() {
@@ -465,5 +531,62 @@ mod tests {
         assert_eq!(clean(&format!("{} y", "x".repeat(499))), "x".repeat(499));
         let s = format!("{} \u{202E}", "x".repeat(495));
         assert_eq!(clean(&s), "x".repeat(495));
+    }
+
+    fn by_hand(url: String, size: u64, allow_loopback_http: bool) -> Available {
+        Available {
+            version: "99.0.0".into(),
+            pub_date: None,
+            format: Format::AppImage,
+            url: "https://example.com/a".into(),
+            sha256: "0".repeat(64),
+            size: 1,
+            timeouts: Timeouts {
+                connect: Duration::from_secs(2),
+                manifest: Duration::from_secs(2),
+                artifact: Duration::from_secs(2),
+            },
+            allow_loopback_http,
+            notes_asset: Some(Ok(NotesAsset {
+                url,
+                size,
+                sha256: "0".repeat(64),
+            })),
+        }
+    }
+
+    fn nothing_arrived(l: &TcpListener) -> bool {
+        matches!(l.accept(), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock)
+    }
+
+    #[test]
+    fn an_over_cap_listing_sends_no_request() {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        l.set_nonblocking(true).unwrap();
+        let a = by_hand(
+            format!("http://{}/n", l.local_addr().unwrap()),
+            NOTES_CAP + 1,
+            true,
+        );
+        assert_eq!(release_notes(&a).unwrap_err(), NotesError::TooLarge);
+        assert!(nothing_arrived(&l), "the request reached the server");
+    }
+
+    // The https rule follows the offer's bit, never the URL.
+    #[test]
+    fn notes_without_loopback_allowance_refuse_http() {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        l.set_nonblocking(true).unwrap();
+        let a = by_hand(
+            format!("http://user:hunter2@{}/n", l.local_addr().unwrap()),
+            10,
+            false,
+        );
+        let got = release_notes(&a);
+        assert!(
+            matches!(&got, Err(NotesError::Offline(m)) if !m.contains("hunter2")),
+            "{got:?}"
+        );
+        assert!(nothing_arrived(&l), "the request reached the server");
     }
 }

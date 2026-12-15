@@ -11,6 +11,7 @@ mod evaluate;
 mod install;
 mod install_kind;
 mod notes;
+mod notes_fetch;
 mod server;
 mod signature;
 mod support;

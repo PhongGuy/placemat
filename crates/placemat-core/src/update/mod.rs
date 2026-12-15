@@ -18,16 +18,21 @@ mod error;
 mod fetch;
 mod install;
 mod manifest;
+mod notes;
 mod sign;
 
 pub use apply::install;
 pub use claim::{Claim, sweep_staged};
 pub use config::{RELEASE_BUILD, build_config, build_config_with, target_id};
 pub use download::download;
-pub use error::{CheckError, DownloadError, InstallError};
+pub use error::{CheckError, DownloadError, InstallError, NotesError};
 pub use fetch::check;
 pub use install::{InstallKind, Reason, install_kind, staging_dir};
 pub use manifest::evaluate;
+pub use notes::{
+    Between, Group, Item, NOTES_CAP, NotesAsset, NotesKind, ReleaseEntry, ReleaseNotes,
+    release_notes,
+};
 pub use sign::{Verified, verify_manifest};
 
 /// The marker line `assets/update/keys.txt` held before a real key existed. A release build
@@ -225,6 +230,7 @@ pub struct Available {
     // Copied from the config by `evaluate`, so the download keeps the check's rules.
     pub(crate) timeouts: Timeouts,
     pub(crate) allow_loopback_http: bool,
+    pub(crate) notes_asset: Option<Result<NotesAsset, String>>,
 }
 
 impl Available {
@@ -256,6 +262,14 @@ impl Available {
     /// The artifact's size in bytes.
     pub fn size(&self) -> u64 {
         self.size
+    }
+
+    /// The notes the manifest lists: `None` when it lists none, `Err` with the reason when the
+    /// listing broke a rule. The offer stands either way.
+    pub fn notes_asset(&self) -> Option<Result<&NotesAsset, &str>> {
+        self.notes_asset
+            .as_ref()
+            .map(|n| n.as_ref().map_err(String::as_str))
     }
 }
 

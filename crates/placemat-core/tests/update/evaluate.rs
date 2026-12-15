@@ -203,3 +203,161 @@ fn evaluate_refuses_an_unparsable_https_download_url_as_invalid() {
         "{text}"
     );
 }
+
+fn notes_url(version: &str) -> String {
+    format!("https://github.com/PhongGuy/placemat/releases/download/v{version}/notes.json")
+}
+
+fn asset(url: &str, size: u64, sha: &str) -> String {
+    format!(r#"{{"url":"{url}","size":{size},"sha256":"{sha}"}}"#)
+}
+
+// The same offer as `own`, plus a raw `notes_asset` value and another unknown field.
+fn with_notes(version: &str, notes: &str) -> String {
+    format!(
+        r#"{{"version":"{version}","pub_date":"2026-11-01T12:00:00Z","extra":1,"later":{{"a":[1]}},
+          "targets":{{"{TARGET}":{{"url":"{ART}","format":"appimage","size":3,"sha256":"{SHA}"}}}},
+          "notes_asset":{notes}}}"#
+    )
+}
+
+#[test]
+fn evaluate_reads_a_listed_notes_asset() {
+    let m = with_notes("1.2.0", &asset(&notes_url("1.2.0"), 5123, SHA));
+    let a = signed_evaluate(m.as_bytes(), &release("1.1.0"))
+        .unwrap()
+        .expect("offered");
+    let n = a.notes_asset().expect("listed").expect("valid");
+    assert_eq!(
+        (n.url(), n.size(), n.sha256()),
+        (notes_url("1.2.0").as_str(), 5123, SHA)
+    );
+}
+
+#[test]
+fn evaluate_without_notes_asset_or_with_null_lists_none() {
+    let a = signed_evaluate(own("1.2.0").as_bytes(), &release("1.1.0"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(a.notes_asset(), None);
+    let m = with_notes("1.2.0", "null");
+    let a = signed_evaluate(m.as_bytes(), &release("1.1.0"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(a.notes_asset(), None);
+}
+
+// A client that predates notes, or a notes field it cannot use, must see the very same offer.
+#[test]
+fn notes_asset_never_changes_the_offer() {
+    let plain = signed_evaluate(own("1.2.0").as_bytes(), &release("1.1.0"))
+        .unwrap()
+        .unwrap();
+    for notes in [
+        asset(&notes_url("1.2.0"), 1, SHA),
+        "\"nope\"".to_owned(),
+        "[1]".to_owned(),
+    ] {
+        let a = signed_evaluate(with_notes("1.2.0", &notes).as_bytes(), &release("1.1.0"))
+            .unwrap()
+            .expect("still offered");
+        assert_eq!(
+            (
+                a.version(),
+                a.pub_date(),
+                a.format(),
+                a.url(),
+                a.sha256(),
+                a.size()
+            ),
+            (
+                plain.version(),
+                plain.pub_date(),
+                plain.format(),
+                plain.url(),
+                plain.sha256(),
+                plain.size()
+            ),
+            "{notes}"
+        );
+    }
+}
+
+#[test]
+fn a_notes_asset_that_breaks_a_rule_is_dropped_with_a_reason() {
+    let good = notes_url("1.2.0");
+    let base = "https://github.com/PhongGuy/placemat/releases/download";
+    let bad = [
+        "\"nope\"".to_owned(),
+        "42".to_owned(),
+        "[]".to_owned(),
+        format!(r#"{{"size":1,"sha256":"{SHA}"}}"#),
+        format!(r#"{{"url":"{good}","sha256":"{SHA}"}}"#),
+        format!(r#"{{"url":"{good}","size":1}}"#),
+        format!(r#"{{"url":"{good}","size":"1","sha256":"{SHA}"}}"#),
+        format!(r#"{{"url":"{good}","size":-1,"sha256":"{SHA}"}}"#),
+        asset(&good.replace("https://", "http://"), 1, SHA),
+        asset(&format!("{base}/v1.1.0/notes.json"), 1, SHA),
+        asset(&format!("{base}/v1.2.0/notes.md"), 1, SHA),
+        asset(&format!("{base}/v1.2.0/notes.json/x"), 1, SHA),
+        asset(&format!("{base}/1.2.0/notes.json"), 1, SHA),
+        asset(&format!("{good}?x=1"), 1, SHA),
+        asset(&format!("{good}#top"), 1, SHA),
+        asset(&good.replace("https://", "https://u@"), 1, SHA),
+        asset("not a url", 1, SHA),
+        asset(&good, 48 * 1024 + 1, SHA),
+        asset(&good, 1, &SHA.to_uppercase()),
+        asset(&good, 1, &SHA[1..]),
+    ];
+    for notes in bad {
+        let a = signed_evaluate(with_notes("1.2.0", &notes).as_bytes(), &release("1.1.0"))
+            .unwrap()
+            .expect("still offered");
+        assert!(
+            matches!(a.notes_asset(), Some(Err(m)) if !m.is_empty()),
+            "{notes}: {:?}",
+            a.notes_asset()
+        );
+    }
+}
+
+#[test]
+fn a_notes_asset_at_the_cap_is_kept() {
+    let m = with_notes("1.2.0", &asset(&notes_url("1.2.0"), 48 * 1024, SHA));
+    let a = signed_evaluate(m.as_bytes(), &release("1.1.0"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        a.notes_asset().unwrap().unwrap().size(),
+        placemat_core::update::NOTES_CAP
+    );
+}
+
+#[test]
+fn a_notes_reason_keeps_url_credentials_out() {
+    let url = notes_url("1.2.0").replace("https://", "https://user:hunter2@");
+    let a = signed_evaluate(
+        with_notes("1.2.0", &asset(&url, 1, SHA)).as_bytes(),
+        &release("1.1.0"),
+    )
+    .unwrap()
+    .unwrap();
+    let Some(Err(m)) = a.notes_asset() else {
+        panic!("{:?}", a.notes_asset())
+    };
+    assert!(!m.contains("hunter2"), "{m}");
+}
+
+#[test]
+fn loopback_http_notes_follow_the_config_bit() {
+    let url = "http://127.0.0.1:9/releases/download/v1.2.0/notes.json";
+    let m = with_notes("1.2.0", &asset(url, 1, SHA));
+    let a = signed_evaluate(m.as_bytes(), &local("1.1.0"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(a.notes_asset().unwrap().unwrap().url(), url);
+    let a = signed_evaluate(m.as_bytes(), &release("1.1.0"))
+        .unwrap()
+        .unwrap();
+    assert!(matches!(a.notes_asset(), Some(Err(_))));
+}

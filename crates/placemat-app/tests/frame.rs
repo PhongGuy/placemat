@@ -286,7 +286,10 @@ fn a_description_is_cut_at_the_board_text_cap_with_newlines_counted() {
 fn a_newline_is_one_char_of_the_cap() {
     let cap = TEXT_LINES_MAX * TEXT_LINE_CHARS_MAX;
     let label = format!("{}\nb", "a".repeat(cap - 1));
-    assert_eq!(described(&label), Some(format!("{}\n…", "a".repeat(cap - 1))));
+    assert_eq!(
+        described(&label),
+        Some(format!("{}\n…", "a".repeat(cap - 1)))
+    );
 }
 
 #[test]

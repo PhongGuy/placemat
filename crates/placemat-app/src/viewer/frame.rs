@@ -101,8 +101,8 @@ pub fn leaf_name(e: &Element) -> String {
     // code point in it, in reading order, is tagged after the mark.
     let later: Vec<&str> = lines.filter(|l| !l.is_empty()).collect();
     if capped.len() < first.len() || !later.is_empty() {
-        let hidden = text::first_hidden_past(first, NAME_MAX_CHARS)
-            .or_else(|| first_hidden(&later));
+        let hidden =
+            text::first_hidden_past(first, NAME_MAX_CHARS).or_else(|| first_hidden(&later));
         push_cut(&mut name, hidden);
     }
     name.push_str(&mixed_scripts(text.unwrap_or_default()));

@@ -4,9 +4,13 @@ use std::path::Path;
 
 use gpui_kit::accesskit::{self, Role};
 use placemat_app::viewer::frame::{
-    canvas_info, cull_moved, leaf_bounds, leaf_id, leaf_name, leaf_role, leaves,
+    canvas_info, cull_moved, handle_leaves, leaf_bounds, leaf_description, leaf_id, leaf_name,
+    leaf_role, leaves,
 };
-use placemat_core::board::{Board, ElementId, load, read_file};
+use placemat_app::viewer::handles;
+use placemat_core::board::{
+    Board, ElementId, TEXT_LINE_CHARS_MAX, TEXT_LINES_MAX, load, read_file,
+};
 use placemat_core::edit::Selection;
 use placemat_core::scene::{Camera, Detail, FixedAdvance, Rect, Scene, Visible};
 
@@ -221,6 +225,115 @@ fn the_scripts_follow_the_cut_mark_and_its_tag() {
     );
 }
 
+/// The leaf description of the canonical rect relabelled `label`.
+fn described(label: &str) -> Option<String> {
+    let mut board = canonical("rect.board");
+    let id = ElementId::new("3kTq8wZp").unwrap();
+    board.set_label(&id, Some(label.to_owned())).unwrap();
+    leaf_description(board.get(&id).unwrap())
+}
+
+#[test]
+fn a_label_the_name_shows_whole_has_no_description() {
+    assert_eq!(described("Web client"), None);
+    assert_eq!(described(&"é".repeat(256)), None);
+    assert_eq!(described("a\n"), None);
+}
+
+#[test]
+fn a_two_line_label_is_described_by_both_lines() {
+    assert_eq!(described("first\nsecond").as_deref(), Some("first\nsecond"));
+}
+
+#[test]
+fn a_line_past_the_name_cap_is_described_whole_and_unmarked() {
+    assert_eq!(described(&"é".repeat(300)), Some("é".repeat(300)));
+}
+
+#[test]
+fn a_crlf_label_is_described_without_a_carriage_return_tag() {
+    assert_eq!(described("a\r\nb").as_deref(), Some("a\nb"));
+}
+
+#[test]
+fn a_hidden_code_point_on_a_later_line_is_described_as_its_tag() {
+    assert_eq!(
+        described("a\nb\nc\u{202E}d").as_deref(),
+        Some("a\nb\nc<U+202E>d")
+    );
+}
+
+#[test]
+fn a_description_is_cut_at_the_board_text_cap_with_newlines_counted() {
+    let cap = TEXT_LINES_MAX * TEXT_LINE_CHARS_MAX;
+    assert_eq!(cap, 4096);
+    let full = format!("{}\n{}", "a".repeat(2000), "a".repeat(cap - 2001));
+    assert_eq!(full.chars().count(), cap);
+    assert_eq!(
+        described(&full).as_deref(),
+        Some(full.as_str()),
+        "at the cap"
+    );
+    let over = format!("{full}\u{202E}");
+    assert_eq!(
+        described(&over),
+        Some(format!("{full}…<U+202E>")),
+        "the dropped tail's hidden code point follows the mark"
+    );
+}
+
+#[test]
+fn a_newline_is_one_char_of_the_cap() {
+    let cap = TEXT_LINES_MAX * TEXT_LINE_CHARS_MAX;
+    let label = format!("{}\nb", "a".repeat(cap - 1));
+    assert_eq!(
+        described(&label),
+        Some(format!("{}\n…", "a".repeat(cap - 1)))
+    );
+}
+
+#[test]
+fn a_cap_spent_at_a_newline_marks_the_later_lines_and_tags_their_hidden_code_point() {
+    let cap = TEXT_LINES_MAX * TEXT_LINE_CHARS_MAX;
+    let full = "a".repeat(cap);
+    assert_eq!(
+        described(&format!("{full}\nx\u{202E}")),
+        Some(format!("{full}…<U+202E>"))
+    );
+    assert_eq!(
+        described(&format!("{full}\n\ny")),
+        Some(format!("{full}…")),
+        "text past an empty line is still dropped text"
+    );
+}
+
+#[test]
+fn a_cap_spent_at_a_trailing_newline_is_not_marked() {
+    let full = "a".repeat(TEXT_LINES_MAX * TEXT_LINE_CHARS_MAX);
+    assert_eq!(described(&format!("{full}\n")), Some(full.clone()));
+    assert_eq!(described(&format!("{full}\n\n")), Some(full));
+}
+
+#[test]
+fn a_line_one_past_the_name_cap_is_described() {
+    assert_eq!(described(&"é".repeat(257)), Some("é".repeat(257)));
+}
+
+#[test]
+fn a_cut_description_leaves_the_lookalike_note_to_the_name() {
+    let label = "p\u{430}ypal ".repeat(700);
+    let got = described(&label).unwrap();
+    assert!(got.ends_with('…'), "cut: {}", got.chars().count());
+    assert!(!got.contains("(mixes"));
+    assert!(named(&label).contains("(mixes Latin and Cyrillic)"));
+}
+
+#[test]
+fn an_empty_first_line_is_kept_in_the_description() {
+    assert_eq!(described("\nlater").as_deref(), Some("\nlater"));
+    assert_eq!(named("\nlater"), "Rect 3kTq8wZp…");
+}
+
 /// Three overlapping rects whose paint order (z) is the reverse of their top-to-bottom order.
 const STACKED: &str = r##"placemat-board version=1
 
@@ -273,6 +386,31 @@ fn leaves_come_in_paint_order_not_screen_order() {
     assert!(found.iter().all(|l| l.role == Role::Group));
     let low = items[0].screen;
     assert_eq!(Some(found[0].bounds), leaf_bounds(low, canvas, 2.0));
+}
+
+#[test]
+fn a_shape_leaf_carries_its_description_and_a_handle_leaf_none() {
+    let mut board = load(STACKED.as_bytes()).unwrap().board;
+    let high = ElementId::new("high").unwrap();
+    board
+        .set_label(&high, Some("Top\nmore".to_owned()))
+        .unwrap();
+    let advance = FixedAdvance::new(0.5, 1.25);
+    let scene = Scene::build(&board, &advance);
+    let camera = Camera::new((0.0, 0.0), 1.0);
+    let items: Vec<_> = unmoved(&scene, camera, (800.0, 600.0))
+        .map(|(_, i)| i)
+        .collect();
+    let canvas = Rect::new(0.0, 0.0, 800.0, 600.0);
+    let found = leaves(&items, &board, &Selection::default(), canvas, 1.0);
+    assert_eq!(found[1].author, "shape-high");
+    assert_eq!(found[1].description.as_deref(), Some("Top\nmore"));
+    assert_eq!(found[0].description, None, "an unlabelled rect");
+    let e = board.get(&high).unwrap();
+    let focus = handles::focus(e, &board, &advance, None, (0.0, 0.0), camera);
+    let grips = handle_leaves(&focus, canvas, 1.0);
+    assert!(!grips.is_empty());
+    assert!(grips.iter().all(|l| l.description.is_none()));
 }
 
 #[test]

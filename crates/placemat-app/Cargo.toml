@@ -33,6 +33,7 @@ tempfile.workspace = true
 ttf-parser.workspace = true
 object = { version = "=0.41.0", default-features = false, features = ["read_core", "pe", "std"] }
 proptest = "=1.12.0"
+serde_json.workspace = true
 
 [build-dependencies]
 winresource = "=0.1.34"

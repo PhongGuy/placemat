@@ -407,6 +407,9 @@ impl Element for BoardElement {
             let mut node = accesskit::Node::new(leaf.role);
             node.set_author_id(leaf.author.clone());
             node.set_label(leaf.name.clone());
+            if let Some(d) = &leaf.description {
+                node.set_description(d.clone());
+            }
             node.set_bounds(leaf.bounds);
             node.set_selected(leaf.selected);
             let id = builder.synthetic_node_id(&leaf.author);

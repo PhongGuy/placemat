@@ -73,9 +73,9 @@ async fn pan(pilot: &Pilot, (cx, cy): (f64, f64), dir: f64) -> Value {
 }
 
 /// Makes one recorded run in direction `dir`, checks that its GPU time was measured and returns
-/// its p95 in ms. A short unrecorded drag first stands in for dropping the first frames, since
-/// the report carries only aggregates.
-async fn run(pilot: &Pilot, cell: &str, (cx, cy): (f64, f64), dir: f64) -> f64 {
+/// its p95 in ms with the GPU clocks sampled during it. A short unrecorded drag first stands in
+/// for dropping the first frames, since the report carries only aggregates.
+async fn run(pilot: &Pilot, cell: &str, (cx, cy): (f64, f64), dir: f64) -> (f64, Clocks) {
     pilot
         .ok(
             "drag",
@@ -84,7 +84,29 @@ async fn run(pilot: &Pilot, cell: &str, (cx, cy): (f64, f64), dir: f64) -> f64 {
         )
         .await;
     pilot.ok("wait", json!({"ms": 300})).await;
+    // Sample the GPU's clock state through the recorded pan: a run at idle clocks measures the
+    // power state, not the frame.
+    let sampler = std::process::Command::new("nvidia-smi")
+        .args([
+            "--query-gpu=pstate,clocks.sm,clocks.mem",
+            "--format=csv,noheader,nounits",
+            "-lms",
+            "100",
+        ])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn();
+    let mut sampler = match sampler {
+        Ok(child) => child,
+        Err(e) => panic!("cannot judge: clocks: {cell}: nvidia-smi did not start: {e}"),
+    };
     let report = pan(pilot, (cx, cy), dir).await;
+    let _ = sampler.kill();
+    let output = sampler.wait_with_output().unwrap();
+    let Some(clocks) = clocks(&String::from_utf8_lossy(&output.stdout)) else {
+        panic!("cannot judge: clocks: {cell}: nvidia-smi gave no parsable sample")
+    };
     let warnings = &report["warnings"];
     assert!(
         !warnings.as_array().is_some_and(|w| w
@@ -98,13 +120,15 @@ async fn run(pilot: &Pilot, cell: &str, (cx, cy): (f64, f64), dir: f64) -> f64 {
         "{cell}: no measured frame in {report}"
     );
     println!(
-        "GPU run {cell} frames={} time median={}ms p95={}ms fragments median={} p95={} max={}",
+        "GPU run {cell} frames={} time median={}ms p95={}ms fragments median={} p95={} max={} {} {}",
         fragments["count"],
         time["median_ms"],
         time["p95_ms"],
         fragments["median"],
         fragments["p95"],
-        fragments["max"]
+        fragments["max"],
+        clocks.summary(),
+        if clocks.full() { "valid" } else { "invalid" }
     );
     let Some(p95) = time["p95_ms"].as_f64() else {
         panic!(
@@ -112,17 +136,30 @@ async fn run(pilot: &Pilot, cell: &str, (cx, cy): (f64, f64), dir: f64) -> f64 {
             report["gpu"]
         )
     };
-    p95
+    (p95, clocks)
 }
 
-/// Pans the current view in three runs and checks the median of their p95 GPU times against the
-/// bound, the statistic the pool was calibrated with. The runs alternate direction, so the view
-/// ends one run's travel from where it started rather than three.
+/// Pans the current view until three runs at full clocks, retrying up to three invalid ones,
+/// and checks the median of their p95 GPU times against the bound, the statistic the pool was
+/// calibrated with. The runs alternate direction, so the view stays within one run's travel.
 async fn measure(pilot: &Pilot, cell: &str, at: (f64, f64)) {
     let mut p95s = Vec::with_capacity(3);
-    for dir in [1.0, -1.0, 1.0] {
-        p95s.push(run(pilot, cell, at, dir).await);
+    let mut invalid = Vec::new();
+    let mut dir = 1.0;
+    while p95s.len() < 3 && invalid.len() <= MAX_RETRIES {
+        let (p95, clocks) = run(pilot, cell, at, dir).await;
+        dir = -dir;
+        if clocks.full() {
+            p95s.push(p95);
+        } else {
+            invalid.push(format!("p95={p95}ms {}", clocks.summary()));
+        }
     }
+    assert!(
+        p95s.len() == 3,
+        "cannot judge: clocks: {cell}: {} valid runs, invalid: {invalid:?}",
+        p95s.len()
+    );
     let mut sorted = p95s.clone();
     sorted.sort_by(f64::total_cmp);
     let median = sorted[1];
@@ -135,6 +172,12 @@ async fn measure(pilot: &Pilot, cell: &str, at: (f64, f64)) {
 
 /// The median over three runs of each run's p95 GPU time on the dev GPU must stay within this.
 const MAX_P95_MS: f64 = 8.0;
+
+/// A run counts only when its median SM clock in MHz is at least this.
+const MIN_SM_MHZ: u32 = 2000;
+
+/// Runs at low clocks a cell may retry before it cannot be judged.
+const MAX_RETRIES: usize = 3;
 
 #[tokio::test]
 #[ignore = "records GPU queries; run alone with heavy make pilot-gpu"]
@@ -199,4 +242,116 @@ async fn board_gpu_calibration() {
         measure(&pilot, &cell, centre(&tree)).await;
     }
     pilot.ok("close", json!({})).await;
+}
+
+/// The clock states nvidia-smi sampled during one run: sample count, P0 count, and the
+/// min/median/max SM and memory clocks in MHz.
+#[derive(Debug, PartialEq)]
+struct Clocks {
+    samples: usize,
+    p0: usize,
+    sm: [u32; 3],
+    mem: [u32; 3],
+}
+
+/// Reads `pstate, sm, mem` CSV lines, skipping any that do not parse; `None` when none does.
+fn clocks(output: &str) -> Option<Clocks> {
+    let samples: Vec<(bool, u32, u32)> = output
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split(',').map(str::trim);
+            let (state, sm, mem) = (fields.next()?, fields.next()?, fields.next()?);
+            if fields.next().is_some() || !state.starts_with('P') {
+                return None;
+            }
+            Some((state == "P0", sm.parse().ok()?, mem.parse().ok()?))
+        })
+        .collect();
+    if samples.is_empty() {
+        return None;
+    }
+    // The lower median, so an even split between two clock bands judges by the slower one.
+    let spread = |mut v: Vec<u32>| {
+        v.sort_unstable();
+        [v[0], v[(v.len() - 1) / 2], v[v.len() - 1]]
+    };
+    Some(Clocks {
+        samples: samples.len(),
+        p0: samples.iter().filter(|s| s.0).count(),
+        sm: spread(samples.iter().map(|s| s.1).collect()),
+        mem: spread(samples.iter().map(|s| s.2).collect()),
+    })
+}
+
+impl Clocks {
+    /// Whether the run was measured at full clocks: more than half its samples in P0 and the
+    /// median SM clock at least `MIN_SM_MHZ`.
+    fn full(&self) -> bool {
+        self.p0 * 2 > self.samples && self.sm[1] >= MIN_SM_MHZ
+    }
+
+    /// The one-line summary printed with each run.
+    fn summary(&self) -> String {
+        let [s0, s1, s2] = self.sm;
+        let [m0, m1, m2] = self.mem;
+        format!(
+            "clocks samples={} p0={:.2} sm={s0}/{s1}/{s2}MHz mem={m0}/{m1}/{m2}MHz",
+            self.samples,
+            self.p0 as f64 / self.samples as f64
+        )
+    }
+}
+
+#[test]
+fn clocks_reads_well_formed_p0_lines() {
+    let c = clocks("P0, 2805, 10501\nP0, 2790, 10501\nP0, 2820, 10251\n").unwrap();
+    assert_eq!(
+        c,
+        Clocks {
+            samples: 3,
+            p0: 3,
+            sm: [2790, 2805, 2820],
+            mem: [10251, 10501, 10501]
+        }
+    );
+    assert!(c.full());
+}
+
+#[test]
+fn clocks_counts_p0_among_mixed_states() {
+    let c = clocks("P0, 2805, 10501\nP2, 2400, 9501\nP8, 210, 405\nP0, 2800, 10501\n").unwrap();
+    assert_eq!((c.samples, c.p0), (4, 2));
+    assert_eq!(c.sm, [210, 2400, 2805]);
+    assert!(!c.full(), "exactly half P0 is not more than half");
+}
+
+#[test]
+fn clocks_skips_malformed_empty_and_unavailable_lines() {
+    let c = clocks("\nP0, 2805\ngarbage\nP0, [N/A], [N/A]\n[N/A], 2805, 10501\nP0, x, 1\n  \nP0, 2805, 10501\n")
+        .unwrap();
+    assert_eq!((c.samples, c.p0), (1, 1));
+}
+
+#[test]
+fn clocks_needs_more_than_half_p0() {
+    let three_of_five =
+        "P0, 2805, 10501\nP0, 2805, 10501\nP0, 2805, 10501\nP2, 2805, 9501\nP2, 2805, 9501\n";
+    assert!(clocks(three_of_five).unwrap().full());
+    let two_of_four = "P0, 2805, 10501\nP0, 2805, 10501\nP2, 2805, 9501\nP2, 2805, 9501\n";
+    assert!(!clocks(two_of_four).unwrap().full());
+}
+
+#[test]
+fn clocks_needs_the_median_sm_clock_at_the_threshold() {
+    let at = |sm: u32| format!("P0, 3000, 10501\nP0, {sm}, 10501\nP0, 100, 10501\n");
+    let c = clocks(&at(MIN_SM_MHZ)).unwrap();
+    assert_eq!(c.sm[1], MIN_SM_MHZ);
+    assert!(c.full());
+    assert!(!clocks(&at(MIN_SM_MHZ - 1)).unwrap().full());
+}
+
+#[test]
+fn clocks_cannot_judge_without_samples() {
+    assert_eq!(clocks(""), None);
+    assert_eq!(clocks("[N/A], [N/A], [N/A]\n"), None);
 }

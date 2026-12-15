@@ -127,11 +127,12 @@ impl Outline {
         if !(offset.0.is_finite() && offset.1.is_finite()) {
             return None;
         }
-        let placed: Vec<Seg> = self.segs.iter().map(|s| s.moved(offset)).collect();
-        if !placed.iter().all(Seg::is_finite) {
+        let placed = || self.segs.iter().map(|s| s.moved(offset));
+        if !placed().all(|s| s.is_finite()) {
             return None;
         }
-        let ctrl_points = placed
+        let ctrl_points = self
+            .segs
             .iter()
             .map(|s| match s {
                 Seg::Quad(_) => 1,
@@ -144,10 +145,13 @@ impl Outline {
         } else {
             FillRule::NonZero
         };
-        let mut b = PathBuilder::from(lyon_path::Builder::with_capacity(placed.len(), ctrl_points))
-            .with_style(PathStyle::Fill(FillOptions { fill_rule }));
+        let mut b = PathBuilder::from(lyon_path::Builder::with_capacity(
+            self.segs.len(),
+            ctrl_points,
+        ))
+        .with_style(PathStyle::Fill(FillOptions { fill_rule }));
         let at = |x: f32, y: f32| point(px(x), px(y));
-        for seg in placed {
+        for seg in placed() {
             match seg {
                 Seg::Move(x, y) => b.move_to(at(x, y)),
                 Seg::Line(x, y) => b.line_to(at(x, y)),
@@ -230,9 +234,10 @@ mod tests {
         )
     }
 
-    /// Two subpaths: a sharp turn back, a sub-pixel step, a collinear run and a corner.
+    /// Three subpaths: a sharp turn back, a sub-pixel step, a collinear run, a corner, and
+    /// curves whose offsets and dashes depend on the resolution scale.
     fn polyline() -> Vec<Seg> {
-        use Seg::{Line, Move};
+        use Seg::{Cubic, Line, Move, Quad};
         vec![
             Move(10.25, 20.5),
             Line(60.0, 22.75),
@@ -243,6 +248,9 @@ mod tests {
             Line(140.5, 100.0),
             Line(180.0, 100.0),
             Line(180.0, 140.0),
+            Move(200.0, 200.0),
+            Cubic([220.0, 180.0, 260.0, 240.0, 280.0, 200.0]),
+            Quad([300.0, 160.0, 320.0, 220.0]),
         ]
     }
 
@@ -306,12 +314,14 @@ mod tests {
 
     #[test]
     fn degenerate_strokes_match_gpui() {
-        let cases: [Vec<Seg>; 4] = [
+        let cases: [Vec<Seg>; 5] = [
             vec![],
             vec![Seg::Move(3.0, 4.0)],
             vec![Seg::Move(3.0, 4.0), Seg::Line(3.0, 4.0)],
             // Drawn before any Move: lyon starts the path at the line's end.
             vec![Seg::Line(30.0, 4.0), Seg::Line(30.0, 40.0)],
+            // A Close on the empty path starts nothing; the first line still moves.
+            vec![Seg::Close, Seg::Line(30.0, 4.0), Seg::Line(30.0, 40.0)],
         ];
         for segs in &cases {
             for width in [1.0, 2.0, 6.0] {

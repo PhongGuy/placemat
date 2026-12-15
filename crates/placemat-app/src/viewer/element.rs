@@ -32,6 +32,7 @@ use crate::viewer::glyphs;
 use crate::viewer::handles::{self, Focus};
 use crate::viewer::measure::{Faces, LINE_HEIGHT_EM};
 use crate::viewer::outline::{Outline, Seg};
+use crate::viewer::outline_cache::OutlineCache;
 use crate::viewer::paint;
 use crate::viewer::prices::{Entry, Key, List, PriceCache};
 use crate::viewer::text_edit::Hidden;
@@ -227,13 +228,17 @@ impl Element for BoardElement {
         }
         let mut items = Vec::with_capacity(planned.len());
         let mut draws = Vec::new();
+        // The outlines start their frame under the key `plan` just priced with.
+        let mut held = self.view.outlines.borrow_mut();
+        held.begin(Key::new(doc.scene().generation(), camera.zoom, scale));
         for p in planned {
             if let Some(e) = board.get(p.item.id) {
                 let label = no_label != Some(&e.id);
-                build(&mut draws, &p, e, label, view, corner, window);
+                build(&mut draws, &mut held, &p, e, label, view, corner, window);
             }
             items.push(p.item);
         }
+        drop(held);
         // Arrows following a gesture paint where it leaves them, in place of their board versions.
         for (id, d) in &self.followers {
             if let Some(e) = board.get(id) {
@@ -744,8 +749,13 @@ fn price(
 
 /// Appends what `e` paints at its granted detail: its op sets and, if granted and `label`
 /// allows, its label, or a dot.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one call site threading the frame's state"
+)]
 fn build(
     draws: &mut Vec<Draw>,
+    outlines: &mut OutlineCache,
     p: &Planned<'_>,
     e: &BoardItem,
     label: bool,
@@ -753,19 +763,19 @@ fn build(
     corner: (f32, f32),
     window: &mut Window,
 ) {
-    let (v, camera, scale) = (&p.v, view.camera, view.scale);
+    let v = &p.v;
     let stroke = e.stroke;
     if matches!(p.grant.detail, Detail::Dot) {
         draws.push(dot(p, &stroke, view, corner));
         return;
     }
     let fill = fill_of(&e.kind);
-    for set in p.sets() {
+    // Enumerate before the ink skip, so each index is the set's place in `paint::painted`.
+    for (index, set) in p.sets().enumerate() {
         let Some(colour) = ink(set.kind, &stroke, fill, view.appearance) else {
             continue;
         };
-        let spine = v.geometry.spine.as_ref();
-        if let Some(path) = path_of(set, spine, &stroke, v.origin, camera, corner, scale) {
+        if let Some(path) = cached_path(outlines, p, index, set, e, view, corner) {
             draws.push(Draw::Path(path, colour));
         }
     }
@@ -773,6 +783,34 @@ fn build(
         let align = text_align(label.align);
         label_lines(draws, label, align, &stroke, v.origin, view, corner, window);
     }
+}
+
+/// `set`, the `index`th set `p` paints, as a path in window px through `outlines`: traced
+/// by `outline_of` only on a miss, placed at `offset_of(corner, anchor_of(..))` every frame.
+/// An index past u32 builds uncached through `path_of`.
+fn cached_path(
+    outlines: &mut OutlineCache,
+    p: &Planned<'_>,
+    index: usize,
+    set: &OpSet,
+    e: &BoardItem,
+    view: View,
+    corner: (f32, f32),
+) -> Option<Path> {
+    let (v, camera, scale) = (&p.v, view.camera, view.scale);
+    let spine = v.geometry.spine.as_ref();
+    let Ok(index) = u32::try_from(index) else {
+        return path_of(set, spine, &e.stroke, v.origin, camera, corner, scale);
+    };
+    // Simple paints outline sets and Full rough ones, so each detail keeps its own slots.
+    let list = match p.grant.detail {
+        Detail::Simple => List::Outline,
+        Detail::Full | Detail::Dot | _ => List::Rough,
+    };
+    let anchor = anchor_of(set, spine, &e.stroke, v.origin, camera);
+    outlines.path((v.rank, list, index), offset_of(corner, anchor), || {
+        outline_of(set, spine, &e.stroke, v.origin, camera, scale)
+    })
 }
 
 /// The paths a shape being drawn paints: every `rough` set at Full detail, inked as a
@@ -2534,7 +2572,7 @@ mod tests {
         ];
         println!(
             "PHASE board view scale | items dots paths curves ink-curves entries | plan build \
-             feed bin append total plan-hit cull, median ms [max]"
+             feed bin append total plan-hit cull cached, median ms [max]"
         );
         for (name, board) in &boards {
             let scene = Scene::build(board, &MEASURE);
@@ -2554,8 +2592,10 @@ mod tests {
                         ),
                     };
                     let colour = Background::from(Rgba::default());
-                    // plan (a miss), build, feed, bin, append, total, plan-hit, cull
-                    let mut t: [Vec<f64>; 8] = Default::default();
+                    // plan (a miss), build, feed, bin, append, total, plan-hit, cull, cached
+                    let mut t: [Vec<f64>; 9] = Default::default();
+                    // One outline cache for the pans: the first frame misses, the rest re-place.
+                    let mut outlines = OutlineCache::default();
                     let mut counts = [0_usize; 5];
                     // One untimed plan warms the cache the hit column reuses across pans.
                     let mut warm = PriceCache::default();
@@ -2681,6 +2721,31 @@ mod tests {
                         .collect();
                         std::hint::black_box(culled);
                         t[7].push(ms(start));
+                        // `build`'s cached route under the unchanged key, labels left out.
+                        let start = Instant::now();
+                        outlines.begin(Key::new(scene.generation(), view.camera.zoom, scale));
+                        for p in &planned {
+                            if matches!(p.grant.detail, Detail::Dot) {
+                                continue;
+                            }
+                            let e = board.get(p.item.id).unwrap();
+                            let fill = fill_of(&e.kind);
+                            for (index, set) in p.sets().enumerate() {
+                                if ink(set.kind, &e.stroke, fill, view.appearance).is_some() {
+                                    let corner = (0.0, 0.0);
+                                    std::hint::black_box(cached_path(
+                                        &mut outlines,
+                                        p,
+                                        index,
+                                        set,
+                                        e,
+                                        view,
+                                        corner,
+                                    ));
+                                }
+                            }
+                        }
+                        t[8].push(ms(start));
                         let dots = planned
                             .iter()
                             .filter(|p| matches!(p.grant.detail, Detail::Dot))
@@ -2701,6 +2766,98 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    #[test]
+    fn a_cached_frame_paints_what_path_of_builds_at_every_pan() {
+        let board = grid("grid-1000.board");
+        let scene = Scene::build(&board, &MEASURE);
+        let mut view = fitted(&scene);
+        let start = view.camera.origin;
+        let (mut prices, mut outlines) = (PriceCache::default(), OutlineCache::default());
+        let corner = (8.0, 40.0);
+        let mut painted = Vec::new();
+        // The third frame repeats the second's camera exactly.
+        for pan in [0.0, 0.37, 0.37, 40.0] {
+            view.camera.origin = (start.0 + pan / (view.camera.zoom * view.scale), start.1);
+            let planned = plan(&scene, &board, view, None, &BTreeSet::new(), &mut prices);
+            outlines.begin(Key::new(scene.generation(), view.camera.zoom, view.scale));
+            let mut n = 0;
+            for p in &planned {
+                let e = board.get(p.item.id).unwrap();
+                let spine = p.v.geometry.spine.as_ref();
+                for (index, set) in p.sets().enumerate() {
+                    let cached = cached_path(&mut outlines, p, index, set, e, view, corner);
+                    let fresh = path_of(
+                        set,
+                        spine,
+                        &e.stroke,
+                        p.v.origin,
+                        view.camera,
+                        corner,
+                        view.scale,
+                    );
+                    assert_eq!(
+                        format!("{cached:?}"),
+                        format!("{fresh:?}"),
+                        "{} {:?} pan {pan}",
+                        p.item.id,
+                        set.kind
+                    );
+                    n += 1;
+                }
+            }
+            painted.push(n);
+        }
+        assert!(painted[2] > 0, "the repeated frame paints");
+        assert_eq!(
+            outlines.builds(),
+            painted.iter().sum::<usize>() - painted[2],
+            "the exact repeat rebuilt nothing"
+        );
+    }
+
+    #[test]
+    fn the_outline_cache_leaves_every_price_and_grant_alone() {
+        let board = grid("grid-1000.board");
+        let scene = Scene::build(&board, &MEASURE);
+        let mut view = fitted(&scene);
+        let (mut prices, mut outlines) = (PriceCache::default(), OutlineCache::default());
+        let summary = |ps: &[Planned<'_>]| -> Vec<_> {
+            ps.iter()
+                .map(|p| (p.cost, p.grant, p.rough.clone(), p.simple.clone()))
+                .collect()
+        };
+        for pan in [0.0, 0.37] {
+            view.camera.origin.0 += pan / (view.camera.zoom * view.scale);
+            let planned = plan(&scene, &board, view, None, &BTreeSet::new(), &mut prices);
+            outlines.begin(Key::new(scene.generation(), view.camera.zoom, view.scale));
+            for p in &planned {
+                let e = board.get(p.item.id).unwrap();
+                for (index, set) in p.sets().enumerate() {
+                    cached_path(&mut outlines, p, index, set, e, view, (0.0, 0.0));
+                }
+            }
+            let again = plan(&scene, &board, view, None, &BTreeSet::new(), &mut prices);
+            let alone = plan(
+                &scene,
+                &board,
+                view,
+                None,
+                &BTreeSet::new(),
+                &mut PriceCache::default(),
+            );
+            assert_eq!(
+                summary(&again),
+                summary(&alone),
+                "pan {pan}: a warm cache prices as a cold one"
+            );
+            assert_eq!(
+                summary(&planned),
+                summary(&alone),
+                "pan {pan}: painting changed no price"
+            );
         }
     }
 

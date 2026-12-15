@@ -20,10 +20,6 @@ pub mod measure;
 pub mod notice;
 pub mod open;
 mod outline;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the board paint takes it up next")
-)]
 mod outline_cache;
 pub mod paint;
 pub mod palette;

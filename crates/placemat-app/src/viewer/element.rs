@@ -1185,7 +1185,9 @@ mod tests {
     };
     use super::*;
     use crate::theme::THEME_JSON;
-    use crate::viewer::budget::{GLYPHS_MAX, PATH_BYTES_MAX, SHADE_MAX, allocate_within};
+    use crate::viewer::budget::{
+        GLYPHS_MAX, PATH_BYTES_MAX, SHADE_MAX, SHADE_SOLO_MAX, allocate_within,
+    };
     use crate::viewer::measure::{HAND_FACE, PLAIN_FACE};
 
     const VIEWPORT: (f64, f64) = (1280.0, 800.0);
@@ -1629,6 +1631,42 @@ mod tests {
         }
     }
 
+    /// A single shape zoomed to fill a large display charges more shade than the pool holds,
+    /// and the solo cap still paints it whole.
+    #[test]
+    fn one_element_at_full_zoom_on_a_large_display_paints_whole() {
+        const LARGE: (f64, f64) = (2560.0, 1440.0);
+        let board = grid("grid-1000.board");
+        let scene = Scene::build(&board, &MEASURE);
+        let mut view = fitted(&scene);
+        view.viewport = LARGE;
+        view.camera = Framing::default().camera_for(scene.bounds(), LARGE);
+        let first = scene
+            .visible(view.camera.view(LARGE))
+            .next()
+            .map(|v| (v.id, (v.bounds.x0, v.bounds.y0)))
+            .unwrap();
+        let (id, corner) = first;
+        view.camera = Camera::new(
+            (
+                corner.0 - LARGE.0 / 2.0 / Camera::MAX_ZOOM,
+                corner.1 - LARGE.1 / 2.0 / Camera::MAX_ZOOM,
+            ),
+            Camera::MAX_ZOOM,
+        );
+        let planned = plan(
+            &scene,
+            &board,
+            view,
+            None,
+            &BTreeSet::new(),
+            &mut PriceCache::default(),
+        );
+        let p = planned.iter().find(|p| p.v.id == id).unwrap();
+        assert!(p.cost.full_shade > SHADE_MAX, "over the pool: {:?}", p.cost);
+        assert!(whole(&p.cost, &p.grant), "{:?} for {:?}", p.grant, p.cost);
+    }
+
     #[test]
     fn a_hachured_box_keeps_its_fill_at_full_zoom_unless_its_shade_overflows() {
         let board = hachured_box(1000);
@@ -1679,7 +1717,8 @@ mod tests {
     }
 
     /// Asserts the allocation rule: the pools hold everything granted, and an item was cut
-    /// only when the next detail up cost more than was left at its turn, topmost first.
+    /// only when the next detail up cost more than was left at its turn, topmost first. Until
+    /// an item is granted shade, what is left is the solo cap if that is larger.
     fn assert_the_rule(name: &str, planned: &[Planned<'_>]) {
         let glyphs: usize = planned
             .iter()
@@ -1688,7 +1727,13 @@ mod tests {
             .sum();
         assert!(glyphs <= GLYPHS_MAX, "{name}: {glyphs} glyphs granted");
         let (mut bytes, mut shade) = (PATH_BYTES_MAX, SHADE_MAX);
+        let mut solo = true;
         for p in planned.iter().rev() {
+            let left = if solo {
+                shade.max(SHADE_SOLO_MAX)
+            } else {
+                shade
+            };
             let up = match (p.cost.natural, p.grant.detail) {
                 (Detail::Full, Detail::Simple) => Some((p.cost.full, p.cost.full_shade)),
                 (Detail::Full | Detail::Simple, Detail::Dot) => {
@@ -1698,20 +1743,21 @@ mod tests {
             };
             if let Some((b, s)) = up {
                 assert!(
-                    b > bytes || s > shade,
-                    "{name} {}: cut with {bytes} bytes and {shade} shade left: {:?}",
+                    b > bytes || s > left,
+                    "{name} {}: cut with {bytes} bytes and {left} shade left: {:?}",
                     p.item.id,
                     p.cost
                 );
             }
             let (b, s) = (granted_bytes(p), granted_shade(p));
             assert!(
-                b <= bytes && s <= shade,
+                b <= bytes && s <= left,
                 "{name} {} overdrew a pool",
                 p.item.id
             );
             bytes -= b;
-            shade -= s;
+            shade = shade.saturating_sub(s);
+            solo &= s == 0;
         }
     }
 
@@ -2182,6 +2228,8 @@ mod tests {
         frame_e1: f64,
         /// The granted sets' summed cached shade.
         frame_shade: f64,
+        /// The largest cached shade granted to one item, summed over its sets.
+        item_shade_max: f64,
     }
 
     /// GPUI's shader evaluations for one binned path: per tile, one per covered pixel inside
@@ -2249,6 +2297,7 @@ mod tests {
                 Detail::Full => Some(Detail::Simple),
                 Detail::Simple | Detail::Dot | _ => None,
             };
+            let mut item_shade = 0.0;
             for detail in std::iter::once(p.cost.natural).chain(step_down) {
                 // Each detail's sets pair with the prices the plan cached for that detail.
                 let cached: &[Priced] = match detail {
@@ -2296,10 +2345,12 @@ mod tests {
                         let inked =
                             ink(set.kind, &e.stroke, fill_of(&e.kind), view.appearance).is_some();
                         binned.frame_shade += cached.shade as f64;
+                        item_shade += cached.shade as f64;
                         binned.frame_e1 += if inked { e1 } else { 0.0 };
                     }
                 }
             }
+            binned.item_shade_max = binned.item_shade_max.max(item_shade);
         }
         binned
     }
@@ -2352,10 +2403,17 @@ mod tests {
                 "PERF shaded {label}: worst real/estimate {:.3}, frame shade/e1 {ratio}",
                 b.worst
             );
+            // Only the frame's first shaded item may overdraw the pool, and never past the solo cap.
             assert!(
-                b.frame_shade <= SHADE_MAX as f64,
-                "{label}: granted frame shade {} over the pool of {SHADE_MAX}",
-                b.frame_shade
+                b.frame_shade <= (SHADE_MAX as f64).max(b.item_shade_max),
+                "{label}: granted frame shade {} over the pool of {SHADE_MAX} and the largest item's {}",
+                b.frame_shade,
+                b.item_shade_max
+            );
+            assert!(
+                b.item_shade_max <= SHADE_SOLO_MAX as f64,
+                "{label}: one item granted {} shade, over the solo cap of {SHADE_SOLO_MAX}",
+                b.item_shade_max
             );
             assert!(
                 b.overruns.is_empty(),
@@ -3725,5 +3783,26 @@ mod tests {
                 "a miss with no element pushes no prices"
             );
         }
+    }
+
+    /// How many items the limits board paints as dots at fit at scale 2, pinned to the
+    /// calibrated pool.
+    #[test]
+    fn the_limits_board_at_fit_paints_the_calibrated_number_of_dots() {
+        let board = limits_board();
+        let scene = Scene::build(&board, &MEASURE);
+        let planned = plan(
+            &scene,
+            &board,
+            fitted(&scene),
+            None,
+            &BTreeSet::new(),
+            &mut PriceCache::default(),
+        );
+        let dots = planned
+            .iter()
+            .filter(|p| p.grant.detail == Detail::Dot)
+            .count();
+        assert_eq!(dots, 9820, "items painted as dots");
     }
 }

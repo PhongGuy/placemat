@@ -15,9 +15,13 @@ pub const CURVES_PER_SEGMENT: u64 = 5;
 /// close. Round caps cost [`round_cap_curves`] each instead.
 pub const CURVES_PER_SUBPATH: u64 = 3;
 
-/// The shade one frame may paint, in curve-pixel evaluations: a placeholder until the GPU is timed.
-// Smallest round value above the ordinary boards' largest frame; see docs/research/2026-12-14-shading-cost.md.
-pub const SHADE_MAX: u64 = 1 << 30;
+/// The shade one frame may paint, in curve-pixel evaluations, calibrated against GPU time.
+// Largest pool whose frames stay under 8 ms of GPU time at p95 on the dev GPU; see docs/research/2026-12-15-shade-calibration.md.
+pub const SHADE_MAX: u64 = 1 << 29;
+/// The shade the first shaded item of a frame may take on its own, so a single zoomed shape
+/// keeps its detail.
+// The largest cap measured, not a limit: one-shape frames met the GPU target at it; see docs/research/2026-12-15-shade-calibration.md.
+pub const SHADE_SOLO_MAX: u64 = 1 << 33;
 
 /// Glyph slots one tag's background quad is charged: two 112-byte sprites hold a 160-byte quad.
 pub const QUAD_GLYPHS: usize = 2;
@@ -454,7 +458,7 @@ pub fn whole(cost: &Cost, grant: &Grant) -> bool {
 
 /// One grant per cost, in the same (paint) order, handed out topmost first.
 pub fn allocate(costs: &[Cost]) -> Vec<Grant> {
-    allocate_within(costs, GLYPHS_MAX, PATH_BYTES_MAX, SHADE_MAX)
+    allocate_solo(costs, GLYPHS_MAX, PATH_BYTES_MAX, SHADE_MAX, SHADE_SOLO_MAX)
 }
 
 /// One grant per cost, topmost first, from the given glyph, byte and shade pools.
@@ -464,9 +468,25 @@ pub fn allocate_within(
     path_bytes_max: u64,
     shade_max: u64,
 ) -> Vec<Grant> {
+    allocate_solo(costs, glyphs_max, path_bytes_max, shade_max, shade_max)
+}
+
+/// One grant per cost, topmost first, from the given pools, where the first item granted any
+/// shade may take up to `solo_max` of it alone. Total granted shade never exceeds
+/// `max(shade_max, solo_max)`.
+pub fn allocate_solo(
+    costs: &[Cost],
+    glyphs_max: usize,
+    path_bytes_max: u64,
+    shade_max: u64,
+    solo_max: u64,
+) -> Vec<Grant> {
     // Walk from the top down: each item takes the richest detail whose path bytes and shade
     // both still fit, dots being free, then its whole label if the glyph pool still holds it.
+    // Until some item is granted shade the limit is the solo cap, so one large shape keeps its
+    // detail; what it takes is then charged to the pool.
     let (mut glyphs, mut bytes, mut shade) = (glyphs_max, path_bytes_max, shade_max);
+    let mut solo = true;
     let mut grants: Vec<Grant> = costs
         .iter()
         .rev()
@@ -479,13 +499,15 @@ pub fn allocate_within(
                 Detail::Simple => [Some((Detail::Simple, c.simple, c.simple_shade)), None],
                 Detail::Dot | _ => [None, None],
             };
+            let limit = if solo { shade.max(solo_max) } else { shade };
             let (detail, cost, painted) = steps
                 .into_iter()
                 .flatten()
-                .find(|&(_, cost, painted)| cost <= bytes && painted <= shade)
+                .find(|&(_, cost, painted)| cost <= bytes && painted <= limit)
                 .unwrap_or((Detail::Dot, 0, 0));
             bytes -= cost;
-            shade -= painted;
+            shade = shade.saturating_sub(painted);
+            solo &= painted == 0;
             let label = detail != Detail::Dot && c.glyphs > 0 && c.glyphs <= glyphs;
             if label {
                 glyphs -= c.glyphs;
@@ -650,6 +672,91 @@ mod tests {
             prop_assert!(bytes <= bytes_max, "{bytes} bytes granted of {bytes_max}");
             prop_assert!(shade <= shade_max, "{shade} shade granted of {shade_max}");
         }
+
+        #[test]
+        fn granted_shade_never_exceeds_the_pool_or_the_solo_cap(
+            items in proptest::collection::vec(
+                (0_u64..2000, 0_u64..2000, 0_u64..4000, 0_u64..4000, 0_usize..3), 0..40),
+            bytes_max in 0_u64..20_000, shade_max in 0_u64..4000, solo_max in 0_u64..8000,
+        ) {
+            let natural = [Detail::Full, Detail::Simple, Detail::Dot];
+            let costs: Vec<Cost> = items
+                .iter()
+                .map(|&(f, s, fs, ss, d)| Cost::new(natural[d], f, s, 0, fs, ss))
+                .collect();
+            let grants = allocate_solo(&costs, 0, bytes_max, shade_max, solo_max);
+            let (mut total, mut largest) = (0_u64, 0_u64);
+            for (c, g) in costs.iter().zip(grants) {
+                let s = match g.detail {
+                    Detail::Full => c.full_shade,
+                    Detail::Simple => c.simple_shade,
+                    Detail::Dot | _ => 0,
+                };
+                total += s;
+                largest = largest.max(s);
+            }
+            let cap = shade_max.max(solo_max);
+            prop_assert!(total <= cap, "{total} shade granted of {cap}");
+            if largest <= shade_max {
+                prop_assert!(total <= shade_max, "{total} shade granted of {shade_max}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_first_shaded_item_may_take_the_solo_cap_and_leaves_the_pool_spent() {
+        // Paint order: the topmost item is last.
+        let below = Cost::new(Detail::Full, 0, 0, 0, 10, 10);
+        let top = Cost::new(Detail::Full, 0, 0, 0, 500, 50);
+        let details: Vec<Detail> = allocate_solo(&[below, top], 0, u64::MAX, 100, 1000)
+            .iter()
+            .map(|g| g.detail)
+            .collect();
+        assert_eq!(
+            details,
+            [Detail::Dot, Detail::Full],
+            "solo slot then nothing"
+        );
+    }
+
+    #[test]
+    fn a_first_item_over_the_solo_cap_steps_down() {
+        let details = |c: Cost| allocate_solo(&[c], 0, u64::MAX, 100, 1000)[0].detail;
+        let simple_fits = Cost::new(Detail::Full, 0, 0, 0, 2000, 800);
+        assert_eq!(details(simple_fits), Detail::Simple, "{simple_fits:?}");
+        let nothing_fits = Cost::new(Detail::Full, 0, 0, 0, 2000, 1500);
+        assert_eq!(details(nothing_fits), Detail::Dot, "{nothing_fits:?}");
+    }
+
+    #[test]
+    fn the_solo_slot_is_spent_by_the_first_shaded_grant_even_inside_the_pool() {
+        let below = Cost::new(Detail::Full, 0, 0, 0, 500, 20);
+        let top = Cost::new(Detail::Full, 0, 0, 0, 50, 5);
+        let details: Vec<Detail> = allocate_solo(&[below, top], 0, u64::MAX, 100, 1000)
+            .iter()
+            .map(|g| g.detail)
+            .collect();
+        assert_eq!(
+            details,
+            [Detail::Simple, Detail::Full],
+            "the slot went to the top"
+        );
+    }
+
+    #[test]
+    fn items_needing_no_shade_leave_the_solo_slot_free() {
+        let below = Cost::new(Detail::Full, 0, 0, 0, 500, 50);
+        let free = Cost::new(Detail::Full, 10, 1, 0, 0, 0);
+        let dot = Cost::new(Detail::Dot, 0, 0, 0, 900, 900);
+        let details: Vec<Detail> = allocate_solo(&[below, free, dot], 0, u64::MAX, 100, 1000)
+            .iter()
+            .map(|g| g.detail)
+            .collect();
+        assert_eq!(
+            details,
+            [Detail::Full, Detail::Full, Detail::Dot],
+            "the shaded item below still takes the slot"
+        );
     }
 
     #[test]

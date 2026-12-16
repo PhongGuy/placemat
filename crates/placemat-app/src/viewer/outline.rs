@@ -135,7 +135,6 @@ impl Outline {
     /// The contours moved by `offset` as a gpui fill; None when a moved point is non-finite
     /// (checked before lyon sees it) or the builder rejects them.
     pub(crate) fn build(&self, offset: (f32, f32)) -> Option<Path> {
-        let placed = placed(&self.segs, offset)?;
         let ctrl_points = self
             .segs
             .iter()
@@ -145,73 +144,126 @@ impl Outline {
                 Seg::Move(..) | Seg::Line(..) | Seg::Close => 0,
             })
             .sum();
-        let fill_rule = if self.even_odd {
-            FillRule::EvenOdd
-        } else {
-            FillRule::NonZero
-        };
-        let mut b = PathBuilder::from(lyon_path::Builder::with_capacity(
+        let b = PathBuilder::from(lyon_path::Builder::with_capacity(
             self.segs.len(),
             ctrl_points,
-        ))
-        .with_style(PathStyle::Fill(FillOptions { fill_rule }));
-        push(&mut b, placed);
-        b.build().ok()
+        ));
+        Placing::new(b.with_style(fill_style(self.even_odd)), offset)?.all(&self.segs)
     }
 }
 
-/// `path` moved by `offset`, stroked by GPUI as the canvas strokes (bevel joins, caps round
-/// per `round_caps(width)`, dashed `[on, off]` when given); None when a placed point is
-/// non-finite or the builder rejects it.
+/// Where a trace sends its segs, one at a time; false stops the trace.
+pub(crate) trait Sink {
+    /// Takes `s`; false when the trace should stop.
+    fn seg(&mut self, s: Seg) -> bool;
+}
+
+impl Sink for Vec<Seg> {
+    fn seg(&mut self, s: Seg) -> bool {
+        self.push(s);
+        true
+    }
+}
+
+/// A GPUI builder fed segs moved by an offset as they arrive. lyon debug-asserts finite
+/// points, so each moved seg is checked before the push; the first non-finite one fails the
+/// whole path, which then builds nothing.
+pub(crate) struct Placing {
+    b: PathBuilder,
+    offset: (f32, f32),
+    failed: bool,
+}
+
+impl Placing {
+    /// Places into `b` at `offset`; None when the offset itself is non-finite.
+    fn new(b: PathBuilder, offset: (f32, f32)) -> Option<Self> {
+        (offset.0.is_finite() && offset.1.is_finite()).then_some(Self {
+            b,
+            offset,
+            failed: false,
+        })
+    }
+
+    /// A stroke as the canvas strokes: bevel joins, caps round per `round_caps(width)`,
+    /// dashed `[on, off]` when given.
+    pub(crate) fn stroke(width: f32, dash: Option<[f32; 2]>, offset: (f32, f32)) -> Option<Self> {
+        let line_cap = if round_caps(width) {
+            GpuiCap::Round
+        } else {
+            GpuiCap::Butt
+        };
+        let mut b = PathBuilder::fill().with_style(PathStyle::Stroke(StrokeOptions {
+            line_width: width,
+            line_join: GpuiJoin::Bevel,
+            line_cap,
+            ..StrokeOptions::default()
+        }));
+        if let Some([on, off]) = dash {
+            b = b.dash_array(&[px(on), px(off)]);
+        }
+        Self::new(b, offset)
+    }
+
+    /// A fill under the even-odd rule or nonzero.
+    pub(crate) fn fill(even_odd: bool, offset: (f32, f32)) -> Option<Self> {
+        Self::new(PathBuilder::fill().with_style(fill_style(even_odd)), offset)
+    }
+
+    /// The placed path; None when a seg failed or the builder rejects it.
+    pub(crate) fn finish(self) -> Option<Path> {
+        if self.failed {
+            return None;
+        }
+        self.b.build().ok()
+    }
+
+    /// Every seg of `segs` placed, then finished.
+    fn all(mut self, segs: &[Seg]) -> Option<Path> {
+        segs.iter().all(|s| self.seg(*s));
+        self.finish()
+    }
+}
+
+impl Sink for Placing {
+    fn seg(&mut self, s: Seg) -> bool {
+        let s = s.moved(self.offset);
+        if !s.is_finite() {
+            self.failed = true;
+            return false;
+        }
+        let at = |x: f32, y: f32| point(px(x), px(y));
+        match s {
+            Seg::Move(x, y) => self.b.move_to(at(x, y)),
+            Seg::Line(x, y) => self.b.line_to(at(x, y)),
+            Seg::Quad([cx, cy, x, y]) => self.b.curve_to(at(x, y), at(cx, cy)),
+            Seg::Cubic([ax, ay, bx, by, x, y]) => {
+                self.b.cubic_bezier_to(at(x, y), at(ax, ay), at(bx, by))
+            }
+            Seg::Close => self.b.close(),
+        }
+        true
+    }
+}
+
+fn fill_style(even_odd: bool) -> PathStyle {
+    let fill_rule = if even_odd {
+        FillRule::EvenOdd
+    } else {
+        FillRule::NonZero
+    };
+    PathStyle::Fill(FillOptions { fill_rule })
+}
+
+/// `path` moved by `offset`, stroked by GPUI as `Placing::stroke` styles it; None when a
+/// placed point is non-finite or the builder rejects it.
+#[cfg(test)]
 pub(crate) fn stroke_at(
     path: &[Seg],
     width: f32,
     dash: Option<[f32; 2]>,
     offset: (f32, f32),
 ) -> Option<Path> {
-    let placed = placed(path, offset)?;
-    let line_cap = if round_caps(width) {
-        GpuiCap::Round
-    } else {
-        GpuiCap::Butt
-    };
-    let mut b = PathBuilder::fill().with_style(PathStyle::Stroke(StrokeOptions {
-        line_width: width,
-        line_join: GpuiJoin::Bevel,
-        line_cap,
-        ..StrokeOptions::default()
-    }));
-    if let Some([on, off]) = dash {
-        b = b.dash_array(&[px(on), px(off)]);
-    }
-    push(&mut b, placed);
-    b.build().ok()
-}
-
-/// `segs` moved by `offset`, or None when the offset or any moved point is non-finite: lyon
-/// debug-asserts finite points, so every placed point is checked before it sees one.
-fn placed(segs: &[Seg], offset: (f32, f32)) -> Option<impl Iterator<Item = Seg> + Clone + '_> {
-    if !(offset.0.is_finite() && offset.1.is_finite()) {
-        return None;
-    }
-    let placed = segs.iter().map(move |s| s.moved(offset));
-    placed.clone().all(|s| s.is_finite()).then_some(placed)
-}
-
-/// Feeds `segs` to the GPUI builder, one call per seg.
-fn push(b: &mut PathBuilder, segs: impl Iterator<Item = Seg>) {
-    let at = |x: f32, y: f32| point(px(x), px(y));
-    for seg in segs {
-        match seg {
-            Seg::Move(x, y) => b.move_to(at(x, y)),
-            Seg::Line(x, y) => b.line_to(at(x, y)),
-            Seg::Quad([cx, cy, x, y]) => b.curve_to(at(x, y), at(cx, cy)),
-            Seg::Cubic([ax, ay, bx, by, x, y]) => {
-                b.cubic_bezier_to(at(x, y), at(ax, ay), at(bx, by))
-            }
-            Seg::Close => b.close(),
-        }
-    }
+    Placing::stroke(width, dash, offset)?.all(path)
 }
 
 #[cfg(test)]

@@ -1,12 +1,18 @@
 //! A per-zoom cache of each visible set's walk, so a pan frame prices sets without walking them.
 //!
 //! A walk's curves, L1 length and box relative to the item origin do not change with a pan, so
-//! one entry per set holds until the scene, the zoom or the device scale changes. The entries
-//! sit in one arena indexed by paint rank: 56 B per set plus 16 B per rank.
+//! one entry per set holds until the scene, the zoom or the device scale changes. Beside each
+//! entry sit its subpaths' records, so a set far larger than the canvas prices only the subpaths
+//! that reach it. The arenas are indexed by paint rank: 64 B per set plus 48 B per subpath plus
+//! 16 B per rank.
+
+use std::rc::Rc;
 
 use placemat_core::scene::Rect;
 
-use crate::viewer::budget::{Bracket, NEAR_PX, PathCost, bracket, path_cost_near_in};
+use crate::viewer::budget::{
+    Bracket, CULL_PX, NEAR_PX, PathCost, bracket, path_cost_near, path_cost_near_in,
+};
 
 /// The relative headroom a cached L1 length is priced with. The length is the same at every pan;
 /// the margin covers f64 rounding that flips its listing count at an exact cell multiple.
@@ -30,6 +36,9 @@ impl Key {
         }
     }
 }
+
+/// The subpaths of a set that reach the canvas, as ascending indices into its records.
+pub(crate) type Kept = Rc<[u32]>;
 
 /// Which of an item's two set lists is priced; the discriminant is its column in the index.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -70,18 +79,65 @@ pub(crate) struct Entry {
     l1: f64,
     rel: Rect,
     bracket: Option<Bracket>,
+    records: Span,
+}
+
+/// `bounds` moved from item-relative to absolute by `anchor`.
+fn moved(rel: Rect, anchor: (f64, f64)) -> Rect {
+    let (ax, ay) = anchor;
+    Rect::new(rel.x0 + ax, rel.y0 + ay, rel.x1 + ax, rel.y1 + ay)
+}
+
+/// `bounds` moved from absolute to relative to `anchor`.
+fn relative(bounds: Rect, anchor: (f64, f64)) -> Rect {
+    moved(bounds, (-anchor.0, -anchor.1))
+}
+
+/// Whether `bounds`, grown by CULL_PX on each side, meets `clip` (edges inclusive).
+pub(crate) fn touches(bounds: Rect, clip: Rect) -> bool {
+    bounds.x0 - CULL_PX <= clip.x1
+        && bounds.x1 + CULL_PX >= clip.x0
+        && bounds.y0 - CULL_PX <= clip.y1
+        && bounds.y1 + CULL_PX >= clip.y0
+}
+
+/// Whether `bounds`, grown by CULL_PX on each side, lies wholly inside `clip`.
+fn within(bounds: Rect, clip: Rect) -> bool {
+    bounds.x0 - CULL_PX >= clip.x0
+        && bounds.x1 + CULL_PX <= clip.x1
+        && bounds.y0 - CULL_PX >= clip.y0
+        && bounds.y1 + CULL_PX <= clip.y1
+}
+
+/// One subpath's walk: curves, device L1, device box relative to the item anchor.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Record {
+    curves: u64,
+    l1: f64,
+    rel: Rect,
+}
+
+impl Record {
+    /// `bounds` (device px) is stored relative to `anchor`, the item origin in device px.
+    pub(crate) fn new(curves: u64, bounds: Rect, l1: f64, anchor: (f64, f64)) -> Self {
+        Record {
+            curves,
+            l1,
+            rel: relative(bounds, anchor),
+        }
+    }
+
+    /// The box relative to the item anchor.
+    #[cfg(test)]
+    pub(crate) fn rel(&self) -> Rect {
+        self.rel
+    }
 }
 
 impl Entry {
     /// `bounds` (device px) is stored relative to `anchor`, the item origin in device px.
     pub(crate) fn new(curves: u64, bounds: Rect, l1: f64, anchor: (f64, f64)) -> Self {
-        let (ax, ay) = anchor;
-        let rel = Rect::new(
-            bounds.x0 - ax,
-            bounds.y0 - ay,
-            bounds.x1 - ax,
-            bounds.y1 - ay,
-        );
+        let rel = relative(bounds, anchor);
         let bracket = bracket(
             curves,
             rel.width(),
@@ -94,17 +150,46 @@ impl Entry {
             l1,
             rel,
             bracket,
+            records: Span::EMPTY,
         }
+    }
+
+    /// The box relative to the item anchor.
+    #[cfg(test)]
+    pub(crate) fn rel(&self) -> Rect {
+        self.rel
     }
 
     /// The set's price with its item origin at `anchor`, priced anchor-free so a translation
     /// error under a pixel never undercuts a fresh walk.
     pub(crate) fn cost(&self, anchor: (f64, f64), clip: Rect) -> PathCost {
-        let (ax, ay) = anchor;
-        let r = self.rel;
-        let bounds = Rect::new(r.x0 + ax, r.y0 + ay, r.x1 + ax, r.y1 + ay);
+        let bounds = moved(self.rel, anchor);
         let l1 = self.l1 * (1.0 + L1_EPS);
         path_cost_near_in(self.curves, bounds, l1, clip, self.bracket)
+    }
+}
+
+/// Where a fill pushes each set: its whole-set entry, then its records in subpath order.
+pub(crate) struct Sets<'a> {
+    entries: &'a mut Vec<Entry>,
+    records: &'a mut Vec<Record>,
+}
+
+impl Sets<'_> {
+    /// Pushes `entry` with `records`, its subpaths in order; a span past u32 keeps no records,
+    /// so the set always prices whole.
+    pub(crate) fn push(&mut self, mut entry: Entry, records: impl IntoIterator<Item = Record>) {
+        let start = self.records.len();
+        self.records.extend(records);
+        let len = self.records.len() - start;
+        entry.records = match Span::of(start, len) {
+            Some(span) if len > 0 => span,
+            _ => {
+                self.records.truncate(start);
+                Span::EMPTY
+            }
+        };
+        self.entries.push(entry);
     }
 }
 
@@ -116,7 +201,11 @@ pub(crate) struct PriceCache {
     key: Option<Key>,
     index: Vec<[Span; 2]>,
     entries: Vec<Entry>,
+    records: Vec<Record>,
     spill: Vec<Entry>,
+    /// Records summed by the culled path, so tests can see the fast path read none.
+    #[cfg(test)]
+    summed: usize,
 }
 
 impl PriceCache {
@@ -125,6 +214,7 @@ impl PriceCache {
         if self.key != Some(key) {
             self.index.clear();
             self.entries.clear();
+            self.records.clear();
             self.key = Some(key);
         }
     }
@@ -134,38 +224,134 @@ impl PriceCache {
         &mut self,
         rank: u32,
         list: List,
-        fill: impl FnOnce(&mut Vec<Entry>),
+        fill: impl FnOnce(&mut Sets<'_>),
     ) -> &[Entry] {
+        match self.span(rank, list, fill) {
+            Some(span) => {
+                let start = span.start as usize;
+                &self.entries[start..start + span.len as usize]
+            }
+            None => &self.spill,
+        }
+    }
+
+    /// One (price, kept) per set of `list` at `anchor` under `clip`, in set order, filling on a
+    /// miss as `list` does. A set wholly on the canvas, without records, with a non-finite box
+    /// or whose every record touches the clip prices whole with no kept list. Otherwise only
+    /// the records that touch the clip are priced, over the union of their boxes.
+    pub(crate) fn costs(
+        &mut self,
+        rank: u32,
+        list: List,
+        anchor: (f64, f64),
+        clip: Rect,
+        fill: impl FnOnce(&mut Sets<'_>),
+        mut each: impl FnMut(PathCost, Option<Kept>),
+    ) {
+        // Copy each entry out by index, so the arena stays free to borrow for its records.
+        let span = self.span(rank, list, fill);
+        let len = span.map_or(self.spill.len(), |s| s.len as usize);
+        for i in 0..len {
+            let e = match span {
+                Some(s) => self.entries[s.start as usize + i],
+                None => self.spill[i],
+            };
+            let (cost, kept) = self.cost_of(&e, anchor, clip);
+            each(cost, kept);
+        }
+    }
+
+    /// The price of one set, culled to the records that touch `clip` when some do not.
+    fn cost_of(&mut self, e: &Entry, anchor: (f64, f64), clip: Rect) -> (PathCost, Option<Kept>) {
+        let whole = moved(e.rel, anchor);
+        let finite = [whole.x0, whole.y0, whole.x1, whole.y1]
+            .iter()
+            .all(|v| v.is_finite());
+        if e.records == Span::EMPTY || !finite || within(whole, clip) {
+            return (e.cost(anchor, clip), None);
+        }
+        let start = e.records.start as usize;
+        let records = &self.records[start..start + e.records.len as usize];
+        let kept: Vec<u32> = (0_u32..)
+            .zip(records)
+            .filter(|(_, r)| touches(moved(r.rel, anchor), clip))
+            .map(|(i, _)| i)
+            .collect();
+        if kept.len() == records.len() {
+            return (e.cost(anchor, clip), None);
+        }
+        #[cfg(test)]
+        {
+            self.summed += kept.len();
+        }
+        let mut sum: Option<(u64, f64, Rect)> = None;
+        for &i in &kept {
+            let r = &records[i as usize];
+            let b = moved(r.rel, anchor);
+            sum = Some(match sum {
+                None => (r.curves, r.l1, b),
+                Some((c, l, u)) => (c.saturating_add(r.curves), l + r.l1, u.union(&b)),
+            });
+        }
+        let cost = match sum {
+            None => PathCost::new(0, 0),
+            Some((curves, l1, union)) => path_cost_near(curves, union, l1 * (1.0 + L1_EPS), clip),
+        };
+        (cost, Some(Kept::from(kept)))
+    }
+
+    /// The span of `list` of the item at `rank`, filling on a miss; `None` when the walk was
+    /// too large to store and sits in the spill instead.
+    fn span(&mut self, rank: u32, list: List, fill: impl FnOnce(&mut Sets<'_>)) -> Option<Span> {
         let (r, l) = (rank as usize, list as usize);
         let held = self
             .index
             .get(r)
             .map(|s| s[l])
             .filter(|s| s.start != u32::MAX);
-        if let Some(span) = held {
-            let start = span.start as usize;
-            return &self.entries[start..start + span.len as usize];
+        if held.is_some() {
+            return held;
         }
-        let start = self.entries.len();
-        fill(&mut self.entries);
+        let (start, records) = (self.entries.len(), self.records.len());
+        fill(&mut Sets {
+            entries: &mut self.entries,
+            records: &mut self.records,
+        });
         let Some(span) = Span::of(start, self.entries.len() - start) else {
-            // Past u32 the span cannot be stored: hand back this walk and keep nothing.
+            // Past u32 the span cannot be stored: hand back this walk, whole, and keep nothing.
+            self.records.truncate(records);
             self.spill.clear();
-            self.spill.extend(self.entries.drain(start..));
-            return &self.spill;
+            self.spill
+                .extend(self.entries.drain(start..).map(|e| Entry {
+                    records: Span::EMPTY,
+                    ..e
+                }));
+            return None;
         };
         // Ranks are dense paint indices, so the index grows to at most the item count.
         if self.index.len() <= r {
             self.index.resize(r + 1, [Span::EMPTY; 2]);
         }
         self.index[r][l] = span;
-        &self.entries[start..]
+        Some(span)
     }
 
     /// How many sets hold an entry.
     #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
         self.entries.len()
+    }
+
+    /// How many records the culled path has summed.
+    #[cfg(test)]
+    pub(crate) fn summed(&self) -> usize {
+        self.summed
+    }
+
+    /// How many records are held.
+    #[cfg(test)]
+    pub(crate) fn records(&self) -> usize {
+        self.records.len()
     }
 }
 
@@ -174,7 +360,7 @@ mod tests {
     use proptest::prelude::{Just, ProptestConfig, prop_assert, prop_assume, prop_oneof, proptest};
 
     use super::*;
-    use crate::viewer::budget::{NEAR_PX, path_cost, path_cost_near};
+    use crate::viewer::budget::{CULL_PX, NEAR_PX, PathCost, path_cost, path_cost_near};
 
     #[test]
     fn an_entry_moves_with_its_anchor() {
@@ -206,7 +392,7 @@ mod tests {
         for _ in 0..2 {
             cache.list(0, List::Rough, |out| {
                 fills += 1;
-                out.push(entry);
+                out.push(entry, []);
             });
         }
         assert_eq!(fills, 1, "a hit does not walk");
@@ -217,7 +403,7 @@ mod tests {
             Key::new(2, 1.5, 2.0),
             Key::new(2, 1.5, 1.0),
         ] {
-            cache.list(0, List::Rough, |out| out.push(entry));
+            cache.list(0, List::Rough, |out| out.push(entry, []));
             cache.begin(key);
             assert_eq!(cache.len(), 0, "{key:?} clears");
         }
@@ -233,13 +419,16 @@ mod tests {
         let mut cache = PriceCache::default();
         cache.begin(Key::new(1, 1.0, 1.0));
         // A higher rank first, so the index grows past ranks not yet seen.
-        let high = cache.list(7, List::Outline, |out| out.extend([entry(1), entry(2)]));
+        let high = cache.list(7, List::Outline, |out| {
+            out.push(entry(1), []);
+            out.push(entry(2), []);
+        });
         assert_eq!(
             high,
             [entry(1), entry(2)],
             "a miss returns what fill pushed"
         );
-        let low = cache.list(2, List::Outline, |out| out.push(entry(3)));
+        let low = cache.list(2, List::Outline, |out| out.push(entry(3), []));
         assert_eq!(low, [entry(3)], "a lower rank fills on its own");
         let mut fills = 0;
         let mut read =
@@ -259,12 +448,13 @@ mod tests {
         // Outline under the same key.
         let mut cache = PriceCache::default();
         cache.begin(Key::new(1, 1.0, 1.0));
-        cache.list(0, List::Outline, |out| out.push(entry(1)));
+        cache.list(0, List::Outline, |out| out.push(entry(1), []));
         let mut fills = 0;
         let rough = cache
             .list(0, List::Rough, |out| {
                 fills += 1;
-                out.extend([entry(2), entry(3)]);
+                out.push(entry(2), []);
+                out.push(entry(3), []);
             })
             .to_vec();
         assert_eq!(fills, 1, "Rough walks although Outline is held");
@@ -291,16 +481,26 @@ mod tests {
     fn a_new_key_keeps_the_arena_capacity() {
         let mut cache = PriceCache::default();
         cache.begin(Key::new(1, 1.0, 1.0));
+        let record = Record::new(1, Rect::new(0.0, 0.0, 1.0, 1.0), 1.0, (0.0, 0.0));
         for rank in 0..64 {
-            cache.list(rank, List::Rough, |out| out.push(entry(1)));
+            cache.list(rank, List::Rough, |out| out.push(entry(1), [record]));
         }
-        let held = (cache.index.capacity(), cache.entries.capacity());
+        let held = (
+            cache.index.capacity(),
+            cache.entries.capacity(),
+            cache.records.capacity(),
+        );
         cache.begin(Key::new(1, 1.5, 1.0));
         assert_eq!(cache.len(), 0, "the new key clears");
+        assert_eq!(cache.records(), 0, "the new key clears the records");
         assert_eq!(
-            (cache.index.capacity(), cache.entries.capacity()),
+            (
+                cache.index.capacity(),
+                cache.entries.capacity(),
+                cache.records.capacity()
+            ),
             held,
-            "a re-key reuses both Vecs"
+            "a re-key reuses every Vec"
         );
     }
 
@@ -325,11 +525,133 @@ mod tests {
         assert_eq!(Span::of(0, max + 1), None, "a len past u32");
     }
 
+    /// A 2560 x 1600 canvas in device px.
+    const CLIP: (f64, f64, f64, f64) = (0.0, 0.0, 2560.0, 1600.0);
+
+    fn clip() -> Rect {
+        Rect::new(CLIP.0, CLIP.1, CLIP.2, CLIP.3)
+    }
+
     #[test]
-    fn an_entry_is_56_bytes() {
+    fn a_set_inside_the_clip_prices_from_its_entry_and_sums_no_record() {
+        let at = (1000.0, 50.0);
+        let rec = |curves: u64, x0: f64, x1: f64| {
+            Record::new(curves, Rect::new(x0, 100.0, x1, 110.0), 2.0, at)
+        };
+        let entry = Entry::new(6, Rect::new(100.0, 100.0, 460.0, 110.0), 4.0, at);
+        let mut cache = PriceCache::default();
+        cache.begin(Key::new(1, 1.0, 2.0));
+        let mut got = Vec::new();
+        cache.costs(
+            0,
+            List::Rough,
+            at,
+            clip(),
+            |s| s.push(entry, [rec(3, 100.0, 150.0), rec(4, 400.0, 460.0)]),
+            |c, k| got.push((c, k)),
+        );
+        assert_eq!(got, [(entry.cost(at, clip()), None)]);
+        assert_eq!(cache.summed(), 0, "the fast path reads no record");
+    }
+
+    #[test]
+    fn a_set_past_the_clip_prices_only_the_records_that_touch_it() {
+        let at = (1000.0, 50.0);
+        let rec = |curves: u64, x0: f64, x1: f64| {
+            Record::new(
+                curves,
+                Rect::new(x0, 100.0, x1, 110.0),
+                2.0 * curves as f64,
+                at,
+            )
+        };
+        let off = rec(7, -9000.0, -8000.0);
+        let on = rec(3, 100.0, 150.0);
+        let band = rec(5, -21.0, -(CULL_PX - 0.25));
+        let past = rec(2, -30.0, -(CULL_PX + 0.25));
+        let entry = Entry::new(17, Rect::new(-9000.0, 100.0, 150.0, 110.0), 34.0, at);
+        let mut cache = PriceCache::default();
+        cache.begin(Key::new(1, 1.0, 2.0));
+        let mut got = Vec::new();
+        cache.costs(
+            0,
+            List::Rough,
+            at,
+            clip(),
+            |s| s.push(entry, [off, on, band, past]),
+            |c, k| got.push((c, k)),
+        );
+        let union = Rect::new(-21.0, 100.0, 150.0, 110.0);
+        let l1 = (6.0 + 10.0) * (1.0 + L1_EPS);
+        assert_eq!(
+            got,
+            [(
+                path_cost_near(8, union, l1, clip()),
+                Some(Kept::from([1, 2]))
+            )]
+        );
+        assert_eq!(cache.summed(), 2, "only the kept records are summed");
+        // Straddling, but every record touches: the fast path, with nothing summed.
+        let mut wide = PriceCache::default();
+        wide.begin(Key::new(1, 1.0, 2.0));
+        let straddle = Entry::new(8, Rect::new(-21.0, 100.0, 150.0, 110.0), 16.0, at);
+        got.clear();
+        wide.costs(
+            0,
+            List::Rough,
+            at,
+            clip(),
+            |s| s.push(straddle, [on, band]),
+            |c, k| got.push((c, k)),
+        );
+        assert_eq!(got, [(straddle.cost(at, clip()), None)]);
+        assert_eq!(wide.summed(), 0, "all kept: no record is summed");
+        // Panned far left, nothing touches: nothing paints and nothing is priced.
+        got.clear();
+        cache.costs(
+            0,
+            List::Rough,
+            (at.0 - 1.0e6, at.1),
+            clip(),
+            |_| panic!("held"),
+            |c, k| got.push((c, k)),
+        );
+        assert_eq!(got, [(PathCost::new(0, 0), Some(Kept::from([])))]);
+        // A non-finite anchor keeps today's answer, which degrades the item.
+        got.clear();
+        cache.costs(
+            0,
+            List::Rough,
+            (f64::NAN, at.1),
+            clip(),
+            |_| panic!("held"),
+            |c, k| got.push((c, k)),
+        );
+        assert_eq!(got, [(PathCost::MAX, None)]);
+    }
+
+    #[test]
+    fn touches_holds_up_to_cull_px_past_each_edge() {
+        let at = |x0: f64| Rect::new(x0, 10.0, x0 + 5.0, 20.0);
+        assert!(
+            touches(at(-5.0 - CULL_PX), clip()),
+            "exactly CULL_PX away still touches"
+        );
+        assert!(!touches(at(-5.0 - CULL_PX - 1e-6), clip()));
+        assert!(touches(at(CLIP.2 + CULL_PX), clip()));
+        assert!(!touches(at(CLIP.2 + CULL_PX + 1e-6), clip()));
+    }
+
+    #[test]
+    fn an_entry_is_64_bytes_and_a_record_48() {
         assert_eq!(
             std::mem::size_of::<Entry>(),
-            56,
+            64,
+            "the memory bound assumes it"
+        );
+        assert_eq!(
+            std::mem::size_of::<Record>(),
+            48,
             "the memory bound assumes it"
         );
     }

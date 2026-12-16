@@ -250,6 +250,10 @@ fn near_span(lo: f64, hi: f64, clip_lo: f64, clip_hi: f64, c: f64) -> f64 {
 /// GPUI's binner margin: it grows a path's box by this much a side before sizing its grid.
 pub const MARGIN_PX: f64 = 0.5 + 1.0 / 256.0;
 
+/// How far, in device px, a subpath box may miss the clip and still be painted: GPUI's binner
+/// margin plus one pixel of anti-aliased coverage.
+pub const CULL_PX: f64 = MARGIN_PX + 1.0;
+
 /// The power-of-two cells GPUI may pick for every box within some reach of a priced one,
 /// as base-2 exponents: cells from `2^lo` to `2^hi` px.
 #[non_exhaustive]

@@ -602,26 +602,29 @@ fn cached_list<'b>(
     // origin in device px and translated to wherever the item sits this frame.
     let (sx, sy) = view.camera.to_screen(v.origin);
     let anchor = (sx * view.scale, sy * view.scale);
-    let entries = prices.list(v.rank, list, |out| {
-        let Some(e) = element() else {
-            return;
-        };
-        out.extend(sets.iter().map(|set| {
-            let sh = shape(set, v.geometry.spine.as_ref(), &e.stroke, v.origin, view);
-            Entry::new(sh.curves, sh.bounds, sh.l1, anchor)
-        }));
-    });
-    let clip = clip_of(view);
-    entries
-        .iter()
-        .map(|e| {
-            let c = e.cost(anchor, clip);
-            Priced {
+    let mut priced = Vec::with_capacity(sets.len());
+    prices.costs(
+        v.rank,
+        list,
+        anchor,
+        clip_of(view),
+        |out| {
+            let Some(e) = element() else {
+                return;
+            };
+            for set in sets {
+                let sh = shape(set, v.geometry.spine.as_ref(), &e.stroke, v.origin, view);
+                out.push(Entry::new(sh.curves, sh.bounds, sh.l1, anchor), []);
+            }
+        },
+        |c, _| {
+            priced.push(Priced {
                 bytes: c.bytes,
                 shade: c.shade,
-            }
-        })
-        .collect()
+            })
+        },
+    );
+    priced
 }
 
 /// The canvas in device px, which every price clips its box to.

@@ -5791,7 +5791,16 @@ mod tests {
         assert_eq!(culls(&mut capped), 0, "past the cap no set is culled");
         assert_eq!(capped.records(), 0, "past the cap no record is held");
         let clip = clip_of(view);
-        for p in plan(&scene, &board, view, None, &BTreeSet::new(), &mut capped) {
+        // A set whose records the cap dropped is walked once, never again on a later frame.
+        let walked = capped.walked();
+        assert!(walked > 0, "the first frame walks the crossing sets");
+        let again = plan(&scene, &board, view, None, &BTreeSet::new(), &mut capped);
+        assert_eq!(
+            capped.walked(),
+            walked,
+            "past the cap a dropped set is re-walked"
+        );
+        for p in again {
             let e = board.get(p.item.id).unwrap();
             let spine = p.v.geometry.spine.as_ref();
             let (sx, sy) = view.camera.to_screen(p.v.origin);

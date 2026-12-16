@@ -1,6 +1,10 @@
-//! Set outlines stroked once, relative to an anchor, and placed anywhere as a GPUI fill.
+//! Set outlines stroked once, relative to an anchor, and placed anywhere as a GPUI fill;
+//! or, in one pass, a set's points placed and stroked by GPUI itself.
 
-use gpui_kit::{FillOptions, FillRule, Path, PathBuilder, PathStyle, point, px};
+use gpui_kit::{
+    FillOptions, FillRule, LineCap as GpuiCap, LineJoin as GpuiJoin, Path, PathBuilder, PathStyle,
+    StrokeOptions, point, px,
+};
 use placemat_core::scene::round_caps;
 use tiny_skia_path::{LineCap, LineJoin, PathSegment, Stroke, StrokeDash};
 
@@ -131,14 +135,6 @@ impl Outline {
     /// The contours moved by `offset` as a gpui fill; None when a moved point is non-finite
     /// (checked before lyon sees it) or the builder rejects them.
     pub(crate) fn build(&self, offset: (f32, f32)) -> Option<Path> {
-        // lyon debug-asserts finite points, so every placed point is checked first.
-        if !(offset.0.is_finite() && offset.1.is_finite()) {
-            return None;
-        }
-        let placed = || self.segs.iter().map(|s| s.moved(offset));
-        if !placed().all(|s| s.is_finite()) {
-            return None;
-        }
         let ctrl_points = self
             .segs
             .iter()
@@ -148,30 +144,126 @@ impl Outline {
                 Seg::Move(..) | Seg::Line(..) | Seg::Close => 0,
             })
             .sum();
-        let fill_rule = if self.even_odd {
-            FillRule::EvenOdd
-        } else {
-            FillRule::NonZero
-        };
-        let mut b = PathBuilder::from(lyon_path::Builder::with_capacity(
+        let b = PathBuilder::from(lyon_path::Builder::with_capacity(
             self.segs.len(),
             ctrl_points,
-        ))
-        .with_style(PathStyle::Fill(FillOptions { fill_rule }));
-        let at = |x: f32, y: f32| point(px(x), px(y));
-        for seg in placed() {
-            match seg {
-                Seg::Move(x, y) => b.move_to(at(x, y)),
-                Seg::Line(x, y) => b.line_to(at(x, y)),
-                Seg::Quad([cx, cy, x, y]) => b.curve_to(at(x, y), at(cx, cy)),
-                Seg::Cubic([ax, ay, bx, by, x, y]) => {
-                    b.cubic_bezier_to(at(x, y), at(ax, ay), at(bx, by))
-                }
-                Seg::Close => b.close(),
-            }
-        }
-        b.build().ok()
+        ));
+        Placing::new(b.with_style(fill_style(self.even_odd)), offset)?.all(&self.segs)
     }
+}
+
+/// Where a trace sends its segs, one at a time; false stops the trace.
+pub(crate) trait Sink {
+    /// Takes `s`; false when the trace should stop.
+    fn seg(&mut self, s: Seg) -> bool;
+}
+
+impl Sink for Vec<Seg> {
+    fn seg(&mut self, s: Seg) -> bool {
+        self.push(s);
+        true
+    }
+}
+
+/// A GPUI builder fed segs moved by an offset as they arrive. lyon debug-asserts finite
+/// points, so each moved seg is checked before the push; the first non-finite one fails the
+/// whole path, which then builds nothing.
+pub(crate) struct Placing {
+    b: PathBuilder,
+    offset: (f32, f32),
+    failed: bool,
+}
+
+impl Placing {
+    /// Places into `b` at `offset`; None when the offset itself is non-finite.
+    fn new(b: PathBuilder, offset: (f32, f32)) -> Option<Self> {
+        (offset.0.is_finite() && offset.1.is_finite()).then_some(Self {
+            b,
+            offset,
+            failed: false,
+        })
+    }
+
+    /// A stroke as the canvas strokes: bevel joins, caps round per `round_caps(width)`,
+    /// dashed `[on, off]` when given.
+    pub(crate) fn stroke(width: f32, dash: Option<[f32; 2]>, offset: (f32, f32)) -> Option<Self> {
+        let line_cap = if round_caps(width) {
+            GpuiCap::Round
+        } else {
+            GpuiCap::Butt
+        };
+        let mut b = PathBuilder::fill().with_style(PathStyle::Stroke(StrokeOptions {
+            line_width: width,
+            line_join: GpuiJoin::Bevel,
+            line_cap,
+            ..StrokeOptions::default()
+        }));
+        if let Some([on, off]) = dash {
+            b = b.dash_array(&[px(on), px(off)]);
+        }
+        Self::new(b, offset)
+    }
+
+    /// A fill under the even-odd rule or nonzero.
+    pub(crate) fn fill(even_odd: bool, offset: (f32, f32)) -> Option<Self> {
+        Self::new(PathBuilder::fill().with_style(fill_style(even_odd)), offset)
+    }
+
+    /// The placed path; None when a seg failed or the builder rejects it.
+    pub(crate) fn finish(self) -> Option<Path> {
+        if self.failed {
+            return None;
+        }
+        self.b.build().ok()
+    }
+
+    /// Every seg of `segs` placed, then finished.
+    fn all(mut self, segs: &[Seg]) -> Option<Path> {
+        segs.iter().all(|s| self.seg(*s));
+        self.finish()
+    }
+}
+
+impl Sink for Placing {
+    fn seg(&mut self, s: Seg) -> bool {
+        let s = s.moved(self.offset);
+        if !s.is_finite() {
+            self.failed = true;
+            return false;
+        }
+        let at = |x: f32, y: f32| point(px(x), px(y));
+        match s {
+            Seg::Move(x, y) => self.b.move_to(at(x, y)),
+            Seg::Line(x, y) => self.b.line_to(at(x, y)),
+            Seg::Quad([cx, cy, x, y]) => self.b.curve_to(at(x, y), at(cx, cy)),
+            Seg::Cubic([ax, ay, bx, by, x, y]) => {
+                self.b.cubic_bezier_to(at(x, y), at(ax, ay), at(bx, by))
+            }
+            Seg::Close => self.b.close(),
+        }
+        true
+    }
+}
+
+fn fill_style(even_odd: bool) -> PathStyle {
+    let fill_rule = if even_odd {
+        FillRule::EvenOdd
+    } else {
+        FillRule::NonZero
+    };
+    PathStyle::Fill(FillOptions { fill_rule })
+}
+
+/// `path` moved by `offset`, stroked by GPUI as `Placing::stroke` styles it; None when a
+/// placed point is non-finite or the builder rejects it.
+#[cfg(test)]
+pub(crate) fn stroke_at(
+    path: &[Seg],
+    width: f32,
+    dash: Option<[f32; 2]>,
+    offset: (f32, f32),
+) -> Option<Path> {
+    Placing::stroke(width, dash, offset)?.all(path)
 }
 
 #[cfg(test)]
@@ -181,7 +273,7 @@ mod tests {
     };
     use placemat_core::scene::{HAIRLINE_PX, round_caps};
 
-    use super::{Outline, Seg};
+    use super::{Outline, Seg, stroke_at};
 
     fn push(b: &mut PathBuilder, segs: &[Seg]) {
         let at = |x: f32, y: f32| point(px(x), px(y));
@@ -268,6 +360,90 @@ mod tests {
             .map(|i| i as f32 * 0.7)
             .map(|t| Seg::Line(t * 3.0, (t * 0.9).sin() * 12.0));
         std::iter::once(Seg::Move(0.0, 0.0)).chain(wave).collect()
+    }
+
+    fn moved(segs: &[Seg], offset: (f32, f32)) -> Vec<Seg> {
+        segs.iter().map(|s| s.moved(offset)).collect()
+    }
+
+    fn direct(segs: &[Seg], width: f32, dash: Option<[f32; 2]>, offset: (f32, f32)) -> String {
+        format!("{:?}", stroke_at(segs, width, dash, offset).unwrap())
+    }
+
+    #[test]
+    fn stroke_at_is_gpuis_own_stroke_of_the_moved_segs() {
+        let offset = (512.25, -64.5);
+        let cases: Vec<(Vec<Seg>, f32, Option<[f32; 2]>)> = vec![
+            (polyline(), 2.0, None),
+            (polyline(), 6.0, None),
+            (polyline(), 2.5, Some([10.0, 12.5])),
+            (polyline(), 6.0, Some([4.5, 24.0])),
+            (polyline(), 2.0, Some([0.0, 0.0])),
+            (spine(), HAIRLINE_PX, None),
+        ];
+        for (segs, width, dash) in &cases {
+            assert_eq!(
+                direct(segs, *width, *dash, offset),
+                gpui_stroke(&moved(segs, offset), *width, *dash),
+                "{width} {dash:?}"
+            );
+        }
+        assert_ne!(
+            direct(&polyline(), 2.0, None, offset),
+            direct(&polyline(), 2.0, None, (0.0, 0.0)),
+            "the offset moves it"
+        );
+    }
+
+    #[test]
+    fn stroke_at_matches_gpui_on_degenerate_strokes() {
+        let offset = (7.5, 3.25);
+        let cases: [Vec<Seg>; 5] = [
+            vec![],
+            vec![Seg::Move(3.0, 4.0)],
+            vec![Seg::Move(3.0, 4.0), Seg::Line(3.0, 4.0)],
+            vec![Seg::Line(30.0, 4.0), Seg::Line(30.0, 40.0)],
+            vec![Seg::Close, Seg::Line(30.0, 4.0), Seg::Line(30.0, 40.0)],
+        ];
+        for segs in &cases {
+            for width in [1.0, 2.0, 6.0] {
+                assert_eq!(
+                    direct(segs, width, None, offset),
+                    gpui_stroke(&moved(segs, offset), width, None),
+                    "{segs:?} {width}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn stroke_at_refuses_a_non_finite_or_overflowing_place() {
+        let nan = [
+            Seg::Move(0.0, 0.0),
+            Seg::Line(f32::NAN, 4.0),
+            Seg::Line(9.0, 9.0),
+        ];
+        assert!(
+            stroke_at(&nan, 2.0, None, (0.0, 0.0)).is_none(),
+            "a NaN point"
+        );
+        assert!(
+            stroke_at(&polyline(), 2.0, None, (f32::INFINITY, 0.0)).is_none(),
+            "a non-finite offset"
+        );
+        assert!(
+            stroke_at(&polyline(), 2.0, None, (0.0, f32::NAN)).is_none(),
+            "a NaN offset"
+        );
+        let edge = [
+            Seg::Move(f32::MAX, 0.0),
+            Seg::Line(0.0, 1.0),
+            Seg::Line(1.0, 1.0),
+        ];
+        assert!(
+            stroke_at(&edge, 2.0, None, (f32::MAX, 0.0)).is_none(),
+            "a place that overflows"
+        );
     }
 
     #[test]

@@ -5672,4 +5672,56 @@ mod tests {
             assert_eq!(route(Some(starts)), route(None), "{kind:?} kept {kept:?}");
         }
     }
+
+    #[test]
+    fn past_the_record_cap_no_set_is_culled_and_each_prices_and_paints_whole() {
+        let board = extremes_board();
+        let scene = Scene::build(&board, &MEASURE);
+        let view = at_max_zoom(&scene);
+        let culls = |prices: &mut PriceCache| {
+            plan(&scene, &board, view, None, &BTreeSet::new(), prices)
+                .iter()
+                .flat_map(|p| p.rough.iter().chain(&p.simple))
+                .filter(|c| c.kept.is_some())
+                .count()
+        };
+        assert!(
+            culls(&mut PriceCache::default()) > 0,
+            "under the cap extremes culls"
+        );
+        let mut capped = PriceCache::with_cap(0);
+        assert_eq!(culls(&mut capped), 0, "past the cap no set is culled");
+        assert_eq!(capped.records(), 0, "past the cap no record is held");
+        let clip = clip_of(view);
+        for p in plan(&scene, &board, view, None, &BTreeSet::new(), &mut capped) {
+            let e = board.get(p.item.id).unwrap();
+            let spine = p.v.geometry.spine.as_ref();
+            let (sx, sy) = view.camera.to_screen(p.v.origin);
+            let anchor = (sx * view.scale, sy * view.scale);
+            // Every priced set, whatever detail the item was granted, prices as today's whole entry.
+            let rough = p.v.geometry.rough.iter().zip(&p.rough);
+            let outline =
+                p.v.geometry
+                    .outline
+                    .iter()
+                    .filter(|s| paint::simple_paints(s.kind));
+            for (set, priced) in rough.chain(outline.zip(&p.simple)) {
+                let sh = shape(set, spine, &e.stroke, p.v.origin, view);
+                let whole = Entry::new(sh.curves, sh.bounds, sh.l1, anchor).cost(anchor, clip);
+                assert_eq!(
+                    (priced.bytes, priced.shade),
+                    (whole.bytes, whole.shade),
+                    "{}: priced on its whole box",
+                    p.item.id
+                );
+            }
+            for i in 0..p.sets().count() {
+                assert!(
+                    p.kept(i).is_none() && p.starts(i).is_none(),
+                    "{}: set {i} paints its full path",
+                    p.item.id
+                );
+            }
+        }
+    }
 }

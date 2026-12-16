@@ -4,7 +4,8 @@
 //! one entry per set holds until the scene, the zoom or the device scale changes. Beside each
 //! entry sit its subpaths' records, walked only once the set crosses the canvas edge, so a set
 //! far larger than the canvas prices only the subpaths that reach it. The arenas are indexed by
-//! paint rank: 72 B per set plus 56 B per subpath plus 16 B per rank.
+//! paint rank: 72 B per set plus 56 B per subpath plus 16 B per rank, with at most 32 MiB of
+//! records per cache.
 
 use std::rc::Rc;
 
@@ -17,6 +18,10 @@ use crate::viewer::budget::{
 /// The relative headroom a cached L1 length is priced with. The length is the same at every pan;
 /// the margin covers f64 rounding that flips its listing count at an exact cell multiple.
 pub(crate) const L1_EPS: f64 = 1e-9;
+
+/// The most bytes of subpath records one price cache holds. A set whose records would pass it
+/// keeps none, so it is not culled and prices on its whole box.
+pub(crate) const RECORDS_MAX_BYTES: usize = 32 << 20;
 
 /// What every entry was walked under: the scene generation, the zoom and the device scale.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -209,6 +214,7 @@ impl Entry {
 pub(crate) struct Sets<'a> {
     entries: &'a mut Vec<Entry>,
     records: &'a mut Vec<Record>,
+    cap: usize,
 }
 
 impl Sets<'_> {
@@ -219,17 +225,17 @@ impl Sets<'_> {
         self.records.extend(records);
         entry.records = match self.records.len() - start {
             0 => Span::PENDING,
-            len => record_span(self.records, start, len),
+            len => record_span(self.records, start, len, self.cap),
         };
         self.entries.push(entry);
     }
 }
 
-/// The span of the `len` records pushed from `start`; a span past u32 drops them, so the set
-/// always prices whole.
-fn record_span(records: &mut Vec<Record>, start: usize, len: usize) -> Span {
+/// The span of the `len` records pushed from `start`; a span past u32 or an arena past `cap`
+/// records drops them all, so the set always prices whole.
+fn record_span(records: &mut Vec<Record>, start: usize, len: usize, cap: usize) -> Span {
     match Span::of(start, len) {
-        Some(span) if len > 0 => span,
+        Some(span) if len > 0 && records.len() <= cap => span,
         _ => {
             records.truncate(start);
             Span::EMPTY
@@ -240,12 +246,14 @@ fn record_span(records: &mut Vec<Record>, start: usize, len: usize) -> Span {
 /// The walks of every set priced under the current key, in one arena indexed by paint rank.
 /// It grows over pans until the key changes, so it holds at most one entry per set of the
 /// board; a new key empties it and keeps its capacity.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct PriceCache {
     key: Option<Key>,
     index: Vec<[Span; 2]>,
     entries: Vec<Entry>,
     records: Vec<Record>,
+    /// The most records the arena holds under one key.
+    cap: usize,
     spill: Vec<Entry>,
     /// Records summed by the culled path, so tests can see the fast path read none.
     #[cfg(test)]
@@ -255,7 +263,33 @@ pub(crate) struct PriceCache {
     walked: usize,
 }
 
+impl Default for PriceCache {
+    fn default() -> Self {
+        PriceCache {
+            key: None,
+            index: Vec::new(),
+            entries: Vec::new(),
+            records: Vec::new(),
+            cap: RECORDS_MAX_BYTES / size_of::<Record>(),
+            spill: Vec::new(),
+            #[cfg(test)]
+            summed: 0,
+            #[cfg(test)]
+            walked: 0,
+        }
+    }
+}
+
 impl PriceCache {
+    /// A cache holding at most `records` records, for tests that drive the cap over.
+    #[cfg(test)]
+    pub(crate) fn with_cap(records: usize) -> Self {
+        PriceCache {
+            cap: records,
+            ..PriceCache::default()
+        }
+    }
+
     /// Clears every entry when `key` differs from the last one.
     pub(crate) fn begin(&mut self, key: Key) {
         if self.key != Some(key) {
@@ -321,7 +355,7 @@ impl PriceCache {
                 let start = self.records.len();
                 walk(i, &mut self.records);
                 let len = self.records.len() - start;
-                e.records = record_span(&mut self.records, start, len);
+                e.records = record_span(&mut self.records, start, len, self.cap);
                 self.entries[s.start as usize + i].records = e.records;
                 #[cfg(test)]
                 {
@@ -393,6 +427,7 @@ impl PriceCache {
         fill(&mut Sets {
             entries: &mut self.entries,
             records: &mut self.records,
+            cap: self.cap,
         });
         let Some(span) = Span::of(start, self.entries.len() - start) else {
             // Past u32 the span cannot be stored: hand back this walk, whole, and keep nothing.
@@ -874,5 +909,45 @@ mod tests {
             prop_assert!(cached.shade >= exact.shade, "cached shade {} < fresh {} for {fresh:?}", cached.shade, exact.shade);
             prop_assert!(cached.bytes >= exact.bytes, "cached bytes {} < fresh {} for {fresh:?}", cached.bytes, exact.bytes);
         }
+    }
+
+    #[test]
+    fn a_set_past_the_record_cap_is_not_culled_and_prices_whole() {
+        let at = (1000.0, 50.0);
+        let rec = |curves: u64, x0: f64, x1: f64, start: u32| {
+            Record::new(curves, Rect::new(x0, 100.0, x1, 110.0), 2.0, at, start)
+        };
+        let entry = Entry::new(10, Rect::new(-9000.0, 100.0, 150.0, 110.0), 4.0, at);
+        let mut cache = PriceCache::with_cap(3);
+        cache.begin(Key::new(1, 1.0, 2.0));
+        let mut got = Vec::new();
+        cache.costs(
+            0,
+            List::Rough,
+            at,
+            clip(),
+            |s| {
+                s.push(entry, []);
+                s.push(entry, []);
+            },
+            |_, out| out.extend([rec(7, -9000.0, -8000.0, 0), rec(3, 100.0, 150.0, 4)]),
+            |c, k, _, _| got.push((c, k)),
+        );
+        let union = Rect::new(100.0, 100.0, 150.0, 110.0);
+        let culled = (
+            path_cost_near(3, union, 2.0 * (1.0 + L1_EPS), clip()),
+            Some(Kept::from([1])),
+        );
+        assert_eq!(
+            got,
+            [culled, (entry.cost(at, clip()), None)],
+            "the second set's records would pass the cap"
+        );
+        assert_eq!(cache.records(), 2, "a set past the cap holds no record");
+    }
+
+    #[test]
+    fn the_record_cap_is_32_mib() {
+        assert_eq!(RECORDS_MAX_BYTES, 32 * 1024 * 1024);
     }
 }

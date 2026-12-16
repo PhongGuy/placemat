@@ -5544,11 +5544,13 @@ mod tests {
             (-401.25, 12.5),
             (1000.0, 0.0),
         ];
-        // The band's box is 200 px wide, so its large pan stays short of carrying it off-canvas.
+        // The band's box is 200 px wide, so its far pan stays short of carrying it off-canvas;
+        // the half-pixel pan keeps its left edge inside the cull band, just off the canvas.
         let band: &[(f64, f64)] = &[
             (0.125, 0.25),
             (0.3, 0.45),
             (37.5, -3.0),
+            (-0.5, 12.5),
             (-101.25, 12.5),
             (1000.0, 0.0),
         ];

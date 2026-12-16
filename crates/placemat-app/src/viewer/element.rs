@@ -1517,11 +1517,11 @@ mod tests {
     use super::*;
     use crate::theme::THEME_JSON;
     use crate::viewer::budget::{
-        GLYPHS_MAX, PATH_BYTES_MAX, SHADE_MAX, SHADE_SOLO_MAX, allocate_within,
+        GLYPHS_MAX, PATH_BYTES_MAX, SHADE_MAX, SHADE_SOLO_MAX, allocate_within, path_cost_near,
     };
     use crate::viewer::measure::{HAND_FACE, PLAIN_FACE};
     use crate::viewer::outline_cache::Slot;
-    use crate::viewer::prices::Record;
+    use crate::viewer::prices::{L1_EPS, Record};
 
     const VIEWPORT: (f64, f64) = (1280.0, 800.0);
     const SCALE: f64 = 2.0;
@@ -3292,8 +3292,8 @@ mod tests {
             ("stacked", three_of(&stacked_hachure_board())),
         ];
         println!(
-            "PHASE board view scale | items dots paths curves ink-curves entries | plan build \
-             feed bin append total plan-hit cull cached rekey, median ms [max]"
+            "PHASE board view scale | items dots paths curves ink-curves entries records | plan \
+             build feed bin append total plan-hit cull cached rekey, median ms [max]"
         );
         for (name, board) in &boards {
             let scene = Scene::build(board, &MEASURE);
@@ -3373,10 +3373,10 @@ mod tests {
                         // left out, each flagged when ink.
                         let start = Instant::now();
                         let mut paths = Vec::new();
-                        for (p, e, _, set) in painting() {
+                        for (p, e, i, set) in painting() {
                             let spine = p.v.geometry.spine.as_ref();
                             let corner = (0.0, 0.0);
-                            let built = path_of(
+                            let built = path_kept(
                                 set,
                                 spine,
                                 &e.stroke,
@@ -3384,6 +3384,7 @@ mod tests {
                                 view.camera,
                                 corner,
                                 scale,
+                                p.kept(i),
                             );
                             if let Some(path) = built {
                                 paths.push((path, matches!(e.kind, Kind::Freedraw(_))));
@@ -3488,10 +3489,75 @@ mod tests {
                         .collect();
                     let [items, dots, paths, curves, ink_curves] = counts;
                     let entries = warm.len();
+                    let records = warm.records();
                     println!(
                         "PHASE {name} {at} x{scale} | {items} {dots} {paths} {curves} {ink_curves} \
-                         {entries} | {}",
+                         {entries} {records} | {}",
                         phases.join(" ")
+                    );
+                    // Subpaths per set over the whole board at this view, for the record memory bound.
+                    let mut subpaths = Vec::new();
+                    let mut parts = Vec::new();
+                    for v in scene.visible(scene.bounds().unwrap()) {
+                        let Some(e) = board.get(v.id) else { continue };
+                        for set in v.geometry.rough.iter().chain(&v.geometry.outline) {
+                            parts.clear();
+                            shape_parts(
+                                set,
+                                v.geometry.spine.as_ref(),
+                                &e.stroke,
+                                v.origin,
+                                view,
+                                &mut parts,
+                            );
+                            subpaths.push(parts.len() as f64);
+                        }
+                    }
+                    let total: f64 = subpaths.iter().sum();
+                    let sets = subpaths.len();
+                    let (median, max) = if sets == 0 {
+                        (0.0, 0.0)
+                    } else {
+                        spread(subpaths)
+                    };
+                    println!(
+                        "SUBPATHS {name} {at} x{scale} | sets {sets} median {median} max {max} records {total} \
+                         record-bytes {} entry-bytes {}",
+                        std::mem::size_of::<Record>(),
+                        std::mem::size_of::<Entry>()
+                    );
+                    // What the plan grants at this view, and for each culled set its whole-box
+                    // shade beside the union price it was granted at.
+                    let planned = plan(&scene, board, view, None, &BTreeSet::new(), &mut warm);
+                    let dots = planned
+                        .iter()
+                        .filter(|p| matches!(p.grant.detail, Detail::Dot))
+                        .count();
+                    let granted: u64 = planned.iter().map(granted_shade).sum();
+                    println!("GRANT {name} {at} x{scale} | dots {dots} shade {granted}");
+                    let clip = clip_of(view);
+                    let (mut culled, mut whole, mut union) = (0_usize, 0_u64, 0_u64);
+                    for p in &planned {
+                        let priced = match p.grant.detail {
+                            Detail::Full => &p.rough,
+                            Detail::Simple => &p.simple,
+                            Detail::Dot | _ => continue,
+                        };
+                        let e = board.get(p.item.id).unwrap();
+                        let spine = p.v.geometry.spine.as_ref();
+                        for (set, priced) in p.sets().zip(priced) {
+                            if priced.kept.is_none() {
+                                continue;
+                            }
+                            let sh = shape(set, spine, &e.stroke, p.v.origin, view);
+                            let l1 = sh.l1 * (1.0 + L1_EPS);
+                            culled += 1;
+                            whole += path_cost_near(sh.curves, sh.bounds, l1, clip).shade;
+                            union += priced.shade;
+                        }
+                    }
+                    println!(
+                        "SHADE {name} {at} x{scale} | culled-sets {culled} whole {whole} union {union}"
                     );
                 }
             }

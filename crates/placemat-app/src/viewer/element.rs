@@ -33,10 +33,10 @@ use crate::viewer::handles::{self, Focus};
 use crate::viewer::measure::{Faces, LINE_HEIGHT_EM};
 #[cfg(test)]
 use crate::viewer::outline::stroke_at;
-use crate::viewer::outline::{Outline, Placing, Seg, Sink};
-use crate::viewer::outline_cache::OutlineCache;
+use crate::viewer::outline::{Measured, Outline, Placing, Seg, Sink, set_measured, stroke_part};
+use crate::viewer::outline_cache::{OutlineCache, Parts};
 use crate::viewer::paint;
-use crate::viewer::prices::{Entry, Key, List, PriceCache};
+use crate::viewer::prices::{Entry, Kept, Key, List, PriceCache};
 use crate::viewer::text_edit::Hidden;
 
 /// The side of the square a `Dot`-detail element paints, in logical pixels.
@@ -446,14 +446,26 @@ impl Planned<'_> {
         };
         paint::painted(self.v.geometry, detail).take(priced.len())
     }
+
+    /// The kept list of the `index`th set `sets()` yields; None when all paint.
+    fn kept(&self, index: usize) -> Option<&[u32]> {
+        let priced = match self.grant.detail {
+            Detail::Full => &self.rough,
+            Detail::Simple => &self.simple,
+            Detail::Dot | _ => return None,
+        };
+        priced.get(index)?.kept.as_deref()
+    }
 }
 
 /// One op set's estimated instance bytes and shade this frame.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct Priced {
     bytes: u64,
     /// Curve-pixel evaluations the set may cost the GPU.
     shade: u64,
+    /// The subpaths that paint; None for all.
+    kept: Option<Kept>,
 }
 
 /// Where the frame paints: the canvas as the camera sees it, and the device scale.
@@ -531,7 +543,7 @@ fn plan<'a>(
                 .iter()
                 .zip(&outline)
                 .filter(|(s, _)| paint::simple_paints(s.kind))
-                .map(|(_, p)| *p)
+                .map(|(_, p)| p.clone())
                 .collect();
             let glyphs = v
                 .geometry
@@ -621,6 +633,7 @@ fn cached_list<'b>(
             priced.push(Priced {
                 bytes: c.bytes,
                 shade: c.shade,
+                kept: None,
             })
         },
     );
@@ -752,6 +765,7 @@ fn price(
     Priced {
         bytes: c.bytes,
         shade: c.shade,
+        kept: None,
     }
 }
 
@@ -815,8 +829,12 @@ fn cached_path(
     );
     let offset = offset_of(corner, camera.to_screen(painted.1));
     let prepared = || traced(set, &e.stroke, painted, camera, scale);
+    let kept = p.kept(index);
+    if kept.is_some_and(<[u32]>::is_empty) {
+        return None;
+    }
     let Ok(index) = u32::try_from(index) else {
-        return prepared().place(offset);
+        return prepared().place(offset, kept);
     };
     // Simple paints outline sets and Full rough ones, so each detail keeps its own slots.
     let list = match p.grant.detail {
@@ -826,9 +844,9 @@ fn cached_path(
     outlines.path(
         (v.rank, list, index),
         offset,
-        None,
-        |parts| parts.outlines = vec![Some(prepared().outline())],
-        || prepared().place(offset),
+        kept,
+        |parts| prepared().trace_parts(kept, parts),
+        || prepared().place(offset, kept),
     )
 }
 
@@ -926,9 +944,27 @@ fn path_of(
     corner: (f32, f32),
     scale: f64,
 ) -> Option<Path> {
+    path_kept(set, spine, stroke, origin, camera, corner, scale, None)
+}
+
+/// `path_of` with a kept list: only the `kept` subpaths paint, as they paint in the whole set.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "path_of's arguments and the kept list"
+)]
+fn path_kept(
+    set: &OpSet,
+    spine: Option<&OpSet>,
+    stroke: &Stroke,
+    origin: (f64, f64),
+    camera: Camera,
+    corner: (f32, f32),
+    scale: f64,
+    kept: Option<&[u32]>,
+) -> Option<Path> {
     let painted = painted_ops(set, spine, stroke, origin, camera.zoom);
     let offset = offset_of(corner, camera.to_screen(painted.1));
-    traced(set, stroke, painted, camera, scale).place(offset)
+    traced(set, stroke, painted, camera, scale).place(offset, kept)
 }
 
 /// `set`'s outline for the cache: strokes stroked once by tiny-skia as GPUI would, fills
@@ -969,7 +1005,70 @@ impl Traced<'_> {
         trace_into(ops, filled, self.zoom, self.scale, sink);
     }
 
+    /// Traces only the subpaths `keep` picks, in one pass over the set, and returns how many
+    /// subpaths the set has. Each picked run after the first opens with a Move, which resets
+    /// the trace, so it traces as it would alone.
+    fn trace_where(&self, mut keep: impl FnMut(u32) -> bool, sink: &mut impl Sink) -> u32 {
+        let filled = matches!(self.look, Look::Fill(_));
+        let mut count = 0;
+        let ops = paint::runs(paint::thinned(self.drawn.ops(), self.step))
+            .filter(|&(i, _)| {
+                count = i.saturating_add(1);
+                keep(i)
+            })
+            .map(|(_, op)| op);
+        trace_into(ops, filled, self.zoom, self.scale, sink);
+        count
+    }
+
+    /// The picked subpaths' segs, one list each in index order.
+    fn runs_where(&self, keep: impl FnMut(u32) -> bool) -> Vec<Vec<Seg>> {
+        let mut split = Split::default();
+        self.trace_where(keep, &mut split);
+        split.0
+    }
+
+    /// Fills `parts` for every kept subpath with no outline: strokes via `set_measured`
+    /// (decided once into `parts.measured`, dashed sets only) and `stroke_part`; fills as the
+    /// run's segs under the set's rule. Sizes `parts.outlines` to the subpath count.
+    fn trace_parts(&self, kept: Option<&[u32]>, parts: &mut Parts) {
+        let held = &parts.outlines;
+        let mut picked: Vec<u32> = Vec::new();
+        let mut split = Split::default();
+        let count = self.trace_where(
+            |i| {
+                let want = kept.is_none_or(|k| k.binary_search(&i).is_ok())
+                    && held.get(i as usize).is_none_or(Option::is_none);
+                if want && picked.last() != Some(&i) {
+                    picked.push(i);
+                }
+                want
+            },
+            &mut split,
+        );
+        let measured = match self.look {
+            Look::Stroke(_, Some(dash)) => *parts.measured.get_or_insert_with(|| {
+                let rest = || self.runs_where(|i| picked.binary_search(&i).is_err());
+                set_measured(split.0.iter().map(Vec::as_slice), dash, rest) != Measured::Nowhere
+            }),
+            Look::Stroke(..) | Look::Fill(_) => false,
+        };
+        if parts.outlines.len() < count as usize {
+            parts.outlines.resize(count as usize, None);
+        }
+        for (i, segs) in picked.iter().zip(split.0) {
+            let outline = match self.look {
+                Look::Stroke(width, dash) => stroke_part(&segs, width, dash, measured),
+                Look::Fill(even_odd) => Outline::fill(segs, even_odd),
+            };
+            if let Some(slot) = parts.outlines.get_mut(*i as usize) {
+                *slot = Some(outline);
+            }
+        }
+    }
+
     /// The traced segs as the cache holds them: stroked once by tiny-skia, or filled.
+    #[cfg(test)]
     fn outline(&self) -> Outline {
         // One seg per op covers a fill; a stroke's flattened cubics grow past it.
         let (low, high) = paint::thinned(self.drawn.ops(), self.step).size_hint();
@@ -982,14 +1081,56 @@ impl Traced<'_> {
     }
 
     /// The traced segs placed at `offset` straight into a GPUI builder; None when a placed
-    /// point is non-finite or the builder rejects them.
-    fn place(&self, offset: (f32, f32)) -> Option<Path> {
+    /// point is non-finite or the builder rejects them. With `kept`, only those subpaths are
+    /// fed, none for an empty list; a dashed stroke feeds them dashed when a kept subpath is
+    /// measured, nothing when only a culled one is, and undashed when none is.
+    fn place(&self, offset: (f32, f32), kept: Option<&[u32]>) -> Option<Path> {
+        let Some(kept) = kept else {
+            let mut placing = match self.look {
+                Look::Stroke(width, dash) => Placing::stroke(width, dash, offset)?,
+                Look::Fill(even_odd) => Placing::fill(even_odd, offset)?,
+            };
+            self.trace(&mut placing);
+            return placing.finish();
+        };
+        if kept.is_empty() {
+            return None;
+        }
+        let keep = |i: u32| kept.binary_search(&i).is_ok();
         let mut placing = match self.look {
-            Look::Stroke(width, dash) => Placing::stroke(width, dash, offset)?,
+            Look::Stroke(width, Some(dash)) => {
+                // The dash depends on whether any subpath is measured, so the kept runs are
+                // traced once to decide before any is fed.
+                let runs = self.runs_where(keep);
+                let rest = || self.runs_where(|i| !keep(i));
+                let dash = match set_measured(runs.iter().map(Vec::as_slice), dash, rest) {
+                    Measured::Kept => Some(dash),
+                    Measured::Other => return None,
+                    Measured::Nowhere => None,
+                };
+                let mut placing = Placing::stroke(width, dash, offset)?;
+                runs.iter().flatten().all(|s| placing.seg(*s));
+                return placing.finish();
+            }
+            Look::Stroke(width, None) => Placing::stroke(width, None, offset)?,
             Look::Fill(even_odd) => Placing::fill(even_odd, offset)?,
         };
-        self.trace(&mut placing);
+        self.trace_where(keep, &mut placing);
         placing.finish()
+    }
+}
+
+/// A trace split into one seg list per subpath: each Move after the first seg opens the next.
+#[derive(Default)]
+struct Split(Vec<Vec<Seg>>);
+
+impl Sink for Split {
+    fn seg(&mut self, s: Seg) -> bool {
+        match self.0.last_mut() {
+            Some(run) if !matches!(s, Seg::Move(..)) => run.push(s),
+            _ => self.0.push(vec![s]),
+        }
+        true
     }
 }
 
@@ -1459,6 +1600,178 @@ mod tests {
     ) -> Option<Path> {
         let anchor = anchor_of(set, spine, stroke, origin, camera);
         outline_of(set, spine, stroke, origin, camera, scale).build(offset_of(corner, anchor))
+    }
+
+    /// Sixty 1000 px rows: the whole set passes DASHES_MAX periods of the dash, each row alone stays under.
+    fn long_rows(kind: SetKind) -> OpSet {
+        let ops = (0..60_u32).flat_map(|i| {
+            let y = 10.0 * f64::from(i);
+            [Op::Move(0.0, y), Op::Line(1000.0, y)]
+        });
+        OpSet::new(kind, ops.collect())
+    }
+
+    #[test]
+    fn a_set_past_the_dash_cap_paints_undashed_on_both_routes() {
+        let stroke = caps_board(30, "dashed").elements().next().unwrap().stroke;
+        let camera = Camera::new((-10.0, -10.0), 1.0);
+        let width = stroke_px(stroke.width, 1.0);
+        assert!(
+            dash_array(stroke.dash, width, 60_000.0).is_none(),
+            "the whole set trips the cap"
+        );
+        assert!(
+            dash_array(stroke.dash, width, 1000.0).is_some(),
+            "one row alone would dash"
+        );
+        let (dashed, plain) = (long_rows(SetKind::Stroke), long_rows(SetKind::Undashed));
+        let direct = |s: &OpSet| {
+            format!(
+                "{:?}",
+                path_of(s, None, &stroke, (0.0, 0.0), camera, (0.0, 0.0), SCALE)
+            )
+        };
+        let held = |s: &OpSet| {
+            format!(
+                "{:?}",
+                placed_path(s, None, &stroke, (0.0, 0.0), camera, (0.0, 0.0), SCALE)
+            )
+        };
+        assert_eq!(direct(&dashed), direct(&plain), "direct");
+        assert_eq!(held(&dashed), held(&plain), "held");
+    }
+
+    /// The held route for `set` with `kept`: its parts traced and built as the cache builds them.
+    #[expect(clippy::too_many_arguments, reason = "mirrors path_kept")]
+    fn placed_parts(
+        set: &OpSet,
+        spine: Option<&OpSet>,
+        stroke: &Stroke,
+        origin: (f64, f64),
+        camera: Camera,
+        corner: (f32, f32),
+        scale: f64,
+        kept: Option<&[u32]>,
+    ) -> Option<Path> {
+        let painted = painted_ops(set, spine, stroke, origin, camera.zoom);
+        let offset = offset_of(corner, camera.to_screen(painted.1));
+        let mut parts = Parts::default();
+        traced(set, stroke, painted, camera, scale).trace_parts(kept, &mut parts);
+        let all: Vec<u32> = (0..parts.outlines.len() as u32).collect();
+        let refs: Vec<&Outline> = kept
+            .unwrap_or(&all)
+            .iter()
+            .filter_map(|&i| parts.outlines.get(i as usize)?.as_ref())
+            .collect();
+        Outline::build_all(&refs, offset)
+    }
+
+    #[test]
+    fn a_culled_set_past_the_dash_cap_still_paints_undashed() {
+        let stroke = caps_board(30, "dashed").elements().next().unwrap().stroke;
+        let camera = Camera::new((-10.0, -10.0), 1.0);
+        let kept: &[u32] = &[3, 4, 5];
+        let (dashed, plain) = (long_rows(SetKind::Stroke), long_rows(SetKind::Undashed));
+        let o = (0.0, 0.0);
+        let direct = |s: &OpSet| {
+            format!(
+                "{:?}",
+                path_kept(s, None, &stroke, o, camera, o_f32(), SCALE, Some(kept))
+            )
+        };
+        let held = |s: &OpSet| {
+            format!(
+                "{:?}",
+                placed_parts(s, None, &stroke, o, camera, o_f32(), SCALE, Some(kept))
+            )
+        };
+        assert_eq!(direct(&dashed), direct(&plain), "direct");
+        assert_eq!(held(&dashed), held(&plain), "held");
+    }
+
+    fn o_f32() -> (f32, f32) {
+        (0.0, 0.0)
+    }
+
+    #[test]
+    fn a_kept_zero_length_subpath_of_a_dashed_set_paints_nothing_on_either_route() {
+        let stroke = caps_board(30, "dashed").elements().next().unwrap().stroke;
+        let camera = Camera::new((-10.0, -10.0), 1.0);
+        assert!(
+            round_caps(stroke_px(stroke.width + 5, 1.0)),
+            "drawn wide enough for round caps"
+        );
+        let ops = vec![
+            Op::Move(0.0, 0.0),
+            Op::Line(200.0, 0.0),
+            Op::Move(50.0, 50.0),
+            Op::Line(50.0, 50.0),
+            Op::Move(0.0, 100.0),
+            Op::Line(200.0, 100.0),
+        ];
+        let set = OpSet::new(SetKind::Stroke, ops);
+        let o = (0.0, 0.0);
+        let direct = |k: &[u32]| path_kept(&set, None, &stroke, o, camera, o_f32(), SCALE, Some(k));
+        let held =
+            |k: &[u32]| placed_parts(&set, None, &stroke, o, camera, o_f32(), SCALE, Some(k));
+        let nothing = |p: Option<Path>| p.is_none_or(|p| curve_count(&p) == 0);
+        assert!(
+            nothing(direct(&[1])),
+            "direct: a culled subpath is measured, so no dot"
+        );
+        assert!(nothing(held(&[1])), "held: likewise");
+        assert_eq!(
+            format!("{:?}", direct(&[0, 1])),
+            format!("{:?}", direct(&[0])),
+            "direct: it adds nothing mixed in"
+        );
+        assert_eq!(
+            format!("{:?}", held(&[0, 1])),
+            format!("{:?}", held(&[0])),
+            "held: likewise"
+        );
+    }
+
+    #[test]
+    fn keeping_every_subpath_paints_what_the_whole_set_paints() {
+        let board = all_kinds_board();
+        let scene = Scene::build(&board, &MEASURE);
+        let view = fitted(&scene);
+        let (camera, scale, corner) = (view.camera, view.scale, (8.0, 40.0));
+        for v in scene.visible(scene.bounds().unwrap()) {
+            let e = board.get(v.id).unwrap();
+            let spine = v.geometry.spine.as_ref();
+            for set in v.geometry.rough.iter().chain(&v.geometry.outline) {
+                let painted = painted_ops(set, spine, &e.stroke, v.origin, camera.zoom);
+                let mut parts = Parts::default();
+                traced(set, &e.stroke, painted, camera, scale).trace_parts(None, &mut parts);
+                let all: Vec<u32> = (0..parts.outlines.len() as u32).collect();
+                let at = (set, spine, &e.stroke, v.origin, camera, corner, scale);
+                assert_eq!(
+                    format!(
+                        "{:?}",
+                        path_kept(at.0, at.1, at.2, at.3, at.4, at.5, at.6, Some(&all))
+                    ),
+                    format!("{:?}", path_of(at.0, at.1, at.2, at.3, at.4, at.5, at.6)),
+                    "direct {} {:?}",
+                    v.id,
+                    set.kind
+                );
+                assert_eq!(
+                    format!(
+                        "{:?}",
+                        placed_parts(at.0, at.1, at.2, at.3, at.4, at.5, at.6, None)
+                    ),
+                    format!(
+                        "{:?}",
+                        placed_path(at.0, at.1, at.2, at.3, at.4, at.5, at.6)
+                    ),
+                    "held {} {:?}",
+                    v.id,
+                    set.kind
+                );
+            }
+        }
     }
 
     #[test]
@@ -2288,24 +2601,24 @@ mod tests {
 
     /// Builds every set `p` would paint at its natural detail and tallies its real curves
     /// against the bound `shape` prices it at.
-    fn tally_curves(name: &str, board: &Board, view: View, p: &Planned<'_>) -> CurveTally {
+    fn tally_curves(
+        name: &str,
+        board: &Board,
+        view: View,
+        v: &Visible<'_>,
+        natural: Detail,
+    ) -> CurveTally {
         let mut tally = CurveTally::default();
-        let Some(e) = board.get(p.item.id) else {
+        let Some(e) = board.get(v.id) else {
             return tally;
         };
-        for set in paint::painted(p.v.geometry, p.cost.natural) {
-            let sh = shape(
-                set,
-                p.v.geometry.spine.as_ref(),
-                &e.stroke,
-                p.v.origin,
-                view,
-            );
+        for set in paint::painted(v.geometry, natural) {
+            let sh = shape(set, v.geometry.spine.as_ref(), &e.stroke, v.origin, view);
             let built = path_of(
                 set,
-                p.v.geometry.spine.as_ref(),
+                v.geometry.spine.as_ref(),
                 &e.stroke,
-                p.v.origin,
+                v.origin,
                 view.camera,
                 (0.0, 0.0),
                 view.scale,
@@ -2320,17 +2633,11 @@ mod tests {
             if curves > sh.curves {
                 tally.breaches.push(format!(
                     "{name} {} {:?}: {curves} curves over a bound of {} ({} ops, dash {:?})",
-                    p.item.id,
+                    v.id,
                     set.kind,
                     sh.curves,
                     set.ops().len(),
-                    drawn_dash(
-                        set,
-                        p.v.geometry.spine.as_ref(),
-                        &e.stroke,
-                        p.v.origin,
-                        view
-                    )
+                    drawn_dash(set, v.geometry.spine.as_ref(), &e.stroke, v.origin, view)
                 ));
             }
         }
@@ -2409,17 +2716,23 @@ mod tests {
         }
         // Every item is measured alone, so one queue spans all the views, largest first: a
         // worker per core then never waits behind one view's biggest path.
-        let mut items: Vec<(usize, &Planned<'_>)> = views
+        // The workers see each view's head and each item's visible element and natural detail,
+        // never a plan, whose kept lists are not Sync.
+        let heads: Vec<(&str, &Board, View)> = views
+            .iter()
+            .map(|(name, board, view, _)| (name.as_str(), *board, *view))
+            .collect();
+        let mut items: Vec<(usize, &Visible<'_>, Detail)> = views
             .iter()
             .enumerate()
-            .flat_map(|(i, view)| view.3.iter().map(move |p| (i, p)))
+            .flat_map(|(i, view)| view.3.iter().map(move |p| (i, &p.v, p.cost.natural)))
             .collect();
-        let ops = |p: &Planned<'_>| -> usize {
-            paint::painted(p.v.geometry, p.cost.natural)
+        let ops = |v: &Visible<'_>, natural: Detail| -> usize {
+            paint::painted(v.geometry, natural)
                 .map(|s| s.ops().len())
                 .sum()
         };
-        items.sort_by_key(|&(_, p)| std::cmp::Reverse(ops(p)));
+        items.sort_by_key(|&(_, v, natural)| std::cmp::Reverse(ops(v, natural)));
         let next = std::sync::atomic::AtomicUsize::new(0);
         let workers = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
         let mut tallies: Vec<CurveTally> = views.iter().map(|_| CurveTally::default()).collect();
@@ -2430,11 +2743,11 @@ mod tests {
                         let mut found = Vec::new();
                         loop {
                             let n = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                            let Some(&(i, p)) = items.get(n) else {
+                            let Some(&(i, v, natural)) = items.get(n) else {
                                 break found;
                             };
-                            let (name, board, view, _) = &views[i];
-                            found.push((i, tally_curves(name, board, *view, p)));
+                            let (name, board, view) = heads[i];
+                            found.push((i, tally_curves(name, board, view, v, natural)));
                         }
                     })
                 })

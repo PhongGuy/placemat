@@ -97,6 +97,8 @@ impl OutlineCache {
         };
         if fresh || missing {
             trace(&mut held.parts);
+            // The last build may have dropped an outline this trace filled.
+            held.built = None;
         }
         #[cfg(test)]
         {
@@ -411,6 +413,22 @@ mod tests {
         assert_eq!(cache.builds(), 3, "None is a kept list of its own");
         cache.path(A, (5.0, 5.0), None, |_| panic!("held"), no_direct);
         assert_eq!(cache.builds(), 3);
+    }
+
+    #[test]
+    fn a_trace_that_fills_a_missing_outline_is_never_hidden_by_the_last_build() {
+        let mut cache = settled(Key::new(1, 1.0, 1.0));
+        let first_only = |parts: &mut Parts| parts.outlines = vec![Some(part(0)), None];
+        let short = cache.path(A, (0.0, 0.0), Some(BOTH), first_only, no_direct);
+        let both = |parts: &mut Parts| parts.outlines = vec![Some(part(0)), Some(part(1))];
+        let full = cache.path(A, (0.0, 0.0), Some(BOTH), both, no_direct);
+        let want = Outline::build_all(&[&part(0), &part(1)], (0.0, 0.0));
+        assert_ne!(format!("{short:?}"), format!("{want:?}"));
+        assert_eq!(
+            format!("{full:?}"),
+            format!("{want:?}"),
+            "rebuilt once filled"
+        );
     }
 
     #[test]

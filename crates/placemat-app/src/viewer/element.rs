@@ -2881,6 +2881,8 @@ mod tests {
             ("grid-10000-no-ink", without_ink(grid("grid-10000.board"))),
             ("grid-1000", grid("grid-1000.board")),
             ("limits", limits_board()),
+            ("extremes", extremes_board()),
+            ("stacked", three_of(&stacked_hachure_board())),
         ];
         println!(
             "PHASE board view scale | items dots paths curves ink-curves entries | plan build \
@@ -2890,6 +2892,8 @@ mod tests {
             let scene = Scene::build(board, &MEASURE);
             let views = if *name == "limits" {
                 vec![FIT, ZOOM_ON_ELEMENT]
+            } else if *name == "extremes" || *name == "stacked" {
+                vec![ZOOM, ZOOM_ON_ELEMENT]
             } else {
                 vec![FIT]
             };

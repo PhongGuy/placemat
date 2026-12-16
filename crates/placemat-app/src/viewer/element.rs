@@ -36,7 +36,7 @@ use crate::viewer::outline::stroke_at;
 use crate::viewer::outline::{Measured, Outline, Placing, Seg, Sink, set_measured, stroke_part};
 use crate::viewer::outline_cache::{OutlineCache, Parts};
 use crate::viewer::paint;
-use crate::viewer::prices::{Entry, Kept, Key, List, PriceCache, Record};
+use crate::viewer::prices::{Entry, Kept, Key, List, PriceCache, Record, Starts};
 use crate::viewer::text_edit::Hidden;
 
 /// The side of the square a `Dot`-detail element paints, in logical pixels.
@@ -449,12 +449,22 @@ impl Planned<'_> {
 
     /// The kept list of the `index`th set `sets()` yields; None when all paint.
     fn kept(&self, index: usize) -> Option<&[u32]> {
+        self.priced(index)?.kept.as_deref()
+    }
+
+    /// The kept subpaths' starts of the `index`th set `sets()` yields, as `kept` gives its list.
+    fn starts(&self, index: usize) -> Option<&[u32]> {
+        self.priced(index)?.starts.as_deref()
+    }
+
+    /// The price of the `index`th set `sets()` yields at the granted detail.
+    fn priced(&self, index: usize) -> Option<&Priced> {
         let priced = match self.grant.detail {
             Detail::Full => &self.rough,
             Detail::Simple => &self.simple,
             Detail::Dot | _ => return None,
         };
-        priced.get(index)?.kept.as_deref()
+        priced.get(index)
     }
 }
 
@@ -466,6 +476,8 @@ struct Priced {
     shade: u64,
     /// The subpaths that paint; None for all.
     kept: Option<Kept>,
+    /// Where each kept subpath's run opens in the set's ops; Some exactly when `kept` is.
+    starts: Option<Starts>,
 }
 
 /// Where the frame paints: the canvas as the camera sees it, and the device scale.
@@ -642,15 +654,17 @@ fn cached_list<'b>(
                 );
                 let records = parts
                     .iter()
-                    .map(|p| Record::new(p.curves, p.bounds, p.l1, anchor));
+                    .zip(&starts)
+                    .map(|(p, &start)| Record::new(p.curves, p.bounds, p.l1, anchor, start));
                 out.push(Entry::new(sh.curves, sh.bounds, sh.l1, anchor), records);
             }
         },
-        |c, kept| {
+        |c, kept, starts| {
             priced.push(Priced {
                 bytes: c.bytes,
                 shade: c.shade,
                 kept,
+                starts,
             })
         },
     );
@@ -861,6 +875,7 @@ fn price(
         bytes: c.bytes,
         shade: c.shade,
         kept: None,
+        starts: None,
     }
 }
 
@@ -924,12 +939,12 @@ fn cached_path(
     );
     let offset = offset_of(corner, camera.to_screen(painted.1));
     let prepared = || traced(set, &e.stroke, painted, camera, scale);
-    let kept = p.kept(index);
+    let (kept, starts) = (p.kept(index), p.starts(index));
     if kept.is_some_and(<[u32]>::is_empty) {
         return None;
     }
     let Ok(index) = u32::try_from(index) else {
-        return prepared().place(offset, kept);
+        return prepared().place(offset, kept, starts);
     };
     // Simple paints outline sets and Full rough ones, so each detail keeps its own slots.
     let list = match p.grant.detail {
@@ -941,7 +956,7 @@ fn cached_path(
         offset,
         kept,
         |parts| prepared().trace_parts(kept, parts),
-        || prepared().place(offset, kept),
+        || prepared().place(offset, kept, starts),
     )
 }
 
@@ -1039,13 +1054,16 @@ fn path_of(
     corner: (f32, f32),
     scale: f64,
 ) -> Option<Path> {
-    path_kept(set, spine, stroke, origin, camera, corner, scale, None)
+    path_kept(
+        set, spine, stroke, origin, camera, corner, scale, None, None,
+    )
 }
 
 /// `path_of` with a kept list: only the `kept` subpaths paint, as they paint in the whole set.
+/// With `starts`, their runs are read from where each opens rather than by walking the set.
 #[expect(
     clippy::too_many_arguments,
-    reason = "path_of's arguments and the kept list"
+    reason = "path_of's arguments, the kept list and its starts"
 )]
 fn path_kept(
     set: &OpSet,
@@ -1056,10 +1074,11 @@ fn path_kept(
     corner: (f32, f32),
     scale: f64,
     kept: Option<&[u32]>,
+    starts: Option<&[u32]>,
 ) -> Option<Path> {
     let painted = painted_ops(set, spine, stroke, origin, camera.zoom);
     let offset = offset_of(corner, camera.to_screen(painted.1));
-    traced(set, stroke, painted, camera, scale).place(offset, kept)
+    traced(set, stroke, painted, camera, scale).place(offset, kept, starts)
 }
 
 /// `set`'s outline for the cache: strokes stroked once by tiny-skia as GPUI would, fills
@@ -1114,6 +1133,18 @@ impl Traced<'_> {
             .map(|(_, op)| op);
         trace_into(ops, filled, self.zoom, self.scale, sink);
         count
+    }
+
+    /// Traces the `kept` subpaths: from `starts` straight off each run's first op when given,
+    /// else by the filtered walk over the whole set.
+    fn trace_kept(&self, kept: &[u32], starts: Option<&[u32]>, sink: &mut impl Sink) {
+        let Some(starts) = starts else {
+            self.trace_where(|i| kept.binary_search(&i).is_ok(), sink);
+            return;
+        };
+        let filled = matches!(self.look, Look::Fill(_));
+        let ops = paint::kept_runs(|s| self.drawn.ops_from(s), starts, self.step);
+        trace_into(ops, filled, self.zoom, self.scale, sink);
     }
 
     /// The picked subpaths' segs, one list each in index order.
@@ -1178,8 +1209,14 @@ impl Traced<'_> {
     /// The traced segs placed at `offset` straight into a GPUI builder; None when a placed
     /// point is non-finite or the builder rejects them. With `kept`, only those subpaths are
     /// fed, none for an empty list; a dashed stroke feeds them dashed when a kept subpath is
-    /// measured, nothing when only a culled one is, and undashed when none is.
-    fn place(&self, offset: (f32, f32), kept: Option<&[u32]>) -> Option<Path> {
+    /// measured, nothing when only a culled one is, and undashed when none is. With `starts`,
+    /// the kept runs are read from where each opens, never walking the set.
+    fn place(
+        &self,
+        offset: (f32, f32),
+        kept: Option<&[u32]>,
+        starts: Option<&[u32]>,
+    ) -> Option<Path> {
         let Some(kept) = kept else {
             let mut placing = match self.look {
                 Look::Stroke(width, dash) => Placing::stroke(width, dash, offset)?,
@@ -1196,7 +1233,9 @@ impl Traced<'_> {
             Look::Stroke(width, Some(dash)) => {
                 // The dash depends on whether any subpath is measured, so the kept runs are
                 // traced once to decide before any is fed.
-                let runs = self.runs_where(keep);
+                let mut split = Split::default();
+                self.trace_kept(kept, starts, &mut split);
+                let runs = split.0;
                 let rest = || self.runs_where(|i| !keep(i));
                 let dash = match set_measured(runs.iter().map(Vec::as_slice), dash, rest) {
                     Measured::Kept => Some(dash),
@@ -1210,7 +1249,7 @@ impl Traced<'_> {
             Look::Stroke(width, None) => Placing::stroke(width, None, offset)?,
             Look::Fill(even_odd) => Placing::fill(even_odd, offset)?,
         };
-        self.trace_where(keep, &mut placing);
+        self.trace_kept(kept, starts, &mut placing);
         placing.finish()
     }
 }
@@ -1776,7 +1815,17 @@ mod tests {
         let direct = |s: &OpSet| {
             format!(
                 "{:?}",
-                path_kept(s, None, &stroke, o, camera, o_f32(), SCALE, Some(kept))
+                path_kept(
+                    s,
+                    None,
+                    &stroke,
+                    o,
+                    camera,
+                    o_f32(),
+                    SCALE,
+                    Some(kept),
+                    None
+                )
             )
         };
         let held = |s: &OpSet| {
@@ -1811,7 +1860,19 @@ mod tests {
         ];
         let set = OpSet::new(SetKind::Stroke, ops);
         let o = (0.0, 0.0);
-        let direct = |k: &[u32]| path_kept(&set, None, &stroke, o, camera, o_f32(), SCALE, Some(k));
+        let direct = |k: &[u32]| {
+            path_kept(
+                &set,
+                None,
+                &stroke,
+                o,
+                camera,
+                o_f32(),
+                SCALE,
+                Some(k),
+                None,
+            )
+        };
         let held =
             |k: &[u32]| placed_parts(&set, None, &stroke, o, camera, o_f32(), SCALE, Some(k));
         let nothing = |p: Option<Path>| p.is_none_or(|p| curve_count(&p) == 0);
@@ -1850,7 +1911,7 @@ mod tests {
                 assert_eq!(
                     format!(
                         "{:?}",
-                        path_kept(at.0, at.1, at.2, at.3, at.4, at.5, at.6, Some(&all))
+                        path_kept(at.0, at.1, at.2, at.3, at.4, at.5, at.6, Some(&all), None)
                     ),
                     format!("{:?}", path_of(at.0, at.1, at.2, at.3, at.4, at.5, at.6)),
                     "direct {} {:?}",
@@ -2987,6 +3048,7 @@ mod tests {
                         (0.0, 0.0),
                         view.scale,
                         cached.kept.as_deref(),
+                        None,
                     );
                     let Some(path) = built else {
                         continue;
@@ -3402,6 +3464,7 @@ mod tests {
                                 corner,
                                 scale,
                                 p.kept(i),
+                                p.starts(i),
                             );
                             if let Some(path) = built {
                                 paths.push((path, matches!(e.kind, Kind::Freedraw(_))));
@@ -3640,7 +3703,7 @@ mod tests {
                         )
                     } else {
                         path_kept(
-                            set, spine, &e.stroke, p.v.origin, camera, corner, scale, kept,
+                            set, spine, &e.stroke, p.v.origin, camera, corner, scale, kept, None,
                         )
                     };
                     assert_eq!(
@@ -3725,7 +3788,7 @@ mod tests {
                         );
                         let union = parts
                             .iter()
-                            .map(|p| Record::new(p.curves, p.bounds, p.l1, anchor).rel())
+                            .map(|p| Record::new(p.curves, p.bounds, p.l1, anchor, 0).rel())
                             .reduce(|a, b| {
                                 Rect::new(
                                     a.x0.min(b.x0),
@@ -4961,6 +5024,7 @@ mod tests {
                 (0.0, 0.0),
                 view.scale,
                 Some(kept),
+                None,
             )
             .unwrap();
             let (cf, cc) = (curves_of(&full), curves_of(&culled));
@@ -5117,6 +5181,7 @@ mod tests {
                 device,
                 2.0 * (device.width() + device.height()),
                 (0.0, 0.0),
+                0,
             )
         };
         let whole = Rect::new(on.0 * s, on.1 * s, far.2 * s, far.3 * s);
@@ -5131,7 +5196,7 @@ mod tests {
             (0.0, 0.0),
             clip_of(view),
             |sets| sets.push(entry, [record(on), record(far)]),
-            |c, k| got.push((c, k)),
+            |c, k, _| got.push((c, k)),
         );
         let [(cost, kept)] = got.as_slice() else {
             panic!("one set, one price: {got:?}");
@@ -5159,5 +5224,116 @@ mod tests {
             "{e1} shade over the culled price {}",
             cost.shade
         );
+    }
+
+    #[test]
+    fn the_direct_route_from_the_starts_paints_what_the_filtered_route_paints() {
+        // A board, its name and the view it is culled under; then a hand-built set and its list.
+        type Case = (&'static str, Board, fn(&Scene) -> View);
+        type Hand<'a> = (SetKind, &'a Vec<Op>, &'a [u32], &'a [u32]);
+        let cases: [Case; 3] = [
+            ("extremes", extremes_board(), at_max_zoom),
+            ("near band", edge_board(200, 2000), near_band),
+            ("long hachure", long_hachure_board(), on_long_hachure),
+        ];
+        for (name, board, at) in &cases {
+            let scene = Scene::build(board, &MEASURE);
+            let view = at(&scene);
+            let planned = plan(
+                &scene,
+                board,
+                view,
+                None,
+                &BTreeSet::new(),
+                &mut PriceCache::default(),
+            );
+            let mut culled = 0;
+            for p in &planned {
+                let e = board.get(p.item.id).unwrap();
+                let spine = p.v.geometry.spine.as_ref();
+                for (i, set) in p.sets().enumerate() {
+                    let (Some(kept), Some(starts)) = (p.kept(i), p.starts(i)) else {
+                        assert!(
+                            p.kept(i).is_none() && p.starts(i).is_none(),
+                            "{name}: starts follow the kept list"
+                        );
+                        continue;
+                    };
+                    assert_eq!(
+                        kept.len(),
+                        starts.len(),
+                        "{name}: one start per kept subpath"
+                    );
+                    culled += 1;
+                    let route = |s: Option<&[u32]>| {
+                        let built = path_kept(
+                            set,
+                            spine,
+                            &e.stroke,
+                            p.v.origin,
+                            view.camera,
+                            (8.0, 40.0),
+                            view.scale,
+                            Some(kept),
+                            s,
+                        );
+                        format!("{built:?}")
+                    };
+                    assert_eq!(
+                        route(Some(starts)),
+                        route(None),
+                        "{name}: {} {:?}",
+                        p.item.id,
+                        set.kind
+                    );
+                }
+            }
+            assert!(culled > 0, "{name}: some painted set is culled");
+        }
+        // Hand-built sets: a dashed one with a zero-length subpath, and one drawn before its first Move.
+        let stroke = caps_board(30, "dashed").elements().next().unwrap().stroke;
+        let camera = Camera::new((-10.0, -10.0), 1.0);
+        let rows = vec![
+            Op::Move(0.0, 0.0),
+            Op::Line(200.0, 0.0),
+            Op::Move(50.0, 50.0),
+            Op::Line(50.0, 50.0),
+            Op::Move(0.0, 100.0),
+            Op::Line(200.0, 100.0),
+        ];
+        let led = vec![
+            Op::Line(10.0, 0.0),
+            Op::Line(20.0, 5.0),
+            Op::Move(0.0, 50.0),
+            Op::Line(30.0, 60.0),
+        ];
+        let hand: [Hand<'_>; 5] = [
+            (SetKind::Stroke, &rows, &[0, 1], &[0, 2]),
+            (SetKind::Stroke, &rows, &[1], &[2]),
+            (SetKind::Stroke, &rows, &[0, 2], &[0, 4]),
+            (SetKind::Undashed, &led, &[0], &[0]),
+            (SetKind::Undashed, &led, &[1], &[2]),
+        ];
+        for (kind, ops, kept, starts) in hand {
+            let set = OpSet::new(kind, ops.clone());
+            let o = (0.0, 0.0);
+            let route = |s: Option<&[u32]>| {
+                format!(
+                    "{:?}",
+                    path_kept(
+                        &set,
+                        None,
+                        &stroke,
+                        o,
+                        camera,
+                        o_f32(),
+                        SCALE,
+                        Some(kept),
+                        s
+                    )
+                )
+            };
+            assert_eq!(route(Some(starts)), route(None), "{kind:?} kept {kept:?}");
+        }
     }
 }

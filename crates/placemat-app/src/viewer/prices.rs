@@ -3,7 +3,7 @@
 //! A walk's curves, L1 length and box relative to the item origin do not change with a pan, so
 //! one entry per set holds until the scene, the zoom or the device scale changes. Beside each
 //! entry sit its subpaths' records, so a set far larger than the canvas prices only the subpaths
-//! that reach it. The arenas are indexed by paint rank: 64 B per set plus 48 B per subpath plus
+//! that reach it. The arenas are indexed by paint rank: 64 B per set plus 56 B per subpath plus
 //! 16 B per rank.
 
 use std::rc::Rc;
@@ -39,6 +39,9 @@ impl Key {
 
 /// The subpaths of a set that reach the canvas, as ascending indices into its records.
 pub(crate) type Kept = Rc<[u32]>;
+
+/// Where each kept subpath's run opens in its set's unthinned ops, index for index with `Kept`.
+pub(crate) type Starts = Rc<[u32]>;
 
 /// Which of an item's two set lists is priced; the discriminant is its column in the index.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -109,21 +112,24 @@ fn within(bounds: Rect, clip: Rect) -> bool {
         && bounds.y1 + CULL_PX <= clip.y1
 }
 
-/// One subpath's walk: curves, device L1, device box relative to the item anchor.
+/// One subpath's walk: curves, device L1, device box relative to the item anchor, and the
+/// index into the set's unthinned ops at which its run opens.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Record {
     curves: u64,
     l1: f64,
     rel: Rect,
+    start: u32,
 }
 
 impl Record {
     /// `bounds` (device px) is stored relative to `anchor`, the item origin in device px.
-    pub(crate) fn new(curves: u64, bounds: Rect, l1: f64, anchor: (f64, f64)) -> Self {
+    pub(crate) fn new(curves: u64, bounds: Rect, l1: f64, anchor: (f64, f64), start: u32) -> Self {
         Record {
             curves,
             l1,
             rel: relative(bounds, anchor),
+            start,
         }
     }
 
@@ -236,10 +242,11 @@ impl PriceCache {
         }
     }
 
-    /// One (price, kept) per set of `list` at `anchor` under `clip`, in set order, filling on a
-    /// miss as `list` does. A set wholly on the canvas, without records, with a non-finite box
-    /// or whose every record touches the clip prices whole with no kept list. Otherwise only
-    /// the records that touch the clip are priced, over the union of their boxes.
+    /// One (price, kept, starts) per set of `list` at `anchor` under `clip`, in set order,
+    /// filling on a miss as `list` does; the starts are Some exactly when the kept list is. A
+    /// set wholly on the canvas, without records, with a non-finite box or whose every record
+    /// touches the clip prices whole with no kept list. Otherwise only the records that touch
+    /// the clip are priced, over the union of their boxes.
     pub(crate) fn costs(
         &mut self,
         rank: u32,
@@ -247,7 +254,7 @@ impl PriceCache {
         anchor: (f64, f64),
         clip: Rect,
         fill: impl FnOnce(&mut Sets<'_>),
-        mut each: impl FnMut(PathCost, Option<Kept>),
+        mut each: impl FnMut(PathCost, Option<Kept>, Option<Starts>),
     ) {
         // Copy each entry out by index, so the arena stays free to borrow for its records.
         let span = self.span(rank, list, fill);
@@ -257,13 +264,20 @@ impl PriceCache {
                 Some(s) => self.entries[s.start as usize + i],
                 None => self.spill[i],
             };
-            let (cost, kept) = self.cost_of(&e, anchor, clip);
-            each(cost, kept);
+            let (cost, culled) = self.cost_of(&e, anchor, clip);
+            let (kept, starts) = culled.unzip();
+            each(cost, kept, starts);
         }
     }
 
-    /// The price of one set, culled to the records that touch `clip` when some do not.
-    fn cost_of(&mut self, e: &Entry, anchor: (f64, f64), clip: Rect) -> (PathCost, Option<Kept>) {
+    /// The price of one set, culled to the records that touch `clip` when some do not, with
+    /// the kept records' indices and starts.
+    fn cost_of(
+        &mut self,
+        e: &Entry,
+        anchor: (f64, f64),
+        clip: Rect,
+    ) -> (PathCost, Option<(Kept, Starts)>) {
         let whole = moved(e.rel, anchor);
         let finite = [whole.x0, whole.y0, whole.x1, whole.y1]
             .iter()
@@ -298,7 +312,8 @@ impl PriceCache {
             None => PathCost::new(0, 0),
             Some((curves, l1, union)) => path_cost_near(curves, union, l1 * (1.0 + L1_EPS), clip),
         };
-        (cost, Some(Kept::from(kept)))
+        let starts: Vec<u32> = kept.iter().map(|&i| records[i as usize].start).collect();
+        (cost, Some((Kept::from(kept), Starts::from(starts))))
     }
 
     /// The span of `list` of the item at `rank`, filling on a miss; `None` when the walk was
@@ -482,7 +497,7 @@ mod tests {
     fn a_new_key_keeps_the_arena_capacity() {
         let mut cache = PriceCache::default();
         cache.begin(Key::new(1, 1.0, 1.0));
-        let record = Record::new(1, Rect::new(0.0, 0.0, 1.0, 1.0), 1.0, (0.0, 0.0));
+        let record = Record::new(1, Rect::new(0.0, 0.0, 1.0, 1.0), 1.0, (0.0, 0.0), 0);
         for rank in 0..64 {
             cache.list(rank, List::Rough, |out| out.push(entry(1), [record]));
         }
@@ -537,7 +552,7 @@ mod tests {
     fn a_set_inside_the_clip_prices_from_its_entry_and_sums_no_record() {
         let at = (1000.0, 50.0);
         let rec = |curves: u64, x0: f64, x1: f64| {
-            Record::new(curves, Rect::new(x0, 100.0, x1, 110.0), 2.0, at)
+            Record::new(curves, Rect::new(x0, 100.0, x1, 110.0), 2.0, at, 0)
         };
         let entry = Entry::new(6, Rect::new(100.0, 100.0, 460.0, 110.0), 4.0, at);
         let mut cache = PriceCache::default();
@@ -549,7 +564,7 @@ mod tests {
             at,
             clip(),
             |s| s.push(entry, [rec(3, 100.0, 150.0), rec(4, 400.0, 460.0)]),
-            |c, k| got.push((c, k)),
+            |c, k, _| got.push((c, k)),
         );
         assert_eq!(got, [(entry.cost(at, clip()), None)]);
         assert_eq!(cache.summed(), 0, "the fast path reads no record");
@@ -564,6 +579,7 @@ mod tests {
                 Rect::new(x0, 100.0, x1, 110.0),
                 2.0 * curves as f64,
                 at,
+                0,
             )
         };
         let off = rec(7, -9000.0, -8000.0);
@@ -580,7 +596,7 @@ mod tests {
             at,
             clip(),
             |s| s.push(entry, [off, on, band, past]),
-            |c, k| got.push((c, k)),
+            |c, k, _| got.push((c, k)),
         );
         let union = Rect::new(-21.0, 100.0, 150.0, 110.0);
         let l1 = (6.0 + 10.0) * (1.0 + L1_EPS);
@@ -603,7 +619,7 @@ mod tests {
             at,
             clip(),
             |s| s.push(straddle, [on, band]),
-            |c, k| got.push((c, k)),
+            |c, k, _| got.push((c, k)),
         );
         assert_eq!(got, [(straddle.cost(at, clip()), None)]);
         assert_eq!(wide.summed(), 0, "all kept: no record is summed");
@@ -615,7 +631,7 @@ mod tests {
             (at.0 - 1.0e6, at.1),
             clip(),
             |_| panic!("held"),
-            |c, k| got.push((c, k)),
+            |c, k, _| got.push((c, k)),
         );
         assert_eq!(got, [(PathCost::new(0, 0), Some(Kept::from([])))]);
         // A non-finite anchor keeps today's answer, which degrades the item.
@@ -626,9 +642,38 @@ mod tests {
             (f64::NAN, at.1),
             clip(),
             |_| panic!("held"),
-            |c, k| got.push((c, k)),
+            |c, k, _| got.push((c, k)),
         );
         assert_eq!(got, [(PathCost::MAX, None)]);
+    }
+
+    #[test]
+    fn a_culled_set_hands_over_each_kept_subpath_start() {
+        let at = (1000.0, 50.0);
+        let rec = |curves: u64, x0: f64, x1: f64, start: u32| {
+            Record::new(curves, Rect::new(x0, 100.0, x1, 110.0), 2.0, at, start)
+        };
+        let entry = Entry::new(15, Rect::new(-9000.0, 100.0, 150.0, 110.0), 6.0, at);
+        let records = [
+            rec(7, -9000.0, -8000.0, 0),
+            rec(3, 100.0, 150.0, 12),
+            rec(5, 0.0, 40.0, 30),
+        ];
+        let mut cache = PriceCache::default();
+        cache.begin(Key::new(1, 1.0, 2.0));
+        let mut got = Vec::new();
+        cache.costs(
+            0,
+            List::Rough,
+            at,
+            clip(),
+            |s| s.push(entry, records),
+            |_, k, s| got.push((k, s)),
+        );
+        assert_eq!(
+            got,
+            [(Some(Kept::from([1, 2])), Some(Starts::from([12, 30])))]
+        );
     }
 
     #[test]
@@ -644,7 +689,7 @@ mod tests {
     }
 
     #[test]
-    fn an_entry_is_64_bytes_and_a_record_48() {
+    fn an_entry_is_64_bytes_and_a_record_56() {
         assert_eq!(
             std::mem::size_of::<Entry>(),
             64,
@@ -652,7 +697,7 @@ mod tests {
         );
         assert_eq!(
             std::mem::size_of::<Record>(),
-            48,
+            56,
             "the memory bound assumes it"
         );
     }

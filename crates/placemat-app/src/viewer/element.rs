@@ -989,7 +989,7 @@ impl Traced<'_> {
     }
 }
 
-/// What `path_of` and `outline_of` both paint for `set`, given its `painted_ops`: thin ink
+/// What `path_of` and `cached_path` both paint for `set`, given its `painted_ops`: thin ink
 /// its spine, thinned.
 fn traced<'a>(
     set: &OpSet,

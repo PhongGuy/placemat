@@ -4628,4 +4628,288 @@ mod tests {
             .count();
         assert_eq!(dots, 9820, "items painted as dots");
     }
+
+    /// One monotone curve of a built path: top and bottom ends, quadratic terms, winding sign.
+    #[derive(Clone, Copy, Debug)]
+    struct Curve {
+        p0: (f64, f64),
+        p1: (f64, f64),
+        a: (f64, f64),
+        b: (f64, f64),
+        sign: f64,
+    }
+
+    /// The curves of `path`, read from its Debug text (`PathCurve { p0, p1, a, b, sign, pad }`).
+    fn curves_of(path: &Path) -> Vec<Curve> {
+        let text = format!("{path:?}");
+        text.split("PathCurve")
+            .skip(1)
+            .map(|chunk| {
+                let n: Vec<f64> = chunk
+                    .split(": ")
+                    .skip(1)
+                    .filter_map(|piece| {
+                        let end = piece
+                            .find(|c: char| {
+                                !(c.is_ascii_digit() || matches!(c, '.' | '-' | 'e' | 'E' | '+'))
+                            })
+                            .unwrap_or(piece.len());
+                        piece[..end].parse().ok()
+                    })
+                    .collect();
+                Curve {
+                    p0: (n[0], n[1]),
+                    p1: (n[2], n[3]),
+                    a: (n[4], n[5]),
+                    b: (n[6], n[7]),
+                    sign: n[8],
+                }
+            })
+            .collect()
+    }
+
+    /// The winding at `(x, y)`: each curve crossing the row y left of x adds its sign.
+    fn winding(curves: &[Curve], (x, y): (f64, f64)) -> i32 {
+        let mut w = 0.0;
+        for c in curves.iter().filter(|c| c.p0.1 <= y && y < c.p1.1) {
+            // y(t) = a.y t^2 + b.y t + p0.y is monotone on [0, 1].
+            let (qa, qb, qc) = (c.a.1, c.b.1, c.p0.1 - y);
+            let t = if qa.abs() < 1e-12 {
+                -qc / qb
+            } else {
+                let d = (qb * qb - 4.0 * qa * qc).max(0.0).sqrt();
+                let r = (-qb - d) / (2.0 * qa);
+                if (0.0..=1.0).contains(&r) {
+                    r
+                } else {
+                    (-qb + d) / (2.0 * qa)
+                }
+            };
+            if c.a.0 * t * t + c.b.0 * t + c.p0.0 < x {
+                w += c.sign;
+            }
+        }
+        w as i32
+    }
+
+    /// A box outline drawn at roughness 0, so each edge's box is its stroke's own extent.
+    fn edge_board(width: u32, height: u32) -> Board {
+        let text = format!(
+            "placemat-board version=1\n\nrect \"edgeBox0\" {{\n    at 0 0\n    seed 1\n    size {width} {height}\n    \
+             fill none\n    stroke \"#1e1e1e\" width=2 roughness=0 dash=solid\n    z \"a1\"\n}}\n"
+        );
+        placemat_core::board::load(text.as_bytes()).unwrap().board
+    }
+
+    /// The device boxes of the box outline's subpaths at `view`.
+    fn edge_parts(board: &Board, scene: &Scene, view: View) -> Vec<Shape> {
+        let v = scene.visible(scene.bounds().unwrap()).next().unwrap();
+        let set = v
+            .geometry
+            .rough
+            .iter()
+            .find(|s| s.kind == SetKind::Stroke)
+            .unwrap();
+        let mut parts = Vec::new();
+        shape_parts(
+            set,
+            v.geometry.spine.as_ref(),
+            &board.get(v.id).unwrap().stroke,
+            v.origin,
+            view,
+            &mut parts,
+        );
+        parts
+    }
+
+    /// Zoom 1 at scale 2 with camera y at `y`, shifted so the leftmost edge's box ends `gap`
+    /// device px left of the clip (or, `right`, the rightmost edge's box starts `gap` px past it).
+    fn band_view(board: &Board, scene: &Scene, right: bool, gap: f64, y: f64) -> View {
+        let mut view = fitted(scene);
+        view.camera = Camera::new((-100.0, y), 1.0);
+        let parts = edge_parts(board, scene, view);
+        let clip = clip_of(view);
+        let shift = if right {
+            parts
+                .iter()
+                .map(|p| p.bounds.x0)
+                .fold(f64::NEG_INFINITY, f64::max)
+                - (clip.x1 + gap)
+        } else {
+            parts
+                .iter()
+                .map(|p| p.bounds.x1)
+                .fold(f64::INFINITY, f64::min)
+                - (clip.x0 - gap)
+        };
+        // The camera moving right by `shift` device px moves the content left by as much.
+        view.camera = Camera::new((-100.0 + shift / view.scale, y), 1.0);
+        view
+    }
+
+    #[allow(dead_code, reason = "used by task 7")]
+    fn near_band(scene: &Scene) -> View {
+        band_view(&edge_board(200, 2000), scene, false, 0.25, 500.0)
+    }
+
+    #[test]
+    fn a_culled_set_keeps_coverage_and_winding_inside_the_clip() {
+        // Near: the left edge 0.25 px left of the clip, top and bottom far off. Far: a box 4e6 px
+        // wide whose right edge sits 0.25 px right of the clip, its anchor ~4e6 px away (< 2^23).
+        for (name, width, height, right, y) in [
+            ("near", 200, 2000, false, 500.0),
+            ("far", 2_000_000, 400, true, -100.0),
+        ] {
+            let board = edge_board(width, height);
+            let scene = Scene::build(&board, &MEASURE);
+            let view = band_view(&board, &scene, right, 0.25, y);
+            let clip = clip_of(view);
+            let parts = edge_parts(&board, &scene, view);
+            let edge = if right {
+                parts
+                    .iter()
+                    .map(|p| p.bounds.x0)
+                    .fold(f64::NEG_INFINITY, f64::max)
+                    - clip.x1
+            } else {
+                clip.x0
+                    - parts
+                        .iter()
+                        .map(|p| p.bounds.x1)
+                        .fold(f64::INFINITY, f64::min)
+            };
+            assert!(
+                (edge - 0.25).abs() < 0.01,
+                "{name}: the band edge sits {edge} px out"
+            );
+            let planned = plan(
+                &scene,
+                &board,
+                view,
+                None,
+                &BTreeSet::new(),
+                &mut PriceCache::default(),
+            );
+            let p = planned
+                .iter()
+                .find(|p| p.grant.detail == Detail::Full)
+                .unwrap();
+            let e = board.get(p.item.id).unwrap();
+            let spine = p.v.geometry.spine.as_ref();
+            let index =
+                p.v.geometry
+                    .rough
+                    .iter()
+                    .position(|s| s.kind == SetKind::Stroke)
+                    .unwrap();
+            let set = &p.v.geometry.rough[index];
+            let kept = p.kept(index).unwrap();
+            assert!(kept.len() < parts.len(), "{name}: some edge is dropped");
+            let painted = painted_ops(set, spine, &e.stroke, p.v.origin, view.camera.zoom);
+            let anchor = view.camera.to_screen(painted.1).0 * view.scale;
+            if right {
+                assert!(
+                    anchor.abs() > 1.0e6 && anchor.abs() < 8_388_608.0,
+                    "{name}: anchor {anchor}"
+                );
+            }
+            let offset = offset_of((0.0, 0.0), view.camera.to_screen(painted.1));
+            let mut outlines = Parts::default();
+            traced(set, &e.stroke, painted, view.camera, view.scale)
+                .trace_parts(None, &mut outlines);
+            assert_eq!(outlines.outlines.len(), parts.len());
+            // Every dropped subpath's outline, grown by 1 px of anti-aliasing, misses the clip.
+            for (i, o) in outlines.outlines.iter().enumerate() {
+                if kept.contains(&(i as u32)) {
+                    continue;
+                }
+                let Some(path) = o.as_ref().unwrap().build(offset) else {
+                    continue;
+                };
+                let s = view.scale;
+                let points: Vec<(f64, f64)> = curves_of(&path)
+                    .iter()
+                    .flat_map(|c| [c.p0, c.p1, (c.p0.0 + c.b.0 / 2.0, c.p0.1 + c.b.1 / 2.0)])
+                    .map(|(x, y)| (x * s, y * s))
+                    .collect();
+                let lo = points.iter().fold((f64::INFINITY, f64::INFINITY), |m, p| {
+                    (m.0.min(p.0), m.1.min(p.1))
+                });
+                let hi = points
+                    .iter()
+                    .fold((f64::NEG_INFINITY, f64::NEG_INFINITY), |m, p| {
+                        (m.0.max(p.0), m.1.max(p.1))
+                    });
+                let misses = hi.0 + 1.0 <= clip.x0
+                    || lo.0 - 1.0 >= clip.x1
+                    || hi.1 + 1.0 <= clip.y0
+                    || lo.1 - 1.0 >= clip.y1;
+                assert!(
+                    misses,
+                    "{name}: dropped subpath {i} spans {lo:?}..{hi:?}, reaching the clip {clip:?}"
+                );
+            }
+            // Winding inside the clip is the same culled and unculled, under either rule.
+            let full = path_of(
+                set,
+                spine,
+                &e.stroke,
+                p.v.origin,
+                view.camera,
+                (0.0, 0.0),
+                view.scale,
+            )
+            .unwrap();
+            let culled = path_kept(
+                set,
+                spine,
+                &e.stroke,
+                p.v.origin,
+                view.camera,
+                (0.0, 0.0),
+                view.scale,
+                Some(kept),
+            )
+            .unwrap();
+            let (cf, cc) = (curves_of(&full), curves_of(&culled));
+            assert!(cc.len() < cf.len(), "{name}: the cull dropped curves");
+            let (w, h) = view.viewport;
+            let band_x = if right { w - 4.0 } else { 0.0 };
+            let comb = (0..64).flat_map(move |i| {
+                (0..16).map(move |j| {
+                    (
+                        band_x + f64::from(j) * 0.25 + 0.0625,
+                        f64::from(i) * h / 64.0 + 0.37,
+                    )
+                })
+            });
+            let grid = (0..64).flat_map(move |i| {
+                (0..40).map(move |j| {
+                    (
+                        f64::from(i) * w / 64.0 + 0.37,
+                        f64::from(j) * h / 40.0 + 0.41,
+                    )
+                })
+            });
+            let mut inked = 0;
+            // A sample at each kept part's box centre lands on a kept edge whatever the grid misses.
+            let centres: Vec<(f64, f64)> = kept
+                .iter()
+                .map(|&i| {
+                    let b = parts[i as usize].bounds;
+                    (
+                        ((b.x0 + b.x1) / 2.0 / view.scale).clamp(0.0, w),
+                        ((b.y0 + b.y1) / 2.0 / view.scale).clamp(0.0, h),
+                    )
+                })
+                .collect();
+            for at in comb.chain(grid).chain(centres) {
+                let (a, b) = (winding(&cf, at), winding(&cc, at));
+                assert_eq!(a != 0, b != 0, "{name} nonzero at {at:?}");
+                assert_eq!(a % 2 != 0, b % 2 != 0, "{name} even-odd at {at:?}");
+                inked += usize::from(a != 0);
+            }
+            assert!(inked > 0, "{name}: some sample lands on a kept edge");
+        }
+    }
 }

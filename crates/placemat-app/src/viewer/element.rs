@@ -4747,7 +4747,6 @@ mod tests {
         view
     }
 
-    #[allow(dead_code, reason = "used by task 7")]
     fn near_band(scene: &Scene) -> View {
         band_view(&edge_board(200, 2000), scene, false, 0.25, 500.0)
     }
@@ -4911,5 +4910,161 @@ mod tests {
             }
             assert!(inked > 0, "{name}: some sample lands on a kept edge");
         }
+    }
+
+    /// A long thin hachured box: at zoom 30 a few hachure lines cross the canvas and thousands lie
+    /// far off, so the culled set bins in far finer cells than its whole box.
+    fn long_hachure_board() -> Board {
+        let text = "placemat-board version=1\n\nrect \"longBox0\" {\n    at 0 0\n    seed 1\n    size 20000 100\n    \
+                    fill \"#a5d8ff\" style=hachure\n    stroke \"#1e1e1e\" width=2 roughness=1 dash=solid\n    z \"a1\"\n}\n";
+        placemat_core::board::load(text.as_bytes()).unwrap().board
+    }
+
+    fn on_long_hachure(scene: &Scene) -> View {
+        let mut view = fitted(scene);
+        let half = (VIEWPORT.0 / 2.0, VIEWPORT.1 / 2.0);
+        view.camera = Camera::new(
+            (
+                10_000.0 - half.0 / Camera::MAX_ZOOM,
+                50.0 - half.1 / Camera::MAX_ZOOM,
+            ),
+            Camera::MAX_ZOOM,
+        );
+        view
+    }
+
+    /// A staircase line 4000 units square in 20-unit steps: each step is its own short subpath,
+    /// so at zoom 30 the kept union is about the canvas on both axes while the whole box is
+    /// thousands of canvases wide and tall, and GPUI bins the kept steps in far finer cells.
+    fn staircase_board() -> Board {
+        let points: Vec<String> = (0..200)
+            .flat_map(|i| [(20 * i, 20 * i), (20 * (i + 1), 20 * i)])
+            .map(|(x, y)| format!("{x} {y}"))
+            .collect();
+        let text = format!(
+            "placemat-board version=1\n\nline \"stairLine0\" {{\n    at 0 0\n    seed 1\n    points {}\n    \
+             stroke \"#1e1e1e\" width=2 roughness=1 dash=solid\n    z \"a1\"\n}}\n",
+            points.join(" ")
+        );
+        placemat_core::board::load(text.as_bytes()).unwrap().board
+    }
+
+    fn on_staircase(scene: &Scene) -> View {
+        let mut view = fitted(scene);
+        let half = (VIEWPORT.0 / 2.0, VIEWPORT.1 / 2.0);
+        view.camera = Camera::new(
+            (
+                2_000.0 - half.0 / Camera::MAX_ZOOM,
+                2_000.0 - half.1 / Camera::MAX_ZOOM,
+            ),
+            Camera::MAX_ZOOM,
+        );
+        view
+    }
+
+    #[test]
+    fn culled_sets_bin_and_shade_within_their_price_over_a_pan_sweep() {
+        let sweep: &[(f64, f64)] = &[
+            (0.125, 0.25),
+            (0.3, 0.45),
+            (37.5, -3.0),
+            (-401.25, 12.5),
+            (1000.0, 0.0),
+        ];
+        type At = fn(&Scene) -> View;
+        let cases: [(&str, Board, At); 4] = [
+            ("long hachure", long_hachure_board(), on_long_hachure),
+            ("staircase", staircase_board(), on_staircase),
+            ("near band", edge_board(200, 2000), near_band),
+            ("extremes", extremes_board(), at_max_zoom),
+        ];
+        for (name, board, at) in &cases {
+            let scene = Scene::build(board, &MEASURE);
+            let planned = plan(
+                &scene,
+                board,
+                at(&scene),
+                None,
+                &BTreeSet::new(),
+                &mut PriceCache::default(),
+            );
+            let culls = planned
+                .iter()
+                .flat_map(|p| p.rough.iter().chain(&p.simple))
+                .any(|c| c.kept.as_deref().is_some_and(|k| !k.is_empty()));
+            assert!(culls, "{name}: the frame paints a culled set");
+            assert_shaded_within(name, board, ("culled", *at), sweep);
+        }
+    }
+
+    #[test]
+    fn a_culled_fill_bins_within_the_price_of_its_kept_contour() {
+        // A large square on the canvas and a tiny one far off, as one two-contour fill. Culling
+        // keeps the large one, whose interior tiles bin in cells sized to it, not the whole box.
+        let board = edge_board(200, 2000);
+        let view = fitted(&Scene::build(&board, &MEASURE));
+        let square = |x0: f32, y0: f32, x1: f32, y1: f32| {
+            [
+                Seg::Move(x0, y0),
+                Seg::Line(x1, y0),
+                Seg::Line(x1, y1),
+                Seg::Line(x0, y1),
+                Seg::Close,
+            ]
+        };
+        let (on, far) = (
+            (200.0, 200.0, 1000.0, 700.0),
+            (5.0e5, 5.0e5, 5.0e5 + 2.0, 5.0e5 + 2.0),
+        );
+        let s = view.scale;
+        let record = |(x0, y0, x1, y1): (f64, f64, f64, f64)| {
+            let device = Rect::new(x0 * s, y0 * s, x1 * s, y1 * s);
+            Record::new(
+                4,
+                device,
+                2.0 * (device.width() + device.height()),
+                (0.0, 0.0),
+            )
+        };
+        let whole = Rect::new(on.0 * s, on.1 * s, far.2 * s, far.3 * s);
+        let l1 = 2.0 * s * ((800.0 + 500.0) + (2.0 + 2.0));
+        let entry = Entry::new(8, whole, l1, (0.0, 0.0));
+        let mut cache = PriceCache::default();
+        cache.begin(Key::new(1, 1.0, s));
+        let mut got = Vec::new();
+        cache.costs(
+            0,
+            List::Outline,
+            (0.0, 0.0),
+            clip_of(view),
+            |sets| sets.push(entry, [record(on), record(far)]),
+            |c, k| got.push((c, k)),
+        );
+        let [(cost, kept)] = got.as_slice() else {
+            panic!("one set, one price: {got:?}");
+        };
+        assert_eq!(
+            kept.as_deref(),
+            Some(&[0_u32][..]),
+            "only the on-canvas square is kept"
+        );
+        let (x0, y0, x1, y1) = on;
+        let path = Outline::fill(
+            square(x0 as f32, y0 as f32, x1 as f32, y1 as f32).to_vec(),
+            false,
+        )
+        .build((0.0, 0.0))
+        .unwrap();
+        let (real, e1) = bin(path, view);
+        assert!(
+            real <= cost.bytes,
+            "{real} bytes binned over the culled price {}",
+            cost.bytes
+        );
+        assert!(
+            e1 <= cost.shade as f64,
+            "{e1} shade over the culled price {}",
+            cost.shade
+        );
     }
 }

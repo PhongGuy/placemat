@@ -616,6 +616,7 @@ fn cached_list<'b>(
     let anchor = (sx * view.scale, sy * view.scale);
     let mut priced = Vec::with_capacity(sets.len());
     let mut parts = Vec::new();
+    let mut starts = Vec::new();
     prices.costs(
         v.rank,
         list,
@@ -629,7 +630,16 @@ fn cached_list<'b>(
             for set in sets {
                 parts.clear();
                 let spine = v.geometry.spine.as_ref();
-                let sh = shape_parts(set, spine, &e.stroke, v.origin, view, &mut parts);
+                starts.clear();
+                let sh = shape_parts(
+                    set,
+                    spine,
+                    &e.stroke,
+                    v.origin,
+                    view,
+                    &mut parts,
+                    &mut starts,
+                );
                 let records = parts
                     .iter()
                     .map(|p| Record::new(p.curves, p.bounds, p.l1, anchor));
@@ -709,7 +719,8 @@ fn shape(
 }
 
 /// `shape`'s whole-set Shape, bit for bit, from one `paint::walk_runs`; pushes one Shape per
-/// subpath (one subpath each, dashed as the whole set decides) to `parts`, in order.
+/// subpath (one subpath each, dashed as the whole set decides) to `parts`, in order, and the
+/// index into the painted set's unthinned ops each opens at to `starts`, index for index.
 fn shape_parts(
     set: &OpSet,
     spine: Option<&OpSet>,
@@ -717,19 +728,25 @@ fn shape_parts(
     origin: (f64, f64),
     view: View,
     parts: &mut Vec<Shape>,
+    starts: &mut Vec<u32>,
 ) -> Shape {
     let zoom = view.camera.zoom;
     let (drawn, at, painted) = painted_ops(set, spine, stroke, origin, zoom);
     let step = thin_step_of(set, stroke, zoom, view.scale);
-    let ops = paint::thinned(drawn.ops(), step);
     let mut walks = Vec::new();
-    let w = paint::walk_runs(ops, at, view.camera, view.scale, &mut walks);
+    let w = paint::walk_runs(drawn.ops(), step, at, view.camera, view.scale, &mut walks);
     let dash = dash_of(painted, stroke, zoom, || w.len as f32);
-    parts.extend(
-        walks
-            .iter()
-            .map(|part| shape_of(part, 1, painted, dash, view.scale)),
-    );
+    let (first_part, first_start) = (parts.len(), starts.len());
+    for (start, part) in &walks {
+        // A start past u32 drops every record of the set, which then prices whole.
+        let Ok(start) = u32::try_from(*start) else {
+            parts.truncate(first_part);
+            starts.truncate(first_start);
+            break;
+        };
+        parts.push(shape_of(part, 1, painted, dash, view.scale));
+        starts.push(start);
+    }
     shape_of(&w, w.subpaths, painted, dash, view.scale)
 }
 
@@ -3509,6 +3526,7 @@ mod tests {
                                 v.origin,
                                 view,
                                 &mut parts,
+                                &mut Vec::new(),
                             );
                             subpaths.push(parts.len() as f64);
                         }
@@ -3672,7 +3690,15 @@ mod tests {
                     let anchor = (sx * view.scale, sy * view.scale);
                     for set in v.geometry.rough.iter().chain(&v.geometry.outline) {
                         let mut parts = Vec::new();
-                        let whole = shape_parts(set, spine, &e.stroke, v.origin, view, &mut parts);
+                        let whole = shape_parts(
+                            set,
+                            spine,
+                            &e.stroke,
+                            v.origin,
+                            view,
+                            &mut parts,
+                            &mut Vec::new(),
+                        );
                         assert_eq!(
                             whole,
                             shape(set, spine, &e.stroke, v.origin, view),
@@ -4784,6 +4810,7 @@ mod tests {
             v.origin,
             view,
             &mut parts,
+            &mut Vec::new(),
         );
         parts
     }

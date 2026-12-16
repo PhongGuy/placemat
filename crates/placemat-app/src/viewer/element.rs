@@ -826,7 +826,8 @@ fn cached_path(
     outlines.path(
         (v.rank, list, index),
         offset,
-        || prepared().outline(),
+        None,
+        |parts| parts.outlines = vec![Some(prepared().outline())],
         || prepared().place(offset),
     )
 }

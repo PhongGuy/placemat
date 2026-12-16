@@ -10,13 +10,25 @@ use crate::viewer::prices::{Key, List};
 /// Which set: paint rank, list, index in that list's painted order.
 pub(crate) type Slot = (u32, List, u32);
 
-/// One held outline, the frame it was last asked for, and the offset bits it last built at
-/// with what that built (a build that gave nothing is remembered too).
+/// One set's held subpath outlines, each traced the first time it is kept, and its dash bit.
+#[derive(Debug, Default)]
+pub(crate) struct Parts {
+    /// One slot per subpath; None until that subpath is first kept.
+    pub(crate) outlines: Vec<Option<Outline>>,
+    /// Whether a dashed set has a measured subpath; None until decided.
+    pub(crate) measured: Option<bool>,
+}
+
+/// The last build: the offset bits and kept list it was placed with, and what it gave.
+type Built = ((u32, u32), Option<Box<[u32]>>, Option<Path>);
+
+/// One set's held parts, the frame it was last asked for, and its last build (a build that
+/// gave nothing is remembered too).
 #[derive(Debug)]
 struct Held {
-    outline: Outline,
+    parts: Parts,
     frame: u64,
-    built: Option<((u32, u32), Option<Path>)>,
+    built: Option<Built>,
 }
 
 /// The outlines of the sets painted last frame under one price key, admitted on the key's
@@ -51,41 +63,62 @@ impl OutlineCache {
     }
 
     /// `slot`'s path placed at `offset`. An unsettled frame returns `direct()` and holds
-    /// nothing; a settled one builds the held outline, or `trace()` on a miss, at `offset`,
-    /// giving the very path from last time when `offset` has the same bits.
+    /// nothing. A settled one builds the outlines `kept` picks (None for every subpath), in
+    /// index order, calling `trace` on the slot's first ask and whenever a kept outline is
+    /// missing; the last build is reused when the offset bits and the kept list both match.
     pub(crate) fn path(
         &mut self,
         slot: Slot,
         offset: (f32, f32),
-        trace: impl FnOnce() -> Outline,
+        kept: Option<&[u32]>,
+        trace: impl FnOnce(&mut Parts),
         direct: impl FnOnce() -> Option<Path>,
     ) -> Option<Path> {
         if !self.settled {
             return direct();
         }
         let frame = self.frame;
-        #[cfg(test)]
-        let traces = &mut self.traces;
+        let mut fresh = false;
         let held = self.held.entry(slot).or_insert_with(|| {
-            #[cfg(test)]
-            {
-                *traces += 1;
-            }
+            fresh = true;
             Held {
-                outline: trace(),
+                parts: Parts::default(),
                 frame,
                 built: None,
             }
         });
         held.frame = frame;
+        let outlines = &held.parts.outlines;
+        let missing = match kept {
+            Some(kept) => kept
+                .iter()
+                .any(|&i| outlines.get(i as usize).is_none_or(Option::is_none)),
+            None => outlines.iter().any(Option::is_none),
+        };
+        if fresh || missing {
+            trace(&mut held.parts);
+        }
+        #[cfg(test)]
+        {
+            self.traces += usize::from(fresh);
+        }
         let bits = (offset.0.to_bits(), offset.1.to_bits());
-        if let Some((at, path)) = &held.built
+        if let Some((at, list, path)) = &held.built
             && *at == bits
+            && list.as_deref() == kept
         {
             return path.clone();
         }
-        let path = held.outline.build(offset);
-        held.built = Some((bits, path.clone()));
+        let outlines = &held.parts.outlines;
+        let picked: Vec<&Outline> = match kept {
+            Some(kept) => kept
+                .iter()
+                .filter_map(|&i| outlines.get(i as usize).and_then(Option::as_ref))
+                .collect(),
+            None => outlines.iter().flatten().collect(),
+        };
+        let path = Outline::build_all(&picked, offset);
+        held.built = Some((bits, kept.map(Box::from), path.clone()));
         #[cfg(test)]
         {
             self.builds += 1;
@@ -145,9 +178,10 @@ mod tests {
         cache.path(
             slot,
             offset,
-            || {
+            None,
+            |parts: &mut Parts| {
                 traces.set(traces.get() + 1);
-                square()
+                parts.outlines = vec![Some(square())];
             },
             || {
                 directs.set(directs.get() + 1);
@@ -162,6 +196,10 @@ mod tests {
         cache.begin(key);
         cache.begin(key);
         cache
+    }
+
+    fn one(parts: &mut Parts) {
+        parts.outlines = vec![Some(square())];
     }
 
     fn no_direct() -> Option<Path> {
@@ -281,20 +319,21 @@ mod tests {
     fn an_outline_not_painted_in_a_frame_is_gone_the_frame_after() {
         let key = Key::new(1, 1.0, 2.0);
         let mut cache = settled(key);
-        cache.path(A, (0.0, 0.0), square, no_direct);
-        cache.path(B, (0.0, 0.0), square, no_direct);
+        cache.path(A, (0.0, 0.0), None, one, no_direct);
+        cache.path(B, (0.0, 0.0), None, one, no_direct);
         cache.begin(key);
         assert_eq!(cache.len(), 2, "both were painted last frame");
-        cache.path(A, (1.0, 0.0), || panic!("A is held"), no_direct);
+        cache.path(A, (1.0, 0.0), None, |_| panic!("A is held"), no_direct);
         cache.begin(key);
         assert_eq!(cache.len(), 1, "B was not painted last frame");
         let mut traced = false;
         cache.path(
             B,
             (0.0, 0.0),
-            || {
+            None,
+            |parts: &mut Parts| {
                 traced = true;
-                square()
+                one(parts);
             },
             no_direct,
         );
@@ -330,6 +369,75 @@ mod tests {
             (traces.get(), cache.builds()),
             (1, 1),
             "neither traced nor rebuilt again"
+        );
+    }
+
+    const FIRST: &[u32] = &[0];
+    const BOTH: &[u32] = &[0, 1];
+
+    /// `square` moved 10 px right per index, so each subpath builds differently.
+    fn part(i: usize) -> Outline {
+        let d = 10.0 * i as f32;
+        Outline::fill(
+            vec![
+                Seg::Move(d, 0.0),
+                Seg::Line(d + 4.0, 0.0),
+                Seg::Line(d + 4.0, 4.0),
+                Seg::Close,
+            ],
+            false,
+        )
+    }
+
+    #[test]
+    fn builds_follow_the_kept_list() {
+        let mut cache = settled(Key::new(1, 1.0, 1.0));
+        let trace_both = |parts: &mut Parts| parts.outlines = vec![Some(part(0)), Some(part(1))];
+        let first = cache.path(A, (5.0, 5.0), Some(FIRST), trace_both, no_direct);
+        assert_eq!(cache.builds(), 1);
+        let again = cache.path(A, (5.0, 5.0), Some(FIRST), |_| panic!("held"), no_direct);
+        assert_eq!(cache.builds(), 1, "same offset, same kept list: no build");
+        assert_eq!(format!("{first:?}"), format!("{again:?}"));
+        let wider = cache.path(A, (5.0, 5.0), Some(BOTH), |_| panic!("held"), no_direct);
+        assert_eq!(cache.builds(), 2, "same offset, a new kept list: one build");
+        assert_eq!(
+            format!("{wider:?}"),
+            format!(
+                "{:?}",
+                Outline::build_all(&[&part(0), &part(1)], (5.0, 5.0))
+            )
+        );
+        cache.path(A, (5.0, 5.0), None, |_| panic!("held"), no_direct);
+        assert_eq!(cache.builds(), 3, "None is a kept list of its own");
+        cache.path(A, (5.0, 5.0), None, |_| panic!("held"), no_direct);
+        assert_eq!(cache.builds(), 3);
+    }
+
+    #[test]
+    fn a_newly_kept_subpath_is_traced_once_and_never_again() {
+        let mut cache = settled(Key::new(1, 1.0, 1.0));
+        let calls = Cell::new(0);
+        let fill = |i: usize| {
+            let calls = &calls;
+            move |parts: &mut Parts| {
+                calls.set(calls.get() + 1);
+                parts.outlines.resize(2, None);
+                parts.outlines[i] = Some(part(i));
+            }
+        };
+        cache.path(A, (0.0, 0.0), Some(FIRST), fill(0), no_direct);
+        cache.path(A, (0.0, 0.0), Some(BOTH), fill(1), no_direct);
+        cache.path(
+            A,
+            (3.0, 0.0),
+            Some(BOTH),
+            |_| panic!("both are held"),
+            no_direct,
+        );
+        assert_eq!(
+            (calls.get(), cache.traces()),
+            (2, 1),
+            "two traces, one slot first traced"
         );
     }
 }

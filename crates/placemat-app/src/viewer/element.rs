@@ -5540,14 +5540,23 @@ mod tests {
             (-401.25, 12.5),
             (1000.0, 0.0),
         ];
-        type At = fn(&Scene) -> View;
-        let cases: [(&str, Board, At); 4] = [
-            ("long hachure", long_hachure_board(), on_long_hachure),
-            ("staircase", staircase_board(), on_staircase),
-            ("near band", edge_board(200, 2000), near_band),
-            ("extremes", extremes_board(), at_max_zoom),
+        // The band's box is 200 px wide, so its large pan stays short of carrying it off-canvas.
+        let band: &[(f64, f64)] = &[
+            (0.125, 0.25),
+            (0.3, 0.45),
+            (37.5, -3.0),
+            (-101.25, 12.5),
+            (1000.0, 0.0),
         ];
-        for (name, board, at) in &cases {
+        type At = fn(&Scene) -> View;
+        type Case<'a> = (&'a str, Board, At, &'a [(f64, f64)]);
+        let cases: [Case<'_>; 4] = [
+            ("long hachure", long_hachure_board(), on_long_hachure, sweep),
+            ("staircase", staircase_board(), on_staircase, sweep),
+            ("near band", edge_board(200, 2000), near_band, band),
+            ("extremes", extremes_board(), at_max_zoom, sweep),
+        ];
+        for (name, board, at, pans) in &cases {
             let scene = Scene::build(board, &MEASURE);
             let planned = plan(
                 &scene,
@@ -5562,7 +5571,17 @@ mod tests {
                 .flat_map(|p| p.rough.iter().chain(&p.simple))
                 .any(|c| c.kept.as_deref().is_some_and(|k| !k.is_empty()));
             assert!(culls, "{name}: the frame paints a culled set");
-            assert_shaded_within(name, board, ("culled", *at), sweep);
+            assert_shaded_within(name, board, ("culled", *at), pans);
+        }
+        // A frame that bins no set would pass the sweep vacuously, so every band frame must bin one.
+        let board = edge_board(200, 2000);
+        let scene = Scene::build(&board, &MEASURE);
+        let view = near_band(&scene);
+        for &(dx, dy) in std::iter::once(&(0.0, 0.0)).chain(band) {
+            let mut v = view;
+            v.camera.pan(dx, dy);
+            let b = bin_frame("near band", &scene, &board, v);
+            assert!(b.sets > 0, "near band at pan ({dx}, {dy}) binned no set");
         }
     }
 

@@ -1100,9 +1100,6 @@ fn path_kept(
     starts: Option<&[u32]>,
     dash: Option<[f32; 2]>,
 ) -> Option<Path> {
-    if kept.is_some_and(<[u32]>::is_empty) {
-        return None;
-    }
     let painted = painted_ops(set, spine, stroke, origin, camera.zoom);
     let offset = offset_of(corner, camera.to_screen(painted.1));
     traced(set, stroke, painted, camera, scale, dash).place(offset, kept, starts)

@@ -2091,6 +2091,7 @@ mod tests {
         let view = fitted(&scene);
         let (camera, scale, corner) = (view.camera, view.scale, (8.0, 40.0));
         let walks = || DASH_WALKS.with(std::cell::Cell::get);
+        let reads = || OPS_READ.with(std::cell::Cell::get);
         let mut dashed = 0;
         for v in scene.visible(scene.bounds().unwrap()) {
             let e = board.get(v.id).unwrap();
@@ -2103,7 +2104,7 @@ mod tests {
                 dashed += 1;
                 let at = (set, spine, &e.stroke, v.origin, camera, corner, scale);
                 let dash = dash_at(at.0, at.1, at.2, at.3, at.4, at.6);
-                let before = walks();
+                let (before, read) = (walks(), reads());
                 let culled = path_kept(
                     at.0,
                     at.1,
@@ -2123,6 +2124,13 @@ mod tests {
                     set.kind
                 );
                 assert_eq!(walks(), before, "empty list walks: {} {:?}", v.id, set.kind);
+                assert_eq!(
+                    reads(),
+                    read,
+                    "empty list reads ops: {} {:?}",
+                    v.id,
+                    set.kind
+                );
                 path_kept(
                     at.0,
                     at.1,

@@ -1289,7 +1289,11 @@ impl Traced<'_> {
                     Measured::Nowhere => None,
                 };
                 let mut placing = Placing::stroke(width, dash, offset)?;
-                runs.iter().flatten().all(|s| placing.seg(*s));
+                for s in runs.iter().flatten() {
+                    if !placing.seg(*s) {
+                        break;
+                    }
+                }
                 return placing.finish();
             }
             Look::Stroke(width, None) => Placing::stroke(width, None, offset)?,

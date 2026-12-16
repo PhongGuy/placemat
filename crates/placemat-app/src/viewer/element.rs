@@ -879,10 +879,18 @@ fn price(
             let ops = || paint::thinned(drawn.ops(), step);
             let whole = paint::walk(ops(), at, view.camera, view.scale);
             let dash = dash_of(painted, stroke, zoom, || whole.len as f32);
+            // One pass sorts each op into its kept run; each run is then walked alone, in kept order.
+            let mut runs: Vec<Vec<_>> = kept.iter().map(|_| Vec::new()).collect();
+            for (at_run, op) in paint::runs(ops()) {
+                if let Ok(k) = kept.binary_search(&at_run)
+                    && let Some(run) = runs.get_mut(k)
+                {
+                    run.push(op);
+                }
+            }
             let mut sum: Option<(u64, f64, Rect)> = None;
-            for &i in kept {
-                let run = paint::runs(ops()).filter(|&(at_run, _)| at_run == i);
-                let w = paint::walk(run.map(|(_, op)| op), at, view.camera, view.scale);
+            for run in runs {
+                let w = paint::walk(run, at, view.camera, view.scale);
                 let sh = shape_of(&w, 1, painted, dash, view.scale);
                 sum = Some(match sum {
                     None => (sh.curves, sh.l1, sh.bounds),

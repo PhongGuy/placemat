@@ -457,6 +457,11 @@ impl Planned<'_> {
         self.priced(index)?.starts.as_deref()
     }
 
+    /// The dash pattern the price walk recorded for the `index`th set `sets()` yields.
+    fn dash(&self, index: usize) -> Option<[f32; 2]> {
+        self.priced(index)?.dash
+    }
+
     /// The price of the `index`th set `sets()` yields at the granted detail.
     fn priced(&self, index: usize) -> Option<&Priced> {
         let priced = match self.grant.detail {
@@ -469,7 +474,7 @@ impl Planned<'_> {
 }
 
 /// One op set's estimated instance bytes and shade this frame.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 struct Priced {
     bytes: u64,
     /// Curve-pixel evaluations the set may cost the GPU.
@@ -478,6 +483,8 @@ struct Priced {
     kept: Option<Kept>,
     /// Where each kept subpath's run opens in the set's ops; Some exactly when `kept` is.
     starts: Option<Starts>,
+    /// The `[on, off]` pattern the whole set dashes with, as its price walk decided it.
+    dash: Option<[f32; 2]>,
 }
 
 /// Where the frame paints: the canvas as the camera sees it, and the device scale.
@@ -656,15 +663,17 @@ fn cached_list<'b>(
                     .iter()
                     .zip(&starts)
                     .map(|(p, &start)| Record::new(p.curves, p.bounds, p.l1, anchor, start));
-                out.push(Entry::new(sh.curves, sh.bounds, sh.l1, anchor), records);
+                let entry = Entry::new(sh.curves, sh.bounds, sh.l1, anchor).with_dash(sh.dash);
+                out.push(entry, records);
             }
         },
-        |c, kept, starts| {
+        |c, kept, starts, dash| {
             priced.push(Priced {
                 bytes: c.bytes,
                 shade: c.shade,
                 kept,
                 starts,
+                dash,
             })
         },
     );
@@ -681,12 +690,14 @@ fn clip_of(view: View) -> Rect {
     )
 }
 
-/// The set's curve bound, device box and L1 length, from one walk.
+/// The set's curve bound, device box, L1 length and the dash pattern it strokes with, from
+/// one walk.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Shape {
     curves: u64,
     bounds: Rect,
     l1: f64,
+    dash: Option<[f32; 2]>,
 }
 
 /// What `set` paints, from which origin, and how: thin ink strokes its `spine` (or its polygon
@@ -807,7 +818,12 @@ fn shape_of(
             round_caps(width),
         )
     };
-    Shape { curves, bounds, l1 }
+    Shape {
+        curves,
+        bounds,
+        l1,
+        dash,
+    }
 }
 
 /// The `[on, off]` pattern `paint` dashes with along a path `len` px long, decided as the
@@ -841,6 +857,8 @@ fn price(
 ) -> Priced {
     use crate::viewer::budget::{PathCost, path_cost};
     let clip = clip_of(view);
+    let painted = painted_ops(set, spine, stroke, origin, view.camera.zoom);
+    let dash = walked_dash(set, stroke, painted, view.camera, view.scale);
     let c = match kept {
         None => {
             let sh = shape(set, spine, stroke, origin, view);
@@ -876,6 +894,7 @@ fn price(
         shade: c.shade,
         kept: None,
         starts: None,
+        dash,
     }
 }
 
@@ -938,7 +957,8 @@ fn cached_path(
         camera.zoom,
     );
     let offset = offset_of(corner, camera.to_screen(painted.1));
-    let prepared = || traced(set, &e.stroke, painted, camera, scale);
+    let dash = p.dash(index);
+    let prepared = || traced(set, &e.stroke, painted, camera, scale, dash);
     let (kept, starts) = (p.kept(index), p.starts(index));
     if kept.is_some_and(<[u32]>::is_empty) {
         return None;
@@ -1054,17 +1074,19 @@ fn path_of(
     corner: (f32, f32),
     scale: f64,
 ) -> Option<Path> {
+    let painted = painted_ops(set, spine, stroke, origin, camera.zoom);
+    let dash = walked_dash(set, stroke, painted, camera, scale);
     path_kept(
-        set, spine, stroke, origin, camera, corner, scale, None, None,
+        set, spine, stroke, origin, camera, corner, scale, None, None, dash,
     )
 }
 
-/// `path_of` with a kept list: only the `kept` subpaths paint, as they paint in the whole set,
-/// and an empty list paints nothing before any trace. With `starts`, their runs are read from
-/// where each opens rather than by walking the set.
+/// `path_of` with a kept list and the set's `dash` pattern: only the `kept` subpaths paint, as
+/// they paint in the whole set, and an empty list paints nothing before any trace. With
+/// `starts`, their runs are read from where each opens rather than by walking the set.
 #[expect(
     clippy::too_many_arguments,
-    reason = "path_of's arguments, the kept list and its starts"
+    reason = "path_of's arguments, the kept list, its starts and the set's dash"
 )]
 fn path_kept(
     set: &OpSet,
@@ -1076,14 +1098,14 @@ fn path_kept(
     scale: f64,
     kept: Option<&[u32]>,
     starts: Option<&[u32]>,
+    dash: Option<[f32; 2]>,
 ) -> Option<Path> {
-    // A culled set keeps nothing, so it skips the dash-length walk `traced` would pay.
     if kept.is_some_and(<[u32]>::is_empty) {
         return None;
     }
     let painted = painted_ops(set, spine, stroke, origin, camera.zoom);
     let offset = offset_of(corner, camera.to_screen(painted.1));
-    traced(set, stroke, painted, camera, scale).place(offset, kept, starts)
+    traced(set, stroke, painted, camera, scale, dash).place(offset, kept, starts)
 }
 
 /// `set`'s outline for the cache: strokes stroked once by tiny-skia as GPUI would, fills
@@ -1098,7 +1120,8 @@ fn outline_of(
     scale: f64,
 ) -> Outline {
     let painted = painted_ops(set, spine, stroke, origin, camera.zoom);
-    traced(set, stroke, painted, camera, scale).outline()
+    let dash = walked_dash(set, stroke, painted, camera, scale);
+    traced(set, stroke, painted, camera, scale, dash).outline()
 }
 
 /// How a traced set paints: a stroke of that width and dash, or a fill, even-odd or not.
@@ -1120,7 +1143,7 @@ struct Traced<'a> {
 impl Traced<'_> {
     fn trace(&self, sink: &mut impl Sink) {
         let filled = matches!(self.look, Look::Fill(_));
-        let ops = paint::thinned(self.drawn.ops(), self.step);
+        let ops = counted(paint::thinned(self.drawn.ops(), self.step));
         trace_into(ops, filled, self.zoom, self.scale, sink);
     }
 
@@ -1130,7 +1153,7 @@ impl Traced<'_> {
     fn trace_where(&self, mut keep: impl FnMut(u32) -> bool, sink: &mut impl Sink) -> u32 {
         let filled = matches!(self.look, Look::Fill(_));
         let mut count = 0;
-        let ops = paint::runs(paint::thinned(self.drawn.ops(), self.step))
+        let ops = paint::runs(counted(paint::thinned(self.drawn.ops(), self.step)))
             .filter(|&(i, _)| {
                 count = i.saturating_add(1);
                 keep(i)
@@ -1148,7 +1171,11 @@ impl Traced<'_> {
             return;
         };
         let filled = matches!(self.look, Look::Fill(_));
-        let ops = paint::kept_runs(|s| self.drawn.ops_from(s), starts, self.step);
+        let ops = counted(paint::kept_runs(
+            |s| self.drawn.ops_from(s),
+            starts,
+            self.step,
+        ));
         trace_into(ops, filled, self.zoom, self.scale, sink);
     }
 
@@ -1216,7 +1243,7 @@ impl Traced<'_> {
     /// fed, none for an empty list; a dashed stroke feeds them dashed when a kept subpath is
     /// measured, nothing when only a culled one is, and undashed when none is. With `starts`,
     /// the kept runs are read from where each opens; a dashed set still walks its culled runs
-    /// when no kept subpath is measured, and `traced` walks it whole for the dash length.
+    /// when no kept subpath is measured, which the pattern alone cannot decide.
     fn place(
         &self,
         offset: (f32, f32),
@@ -1276,33 +1303,55 @@ impl Sink for Split {
 
 #[cfg(test)]
 thread_local! {
-    /// How many dash-length walks `traced` has run on this thread.
+    /// How many dash-length walks `walked_dash` has run on this thread.
     static DASH_WALKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// How many ops traces and dash-length walks have read on this thread.
+    static OPS_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// What `path_of` and `cached_path` both paint for `set`, given its `painted_ops`: thin ink
-/// its spine, thinned.
+/// `ops` as they are read, counted into `OPS_READ` under test.
+fn counted(ops: impl Iterator<Item = Op>) -> impl Iterator<Item = Op> {
+    #[cfg(test)]
+    let ops = ops.inspect(|_| OPS_READ.with(|n| n.set(n.get() + 1)));
+    ops
+}
+
+/// The `[on, off]` pattern `set` dashes with, given its `painted_ops`, from a fresh walk of
+/// its whole length; only a dashed stroke walks. The price walk records the same pattern.
+fn walked_dash(
+    set: &OpSet,
+    stroke: &Stroke,
+    (drawn, at, painted): (&OpSet, (f64, f64), Paint),
+    camera: Camera,
+    scale: f64,
+) -> Option<[f32; 2]> {
+    let zoom = camera.zoom;
+    let len = || {
+        #[cfg(test)]
+        DASH_WALKS.with(|n| n.set(n.get() + 1));
+        let ops = paint::thinned(drawn.ops(), thin_step_of(set, stroke, zoom, scale));
+        paint::walk(counted(ops), at, camera, scale).len as f32
+    };
+    dash_of(painted, stroke, zoom, len)
+}
+
+/// What `path_of` and `cached_path` both paint for `set`, given its `painted_ops` and `dash`,
+/// the whole set's pattern: thin ink its spine, thinned. Each contour restarts the dash, so a
+/// kept subset dashes as in the whole set without walking it; `dash_array`'s period cap on the
+/// whole length keeps every subset far under tiny-skia's own dash cap.
 fn traced<'a>(
     set: &OpSet,
     stroke: &Stroke,
-    (drawn, at, painted): (&'a OpSet, (f64, f64), Paint),
+    (drawn, _, painted): (&'a OpSet, (f64, f64), Paint),
     camera: Camera,
     scale: f64,
+    dash: Option<[f32; 2]>,
 ) -> Traced<'a> {
     let zoom = camera.zoom;
     // Thin ink drops spine points closer than a device step, priced the same way by `shape`.
     let step = thin_step_of(set, stroke, zoom, scale);
     let look = match painted {
-        Paint::Stroke { width, .. } => {
-            // The dash needs the path's screen length, so only a dashed stroke walks for it.
-            let ops = paint::thinned(drawn.ops(), step);
-            let len = || {
-                #[cfg(test)]
-                DASH_WALKS.with(|n| n.set(n.get() + 1));
-                paint::walk(ops, at, camera, scale).len as f32
-            };
-            Look::Stroke(width, dash_of(painted, stroke, zoom, len))
-        }
+        Paint::Stroke { width, .. } => Look::Stroke(width, dash),
         Paint::Fill { nonzero } => Look::Fill(!nonzero),
         _ => Look::Fill(true),
     };
@@ -1811,7 +1860,8 @@ mod tests {
             return None;
         }
         let mut parts = Parts::default();
-        traced(set, stroke, painted, camera, scale).trace_parts(kept, &mut parts);
+        let dash = walked_dash(set, stroke, painted, camera, scale);
+        traced(set, stroke, painted, camera, scale, dash).trace_parts(kept, &mut parts);
         let all: Vec<u32> = (0..parts.outlines.len() as u32).collect();
         let refs: Vec<&Outline> = kept
             .unwrap_or(&all)
@@ -1819,6 +1869,19 @@ mod tests {
             .filter_map(|&i| parts.outlines.get(i as usize)?.as_ref())
             .collect();
         Outline::build_all(&refs, offset)
+    }
+
+    /// `set`'s dash pattern from a fresh walk of the whole set, as `path_of` decides it.
+    fn dash_at(
+        set: &OpSet,
+        spine: Option<&OpSet>,
+        stroke: &Stroke,
+        origin: (f64, f64),
+        camera: Camera,
+        scale: f64,
+    ) -> Option<[f32; 2]> {
+        let painted = painted_ops(set, spine, stroke, origin, camera.zoom);
+        walked_dash(set, stroke, painted, camera, scale)
     }
 
     #[test]
@@ -1840,7 +1903,8 @@ mod tests {
                     o_f32(),
                     SCALE,
                     Some(kept),
-                    None
+                    None,
+                    dash_at(s, None, &stroke, o, camera, SCALE)
                 )
             )
         };
@@ -1852,6 +1916,119 @@ mod tests {
         };
         assert_eq!(direct(&dashed), direct(&plain), "direct");
         assert_eq!(held(&dashed), held(&plain), "held");
+    }
+
+    #[test]
+    fn a_kept_run_of_a_dashed_set_reads_only_its_own_ops() {
+        let stroke = caps_board(30, "dashed").elements().next().unwrap().stroke;
+        let camera = Camera::new((-10.0, -10.0), 1.0);
+        // Five runs of three ops each, so the middle one opens at op 6.
+        let ops: Vec<Op> = (0..5)
+            .flat_map(|i| {
+                let y = f64::from(i) * 20.0;
+                [
+                    Op::Move(0.0, y),
+                    Op::Line(100.0, y),
+                    Op::Line(100.0, y + 10.0),
+                ]
+            })
+            .collect();
+        let set = OpSet::new(SetKind::Stroke, ops);
+        let o = (0.0, 0.0);
+        let reads = || OPS_READ.with(std::cell::Cell::get);
+        let dash = dash_at(&set, None, &stroke, o, camera, SCALE);
+        assert!(dash.is_some(), "the set strokes dashed");
+        let before = reads();
+        let path = path_kept(
+            &set,
+            None,
+            &stroke,
+            o,
+            camera,
+            o_f32(),
+            SCALE,
+            Some(&[2]),
+            Some(&[6]),
+            dash,
+        );
+        assert!(
+            path.is_some_and(|p| curve_count(&p) > 0),
+            "the kept run paints"
+        );
+        assert_eq!(
+            reads() - before,
+            3,
+            "ops read beyond the kept run's own three"
+        );
+    }
+
+    #[test]
+    fn the_priced_dash_is_the_fresh_walks_and_each_kept_subpath_paints_as_in_the_whole_set() {
+        let mut checked = 0;
+        for style in ["dashed", "dotted"] {
+            let board = caps_board(30, style);
+            let scene = Scene::build(&board, &MEASURE);
+            let view = fitted(&scene);
+            let (camera, scale, corner) = (view.camera, view.scale, (8.0, 40.0));
+            let mut prices = PriceCache::default();
+            // The first plan walks every set; the second reads each pattern back from its entry.
+            plan(&scene, &board, view, None, &BTreeSet::new(), &mut prices);
+            let planned = plan(&scene, &board, view, None, &BTreeSet::new(), &mut prices);
+            for p in &planned {
+                let e = board.get(p.v.id).unwrap();
+                let (spine, origin) = (p.v.geometry.spine.as_ref(), p.v.origin);
+                for (i, set) in p.sets().enumerate() {
+                    let fresh = dash_at(set, spine, &e.stroke, origin, camera, scale);
+                    let bits = |d: Option<[f32; 2]>| d.map(|d| d.map(f32::to_bits));
+                    assert_eq!(
+                        bits(p.dash(i)),
+                        bits(fresh),
+                        "{style} {} {:?}",
+                        p.v.id,
+                        set.kind
+                    );
+                    let (mut parts, mut starts) = (Vec::new(), Vec::new());
+                    shape_parts(set, spine, &e.stroke, origin, view, &mut parts, &mut starts);
+                    for (j, &start) in (0_u32..).zip(&starts) {
+                        let at = (set, spine, &e.stroke, origin, camera, corner, scale);
+                        let kept = [j];
+                        let cached = path_kept(
+                            at.0,
+                            at.1,
+                            at.2,
+                            at.3,
+                            at.4,
+                            at.5,
+                            at.6,
+                            Some(&kept),
+                            Some(&[start]),
+                            p.dash(i),
+                        );
+                        let whole = path_kept(
+                            at.0,
+                            at.1,
+                            at.2,
+                            at.3,
+                            at.4,
+                            at.5,
+                            at.6,
+                            Some(&kept),
+                            None,
+                            fresh,
+                        );
+                        assert_eq!(
+                            format!("{cached:?}"),
+                            format!("{whole:?}"),
+                            "{style} {} {:?} subpath {j}",
+                            p.v.id,
+                            set.kind
+                        );
+                        checked += usize::from(fresh.is_some());
+                    }
+                }
+            }
+        }
+        assert!(checked > 0, "no dashed subpath was checked");
     }
 
     fn o_f32() -> (f32, f32) {
@@ -1887,6 +2064,7 @@ mod tests {
                 SCALE,
                 Some(k),
                 None,
+                dash_at(&set, None, &stroke, o, camera, SCALE),
             )
         };
         let held =
@@ -1927,8 +2105,20 @@ mod tests {
                 }
                 dashed += 1;
                 let at = (set, spine, &e.stroke, v.origin, camera, corner, scale);
+                let dash = dash_at(at.0, at.1, at.2, at.3, at.4, at.6);
                 let before = walks();
-                let culled = path_kept(at.0, at.1, at.2, at.3, at.4, at.5, at.6, Some(&[]), None);
+                let culled = path_kept(
+                    at.0,
+                    at.1,
+                    at.2,
+                    at.3,
+                    at.4,
+                    at.5,
+                    at.6,
+                    Some(&[]),
+                    None,
+                    dash,
+                );
                 assert!(
                     culled.is_none(),
                     "empty list paints: {} {:?}",
@@ -1936,8 +2126,25 @@ mod tests {
                     set.kind
                 );
                 assert_eq!(walks(), before, "empty list walks: {} {:?}", v.id, set.kind);
-                path_kept(at.0, at.1, at.2, at.3, at.4, at.5, at.6, Some(&[0]), None);
-                assert!(walks() > before, "kept list skips the walk: {}", v.id);
+                path_kept(
+                    at.0,
+                    at.1,
+                    at.2,
+                    at.3,
+                    at.4,
+                    at.5,
+                    at.6,
+                    Some(&[0]),
+                    None,
+                    dash,
+                );
+                assert_eq!(walks(), before, "a kept list walks for the dash: {}", v.id);
+                path_of(at.0, at.1, at.2, at.3, at.4, at.5, at.6);
+                assert!(
+                    walks() > before,
+                    "the counter misses path_of's walk: {}",
+                    v.id
+                );
             }
         }
         assert!(dashed > 0, "the board paints no dashed set");
@@ -1955,13 +2162,25 @@ mod tests {
             for set in v.geometry.rough.iter().chain(&v.geometry.outline) {
                 let painted = painted_ops(set, spine, &e.stroke, v.origin, camera.zoom);
                 let mut parts = Parts::default();
-                traced(set, &e.stroke, painted, camera, scale).trace_parts(None, &mut parts);
+                let dash = walked_dash(set, &e.stroke, painted, camera, scale);
+                traced(set, &e.stroke, painted, camera, scale, dash).trace_parts(None, &mut parts);
                 let all: Vec<u32> = (0..parts.outlines.len() as u32).collect();
                 let at = (set, spine, &e.stroke, v.origin, camera, corner, scale);
                 assert_eq!(
                     format!(
                         "{:?}",
-                        path_kept(at.0, at.1, at.2, at.3, at.4, at.5, at.6, Some(&all), None)
+                        path_kept(
+                            at.0,
+                            at.1,
+                            at.2,
+                            at.3,
+                            at.4,
+                            at.5,
+                            at.6,
+                            Some(&all),
+                            None,
+                            dash_at(at.0, at.1, at.2, at.3, at.4, at.6)
+                        )
                     ),
                     format!("{:?}", path_of(at.0, at.1, at.2, at.3, at.4, at.5, at.6)),
                     "direct {} {:?}",
@@ -3099,6 +3318,7 @@ mod tests {
                         view.scale,
                         cached.kept.as_deref(),
                         None,
+                        cached.dash,
                     );
                     let Some(path) = built else {
                         continue;
@@ -3515,6 +3735,7 @@ mod tests {
                                 scale,
                                 p.kept(i),
                                 p.starts(i),
+                                p.dash(i),
                             );
                             if let Some(path) = built {
                                 paths.push((path, matches!(e.kind, Kind::Freedraw(_))));
@@ -3753,7 +3974,16 @@ mod tests {
                         )
                     } else {
                         path_kept(
-                            set, spine, &e.stroke, p.v.origin, camera, corner, scale, kept, None,
+                            set,
+                            spine,
+                            &e.stroke,
+                            p.v.origin,
+                            camera,
+                            corner,
+                            scale,
+                            kept,
+                            None,
+                            dash_at(set, spine, &e.stroke, p.v.origin, camera, scale),
                         )
                     };
                     assert_eq!(
@@ -5020,7 +5250,8 @@ mod tests {
             }
             let offset = offset_of((0.0, 0.0), view.camera.to_screen(painted.1));
             let mut outlines = Parts::default();
-            traced(set, &e.stroke, painted, view.camera, view.scale)
+            let dash = walked_dash(set, &e.stroke, painted, view.camera, view.scale);
+            traced(set, &e.stroke, painted, view.camera, view.scale, dash)
                 .trace_parts(None, &mut outlines);
             assert_eq!(outlines.outlines.len(), parts.len());
             // Every dropped subpath's outline, grown by 1 px of anti-aliasing, misses the clip.
@@ -5075,6 +5306,7 @@ mod tests {
                 view.scale,
                 Some(kept),
                 None,
+                dash_at(set, spine, &e.stroke, p.v.origin, view.camera, view.scale),
             )
             .unwrap();
             let (cf, cc) = (curves_of(&full), curves_of(&culled));
@@ -5246,7 +5478,7 @@ mod tests {
             (0.0, 0.0),
             clip_of(view),
             |sets| sets.push(entry, [record(on), record(far)]),
-            |c, k, _| got.push((c, k)),
+            |c, k, _, _| got.push((c, k)),
         );
         let [(cost, kept)] = got.as_slice() else {
             panic!("one set, one price: {got:?}");
@@ -5326,6 +5558,7 @@ mod tests {
                             view.scale,
                             Some(kept),
                             s,
+                            dash_at(set, spine, &e.stroke, p.v.origin, view.camera, view.scale),
                         );
                         format!("{built:?}")
                     };
@@ -5379,7 +5612,8 @@ mod tests {
                         o_f32(),
                         SCALE,
                         Some(kept),
-                        s
+                        s,
+                        dash_at(&set, None, &stroke, o, camera, SCALE)
                     )
                 )
             };

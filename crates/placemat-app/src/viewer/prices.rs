@@ -3,7 +3,7 @@
 //! A walk's curves, L1 length and box relative to the item origin do not change with a pan, so
 //! one entry per set holds until the scene, the zoom or the device scale changes. Beside each
 //! entry sit its subpaths' records, so a set far larger than the canvas prices only the subpaths
-//! that reach it. The arenas are indexed by paint rank: 64 B per set plus 56 B per subpath plus
+//! that reach it. The arenas are indexed by paint rank: 72 B per set plus 56 B per subpath plus
 //! 16 B per rank.
 
 use std::rc::Rc;
@@ -74,8 +74,8 @@ impl Span {
     }
 }
 
-/// One set's walk: curves, device L1 length, device box relative to `anchor`, and the cell
-/// bracket of a box that size, which a pan never changes.
+/// One set's walk: curves, device L1 length, device box relative to `anchor`, the cell
+/// bracket of a box that size and the dash pattern its length decides, which a pan never changes.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Entry {
     curves: u64,
@@ -83,6 +83,8 @@ pub(crate) struct Entry {
     rel: Rect,
     bracket: Option<Bracket>,
     records: Span,
+    /// `[on, off]`, or `[0, 0]` for none: no pattern has a zero period, and it packs in 8 B.
+    dash: [f32; 2],
 }
 
 /// `bounds` moved from item-relative to absolute by `anchor`.
@@ -157,7 +159,21 @@ impl Entry {
             rel,
             bracket,
             records: Span::EMPTY,
+            dash: [0.0; 2],
         }
+    }
+
+    /// The entry with `dash`, the pattern the set strokes with, held for every later frame.
+    pub(crate) fn with_dash(self, dash: Option<[f32; 2]>) -> Self {
+        Entry {
+            dash: dash.unwrap_or([0.0; 2]),
+            ..self
+        }
+    }
+
+    /// The pattern `with_dash` was given.
+    pub(crate) fn dash(&self) -> Option<[f32; 2]> {
+        (self.dash != [0.0; 2]).then_some(self.dash)
     }
 
     /// The box relative to the item anchor.
@@ -242,7 +258,7 @@ impl PriceCache {
         }
     }
 
-    /// One (price, kept, starts) per set of `list` at `anchor` under `clip`, in set order,
+    /// One (price, kept, starts, dash) per set of `list` at `anchor` under `clip`, in set order,
     /// filling on a miss as `list` does; the starts are Some exactly when the kept list is. A
     /// set wholly on the canvas, without records, with a non-finite box or whose every record
     /// touches the clip prices whole with no kept list. Otherwise only the records that touch
@@ -254,7 +270,7 @@ impl PriceCache {
         anchor: (f64, f64),
         clip: Rect,
         fill: impl FnOnce(&mut Sets<'_>),
-        mut each: impl FnMut(PathCost, Option<Kept>, Option<Starts>),
+        mut each: impl FnMut(PathCost, Option<Kept>, Option<Starts>, Option<[f32; 2]>),
     ) {
         // Copy each entry out by index, so the arena stays free to borrow for its records.
         let span = self.span(rank, list, fill);
@@ -266,7 +282,7 @@ impl PriceCache {
             };
             let (cost, culled) = self.cost_of(&e, anchor, clip);
             let (kept, starts) = culled.unzip();
-            each(cost, kept, starts);
+            each(cost, kept, starts, e.dash());
         }
     }
 
@@ -564,10 +580,39 @@ mod tests {
             at,
             clip(),
             |s| s.push(entry, [rec(3, 100.0, 150.0), rec(4, 400.0, 460.0)]),
-            |c, k, _| got.push((c, k)),
+            |c, k, _, _| got.push((c, k)),
         );
         assert_eq!(got, [(entry.cost(at, clip()), None)]);
         assert_eq!(cache.summed(), 0, "the fast path reads no record");
+    }
+
+    #[test]
+    fn every_price_hands_back_its_entrys_dash_whole_or_culled() {
+        let at = (1000.0, 50.0);
+        let rec = |x0: f64, x1: f64| Record::new(2, Rect::new(x0, 100.0, x1, 110.0), 2.0, at, 0);
+        let pattern = Some([12.0, 15.0]);
+        let inside = Entry::new(4, Rect::new(100.0, 100.0, 460.0, 110.0), 4.0, at);
+        let past = Entry::new(4, Rect::new(-9000.0, 100.0, 150.0, 110.0), 4.0, at);
+        assert_eq!(inside.dash(), None, "a new entry strokes undashed");
+        let mut cache = PriceCache::default();
+        cache.begin(Key::new(1, 1.0, 2.0));
+        let mut got = Vec::new();
+        cache.costs(
+            0,
+            List::Rough,
+            at,
+            clip(),
+            |s| {
+                s.push(inside.with_dash(pattern), [rec(100.0, 150.0)]);
+                s.push(
+                    past.with_dash(pattern),
+                    [rec(-9000.0, -8000.0), rec(100.0, 150.0)],
+                );
+                s.push(past, [rec(-9000.0, -8000.0), rec(100.0, 150.0)]);
+            },
+            |_, k, _, d| got.push((k.is_some(), d)),
+        );
+        assert_eq!(got, [(false, pattern), (true, pattern), (true, None)]);
     }
 
     #[test]
@@ -596,7 +641,7 @@ mod tests {
             at,
             clip(),
             |s| s.push(entry, [off, on, band, past]),
-            |c, k, _| got.push((c, k)),
+            |c, k, _, _| got.push((c, k)),
         );
         let union = Rect::new(-21.0, 100.0, 150.0, 110.0);
         let l1 = (6.0 + 10.0) * (1.0 + L1_EPS);
@@ -619,7 +664,7 @@ mod tests {
             at,
             clip(),
             |s| s.push(straddle, [on, band]),
-            |c, k, _| got.push((c, k)),
+            |c, k, _, _| got.push((c, k)),
         );
         assert_eq!(got, [(straddle.cost(at, clip()), None)]);
         assert_eq!(wide.summed(), 0, "all kept: no record is summed");
@@ -631,7 +676,7 @@ mod tests {
             (at.0 - 1.0e6, at.1),
             clip(),
             |_| panic!("held"),
-            |c, k, _| got.push((c, k)),
+            |c, k, _, _| got.push((c, k)),
         );
         assert_eq!(got, [(PathCost::new(0, 0), Some(Kept::from([])))]);
         // A non-finite anchor keeps today's answer, which degrades the item.
@@ -642,7 +687,7 @@ mod tests {
             (f64::NAN, at.1),
             clip(),
             |_| panic!("held"),
-            |c, k, _| got.push((c, k)),
+            |c, k, _, _| got.push((c, k)),
         );
         assert_eq!(got, [(PathCost::MAX, None)]);
     }
@@ -668,7 +713,7 @@ mod tests {
             at,
             clip(),
             |s| s.push(entry, records),
-            |_, k, s| got.push((k, s)),
+            |_, k, s, _| got.push((k, s)),
         );
         assert_eq!(
             got,
@@ -689,10 +734,11 @@ mod tests {
     }
 
     #[test]
-    fn an_entry_is_64_bytes_and_a_record_56() {
+    fn an_entry_is_72_bytes_and_a_record_56() {
+        // The set's dash pattern rides on its entry, 8 B more, so a pan never walks for it.
         assert_eq!(
             std::mem::size_of::<Entry>(),
-            64,
+            72,
             "the memory bound assumes it"
         );
         assert_eq!(

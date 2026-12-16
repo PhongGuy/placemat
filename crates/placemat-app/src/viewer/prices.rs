@@ -2,9 +2,9 @@
 //!
 //! A walk's curves, L1 length and box relative to the item origin do not change with a pan, so
 //! one entry per set holds until the scene, the zoom or the device scale changes. Beside each
-//! entry sit its subpaths' records, so a set far larger than the canvas prices only the subpaths
-//! that reach it. The arenas are indexed by paint rank: 72 B per set plus 56 B per subpath plus
-//! 16 B per rank.
+//! entry sit its subpaths' records, walked only once the set crosses the canvas edge, so a set
+//! far larger than the canvas prices only the subpaths that reach it. The arenas are indexed by
+//! paint rank: 72 B per set plus 56 B per subpath plus 16 B per rank.
 
 use std::rc::Rc;
 
@@ -52,7 +52,8 @@ pub(crate) enum List {
     Outline = 1,
 }
 
-/// Where one list's entries sit in the arena; `EMPTY` marks a list not yet walked.
+/// Where one list's entries, or one entry's records, sit in the arena. `EMPTY` marks a list not
+/// yet walked or a set walked without records; `PENDING` a set whose records are not yet walked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Span {
     start: u32,
@@ -63,6 +64,10 @@ impl Span {
     const EMPTY: Span = Span {
         start: u32::MAX,
         len: 0,
+    };
+    const PENDING: Span = Span {
+        start: u32::MAX,
+        len: 1,
     };
 
     /// The span of `len` entries from `start`, or `None` when it does not fit u32 or its start
@@ -114,6 +119,15 @@ fn within(bounds: Rect, clip: Rect) -> bool {
         && bounds.y1 + CULL_PX <= clip.y1
 }
 
+/// Whether `bounds` is finite and, grown by CULL_PX, not wholly inside `clip`: the sets whose
+/// subpaths are worth culling.
+fn crosses(bounds: Rect, clip: Rect) -> bool {
+    [bounds.x0, bounds.y0, bounds.x1, bounds.y1]
+        .iter()
+        .all(|v| v.is_finite())
+        && !within(bounds, clip)
+}
+
 /// One subpath's walk: curves, device L1, device box relative to the item anchor, and the
 /// index into the set's unthinned ops at which its run opens.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -158,7 +172,7 @@ impl Entry {
             l1,
             rel,
             bracket,
-            records: Span::EMPTY,
+            records: Span::PENDING,
             dash: [0.0; 2],
         }
     }
@@ -198,20 +212,28 @@ pub(crate) struct Sets<'a> {
 }
 
 impl Sets<'_> {
-    /// Pushes `entry` with `records`, its subpaths in order; a span past u32 keeps no records,
-    /// so the set always prices whole.
+    /// Pushes `entry` with `records`, its subpaths in order, which mark the set walked; none
+    /// leaves its records pending until `PriceCache::costs` walks them.
     pub(crate) fn push(&mut self, mut entry: Entry, records: impl IntoIterator<Item = Record>) {
         let start = self.records.len();
         self.records.extend(records);
-        let len = self.records.len() - start;
-        entry.records = match Span::of(start, len) {
-            Some(span) if len > 0 => span,
-            _ => {
-                self.records.truncate(start);
-                Span::EMPTY
-            }
+        entry.records = match self.records.len() - start {
+            0 => Span::PENDING,
+            len => record_span(self.records, start, len),
         };
         self.entries.push(entry);
+    }
+}
+
+/// The span of the `len` records pushed from `start`; a span past u32 drops them, so the set
+/// always prices whole.
+fn record_span(records: &mut Vec<Record>, start: usize, len: usize) -> Span {
+    match Span::of(start, len) {
+        Some(span) if len > 0 => span,
+        _ => {
+            records.truncate(start);
+            Span::EMPTY
+        }
     }
 }
 
@@ -228,6 +250,9 @@ pub(crate) struct PriceCache {
     /// Records summed by the culled path, so tests can see the fast path read none.
     #[cfg(test)]
     summed: usize,
+    /// Sets whose records were walked, so tests can see which ones a frame walked.
+    #[cfg(test)]
+    walked: usize,
 }
 
 impl PriceCache {
@@ -262,7 +287,13 @@ impl PriceCache {
     /// filling on a miss as `list` does; the starts are Some exactly when the kept list is. A
     /// set wholly on the canvas, without records, with a non-finite box or whose every record
     /// touches the clip prices whole with no kept list. Otherwise only the records that touch
-    /// the clip are priced, over the union of their boxes.
+    /// the clip are priced, over the union of their boxes. `walk(i, out)` pushes the records
+    /// of the list's `i`th set in subpath order, at most once per set under a key and only when
+    /// its moved box crosses the clip; a walk that pushes none leaves the set pricing whole.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the fill, the walk and the reader are three parts of one pass"
+    )]
     pub(crate) fn costs(
         &mut self,
         rank: u32,
@@ -270,16 +301,33 @@ impl PriceCache {
         anchor: (f64, f64),
         clip: Rect,
         fill: impl FnOnce(&mut Sets<'_>),
+        mut walk: impl FnMut(usize, &mut Vec<Record>),
         mut each: impl FnMut(PathCost, Option<Kept>, Option<Starts>, Option<[f32; 2]>),
     ) {
         // Copy each entry out by index, so the arena stays free to borrow for its records.
         let span = self.span(rank, list, fill);
         let len = span.map_or(self.spill.len(), |s| s.len as usize);
         for i in 0..len {
-            let e = match span {
+            let mut e = match span {
                 Some(s) => self.entries[s.start as usize + i],
                 None => self.spill[i],
             };
+            // A pending set walks on the first frame it crosses the clip, appending its
+            // records to the arena's end; spilled sets are never pending.
+            if let Some(s) = span
+                && e.records == Span::PENDING
+                && crosses(moved(e.rel, anchor), clip)
+            {
+                let start = self.records.len();
+                walk(i, &mut self.records);
+                let len = self.records.len() - start;
+                e.records = record_span(&mut self.records, start, len);
+                self.entries[s.start as usize + i].records = e.records;
+                #[cfg(test)]
+                {
+                    self.walked += 1;
+                }
+            }
             let (cost, culled) = self.cost_of(&e, anchor, clip);
             let (kept, starts) = culled.unzip();
             each(cost, kept, starts, e.dash());
@@ -294,11 +342,8 @@ impl PriceCache {
         anchor: (f64, f64),
         clip: Rect,
     ) -> (PathCost, Option<(Kept, Starts)>) {
-        let whole = moved(e.rel, anchor);
-        let finite = [whole.x0, whole.y0, whole.x1, whole.y1]
-            .iter()
-            .all(|v| v.is_finite());
-        if e.records == Span::EMPTY || !finite || within(whole, clip) {
+        let held = e.records != Span::EMPTY && e.records != Span::PENDING;
+        if !held || !crosses(moved(e.rel, anchor), clip) {
             return (e.cost(anchor, clip), None);
         }
         let start = e.records.start as usize;
@@ -378,6 +423,12 @@ impl PriceCache {
     #[cfg(test)]
     pub(crate) fn summed(&self) -> usize {
         self.summed
+    }
+
+    /// How many sets have walked their records since the cache was made.
+    #[cfg(test)]
+    pub(crate) fn walked(&self) -> usize {
+        self.walked
     }
 
     /// How many records are held.
@@ -580,6 +631,7 @@ mod tests {
             at,
             clip(),
             |s| s.push(entry, [rec(3, 100.0, 150.0), rec(4, 400.0, 460.0)]),
+            |_, _| {},
             |c, k, _, _| got.push((c, k)),
         );
         assert_eq!(got, [(entry.cost(at, clip()), None)]);
@@ -610,6 +662,7 @@ mod tests {
                 );
                 s.push(past, [rec(-9000.0, -8000.0), rec(100.0, 150.0)]);
             },
+            |_, _| {},
             |_, k, _, d| got.push((k.is_some(), d)),
         );
         assert_eq!(got, [(false, pattern), (true, pattern), (true, None)]);
@@ -641,6 +694,7 @@ mod tests {
             at,
             clip(),
             |s| s.push(entry, [off, on, band, past]),
+            |_, _| {},
             |c, k, _, _| got.push((c, k)),
         );
         let union = Rect::new(-21.0, 100.0, 150.0, 110.0);
@@ -664,6 +718,7 @@ mod tests {
             at,
             clip(),
             |s| s.push(straddle, [on, band]),
+            |_, _| {},
             |c, k, _, _| got.push((c, k)),
         );
         assert_eq!(got, [(straddle.cost(at, clip()), None)]);
@@ -676,6 +731,7 @@ mod tests {
             (at.0 - 1.0e6, at.1),
             clip(),
             |_| panic!("held"),
+            |_, _| {},
             |c, k, _, _| got.push((c, k)),
         );
         assert_eq!(got, [(PathCost::new(0, 0), Some(Kept::from([])))]);
@@ -687,6 +743,7 @@ mod tests {
             (f64::NAN, at.1),
             clip(),
             |_| panic!("held"),
+            |_, _| {},
             |c, k, _, _| got.push((c, k)),
         );
         assert_eq!(got, [(PathCost::MAX, None)]);
@@ -713,12 +770,52 @@ mod tests {
             at,
             clip(),
             |s| s.push(entry, records),
+            |_, _| {},
             |_, k, s, _| got.push((k, s)),
         );
         assert_eq!(
             got,
             [(Some(Kept::from([1, 2])), Some(Starts::from([12, 30])))]
         );
+    }
+
+    #[test]
+    fn a_set_walks_its_records_only_when_it_crosses_the_clip_and_once_per_key() {
+        let at = (1000.0, 50.0);
+        let rec = |curves: u64, x0: f64, x1: f64, start: u32| {
+            Record::new(curves, Rect::new(x0, 100.0, x1, 110.0), 2.0, at, start)
+        };
+        let inside = Entry::new(3, Rect::new(100.0, 100.0, 150.0, 110.0), 2.0, at);
+        let crossing = Entry::new(10, Rect::new(-9000.0, 100.0, 150.0, 110.0), 4.0, at);
+        let mut cache = PriceCache::default();
+        cache.begin(Key::new(1, 1.0, 2.0));
+        let mut walks = Vec::new();
+        let mut got = Vec::new();
+        for _ in 0..2 {
+            cache.costs(
+                0,
+                List::Rough,
+                at,
+                clip(),
+                |s| {
+                    s.push(inside, []);
+                    s.push(crossing, []);
+                },
+                |i, out| {
+                    walks.push(i);
+                    out.extend([rec(7, -9000.0, -8000.0, 0), rec(3, 100.0, 150.0, 4)]);
+                },
+                |_, k, s, _| got.push((k, s)),
+            );
+        }
+        assert_eq!(
+            walks,
+            [1],
+            "only the crossing set walks, and only on its first frame"
+        );
+        assert_eq!(cache.records(), 2);
+        let culled = (Some(Kept::from([1])), Some(Starts::from([4])));
+        assert_eq!(got, [(None, None), culled.clone(), (None, None), culled]);
     }
 
     #[test]

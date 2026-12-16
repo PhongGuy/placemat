@@ -597,7 +597,8 @@ fn plan<'a>(
 
 /// Prices the sets an item at `natural` detail could paint: `rough` for Full, `outline` for
 /// Full or Simple; a dot prices nothing. `lookup` finds the element on the board, called at
-/// most once and only when a list misses.
+/// most once per call, when a list misses or a set first walks its records; so a frame whose
+/// lists all hit may still call it.
 fn price_sets<'b>(
     v: &Visible<'_>,
     natural: Detail,
@@ -616,13 +617,14 @@ fn price_sets<'b>(
     }
 }
 
-/// Prices every set of `list` of `v` in list order through `prices`. Only a miss calls
-/// `element` and walks its sets; an element gone from the board prices nothing.
+/// Prices every set of `list` of `v` in list order through `prices`. A miss walks every set
+/// whole, and a set crossing the canvas edge walks its subpaths once; only those call
+/// `element`. An element gone from the board prices nothing.
 fn cached_list<'b>(
     prices: &mut PriceCache,
     list: List,
     v: &Visible<'_>,
-    element: impl FnOnce() -> Option<&'b BoardItem>,
+    element: impl Fn() -> Option<&'b BoardItem>,
     view: View,
 ) -> Vec<Priced> {
     let sets = match list {
@@ -633,6 +635,7 @@ fn cached_list<'b>(
     // origin in device px and translated to wherever the item sits this frame.
     let (sx, sy) = view.camera.to_screen(v.origin);
     let anchor = (sx * view.scale, sy * view.scale);
+    let spine = v.geometry.spine.as_ref();
     let mut priced = Vec::with_capacity(sets.len());
     let mut parts = Vec::new();
     let mut starts = Vec::new();
@@ -645,27 +648,33 @@ fn cached_list<'b>(
             let Some(e) = element() else {
                 return;
             };
-            // Each set's subpaths are recorded beside it, so a later pan can cull them.
+            // Records are left pending: most sets never cross the canvas edge.
             for set in sets {
-                parts.clear();
-                let spine = v.geometry.spine.as_ref();
-                starts.clear();
-                let sh = shape_parts(
-                    set,
-                    spine,
-                    &e.stroke,
-                    v.origin,
-                    view,
-                    &mut parts,
-                    &mut starts,
-                );
-                let records = parts
-                    .iter()
-                    .zip(&starts)
-                    .map(|(p, &start)| Record::new(p.curves, p.bounds, p.l1, anchor, start));
+                let sh = shape(set, spine, &e.stroke, v.origin, view);
                 let entry = Entry::new(sh.curves, sh.bounds, sh.l1, anchor).with_dash(sh.dash);
-                out.push(entry, records);
+                out.push(entry, []);
             }
+        },
+        |i, out| {
+            let (Some(e), Some(set)) = (element(), sets.get(i)) else {
+                return;
+            };
+            parts.clear();
+            starts.clear();
+            shape_parts(
+                set,
+                spine,
+                &e.stroke,
+                v.origin,
+                view,
+                &mut parts,
+                &mut starts,
+            );
+            let records = parts
+                .iter()
+                .zip(&starts)
+                .map(|(p, &start)| Record::new(p.curves, p.bounds, p.l1, anchor, start));
+            out.extend(records);
         },
         |c, kept, starts, dash| {
             priced.push(Priced {
@@ -726,7 +735,6 @@ fn thin_step_of(set: &OpSet, stroke: &Stroke, zoom: f64, scale: f64) -> f64 {
 }
 
 /// Prices `set` as `path_of` builds it; `spine` is its geometry's, which thin ink paints.
-#[cfg(test)]
 fn shape(
     set: &OpSet,
     spine: Option<&OpSet>,
@@ -1727,6 +1735,44 @@ mod tests {
             p.grant = g;
         }
         planned
+    }
+
+    #[test]
+    fn records_are_walked_only_for_sets_that_cross_the_clip_once_per_key() {
+        // At fit every set lies inside the clip, so none walks its records.
+        for (name, board) in [
+            ("grid-1000", grid("grid-1000.board")),
+            ("limits", limits_board()),
+        ] {
+            let scene = Scene::build(&board, &MEASURE);
+            let mut prices = PriceCache::default();
+            plan(
+                &scene,
+                &board,
+                fitted(&scene),
+                None,
+                &BTreeSet::new(),
+                &mut prices,
+            );
+            assert_eq!(prices.records(), 0, "{name} at fit walks no records");
+            assert_eq!(prices.walked(), 0, "{name} at fit walks no records");
+        }
+        let board = extremes_board();
+        let scene = Scene::build(&board, &MEASURE);
+        let view = at_max_zoom(&scene);
+        let mut prices = PriceCache::default();
+        plan(&scene, &board, view, None, &BTreeSet::new(), &mut prices);
+        let (records, walked) = (prices.records(), prices.walked());
+        assert!(
+            records > 0 && walked > 0,
+            "extremes at zoom 30 walks the crossing sets"
+        );
+        plan(&scene, &board, view, None, &BTreeSet::new(), &mut prices);
+        assert_eq!(
+            (prices.records(), prices.walked()),
+            (records, walked),
+            "the same key walks none again"
+        );
     }
 
     fn grid(name: &str) -> Board {
@@ -5483,6 +5529,7 @@ mod tests {
             (0.0, 0.0),
             clip_of(view),
             |sets| sets.push(entry, [record(on), record(far)]),
+            |_, _| {},
             |c, k, _, _| got.push((c, k)),
         );
         let [(cost, kept)] = got.as_slice() else {

@@ -1059,8 +1059,9 @@ fn path_of(
     )
 }
 
-/// `path_of` with a kept list: only the `kept` subpaths paint, as they paint in the whole set.
-/// With `starts`, their runs are read from where each opens rather than by walking the set.
+/// `path_of` with a kept list: only the `kept` subpaths paint, as they paint in the whole set,
+/// and an empty list paints nothing before any trace. With `starts`, their runs are read from
+/// where each opens rather than by walking the set.
 #[expect(
     clippy::too_many_arguments,
     reason = "path_of's arguments, the kept list and its starts"
@@ -1076,6 +1077,10 @@ fn path_kept(
     kept: Option<&[u32]>,
     starts: Option<&[u32]>,
 ) -> Option<Path> {
+    // A culled set keeps nothing, so it skips the dash-length walk `traced` would pay.
+    if kept.is_some_and(<[u32]>::is_empty) {
+        return None;
+    }
     let painted = painted_ops(set, spine, stroke, origin, camera.zoom);
     let offset = offset_of(corner, camera.to_screen(painted.1));
     traced(set, stroke, painted, camera, scale).place(offset, kept, starts)
@@ -1210,7 +1215,8 @@ impl Traced<'_> {
     /// point is non-finite or the builder rejects them. With `kept`, only those subpaths are
     /// fed, none for an empty list; a dashed stroke feeds them dashed when a kept subpath is
     /// measured, nothing when only a culled one is, and undashed when none is. With `starts`,
-    /// the kept runs are read from where each opens, never walking the set.
+    /// the kept runs are read from where each opens; a dashed set still walks its culled runs
+    /// when no kept subpath is measured, and `traced` walks it whole for the dash length.
     fn place(
         &self,
         offset: (f32, f32),
@@ -1268,6 +1274,12 @@ impl Sink for Split {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many dash-length walks `traced` has run on this thread.
+    static DASH_WALKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// What `path_of` and `cached_path` both paint for `set`, given its `painted_ops`: thin ink
 /// its spine, thinned.
 fn traced<'a>(
@@ -1284,7 +1296,11 @@ fn traced<'a>(
         Paint::Stroke { width, .. } => {
             // The dash needs the path's screen length, so only a dashed stroke walks for it.
             let ops = paint::thinned(drawn.ops(), step);
-            let len = || paint::walk(ops, at, camera, scale).len as f32;
+            let len = || {
+                #[cfg(test)]
+                DASH_WALKS.with(|n| n.set(n.get() + 1));
+                paint::walk(ops, at, camera, scale).len as f32
+            };
             Look::Stroke(width, dash_of(painted, stroke, zoom, len))
         }
         Paint::Fill { nonzero } => Look::Fill(!nonzero),
@@ -1891,6 +1907,40 @@ mod tests {
             format!("{:?}", held(&[0])),
             "held: likewise"
         );
+    }
+
+    #[test]
+    fn an_empty_kept_list_paints_nothing_without_walking_a_dashed_set() {
+        let board = caps_board(20, "dotted");
+        let scene = Scene::build(&board, &MEASURE);
+        let view = fitted(&scene);
+        let (camera, scale, corner) = (view.camera, view.scale, (8.0, 40.0));
+        let walks = || DASH_WALKS.with(std::cell::Cell::get);
+        let mut dashed = 0;
+        for v in scene.visible(scene.bounds().unwrap()) {
+            let e = board.get(v.id).unwrap();
+            let spine = v.geometry.spine.as_ref();
+            for set in v.geometry.rough.iter().chain(&v.geometry.outline) {
+                let painted = painted_ops(set, spine, &e.stroke, v.origin, camera.zoom);
+                if !matches!(painted.2, Paint::Stroke { dashed: true, .. }) {
+                    continue;
+                }
+                dashed += 1;
+                let at = (set, spine, &e.stroke, v.origin, camera, corner, scale);
+                let before = walks();
+                let culled = path_kept(at.0, at.1, at.2, at.3, at.4, at.5, at.6, Some(&[]), None);
+                assert!(
+                    culled.is_none(),
+                    "empty list paints: {} {:?}",
+                    v.id,
+                    set.kind
+                );
+                assert_eq!(walks(), before, "empty list walks: {} {:?}", v.id, set.kind);
+                path_kept(at.0, at.1, at.2, at.3, at.4, at.5, at.6, Some(&[0]), None);
+                assert!(walks() > before, "kept list skips the walk: {}", v.id);
+            }
+        }
+        assert!(dashed > 0, "the board paints no dashed set");
     }
 
     #[test]

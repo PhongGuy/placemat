@@ -4182,6 +4182,77 @@ mod tests {
     }
 
     #[test]
+    fn a_set_culled_to_nothing_bins_no_visible_tile_unculled() {
+        type Case = (&'static str, Board, fn(&Scene) -> View);
+        let cases: [Case; 2] = [
+            (
+                "limits zoom 30 on element",
+                limits_board(),
+                on_first_element,
+            ),
+            ("extremes zoom 30", extremes_board(), at_max_zoom),
+        ];
+        for (name, board, at) in &cases {
+            let scene = Scene::build(board, &MEASURE);
+            for scale in [1.0, 2.0] {
+                let mut view = at(&scene);
+                view.scale = scale;
+                let planned = plan(
+                    &scene,
+                    board,
+                    view,
+                    None,
+                    &BTreeSet::new(),
+                    &mut PriceCache::default(),
+                );
+                let clip = ContentMask {
+                    bounds: Bounds::new(
+                        point(px(0.0), px(0.0)),
+                        size(px(view.viewport.0 as f32), px(view.viewport.1 as f32)),
+                    ),
+                };
+                let mut empty = 0;
+                for p in &planned {
+                    let e = board.get(p.item.id).unwrap();
+                    let spine = p.v.geometry.spine.as_ref();
+                    // Every priced set, whatever detail the item was granted.
+                    let rough = p.v.geometry.rough.iter().zip(&p.rough);
+                    let outline =
+                        p.v.geometry
+                            .outline
+                            .iter()
+                            .filter(|s| paint::simple_paints(s.kind));
+                    for (set, priced) in rough.chain(outline.zip(&p.simple)) {
+                        if !priced.kept.as_deref().is_some_and(<[u32]>::is_empty) {
+                            continue;
+                        }
+                        empty += 1;
+                        let Some(path) = path_of(
+                            set,
+                            spine,
+                            &e.stroke,
+                            p.v.origin,
+                            view.camera,
+                            (0.0, 0.0),
+                            scale,
+                        ) else {
+                            continue;
+                        };
+                        let ink = Background::from(Rgba::default());
+                        let tiles = PaintedPath::new(path, scale as f32, clip, ink).tile_count();
+                        assert_eq!(
+                            tiles, 0,
+                            "{name} x{scale}: {} {:?} is culled to nothing but bins {tiles} visible tiles",
+                            p.item.id, set.kind
+                        );
+                    }
+                }
+                assert!(empty > 0, "{name} x{scale}: some set is culled to nothing");
+            }
+        }
+    }
+
+    #[test]
     fn the_outline_cache_leaves_every_price_and_grant_alone() {
         let board = grid("grid-1000.board");
         let scene = Scene::build(&board, &MEASURE);

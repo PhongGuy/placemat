@@ -382,14 +382,16 @@ impl PriceCache {
         }
         let start = e.records.start as usize;
         let records = &self.records[start..start + e.records.len as usize];
-        let kept: Vec<u32> = (0_u32..)
-            .zip(records)
-            .filter(|(_, r)| touches(moved(r.rel, anchor), clip))
-            .map(|(i, _)| i)
-            .collect();
-        if kept.len() == records.len() {
+        // Decide before collecting, so a crossing set whose records all touch allocates nothing.
+        let touching = |r: &Record| touches(moved(r.rel, anchor), clip);
+        if records.iter().all(touching) {
             return (e.cost(anchor, clip), None);
         }
+        let kept: Vec<u32> = (0_u32..)
+            .zip(records)
+            .filter(|(_, r)| touching(r))
+            .map(|(i, _)| i)
+            .collect();
         #[cfg(test)]
         {
             self.summed += kept.len();

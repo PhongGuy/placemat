@@ -220,6 +220,7 @@ impl PriceCache {
     }
 
     /// The entries of `list` of the item at `rank`; on a miss `fill` pushes them, in set order.
+    #[cfg(test)]
     pub(crate) fn list(
         &mut self,
         rank: u32,

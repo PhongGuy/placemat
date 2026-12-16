@@ -127,6 +127,7 @@ impl Outline {
 
     /// The contours moved by `offset` as a gpui fill; None when a moved point is non-finite
     /// (checked before lyon sees it) or the builder rejects them.
+    #[cfg(test)]
     pub(crate) fn build(&self, offset: (f32, f32)) -> Option<Path> {
         let b = PathBuilder::from(lyon_path::Builder::with_capacity(
             self.segs.len(),
@@ -305,6 +306,7 @@ impl Placing {
     }
 
     /// Every seg of `segs` placed, then finished.
+    #[cfg(test)]
     fn all(mut self, segs: &[Seg]) -> Option<Path> {
         segs.iter().all(|s| self.seg(*s));
         self.finish()

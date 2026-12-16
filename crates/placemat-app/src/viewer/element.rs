@@ -36,7 +36,7 @@ use crate::viewer::outline::stroke_at;
 use crate::viewer::outline::{Measured, Outline, Placing, Seg, Sink, set_measured, stroke_part};
 use crate::viewer::outline_cache::{OutlineCache, Parts};
 use crate::viewer::paint;
-use crate::viewer::prices::{Entry, Kept, Key, List, PriceCache};
+use crate::viewer::prices::{Entry, Kept, Key, List, PriceCache, Record};
 use crate::viewer::text_edit::Hidden;
 
 /// The side of the square a `Dot`-detail element paints, in logical pixels.
@@ -615,6 +615,7 @@ fn cached_list<'b>(
     let (sx, sy) = view.camera.to_screen(v.origin);
     let anchor = (sx * view.scale, sy * view.scale);
     let mut priced = Vec::with_capacity(sets.len());
+    let mut parts = Vec::new();
     prices.costs(
         v.rank,
         list,
@@ -624,16 +625,22 @@ fn cached_list<'b>(
             let Some(e) = element() else {
                 return;
             };
+            // Each set's subpaths are recorded beside it, so a later pan can cull them.
             for set in sets {
-                let sh = shape(set, v.geometry.spine.as_ref(), &e.stroke, v.origin, view);
-                out.push(Entry::new(sh.curves, sh.bounds, sh.l1, anchor), []);
+                parts.clear();
+                let spine = v.geometry.spine.as_ref();
+                let sh = shape_parts(set, spine, &e.stroke, v.origin, view, &mut parts);
+                let records = parts
+                    .iter()
+                    .map(|p| Record::new(p.curves, p.bounds, p.l1, anchor));
+                out.push(Entry::new(sh.curves, sh.bounds, sh.l1, anchor), records);
             }
         },
-        |c, _| {
+        |c, kept| {
             priced.push(Priced {
                 bytes: c.bytes,
                 shade: c.shade,
-                kept: None,
+                kept,
             })
         },
     );
@@ -651,6 +658,7 @@ fn clip_of(view: View) -> Rect {
 }
 
 /// The set's curve bound, device box and L1 length, from one walk.
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct Shape {
     curves: u64,
     bounds: Rect,
@@ -683,6 +691,7 @@ fn thin_step_of(set: &OpSet, stroke: &Stroke, zoom: f64, scale: f64) -> f64 {
 }
 
 /// Prices `set` as `path_of` builds it; `spine` is its geometry's, which thin ink paints.
+#[cfg(test)]
 fn shape(
     set: &OpSet,
     spine: Option<&OpSet>,
@@ -695,19 +704,56 @@ fn shape(
     let step = thin_step_of(set, stroke, zoom, view.scale);
     let ops = paint::thinned(drawn.ops(), step);
     let w = paint::walk(ops, at, view.camera, view.scale);
+    let dash = dash_of(painted, stroke, zoom, || w.len as f32);
+    shape_of(&w, w.subpaths, painted, dash, view.scale)
+}
+
+/// `shape`'s whole-set Shape, bit for bit, from one `paint::walk_runs`; pushes one Shape per
+/// subpath (one subpath each, dashed as the whole set decides) to `parts`, in order.
+fn shape_parts(
+    set: &OpSet,
+    spine: Option<&OpSet>,
+    stroke: &Stroke,
+    origin: (f64, f64),
+    view: View,
+    parts: &mut Vec<Shape>,
+) -> Shape {
+    let zoom = view.camera.zoom;
+    let (drawn, at, painted) = painted_ops(set, spine, stroke, origin, zoom);
+    let step = thin_step_of(set, stroke, zoom, view.scale);
+    let ops = paint::thinned(drawn.ops(), step);
+    let mut walks = Vec::new();
+    let w = paint::walk_runs(ops, at, view.camera, view.scale, &mut walks);
+    let dash = dash_of(painted, stroke, zoom, || w.len as f32);
+    parts.extend(
+        walks
+            .iter()
+            .map(|part| shape_of(part, 1, painted, dash, view.scale)),
+    );
+    shape_of(&w, w.subpaths, painted, dash, view.scale)
+}
+
+/// The price of a walk painted as `painted` with `dash`, counting `subpaths` subpaths; the
+/// dash count comes from the walk's own length.
+fn shape_of(
+    w: &paint::Walk,
+    subpaths: u64,
+    painted: Paint,
+    dash: Option<[f32; 2]>,
+    scale: f64,
+) -> Shape {
     let len = w.len as f32;
     let (width, filled) = match painted {
         Paint::Stroke { width, .. } => (width, false),
         Paint::Fill { .. } | _ => (0.0, true),
     };
-    let dash = dash_of(painted, stroke, zoom, || len);
     let dashes = dash.map_or(0.0, |[on, off]| len / (on + off));
-    let s = view.scale;
+    let s = scale;
     // Fills list their own curves; strokes, thin ink included, their flattened outline.
     let curves = if filled {
         w.fill_curves
     } else {
-        stroke_curves(w.segments, w.subpaths, dashes, width)
+        stroke_curves(w.segments, subpaths, dashes, width)
     };
     // A stroke reaches half its width past the control points.
     let half = f64::from(width) / 2.0;
@@ -725,7 +771,7 @@ fn shape(
             w.l1 * s,
             f64::from(width) * s,
             w.segments,
-            w.subpaths,
+            subpaths,
             dashes,
             round_caps(width),
         )
@@ -751,7 +797,8 @@ fn dash_of(
 }
 
 /// `set`'s price from a fresh walk, which every cached price must cover and the painted
-/// listing must stay within.
+/// listing must stay within. With `kept`, each kept run is walked alone from the set's own
+/// ops and priced over the union of their boxes; an empty list prices zero.
 #[cfg(test)]
 fn price(
     set: &OpSet,
@@ -759,9 +806,40 @@ fn price(
     stroke: &Stroke,
     origin: (f64, f64),
     view: View,
+    kept: Option<&[u32]>,
 ) -> Priced {
-    let sh = shape(set, spine, stroke, origin, view);
-    let c = crate::viewer::budget::path_cost(sh.curves, sh.bounds, sh.l1, clip_of(view));
+    use crate::viewer::budget::{PathCost, path_cost};
+    let clip = clip_of(view);
+    let c = match kept {
+        None => {
+            let sh = shape(set, spine, stroke, origin, view);
+            path_cost(sh.curves, sh.bounds, sh.l1, clip)
+        }
+        Some(kept) => {
+            let zoom = view.camera.zoom;
+            let (drawn, at, painted) = painted_ops(set, spine, stroke, origin, zoom);
+            let step = thin_step_of(set, stroke, zoom, view.scale);
+            let ops = || paint::thinned(drawn.ops(), step);
+            let whole = paint::walk(ops(), at, view.camera, view.scale);
+            let dash = dash_of(painted, stroke, zoom, || whole.len as f32);
+            let mut sum: Option<(u64, f64, Rect)> = None;
+            for &i in kept {
+                let run = paint::runs(ops()).filter(|&(at_run, _)| at_run == i);
+                let w = paint::walk(run.map(|(_, op)| op), at, view.camera, view.scale);
+                let sh = shape_of(&w, 1, painted, dash, view.scale);
+                sum = Some(match sum {
+                    None => (sh.curves, sh.l1, sh.bounds),
+                    Some((c, l, u)) => {
+                        (c.saturating_add(sh.curves), l + sh.l1, u.union(&sh.bounds))
+                    }
+                });
+            }
+            match sum {
+                None => PathCost::new(0, 0),
+                Some((curves, l1, union)) => path_cost(curves, union, l1, clip),
+            }
+        }
+    };
     Priced {
         bytes: c.bytes,
         shade: c.shade,
@@ -1443,6 +1521,7 @@ mod tests {
     };
     use crate::viewer::measure::{HAND_FACE, PLAIN_FACE};
     use crate::viewer::outline_cache::Slot;
+    use crate::viewer::prices::Record;
 
     const VIEWPORT: (f64, f64) = (1280.0, 800.0);
     const SCALE: f64 = 2.0;
@@ -1655,6 +1734,10 @@ mod tests {
     ) -> Option<Path> {
         let painted = painted_ops(set, spine, stroke, origin, camera.zoom);
         let offset = offset_of(corner, camera.to_screen(painted.1));
+        // As `place`, an empty kept list paints no path.
+        if kept.is_some_and(<[u32]>::is_empty) {
+            return None;
+        }
         let mut parts = Parts::default();
         traced(set, stroke, painted, camera, scale).trace_parts(kept, &mut parts);
         let all: Vec<u32> = (0..parts.outlines.len() as u32).collect();
@@ -2200,21 +2283,20 @@ mod tests {
     #[test]
     fn one_element_at_full_zoom_on_a_large_display_paints_whole() {
         const LARGE: (f64, f64) = (2560.0, 1440.0);
-        let board = grid("grid-1000.board");
+        // A box wider than the display, so the hachure lines still on it overflow the pool.
+        let board = hachured_box(200);
         let scene = Scene::build(&board, &MEASURE);
         let mut view = fitted(&scene);
         view.viewport = LARGE;
-        view.camera = Framing::default().camera_for(scene.bounds(), LARGE);
-        let first = scene
-            .visible(view.camera.view(LARGE))
+        let id = scene
+            .visible(scene.bounds().unwrap())
             .next()
-            .map(|v| (v.id, (v.bounds.x0, v.bounds.y0)))
+            .map(|v| v.id)
             .unwrap();
-        let (id, corner) = first;
         view.camera = Camera::new(
             (
-                corner.0 - LARGE.0 / 2.0 / Camera::MAX_ZOOM,
-                corner.1 - LARGE.1 / 2.0 / Camera::MAX_ZOOM,
+                -LARGE.0 / 2.0 / Camera::MAX_ZOOM,
+                -LARGE.1 / 2.0 / Camera::MAX_ZOOM,
             ),
             Camera::MAX_ZOOM,
         );
@@ -2877,8 +2959,9 @@ mod tests {
                         &e.stroke,
                         p.v.origin,
                         view,
+                        cached.kept.as_deref(),
                     );
-                    let built = path_of(
+                    let built = path_kept(
                         set,
                         p.v.geometry.spine.as_ref(),
                         &e.stroke,
@@ -2886,6 +2969,7 @@ mod tests {
                         view.camera,
                         (0.0, 0.0),
                         view.scale,
+                        cached.kept.as_deref(),
                     );
                     let Some(path) = built else {
                         continue;
@@ -2897,6 +2981,12 @@ mod tests {
                         binned.overruns.push(format!(
                             "{name} {} {detail:?} {:?}: {real} bytes binned over an estimate of {}",
                             p.item.id, set.kind, estimate.bytes
+                        ));
+                    }
+                    if real > cached.bytes {
+                        binned.overruns.push(format!(
+                            "{name} {} {detail:?} {:?}: {real} bytes binned over the cached {}",
+                            p.item.id, set.kind, cached.bytes
                         ));
                     }
                     if (cached.shade as f64) < e1 || (estimate.shade as f64) < e1 {
@@ -3453,13 +3543,21 @@ mod tests {
                 };
                 for (index, set) in p.sets().enumerate() {
                     later_full += usize::from(index > 0 && p.grant.detail == Detail::Full);
-                    slots.insert((p.v.rank, list, u32::try_from(index).unwrap()));
+                    let kept = p.kept(index);
+                    // A set with nothing kept paints no path, so it takes no slot.
+                    if !kept.is_some_and(<[u32]>::is_empty) {
+                        slots.insert((p.v.rank, list, u32::try_from(index).unwrap()));
+                    }
                     let got = cached_path(&mut outlines, p, index, set, e, view, corner);
                     let (camera, scale) = (view.camera, view.scale);
                     let want = if settled {
-                        placed_path(set, spine, &e.stroke, p.v.origin, camera, corner, scale)
+                        placed_parts(
+                            set, spine, &e.stroke, p.v.origin, camera, corner, scale, kept,
+                        )
                     } else {
-                        path_of(set, spine, &e.stroke, p.v.origin, camera, corner, scale)
+                        path_kept(
+                            set, spine, &e.stroke, p.v.origin, camera, corner, scale, kept,
+                        )
                     };
                     assert_eq!(
                         format!("{got:?}"),
@@ -3485,6 +3583,116 @@ mod tests {
             held = slots;
         }
         assert!(later_full > 0, "the zoomed frames paint a second Full set");
+    }
+
+    #[test]
+    fn the_records_cover_the_set_box_bit_for_bit_and_count_its_subpaths() {
+        let boards = [
+            ("grid-1000", grid("grid-1000.board")),
+            ("limits", limits_board()),
+            ("extremes", extremes_board()),
+            ("stacked", three_of(&stacked_hachure_board())),
+        ];
+        let bits = |r: Rect| [r.x0, r.y0, r.x1, r.y1].map(f64::to_bits);
+        for (name, board) in &boards {
+            let scene = Scene::build(board, &MEASURE);
+            for at in [FIT, ZOOM, ZOOM_ON_ELEMENT] {
+                let view = (at.1)(&scene);
+                let zoom = view.camera.zoom;
+                for v in scene.visible(view.camera.view(view.viewport)) {
+                    let e = board.get(v.id).unwrap();
+                    let spine = v.geometry.spine.as_ref();
+                    let (sx, sy) = view.camera.to_screen(v.origin);
+                    let anchor = (sx * view.scale, sy * view.scale);
+                    for set in v.geometry.rough.iter().chain(&v.geometry.outline) {
+                        let mut parts = Vec::new();
+                        let whole = shape_parts(set, spine, &e.stroke, v.origin, view, &mut parts);
+                        assert_eq!(
+                            whole,
+                            shape(set, spine, &e.stroke, v.origin, view),
+                            "{name} {}: one walk, today's whole",
+                            v.id
+                        );
+                        let (drawn, _, painted) =
+                            painted_ops(set, spine, &e.stroke, v.origin, zoom);
+                        let filled = !matches!(painted, Paint::Stroke { .. });
+                        let step = thin_step_of(set, &e.stroke, zoom, view.scale);
+                        let segs =
+                            trace(paint::thinned(drawn.ops(), step), filled, zoom, view.scale);
+                        let traced = segs
+                            .iter()
+                            .enumerate()
+                            .filter(|(i, s)| *i == 0 || matches!(s, Seg::Move(..)))
+                            .count();
+                        assert_eq!(
+                            parts.len(),
+                            traced,
+                            "{name} {} {:?}: one record per traced subpath",
+                            v.id,
+                            set.kind
+                        );
+                        let union = parts
+                            .iter()
+                            .map(|p| Record::new(p.curves, p.bounds, p.l1, anchor).rel())
+                            .reduce(|a, b| {
+                                Rect::new(
+                                    a.x0.min(b.x0),
+                                    a.y0.min(b.y0),
+                                    a.x1.max(b.x1),
+                                    a.y1.max(b.y1),
+                                )
+                            });
+                        if let Some(u) = union {
+                            let rel =
+                                Entry::new(whole.curves, whole.bounds, whole.l1, anchor).rel();
+                            assert_eq!(
+                                bits(u),
+                                bits(rel),
+                                "{name} {} {:?} at {}",
+                                v.id,
+                                set.kind,
+                                at.0
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn only_a_set_reaching_past_the_canvas_gets_a_kept_list() {
+        let kept_lists = |board: &Board, at: fn(&Scene) -> View| -> Vec<Option<Kept>> {
+            let scene = Scene::build(board, &MEASURE);
+            plan(
+                &scene,
+                board,
+                at(&scene),
+                None,
+                &BTreeSet::new(),
+                &mut PriceCache::default(),
+            )
+            .iter()
+            .flat_map(|p| {
+                p.rough
+                    .iter()
+                    .chain(&p.simple)
+                    .map(|c| c.kept.clone())
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+        };
+        assert!(
+            kept_lists(&grid("grid-1000.board"), fitted)
+                .iter()
+                .all(Option::is_none),
+            "at fit every set lies inside"
+        );
+        let extremes = kept_lists(&extremes_board(), at_max_zoom);
+        assert!(
+            extremes.iter().any(Option::is_some),
+            "extremes at zoom 30 culls"
+        );
     }
 
     #[test]
@@ -4231,7 +4439,14 @@ mod tests {
                             sets.len()
                         );
                         for (i, (set, cached)) in sets.iter().zip(&cached).enumerate() {
-                            let fresh = price(set, spine, &e.stroke, v.origin, view);
+                            let fresh = price(
+                                set,
+                                spine,
+                                &e.stroke,
+                                v.origin,
+                                view,
+                                cached.kept.as_deref(),
+                            );
                             prop_assert!(
                                 cached.bytes >= fresh.bytes,
                                 "{} {list:?}[{i}] at {:?}: cached {} < fresh {}",

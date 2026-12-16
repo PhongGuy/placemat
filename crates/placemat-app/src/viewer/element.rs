@@ -3777,8 +3777,8 @@ mod tests {
                                         .is_some()
                                 })
                         };
-                        // Paths by `path_of`, the direct route master paints every frame, labels
-                        // left out, each flagged when ink.
+                        // Paths by `path_kept` with the plan's kept lists, the direct route master
+                        // paints every frame, labels left out, each flagged when ink.
                         let start = Instant::now();
                         let mut paths = Vec::new();
                         for (p, e, i, set) in painting() {

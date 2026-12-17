@@ -291,6 +291,15 @@ impl OpSet {
         }
     }
 
+    /// The ops from index `start` on, as `ops().skip(start)` yields them, without reading the
+    /// ones before; empty past the end.
+    pub fn ops_from(&self, start: usize) -> impl ExactSizeIterator<Item = Op> + Clone + '_ {
+        match &self.ops {
+            Ops::Single(ops) => Widen::Single(ops.get(start..).unwrap_or_default().iter()),
+            Ops::Double(ops) => Widen::Double(ops.get(start..).unwrap_or_default().iter()),
+        }
+    }
+
     /// Bytes of the stored op values: the op count times 28 in single storage or 56 in
     /// double. Allocation slack beyond the count is not included.
     #[must_use]

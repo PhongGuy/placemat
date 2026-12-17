@@ -69,6 +69,10 @@ debug = false
 [profile.test.package.placemat-core]
 opt-level = 3
 
+# The viewer's binning oracles run GPUI's path binning on every set; optimised, they take a fraction of the time.
+[profile.test.package.gpui-pre]
+opt-level = 3
+
 [profile.release]
 strip = true
 lto = "thin"

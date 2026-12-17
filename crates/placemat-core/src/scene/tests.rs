@@ -578,3 +578,24 @@ fn a_cut_label_counts_its_mark_and_tail_tag_as_glyphs() {
     // 256 kept chars, the ellipsis and the eight chars of `<U+202E>`.
     assert_eq!(label.glyphs(), 256 + 1 + 8);
 }
+
+#[test]
+fn ops_from_reads_the_ops_from_an_index_in_either_storage() {
+    let ops = |x: f64| vec![Op::Move(x, 0.0), Op::Line(1.0, 2.0), Op::Line(3.0, 4.0)];
+    // 0.1 does not survive f32, so the second set is stored in f64.
+    let (single, double) = (
+        OpSet::new(SetKind::Stroke, ops(0.0)),
+        OpSet::new(SetKind::Stroke, ops(0.1)),
+    );
+    for set in [&single, &double] {
+        for start in 0..=4 {
+            let want: Vec<Op> = set.ops().skip(start).collect();
+            assert_eq!(set.ops_from(start).len(), want.len(), "from {start}");
+            assert_eq!(
+                set.ops_from(start).collect::<Vec<_>>(),
+                want,
+                "from {start}"
+            );
+        }
+    }
+}

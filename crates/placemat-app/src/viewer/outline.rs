@@ -67,35 +67,18 @@ impl Outline {
     /// `path` stroked as gpui-pre strokes, dashed `[on, off]` when given; nonzero. Empty when
     /// tiny-skia makes nothing of it or a point is non-finite.
     pub(crate) fn stroke(path: &[Seg], width: f32, dash: Option<[f32; 2]>) -> Self {
-        if !path.iter().all(Seg::is_finite) {
+        let Some(p) = skia_path(path) else {
             return Self::default();
-        }
-        // The same tiny-skia calls GPUI makes from its lyon path; lyon turns a draw before
-        // any move into a move to that draw's end, so the skia path starts there too.
-        let points = path
-            .iter()
-            .map(|s| match s {
-                Seg::Move(..) | Seg::Line(..) => 1,
-                Seg::Quad(_) => 2,
-                Seg::Cubic(_) => 3,
-                Seg::Close => 0,
-            })
-            .sum();
-        let mut b = tiny_skia_path::PathBuilder::with_capacity(path.len(), points);
-        let mut started = false;
-        for seg in path {
-            match *seg {
-                Seg::Move(x, y) => b.move_to(x, y),
-                Seg::Line(x, y) if !started => b.move_to(x, y),
-                Seg::Quad([.., x, y]) if !started => b.move_to(x, y),
-                Seg::Cubic([.., x, y]) if !started => b.move_to(x, y),
-                Seg::Line(x, y) => b.line_to(x, y),
-                Seg::Quad([cx, cy, x, y]) => b.quad_to(cx, cy, x, y),
-                Seg::Cubic([ax, ay, bx, by, x, y]) => b.cubic_to(ax, ay, bx, by, x, y),
-                Seg::Close => b.close(),
-            }
-            started |= *seg != Seg::Close;
-        }
+        };
+        let p = match dash.and_then(skia_dash) {
+            Some(d) => p.dash(&d, STROKE_RESOLUTION_SCALE).unwrap_or(p),
+            None => p,
+        };
+        Self::outline_of(&p, width)
+    }
+
+    /// The skia path `p` stroked as the canvas strokes, as a nonzero fill.
+    fn outline_of(p: &tiny_skia_path::Path, width: f32) -> Self {
         let line_cap = if round_caps(width) {
             LineCap::Round
         } else {
@@ -108,16 +91,7 @@ impl Outline {
             line_join: LineJoin::Bevel,
             dash: None,
         };
-        let outline = b
-            .finish()
-            .map(
-                |p| match dash.and_then(|[on, off]| StrokeDash::new(vec![on, off], 0.0)) {
-                    Some(d) => p.dash(&d, STROKE_RESOLUTION_SCALE).unwrap_or(p),
-                    None => p,
-                },
-            )
-            .and_then(|p| p.stroke(&stroke, STROKE_RESOLUTION_SCALE));
-        let Some(outline) = outline else {
+        let Some(outline) = p.stroke(&stroke, STROKE_RESOLUTION_SCALE) else {
             return Self::default();
         };
         // One seg per verb, so the outline's length reserves exactly.
@@ -132,23 +106,136 @@ impl Outline {
         Self::fill(segs, false)
     }
 
+    /// Every part's segs placed at `offset` as one GPUI fill, in order, under the first part's
+    /// rule (nonzero when there is none); None as `build` refuses.
+    pub(crate) fn build_all<'a>(
+        parts: impl Iterator<Item = &'a Outline> + Clone,
+        offset: (f32, f32),
+    ) -> Option<Path> {
+        let even_odd = parts.clone().next().is_some_and(|o| o.even_odd);
+        let mut segs = parts.flat_map(|o| o.segs.iter());
+        let b = PathBuilder::from(lyon_path::Builder::with_capacity(
+            segs.clone().count(),
+            segs.clone().map(ctrl_points).sum(),
+        ));
+        let mut placing = Placing::new(b.with_style(fill_style(even_odd)), offset)?;
+        // A refused seg marks the placing failed, so finish reports it.
+        segs.all(|s| placing.seg(*s));
+        placing.finish()
+    }
+
     /// The contours moved by `offset` as a gpui fill; None when a moved point is non-finite
     /// (checked before lyon sees it) or the builder rejects them.
+    #[cfg(test)]
     pub(crate) fn build(&self, offset: (f32, f32)) -> Option<Path> {
-        let ctrl_points = self
-            .segs
-            .iter()
-            .map(|s| match s {
-                Seg::Quad(_) => 1,
-                Seg::Cubic(_) => 2,
-                Seg::Move(..) | Seg::Line(..) | Seg::Close => 0,
-            })
-            .sum();
         let b = PathBuilder::from(lyon_path::Builder::with_capacity(
             self.segs.len(),
-            ctrl_points,
+            self.segs.iter().map(ctrl_points).sum(),
         ));
         Placing::new(b.with_style(fill_style(self.even_odd)), offset)?.all(&self.segs)
+    }
+}
+
+/// Lyon's control points for `s`, to reserve a builder exactly.
+fn ctrl_points(s: &Seg) -> usize {
+    match s {
+        Seg::Quad(_) => 1,
+        Seg::Cubic(_) => 2,
+        Seg::Move(..) | Seg::Line(..) | Seg::Close => 0,
+    }
+}
+
+/// `path` as the skia path GPUI makes from its lyon path; None when a point is non-finite or
+/// tiny-skia builds nothing. Lyon turns a draw before any move into a move to that draw's
+/// end, so the skia path starts there too.
+fn skia_path(path: &[Seg]) -> Option<tiny_skia_path::Path> {
+    if !path.iter().all(Seg::is_finite) {
+        return None;
+    }
+    let points = path
+        .iter()
+        .map(|s| match s {
+            Seg::Move(..) | Seg::Line(..) => 1,
+            Seg::Quad(_) => 2,
+            Seg::Cubic(_) => 3,
+            Seg::Close => 0,
+        })
+        .sum();
+    let mut b = tiny_skia_path::PathBuilder::with_capacity(path.len(), points);
+    let mut started = false;
+    for seg in path {
+        match *seg {
+            Seg::Move(x, y) => b.move_to(x, y),
+            Seg::Line(x, y) if !started => b.move_to(x, y),
+            Seg::Quad([.., x, y]) if !started => b.move_to(x, y),
+            Seg::Cubic([.., x, y]) if !started => b.move_to(x, y),
+            Seg::Line(x, y) => b.line_to(x, y),
+            Seg::Quad([cx, cy, x, y]) => b.quad_to(cx, cy, x, y),
+            Seg::Cubic([ax, ay, bx, by, x, y]) => b.cubic_to(ax, ay, bx, by, x, y),
+            Seg::Close => b.close(),
+        }
+        started |= *seg != Seg::Close;
+    }
+    b.finish()
+}
+
+/// The `[on, off]` dash GPUI hands tiny-skia; None when tiny-skia refuses it.
+fn skia_dash([on, off]: [f32; 2]) -> Option<StrokeDash> {
+    StrokeDash::new(vec![on, off], 0.0)
+}
+
+/// `path` dashed alone, or None when the dash yields nothing for it.
+fn dashed(path: &[Seg], dash: [f32; 2]) -> Option<tiny_skia_path::Path> {
+    skia_path(path)?.dash(&skia_dash(dash)?, STROKE_RESOLUTION_SCALE)
+}
+
+/// Where a dashed set's first measured subpath was found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Measured {
+    /// Among the kept subpaths.
+    Kept,
+    /// Only among the culled ones.
+    Other,
+    /// In no subpath, so the whole set strokes undashed.
+    Nowhere,
+}
+
+/// Whether tiny-skia's dash yields anything for `path` alone, the public stand-in for its
+/// private contour measure; false when the path builds nothing or a point is non-finite.
+pub(crate) fn measured(path: &[Seg], dash: [f32; 2]) -> bool {
+    dashed(path, dash).is_some()
+}
+
+/// Scans `kept` in order and stops at the first measured subpath; calls `rest` (every other
+/// subpath, traced in one pass) only when none of `kept` is measured.
+pub(crate) fn set_measured<'a>(
+    kept: impl IntoIterator<Item = &'a [Seg]>,
+    dash: [f32; 2],
+    rest: impl FnOnce() -> Vec<Vec<Seg>>,
+) -> Measured {
+    if kept.into_iter().any(|p| measured(p, dash)) {
+        Measured::Kept
+    } else if rest().iter().any(|p| measured(p, dash)) {
+        Measured::Other
+    } else {
+        Measured::Nowhere
+    }
+}
+
+/// One subpath stroked as it strokes inside its whole set. Undashed: `Outline::stroke`. Dashed
+/// in a measured set: dashed when this subpath is measured, else empty, since the whole set's
+/// dash drops it. Dashed in an unmeasured set: undashed, as the whole set falls back.
+pub(crate) fn stroke_part(
+    path: &[Seg],
+    width: f32,
+    dash: Option<[f32; 2]>,
+    set_measured: bool,
+) -> Outline {
+    match dash {
+        Some(d) if set_measured => dashed(path, d)
+            .map(|p| Outline::outline_of(&p, width))
+            .unwrap_or_default(),
+        _ => Outline::stroke(path, width, None),
     }
 }
 
@@ -218,6 +305,7 @@ impl Placing {
     }
 
     /// Every seg of `segs` placed, then finished.
+    #[cfg(test)]
     fn all(mut self, segs: &[Seg]) -> Option<Path> {
         segs.iter().all(|s| self.seg(*s));
         self.finish()
@@ -273,7 +361,7 @@ mod tests {
     };
     use placemat_core::scene::{HAIRLINE_PX, round_caps};
 
-    use super::{Outline, Seg, stroke_at};
+    use super::{Measured, Outline, Seg, measured, set_measured, stroke_at, stroke_part};
 
     fn push(b: &mut PathBuilder, segs: &[Seg]) {
         let at = |x: f32, y: f32| point(px(x), px(y));
@@ -590,5 +678,170 @@ mod tests {
             Outline::fill(edge, false).build((f32::MAX, 0.0)).is_none(),
             "a place that overflows is rejected"
         );
+    }
+
+    /// `segs` cut before every Move but a leading one, as subpaths are numbered.
+    fn split(segs: &[Seg]) -> Vec<Vec<Seg>> {
+        let mut parts: Vec<Vec<Seg>> = Vec::new();
+        for (i, s) in segs.iter().enumerate() {
+            if i == 0 || matches!(s, Seg::Move(..)) {
+                parts.push(Vec::new());
+            }
+            parts.last_mut().unwrap().push(*s);
+        }
+        parts
+    }
+
+    fn whole(segs: &[Seg], width: f32, dash: Option<[f32; 2]>) -> String {
+        format!("{:?}", Outline::stroke(segs, width, dash).build((0.0, 0.0)))
+    }
+
+    /// The `kept` subpaths of `segs` stroked one by one, as the cache holds them, built as one path.
+    fn by_parts(segs: &[Seg], kept: &[usize], width: f32, dash: Option<[f32; 2]>) -> String {
+        let parts = split(segs);
+        let found = match dash {
+            Some(d) => set_measured(kept.iter().map(|&i| parts[i].as_slice()), d, || {
+                (0..parts.len())
+                    .filter(|i| !kept.contains(i))
+                    .map(|i| parts[i].clone())
+                    .collect()
+            }),
+            None => Measured::Nowhere,
+        };
+        let outlines: Vec<Outline> = kept
+            .iter()
+            .map(|&i| stroke_part(&parts[i], width, dash, found != Measured::Nowhere))
+            .collect();
+        let refs: Vec<&Outline> = outlines.iter().collect();
+        format!("{:?}", Outline::build_all(refs.iter().copied(), (0.0, 0.0)))
+    }
+
+    #[test]
+    fn subpaths_stroked_alone_concatenate_to_the_whole_stroke() {
+        use Seg::{Line, Move};
+        // A draw before the first Move, and a lone Move between two runs.
+        let leading = vec![
+            Line(30.0, 4.0),
+            Line(30.0, 40.0),
+            Move(50.0, 50.0),
+            Line(90.0, 50.0),
+            Line(90.0, 80.0),
+        ];
+        let lone = vec![
+            Move(0.0, 0.0),
+            Line(50.0, 0.0),
+            Move(70.0, 70.0),
+            Move(100.0, 0.0),
+            Line(150.0, 0.0),
+        ];
+        let sets = [(polyline(), 3), (leading, 2), (lone, 3), (spine(), 1)];
+        let looks = [
+            (2.0, None),
+            (6.0, None),
+            (2.5, Some([10.0, 12.5])),
+            (6.0, Some([4.5, 24.0])),
+        ];
+        for (segs, n) in &sets {
+            assert_eq!(split(segs).len(), *n, "{segs:?}");
+            let all: Vec<usize> = (0..*n).collect();
+            for (width, dash) in looks {
+                assert_eq!(
+                    by_parts(segs, &all, width, dash),
+                    whole(segs, width, dash),
+                    "{segs:?} {width} {dash:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_zero_length_subpath_of_a_dashed_set_paints_nothing_kept_alone_or_mixed_in() {
+        use Seg::{Line, Move};
+        let (width, dash) = (6.0, [10.0, 12.5]);
+        assert!(
+            round_caps(width),
+            "alone and undashed it would paint a round dot"
+        );
+        let segs = vec![
+            Move(0.0, 0.0),
+            Line(200.0, 0.0),
+            Move(50.0, 50.0),
+            Line(50.0, 50.0),
+            Move(0.0, 100.0),
+            Line(200.0, 100.0),
+        ];
+        let parts = split(&segs);
+        assert!(!measured(&parts[1], dash), "the dot has no length to dash");
+        assert!(measured(&parts[0], dash) && measured(&parts[2], dash));
+        assert_eq!(
+            by_parts(&segs, &[0, 1, 2], width, Some(dash)),
+            whole(&segs, width, Some(dash)),
+            "all kept"
+        );
+        assert_eq!(
+            by_parts(&segs, &[0, 1], width, Some(dash)),
+            whole(&parts[0], width, Some(dash)),
+            "mixed in, it adds nothing"
+        );
+        assert_eq!(
+            by_parts(&segs, &[1], width, Some(dash)),
+            whole(&[], width, None),
+            "kept alone, a culled subpath is measured"
+        );
+        assert_ne!(
+            whole(&parts[1], width, Some(dash)),
+            whole(&[], width, None),
+            "Outline::stroke alone falls back to a dot"
+        );
+    }
+
+    #[test]
+    fn a_dashed_set_with_no_measured_subpath_strokes_undashed() {
+        use Seg::{Line, Move};
+        let (width, dash) = (6.0, [10.0, 12.5]);
+        let segs = vec![
+            Move(5.0, 5.0),
+            Line(5.0, 5.0),
+            Move(60.0, 5.0),
+            Line(60.0, 5.0),
+        ];
+        let parts = split(&segs);
+        assert_eq!(
+            whole(&segs, width, Some(dash)),
+            whole(&segs, width, None),
+            "tiny-skia's dash yields nothing"
+        );
+        assert_eq!(
+            by_parts(&segs, &[0, 1], width, Some(dash)),
+            whole(&segs, width, Some(dash))
+        );
+        assert_eq!(
+            by_parts(&segs, &[1], width, Some(dash)),
+            whole(&parts[1], width, None),
+            "kept alone, still undashed"
+        );
+    }
+
+    #[test]
+    fn the_scan_reads_the_other_subpaths_only_when_no_kept_one_is_measured() {
+        let dash = [10.0, 12.5];
+        let line = [Seg::Move(0.0, 0.0), Seg::Line(200.0, 0.0)];
+        let dot = [Seg::Move(5.0, 5.0), Seg::Line(5.0, 5.0)];
+        let mut read = 0;
+        let found = set_measured([&dot[..], &line[..]], dash, || {
+            read += 1;
+            vec![line.to_vec()]
+        });
+        assert_eq!((found, read), (Measured::Kept, 0));
+        let found = set_measured([&dot[..]], dash, || {
+            read += 1;
+            vec![dot.to_vec(), line.to_vec()]
+        });
+        assert_eq!((found, read), (Measured::Other, 1));
+        let found = set_measured([&dot[..]], dash, || {
+            read += 1;
+            vec![dot.to_vec()]
+        });
+        assert_eq!((found, read), (Measured::Nowhere, 2));
     }
 }

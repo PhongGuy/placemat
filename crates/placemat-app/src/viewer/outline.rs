@@ -108,20 +108,19 @@ impl Outline {
 
     /// Every part's segs placed at `offset` as one GPUI fill, in order, under the first part's
     /// rule (nonzero when there is none); None as `build` refuses.
-    pub(crate) fn build_all(parts: &[&Outline], offset: (f32, f32)) -> Option<Path> {
-        let segs = parts.iter().flat_map(|o| o.segs.iter());
+    pub(crate) fn build_all<'a>(
+        parts: impl Iterator<Item = &'a Outline> + Clone,
+        offset: (f32, f32),
+    ) -> Option<Path> {
+        let even_odd = parts.clone().next().is_some_and(|o| o.even_odd);
+        let mut segs = parts.flat_map(|o| o.segs.iter());
         let b = PathBuilder::from(lyon_path::Builder::with_capacity(
             segs.clone().count(),
             segs.clone().map(ctrl_points).sum(),
         ));
-        let even_odd = parts.first().is_some_and(|o| o.even_odd);
         let mut placing = Placing::new(b.with_style(fill_style(even_odd)), offset)?;
         // A refused seg marks the placing failed, so finish reports it.
-        for s in segs {
-            if !placing.seg(*s) {
-                break;
-            }
-        }
+        segs.all(|s| placing.seg(*s));
         placing.finish()
     }
 
@@ -714,7 +713,7 @@ mod tests {
             .map(|&i| stroke_part(&parts[i], width, dash, found != Measured::Nowhere))
             .collect();
         let refs: Vec<&Outline> = outlines.iter().collect();
-        format!("{:?}", Outline::build_all(&refs, (0.0, 0.0)))
+        format!("{:?}", Outline::build_all(refs.iter().copied(), (0.0, 0.0)))
     }
 
     #[test]

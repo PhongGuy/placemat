@@ -22,11 +22,12 @@ pub(crate) struct Parts {
 /// The last build: the offset bits and kept list it was placed with, and what it gave.
 type Built = ((u32, u32), Option<Box<[u32]>>, Option<Path>);
 
-/// One set's held parts, the frame it was last asked for, and its last build (a build that
-/// gave nothing is remembered too).
+/// One set's held parts, whether every slot of them is traced, the frame it was last asked
+/// for, and its last build (a build that gave nothing is remembered too).
 #[derive(Debug)]
 struct Held {
     parts: Parts,
+    whole: bool,
     frame: u64,
     built: Option<Built>,
 }
@@ -83,20 +84,24 @@ impl OutlineCache {
             fresh = true;
             Held {
                 parts: Parts::default(),
+                whole: false,
                 frame,
                 built: None,
             }
         });
         held.frame = frame;
+        // Outlines change only in `trace`, so whether every slot is filled is learned there
+        // and an unculled set skips the scan on every later ask.
         let outlines = &held.parts.outlines;
         let missing = match kept {
             Some(kept) => kept
                 .iter()
                 .any(|&i| outlines.get(i as usize).is_none_or(Option::is_none)),
-            None => outlines.iter().any(Option::is_none),
+            None => !held.whole,
         };
         if fresh || missing {
             trace(&mut held.parts);
+            held.whole = held.parts.outlines.iter().all(Option::is_some);
             // The last build may have dropped an outline this trace filled.
             held.built = None;
         }
@@ -112,14 +117,14 @@ impl OutlineCache {
             return path.clone();
         }
         let outlines = &held.parts.outlines;
-        let picked: Vec<&Outline> = match kept {
-            Some(kept) => kept
-                .iter()
-                .filter_map(|&i| outlines.get(i as usize).and_then(Option::as_ref))
-                .collect(),
-            None => outlines.iter().flatten().collect(),
+        let path = match kept {
+            Some(kept) => Outline::build_all(
+                kept.iter()
+                    .filter_map(|&i| outlines.get(i as usize).and_then(Option::as_ref)),
+                offset,
+            ),
+            None => Outline::build_all(outlines.iter().flatten(), offset),
         };
-        let path = Outline::build_all(&picked, offset);
         held.built = Some((bits, kept.map(Box::from), path.clone()));
         #[cfg(test)]
         {
@@ -406,7 +411,7 @@ mod tests {
             format!("{wider:?}"),
             format!(
                 "{:?}",
-                Outline::build_all(&[&part(0), &part(1)], (5.0, 5.0))
+                Outline::build_all([&part(0), &part(1)].into_iter(), (5.0, 5.0))
             )
         );
         cache.path(A, (5.0, 5.0), None, |_| panic!("held"), no_direct);
@@ -422,7 +427,7 @@ mod tests {
         let short = cache.path(A, (0.0, 0.0), Some(BOTH), first_only, no_direct);
         let both = |parts: &mut Parts| parts.outlines = vec![Some(part(0)), Some(part(1))];
         let full = cache.path(A, (0.0, 0.0), Some(BOTH), both, no_direct);
-        let want = Outline::build_all(&[&part(0), &part(1)], (0.0, 0.0));
+        let want = Outline::build_all([&part(0), &part(1)].into_iter(), (0.0, 0.0));
         assert_ne!(format!("{short:?}"), format!("{want:?}"));
         assert_eq!(
             format!("{full:?}"),
@@ -457,5 +462,41 @@ mod tests {
             (2, 1),
             "two traces, one slot first traced"
         );
+    }
+
+    #[test]
+    fn an_unculled_set_traces_once_and_each_new_offset_builds_every_part() {
+        let mut cache = settled(Key::new(1, 1.0, 1.0));
+        let both = |parts: &mut Parts| parts.outlines = vec![Some(part(0)), Some(part(1))];
+        cache.path(A, (0.0, 0.0), None, both, no_direct);
+        for x in 1..4_u8 {
+            let offset = (f32::from(x), 0.0);
+            let got = cache.path(A, offset, None, |_| panic!("held"), no_direct);
+            let want = Outline::build_all([&part(0), &part(1)].into_iter(), offset);
+            assert_eq!(format!("{got:?}"), format!("{want:?}"), "offset {offset:?}");
+        }
+        assert_eq!((cache.traces(), cache.builds()), (1, 4));
+    }
+
+    #[test]
+    fn an_unculled_trace_that_leaves_a_hole_is_traced_again_until_filled() {
+        let mut cache = settled(Key::new(1, 1.0, 1.0));
+        let calls = Cell::new(0);
+        let holed = |parts: &mut Parts| {
+            calls.set(calls.get() + 1);
+            parts.outlines = vec![Some(part(0)), None];
+        };
+        cache.path(A, (0.0, 0.0), None, holed, no_direct);
+        cache.path(A, (1.0, 0.0), None, holed, no_direct);
+        assert_eq!(calls.get(), 2, "a hole reads as missing on every ask");
+        let both = |parts: &mut Parts| parts.outlines = vec![Some(part(0)), Some(part(1))];
+        let full = cache.path(A, (2.0, 0.0), None, both, no_direct);
+        let want = Outline::build_all([&part(0), &part(1)].into_iter(), (2.0, 0.0));
+        assert_eq!(
+            format!("{full:?}"),
+            format!("{want:?}"),
+            "built from the filled trace"
+        );
+        cache.path(A, (3.0, 0.0), None, |_| panic!("whole"), no_direct);
     }
 }

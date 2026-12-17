@@ -1923,7 +1923,7 @@ mod tests {
             .iter()
             .filter_map(|&i| parts.outlines.get(i as usize)?.as_ref())
             .collect();
-        Outline::build_all(&refs, offset)
+        Outline::build_all(refs.iter().copied(), offset)
     }
 
     /// `set`'s dash pattern from a fresh walk of the whole set, as `path_of` decides it.

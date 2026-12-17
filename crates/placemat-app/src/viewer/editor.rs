@@ -523,16 +523,8 @@ impl BoardEditor {
             );
             state.focus(window, cx);
         });
-        // The overlay sits on world coordinates, so a resize must not refit under it. `place`
-        // would keep an equal Fitted framing, so the pin is set as Placed directly.
-        let framing = self.view.framing.get();
-        let unpin = match framing {
-            Framing::Fitted { camera, .. } => {
-                self.view.framing.set(Framing::Placed(camera));
-                Some(framing)
-            }
-            Framing::Unfitted | Framing::Placed(_) | _ => None,
-        };
+        // The overlay sits on world coordinates, so a resize must not refit under it.
+        let unpin = self.pin_view();
         // Losing the focus commits; a refusal leaves the overlay showing, unfocused. Leaving the
         // window blurs too, and a commit then hands the board the focus it returns to.
         let blur = cx.on_blur(&input.focus_handle(cx), window, |this, window, cx| {
@@ -578,24 +570,44 @@ impl BoardEditor {
         // target says the text was dropped; a refusal keeps the session open with its reason.
         let after = match ending(&self.doc, &session.target, &value) {
             Ending::Refused(why) => Err(why),
-            Ending::Apply(edit) => land(&mut self.doc, edit, &*self.measure).map(|_| None),
-            Ending::Nothing => Ok(self.edit_error.take()),
-            Ending::Gone => Ok(Some(GONE.into())),
+            Ending::Apply(edit) => {
+                land(&mut self.doc, edit, &*self.measure).map(|changed| (None, changed))
+            }
+            Ending::Nothing => Ok((self.edit_error.take(), false)),
+            Ending::Gone => Ok((Some(GONE.into()), false)),
         };
         cx.notify();
-        match after {
+        let changed = match after {
             Err(why) => {
                 self.edit_error = Some(why);
                 return false;
             }
-            Ok(banner) => self.edit_error = banner,
-        }
+            Ok((banner, changed)) => {
+                self.edit_error = banner;
+                changed
+            }
+        };
+        // A landed edit keeps the view pinned for good; only an ending that changed nothing
+        // hands the camera back to the fit.
         if let Some(session) = self.text.take() {
-            self.release_pin(session.unpin);
+            if changed {
+                self.pin_view();
+            } else {
+                self.release_pin(session.unpin);
+            }
         }
         let effect = self.tools.text_ended();
         self.effect(effect, cx);
         true
+    }
+
+    /// Stops the fit following the canvas size, so the view stays put once a change has
+    /// landed on the board; returns the fit it replaced, if any.
+    fn pin_view(&self) -> Option<Framing> {
+        let mut framing = self.view.framing.get();
+        let fitted = framing.pin();
+        self.view.framing.set(framing);
+        fitted
     }
 
     /// Hands the camera back to the fit `unpin` saved, unless the user moved it since the pin.
@@ -710,6 +722,9 @@ impl BoardEditor {
                     Ok(changed) => {
                         self.edit_error = None;
                         settle_pen(&self.tools, &mut self.doc);
+                        if changed {
+                            self.pin_view();
+                        }
                         changed
                     }
                     Err(err) => {
@@ -858,6 +873,7 @@ impl BoardEditor {
             self.doc.undo(m)
         };
         if changed {
+            self.pin_view();
             self.edit_error = None;
             self.hover = None;
             cx.notify();

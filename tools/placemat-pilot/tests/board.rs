@@ -262,6 +262,135 @@ async fn a_resize_refits_the_board_until_a_drag_moves_it() {
     }
 }
 
+/// Launches headless on a scratch copy of rect.board, so an edit never touches the fixture.
+async fn open_rect_copy() -> (Pilot, tempfile::TempDir) {
+    let dir = tempfile::TempDir::new().unwrap();
+    let path = dir.path().join("rect.board");
+    std::fs::copy(fixture("canonical/rect.board"), &path).unwrap();
+    let pilot = Pilot::start().await;
+    pilot.ok("launch", launch_with("headless", &[&path])).await;
+    settled_tree(&pilot, json!({"wait_for": {"id": ["toolbar"]}})).await;
+    (pilot, dir)
+}
+
+/// Draws a rectangle from `from` to `to` with the rectangle tool, focusing the canvas first
+/// with a click on its empty bottom-left corner.
+async fn draw_rect(pilot: &Pilot, from: (f64, f64), to: (f64, f64)) {
+    let canvas = canvas_and_shapes(&settled_tree(pilot, json!({})).await).0;
+    pilot
+        .ok(
+            "click",
+            json!({"target": {"x": canvas.0 + 10.0, "y": canvas.1 + canvas.3 - 10.0}}),
+        )
+        .await;
+    pilot.ok("key", json!({"keys": "r"})).await;
+    pilot
+        .ok(
+            "drag",
+            json!({"from": {"x": from.0, "y": from.1}, "to": {"x": to.0, "y": to.1}}),
+        )
+        .await;
+}
+
+/// Draws a rectangle in the gap between rect.board's two boxes, inside their union, so the
+/// fit is the same with and without it.
+async fn draw_between_the_boxes(pilot: &Pilot) {
+    let shapes = canvas_and_shapes(&settled_tree(pilot, json!({})).await).1;
+    let left = at(&shapes, "shape-3kTq8wZp").unwrap();
+    let right = at(&shapes, "shape-7hWc4nRd").unwrap();
+    let from = (left.0 + left.2 + 20.0, left.1 + 20.0);
+    let to = (right.0 - 20.0, left.1 + left.3 - 20.0);
+    draw_rect(pilot, from, to).await;
+    let drawn = canvas_and_shapes(&settled_tree(pilot, json!({})).await).1;
+    assert_eq!(drawn.len(), shapes.len() + 1, "one new shape: {drawn:?}");
+}
+
+/// The shapes after the window grows to 1440 x 900; growing clips no leaf a kept view shows.
+async fn shapes_after_resize(pilot: &Pilot) -> Vec<(String, Bx)> {
+    let resized = pilot
+        .ok("resize", json!({"width": 1440, "height": 900}))
+        .await;
+    assert_eq!(resized["window"]["w"], json!(1440.0), "{resized}");
+    canvas_and_shapes(&settled_tree(pilot, json!({})).await).1
+}
+
+/// Asserts every shape sits where it did, within half a pixel: the camera did not move.
+fn assert_view_kept(before: &[(String, Bx)], after: &[(String, Bx)]) {
+    assert_eq!(after.len(), before.len(), "{before:?} -> {after:?}");
+    for (id, b) in before {
+        let a = at(after, id).unwrap_or_else(|| panic!("{id} missing after the resize"));
+        assert!(
+            (a.0 - b.0).abs() < 0.5 && (a.1 - b.1).abs() < 0.5 && (a.2 - b.2).abs() < 0.5,
+            "{id} refitted {b:?} -> {a:?}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_resize_keeps_the_view_after_a_shape_is_drawn() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let path = dir.path().join("new.board");
+    let text = placemat_core::board::write(&placemat_core::board::Board::new()).unwrap();
+    std::fs::write(&path, text).unwrap();
+    let pilot = Pilot::start().await;
+    pilot.ok("launch", launch_with("headless", &[&path])).await;
+    let tree = settled_tree(&pilot, json!({"wait_for": {"id": ["toolbar"]}})).await;
+    let canvas = canvas_and_shapes(&tree).0;
+    let from = (canvas.0 + canvas.2 * 0.3, canvas.1 + canvas.3 * 0.4);
+    draw_rect(&pilot, from, (from.0 + 160.0, from.1 + 90.0)).await;
+    let drawn = canvas_and_shapes(&settled_tree(&pilot, json!({})).await).1;
+    assert_eq!(drawn.len(), 1, "one drawn shape: {drawn:?}");
+    assert_view_kept(&drawn, &shapes_after_resize(&pilot).await);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_resize_keeps_the_view_after_a_label_edit() {
+    let (pilot, _dir) = open_rect_copy().await;
+    common::text::edit(&pilot, "shape-3kTq8wZp").await;
+    pilot.ok("type", json!({"text": "Api"})).await;
+    pilot.ok("key", json!({"keys": "escape"})).await;
+    let tree = settled_tree(&pilot, json!({})).await;
+    assert_eq!(
+        node(&tree, "shape-3kTq8wZp")["name"],
+        json!("Api"),
+        "{tree}"
+    );
+    let edited = canvas_and_shapes(&tree).1;
+    assert_view_kept(&edited, &shapes_after_resize(&pilot).await);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_resize_refits_after_a_label_editor_closes_unchanged() {
+    let (pilot, _dir) = open_rect_copy().await;
+    common::text::edit(&pilot, "shape-3kTq8wZp").await;
+    pilot.ok("key", json!({"keys": "escape"})).await;
+    assert!(!common::text::editing(&pilot).await, "the editor closed");
+    shapes_after_resize(&pilot).await;
+    assert_fit_insets(&settled_tree(&pilot, json!({})).await, 0.5);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_fit_key_hands_the_view_back_to_the_fit_after_a_shape_is_drawn() {
+    let (pilot, _dir) = open_rect_copy().await;
+    draw_between_the_boxes(&pilot).await;
+    pilot.ok("key", json!({"keys": "ctrl-0"})).await;
+    shapes_after_resize(&pilot).await;
+    assert_fit_insets(&settled_tree(&pilot, json!({})).await, 0.5);
+}
+
+// The fit key between the draw and the undo hands the camera back, so only the undo can be
+// what keeps the view through the resize.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_resize_keeps_the_view_after_an_undo() {
+    let (pilot, _dir) = open_rect_copy().await;
+    draw_between_the_boxes(&pilot).await;
+    pilot.ok("key", json!({"keys": "ctrl-0"})).await;
+    pilot.ok("key", json!({"keys": "ctrl-z"})).await;
+    let undone = canvas_and_shapes(&settled_tree(&pilot, json!({})).await).1;
+    assert_eq!(undone.len(), 2, "the drawn shape is gone: {undone:?}");
+    assert_view_kept(&undone, &shapes_after_resize(&pilot).await);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs a session window; runs in the local make pilot-check"]
 async fn a_session_window_fits_the_board_to_its_settled_canvas() {

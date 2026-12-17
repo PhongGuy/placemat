@@ -261,6 +261,69 @@ fn record_span(records: &mut Vec<Record>, start: usize, len: usize, cap: usize) 
     }
 }
 
+/// A run of a `Culls` table: `len` entries from `at`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Culled {
+    at: u32,
+    len: u32,
+}
+
+/// One frame's kept subpaths, for every culled set of every item.
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct Culls {
+    /// Kept subpath indices, each culled set's run ascending.
+    kept: Vec<u32>,
+    /// Where each of `kept` opens in its set's unthinned ops, index for index.
+    starts: Vec<u32>,
+}
+
+impl Culls {
+    /// The kept list `culled` points at; None when the set paints whole.
+    pub(crate) fn kept(&self, culled: Option<Culled>) -> Option<&[u32]> {
+        Self::run(&self.kept, culled)
+    }
+
+    /// The kept subpaths' starts, as `kept` gives its list.
+    pub(crate) fn starts(&self, culled: Option<Culled>) -> Option<&[u32]> {
+        Self::run(&self.starts, culled)
+    }
+
+    /// `culled`'s run of `table`; None when the set paints whole.
+    fn run(table: &[u32], culled: Option<Culled>) -> Option<&[u32]> {
+        let Culled { at, len } = culled?;
+        table.get(at as usize..at as usize + len as usize)
+    }
+
+    /// Appends one culled set's kept list and starts and returns where they sit; None when
+    /// the table would pass u32, so the set paints whole.
+    pub(crate) fn push(&mut self, kept: &[u32], starts: &[u32]) -> Option<Culled> {
+        let at = u32::try_from(self.kept.len()).ok()?;
+        let len = u32::try_from(kept.len()).ok()?;
+        at.checked_add(len)?;
+        self.kept.extend_from_slice(kept);
+        self.starts.extend_from_slice(starts);
+        Some(Culled { at, len })
+    }
+
+    /// `culled`'s (at, len); None when the set paints whole.
+    #[cfg(test)]
+    pub(crate) fn span(&self, culled: Option<Culled>) -> Option<(u32, u32)> {
+        culled.map(|Culled { at, len }| (at, len))
+    }
+
+    /// Entries in the table.
+    #[cfg(test)]
+    pub(crate) fn entries(&self) -> usize {
+        self.kept.len()
+    }
+
+    /// Entries the table holds without reallocating.
+    #[cfg(test)]
+    pub(crate) fn capacity(&self) -> usize {
+        self.kept.capacity()
+    }
+}
+
 /// The walks of every set priced under the current key, in one arena indexed by paint rank.
 /// It grows over pans until the key changes, so it holds at most one entry per set of the
 /// board; a new key empties it and keeps its capacity.
@@ -277,6 +340,8 @@ pub(crate) struct PriceCache {
     kept: Vec<u32>,
     /// Where each of `kept` opens in its set's unthinned ops, index for index.
     starts: Vec<u32>,
+    /// The kept subpaths of the last planned frame, emptied by `take_culls`.
+    culls: Culls,
     /// Records summed by the culled path, so tests can see the fast path read none.
     #[cfg(test)]
     summed: usize,
@@ -296,6 +361,7 @@ impl Default for PriceCache {
             spill: Vec::new(),
             kept: Vec::new(),
             starts: Vec::new(),
+            culls: Culls::default(),
             #[cfg(test)]
             summed: 0,
             #[cfg(test)]
@@ -312,6 +378,24 @@ impl PriceCache {
             cap: records,
             ..PriceCache::default()
         }
+    }
+
+    /// The frame's table, emptied with its capacity kept, for `plan` to fill.
+    pub(crate) fn take_culls(&mut self) -> Culls {
+        let mut c = std::mem::take(&mut self.culls);
+        c.kept.clear();
+        c.starts.clear();
+        c
+    }
+
+    /// Hands the filled table back, where `culls` reads it until the next `take_culls`.
+    pub(crate) fn hold_culls(&mut self, culls: Culls) {
+        self.culls = culls;
+    }
+
+    /// The kept subpaths of the last planned frame.
+    pub(crate) fn culls(&self) -> &Culls {
+        &self.culls
     }
 
     /// Clears every entry when `key` differs from the last one.

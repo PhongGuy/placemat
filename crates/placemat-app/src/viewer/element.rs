@@ -38,7 +38,7 @@ use crate::viewer::outline::stroke_at;
 use crate::viewer::outline::{Measured, Outline, Placing, Seg, Sink, set_measured, stroke_part};
 use crate::viewer::outline_cache::{OutlineCache, Parts};
 use crate::viewer::paint;
-use crate::viewer::prices::{Entry, Key, List, PriceCache, Record, crosses, within};
+use crate::viewer::prices::{Culled, Culls, Entry, Key, List, PriceCache, Record, crosses, within};
 use crate::viewer::text_edit::Hidden;
 
 /// The side of the square a `Dot`-detail element paints, in logical pixels.
@@ -235,13 +235,19 @@ impl Element for BoardElement {
         // The outlines start their frame under the key `plan` just priced with.
         let mut held = self.view.outlines.borrow_mut();
         held.begin(Key::new(doc.scene().generation(), camera.zoom, scale));
+        // The plan's kept subpaths are read from the cache it left them on.
+        let prices = self.view.prices.borrow();
         for p in planned {
             if let Some(e) = board.get(p.item.id) {
                 let label = no_label != Some(&e.id);
-                build(&mut draws, &mut held, &p, e, label, view, corner, window);
+                let culls = prices.culls();
+                build(
+                    &mut draws, &mut held, &p, culls, e, label, view, corner, window,
+                );
             }
             items.push(p.item);
         }
+        drop(prices);
         drop(held);
         // Arrows following a gesture paint where it leaves them, in place of their board versions.
         for (id, d) in &self.followers {
@@ -433,8 +439,6 @@ struct Planned<'a> {
     /// Each of `v.geometry.outline`'s Stroke and Ink sets priced in outline order, empty when
     /// the item paints as a dot.
     simple: Vec<Priced>,
-    /// The kept subpaths of every culled set of `rough` and `simple`.
-    culls: Culls,
 }
 
 impl Planned<'_> {
@@ -451,14 +455,14 @@ impl Planned<'_> {
         paint::painted(self.v.geometry, detail).take(priced.len())
     }
 
-    /// The kept list of the `index`th set `sets()` yields; None when all paint.
-    fn kept(&self, index: usize) -> Option<&[u32]> {
-        self.culls.kept(self.priced(index)?)
+    /// The kept list in `culls` of the `index`th set `sets()` yields; None when all paint.
+    fn kept<'c>(&self, culls: &'c Culls, index: usize) -> Option<&'c [u32]> {
+        culls.kept(self.priced(index)?.culled)
     }
 
     /// The kept subpaths' starts of the `index`th set `sets()` yields, as `kept` gives its list.
-    fn starts(&self, index: usize) -> Option<&[u32]> {
-        self.culls.starts(self.priced(index)?)
+    fn starts<'c>(&self, culls: &'c Culls, index: usize) -> Option<&'c [u32]> {
+        culls.starts(self.priced(index)?.culled)
     }
 
     /// The dash pattern the price walk recorded for the `index`th set `sets()` yields.
@@ -477,61 +481,16 @@ impl Planned<'_> {
     }
 }
 
-/// A run of a `Culls` table: `len` entries from `at`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Culled {
-    at: u32,
-    len: u32,
-}
-
 /// One op set's estimated instance bytes and shade this frame.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Priced {
     bytes: u64,
     /// Curve-pixel evaluations the set may cost the GPU.
     shade: u64,
-    /// Where the set's kept subpaths sit in its item's `Culls`; None when all paint.
+    /// Where the set's kept subpaths sit in the frame's `Culls`; None when all paint.
     culled: Option<Culled>,
     /// The `[on, off]` pattern the whole set dashes with, as its price walk decided it.
     dash: Option<[f32; 2]>,
-}
-
-/// One item's kept subpaths this frame, for every culled set of both its lists.
-#[derive(Debug, Default)]
-struct Culls {
-    /// Kept subpath indices, each culled set's run ascending.
-    kept: Vec<u32>,
-    /// Where each of `kept` opens in its set's unthinned ops, index for index.
-    starts: Vec<u32>,
-}
-
-impl Culls {
-    /// `p`'s kept list; None when all its subpaths paint.
-    fn kept(&self, p: &Priced) -> Option<&[u32]> {
-        Self::run(&self.kept, p)
-    }
-
-    /// `p`'s kept subpaths' starts, as `kept` gives its list.
-    fn starts(&self, p: &Priced) -> Option<&[u32]> {
-        Self::run(&self.starts, p)
-    }
-
-    /// `p`'s run of `table`; None when `p` is not culled.
-    fn run<'t>(table: &'t [u32], p: &Priced) -> Option<&'t [u32]> {
-        let Culled { at, len } = p.culled?;
-        table.get(at as usize..at as usize + len as usize)
-    }
-
-    /// Appends one culled set's kept list and starts and returns where they sit; None when
-    /// the table would pass u32, so the set paints whole.
-    fn push(&mut self, kept: &[u32], starts: &[u32]) -> Option<Culled> {
-        let at = u32::try_from(self.kept.len()).ok()?;
-        let len = u32::try_from(kept.len()).ok()?;
-        at.checked_add(len)?;
-        self.kept.extend_from_slice(kept);
-        self.starts.extend_from_slice(starts);
-        Some(Culled { at, len })
-    }
 }
 
 /// Where the frame paints: the canvas as the camera sees it, and the device scale.
@@ -594,11 +553,12 @@ fn plan<'a>(
     let moved =
         move |id: &placemat_core::board::ElementId| drag.is_some_and(|(_, s)| s.contains(id));
     let culled = frame::cull_moved(scene, view.camera, view.viewport, offset, moved);
+    // One table serves every item's culled sets; its buffers survive from frame to frame.
+    let mut culls = prices.take_culls();
     let mut seen: Vec<Planned<'a>> = culled
         .filter(|(v, _)| !hidden.contains(v.id))
         .map(|(v, item)| {
             let natural = item.detail;
-            let mut culls = Culls::default();
             let (rough, outline) =
                 price_sets(&v, natural, || board.get(v.id), view, prices, &mut culls);
             let sum = |sets: &[Priced], of: fn(&Priced) -> u64| {
@@ -634,10 +594,10 @@ fn plan<'a>(
                 grant: Grant::new(Detail::Dot, false),
                 rough,
                 simple,
-                culls,
             }
         })
         .collect();
+    prices.hold_culls(culls);
     let costs: Vec<Cost> = seen.iter().map(|p| p.cost).collect();
     for (p, grant) in seen.iter_mut().zip(allocate(&costs)) {
         p.grant = grant;
@@ -1030,6 +990,7 @@ fn build(
     draws: &mut Vec<Draw>,
     outlines: &mut OutlineCache,
     p: &Planned<'_>,
+    culls: &Culls,
     e: &BoardItem,
     label: bool,
     view: View,
@@ -1048,7 +1009,7 @@ fn build(
         let Some(colour) = ink(set.kind, &stroke, fill, view.appearance) else {
             continue;
         };
-        if let Some(path) = cached_path(outlines, p, index, set, e, view, corner) {
+        if let Some(path) = cached_path(outlines, p, culls, index, set, e, view, corner) {
             draws.push(Draw::Path(path, colour));
         }
     }
@@ -1060,10 +1021,16 @@ fn build(
 
 /// `set`, the `index`th set `p` paints, as a path in window px through `outlines`: under a
 /// new key built direct as `path_of` builds it; once the key holds, traced into an outline on
-/// a miss and placed at its anchor's offset. An index past u32 builds uncached.
+/// a miss and placed at its anchor's offset. Its kept subpaths are read from `culls`, the
+/// table `p` was planned into. An index past u32 builds uncached.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the frame's state, threaded from build and the bench"
+)]
 fn cached_path(
     outlines: &mut OutlineCache,
     p: &Planned<'_>,
+    culls: &Culls,
     index: usize,
     set: &OpSet,
     e: &BoardItem,
@@ -1081,7 +1048,7 @@ fn cached_path(
     let offset = offset_of(corner, camera.to_screen(painted.1));
     let dash = p.dash(index);
     let prepared = || traced(set, &e.stroke, painted, camera, scale, dash);
-    let (kept, starts) = (p.kept(index), p.starts(index));
+    let (kept, starts) = (p.kept(culls, index), p.starts(culls, index));
     if kept.is_some_and(<[u32]>::is_empty) {
         return None;
     }
@@ -3560,14 +3527,8 @@ mod tests {
     /// Full item is binned at Simple too, since the allocator can step it down to those sets.
     fn bin_frame(name: &str, scene: &Scene, board: &Board, view: View) -> Binned {
         let mut binned = Binned::default();
-        for p in plan(
-            scene,
-            board,
-            view,
-            None,
-            &BTreeSet::new(),
-            &mut PriceCache::default(),
-        ) {
+        let mut prices = PriceCache::default();
+        for p in plan(scene, board, view, None, &BTreeSet::new(), &mut prices) {
             let Some(e) = board.get(p.item.id) else {
                 continue;
             };
@@ -3591,7 +3552,7 @@ mod tests {
                         &e.stroke,
                         p.v.origin,
                         view,
-                        p.culls.kept(cached),
+                        prices.culls().kept(cached.culled),
                     );
                     let built = path_kept(
                         set,
@@ -3601,7 +3562,7 @@ mod tests {
                         view.camera,
                         (0.0, 0.0),
                         view.scale,
-                        p.culls.kept(cached),
+                        prices.culls().kept(cached.culled),
                         None,
                         cached.dash,
                     );
@@ -3989,6 +3950,7 @@ mod tests {
                         let planned =
                             plan(&scene, board, missed, None, &BTreeSet::new(), &mut cold);
                         t[0].push(ms(start));
+                        let culls = cold.culls();
                         let painting = || {
                             planned
                                 .iter()
@@ -4018,8 +3980,8 @@ mod tests {
                                 view.camera,
                                 corner,
                                 scale,
-                                p.kept(i),
-                                p.starts(i),
+                                p.kept(culls, i),
+                                p.starts(culls, i),
                                 p.dash(i),
                             );
                             if let Some(path) = built {
@@ -4093,7 +4055,8 @@ mod tests {
                         outlines.begin(Key::new(scene.generation(), view.camera.zoom, scale));
                         for (p, e, index, set) in painting() {
                             let corner = (0.0, 0.0);
-                            let path = cached_path(&mut outlines, p, index, set, e, view, corner);
+                            let path =
+                                cached_path(&mut outlines, p, culls, index, set, e, view, corner);
                             std::hint::black_box(path);
                         }
                         t[8].push(ms(start));
@@ -4102,8 +4065,16 @@ mod tests {
                         let start = Instant::now();
                         rekeyed.begin(Key::new(scene.generation(), missed.camera.zoom, scale));
                         for (p, e, index, set) in painting() {
-                            let path =
-                                cached_path(&mut rekeyed, p, index, set, e, missed, (0.0, 0.0));
+                            let path = cached_path(
+                                &mut rekeyed,
+                                p,
+                                culls,
+                                index,
+                                set,
+                                e,
+                                missed,
+                                (0.0, 0.0),
+                            );
                             std::hint::black_box(path);
                         }
                         t[9].push(ms(start));
@@ -4246,12 +4217,13 @@ mod tests {
                 };
                 for (index, set) in p.sets().enumerate() {
                     later_full += usize::from(index > 0 && p.grant.detail == Detail::Full);
-                    let kept = p.kept(index);
+                    let kept = p.kept(prices.culls(), index);
                     // A set with nothing kept paints no path, so it takes no slot.
                     if !kept.is_some_and(<[u32]>::is_empty) {
                         slots.insert((p.v.rank, list, u32::try_from(index).unwrap()));
                     }
-                    let got = cached_path(&mut outlines, p, index, set, e, view, corner);
+                    let culls = prices.culls();
+                    let got = cached_path(&mut outlines, p, culls, index, set, e, view, corner);
                     let (camera, scale) = (view.camera, view.scale);
                     let want = if settled {
                         placed_parts(
@@ -4397,7 +4369,7 @@ mod tests {
     type KeptRow = (u32, usize, Option<Vec<u32>>, Option<Vec<u32>>);
 
     /// Each priced set's (rank, index, kept, starts) in paint order.
-    fn kept_lists(planned: &[Planned<'_>]) -> Vec<KeptRow> {
+    fn kept_lists(planned: &[Planned<'_>], culls: &Culls) -> Vec<KeptRow> {
         planned
             .iter()
             .flat_map(|p| {
@@ -4405,12 +4377,58 @@ mod tests {
                     (
                         p.v.rank,
                         i,
-                        p.kept(i).map(<[u32]>::to_vec),
-                        p.starts(i).map(<[u32]>::to_vec),
+                        p.kept(culls, i).map(<[u32]>::to_vec),
+                        p.starts(culls, i).map(<[u32]>::to_vec),
                     )
                 })
             })
             .collect()
+    }
+
+    #[test]
+    fn one_culls_table_serves_the_frame_and_keeps_its_capacity() {
+        let board = extremes_board();
+        let scene = Scene::build(&board, &MEASURE);
+        let view = at_max_zoom(&scene);
+        let mut prices = PriceCache::default();
+        let planned = plan(&scene, &board, view, None, &BTreeSet::new(), &mut prices);
+        let culls = prices.culls();
+        // `simple` copies outline prices, so one item's run can appear twice; dedup by item.
+        let mut runs: Vec<(u32, u32, u32)> = planned
+            .iter()
+            .flat_map(|p| {
+                p.rough
+                    .iter()
+                    .chain(&p.simple)
+                    .filter_map(move |c| culls.span(c.culled).map(|(at, len)| (at, len, p.v.rank)))
+            })
+            .collect();
+        runs.sort_unstable();
+        runs.dedup();
+        assert!(!runs.is_empty(), "extremes at zoom 30 culls");
+        for w in runs.windows(2) {
+            let ((at, len, a), (next, _, b)) = (w[0], w[1]);
+            assert!(at + len <= next, "runs of items {a} and {b} overlap");
+        }
+        let end = runs.iter().map(|&(at, len, _)| at + len).max().unwrap();
+        assert!(
+            end as usize <= culls.entries(),
+            "every run lies in the one table"
+        );
+        let held = culls.capacity();
+        assert!(held > 0);
+        // Hiding every item plans an empty frame on the same cache.
+        let all: BTreeSet<placemat_core::board::ElementId> = scene
+            .visible(view.camera.view(view.viewport))
+            .map(|v| v.id.clone())
+            .collect();
+        assert!(plan(&scene, &board, view, None, &all, &mut prices).is_empty());
+        assert_eq!(
+            prices.culls().entries(),
+            0,
+            "a new frame starts the table empty"
+        );
+        assert_eq!(prices.culls().capacity(), held, "and keeps its buffers");
     }
 
     #[test]
@@ -4422,22 +4440,14 @@ mod tests {
             let scene = Scene::build(&board, &MEASURE);
             let view = (at.1)(&scene);
             let mut prices = PriceCache::default();
-            let fill = kept_lists(&plan(
-                &scene,
-                &board,
-                view,
-                None,
-                &BTreeSet::new(),
-                &mut prices,
-            ));
-            let hit = kept_lists(&plan(
-                &scene,
-                &board,
-                view,
-                None,
-                &BTreeSet::new(),
-                &mut prices,
-            ));
+            let fill = kept_lists(
+                &plan(&scene, &board, view, None, &BTreeSet::new(), &mut prices),
+                prices.culls(),
+            );
+            let hit = kept_lists(
+                &plan(&scene, &board, view, None, &BTreeSet::new(), &mut prices),
+                prices.culls(),
+            );
             assert_eq!(
                 fill, hit,
                 "{name}: a hit frame keeps what the fill frame kept"
@@ -4467,23 +4477,20 @@ mod tests {
     fn only_a_set_reaching_past_the_canvas_gets_a_kept_list() {
         let kept_lists = |board: &Board, at: fn(&Scene) -> View| -> Vec<Option<Vec<u32>>> {
             let scene = Scene::build(board, &MEASURE);
-            plan(
+            let mut prices = PriceCache::default();
+            let planned = plan(
                 &scene,
                 board,
                 at(&scene),
                 None,
                 &BTreeSet::new(),
-                &mut PriceCache::default(),
-            )
-            .iter()
-            .flat_map(|p| {
-                p.rough
-                    .iter()
-                    .chain(&p.simple)
-                    .map(|c| p.culls.kept(c).map(<[u32]>::to_vec))
-                    .collect::<Vec<_>>()
-            })
-            .collect()
+                &mut prices,
+            );
+            planned
+                .iter()
+                .flat_map(|p| p.rough.iter().chain(&p.simple))
+                .map(|c| prices.culls().kept(c.culled).map(<[u32]>::to_vec))
+                .collect()
         };
         assert!(
             kept_lists(&grid("grid-1000.board"), fitted)
@@ -4514,14 +4521,9 @@ mod tests {
             for scale in [1.0, 2.0] {
                 let mut view = at(&scene);
                 view.scale = scale;
-                let planned = plan(
-                    &scene,
-                    board,
-                    view,
-                    None,
-                    &BTreeSet::new(),
-                    &mut PriceCache::default(),
-                );
+                let mut prices = PriceCache::default();
+                let planned = plan(&scene, board, view, None, &BTreeSet::new(), &mut prices);
+                let culls = prices.culls();
                 let clip = ContentMask {
                     bounds: Bounds::new(
                         point(px(0.0), px(0.0)),
@@ -4540,7 +4542,7 @@ mod tests {
                             .iter()
                             .filter(|s| paint::simple_paints(s.kind));
                     for (set, priced) in rough.chain(outline.zip(&p.simple)) {
-                        if !p.culls.kept(priced).is_some_and(<[u32]>::is_empty) {
+                        if !culls.kept(priced.culled).is_some_and(<[u32]>::is_empty) {
                             continue;
                         }
                         empty += 1;
@@ -4587,7 +4589,8 @@ mod tests {
             for p in &planned {
                 let e = board.get(p.item.id).unwrap();
                 for (index, set) in p.sets().enumerate() {
-                    cached_path(&mut outlines, p, index, set, e, view, (0.0, 0.0));
+                    let culls = prices.culls();
+                    cached_path(&mut outlines, p, culls, index, set, e, view, (0.0, 0.0));
                 }
             }
             let again = plan(&scene, &board, view, None, &BTreeSet::new(), &mut prices);
@@ -5322,8 +5325,14 @@ mod tests {
                             sets.len()
                         );
                         for (i, (set, cached)) in sets.iter().zip(&cached).enumerate() {
-                            let fresh =
-                                price(set, spine, &e.stroke, v.origin, view, culls.kept(cached));
+                            let fresh = price(
+                                set,
+                                spine,
+                                &e.stroke,
+                                v.origin,
+                                view,
+                                culls.kept(cached.culled),
+                            );
                             prop_assert!(
                                 cached.bytes >= fresh.bytes,
                                 "{} {list:?}[{i}] at {:?}: cached {} < fresh {}",
@@ -5452,11 +5461,7 @@ mod tests {
             let hit = price_sets(&v, Detail::Full, lookup, view, &mut prices, &mut again);
             assert_eq!(lookups.get(), 1, "a hit does not look the element up");
             assert_eq!(hit, miss, "the hit reads back the miss");
-            assert_eq!(
-                (again.kept, again.starts),
-                (culls.kept, culls.starts),
-                "the hit keeps what the miss kept"
-            );
+            assert_eq!(again, culls, "the hit keeps what the miss kept");
             assert_eq!(
                 miss.0.len(),
                 v.geometry.rough.len(),
@@ -5666,14 +5671,9 @@ mod tests {
                 (edge - 0.25).abs() < 0.01,
                 "{name}: the band edge sits {edge} px out"
             );
-            let planned = plan(
-                &scene,
-                &board,
-                view,
-                None,
-                &BTreeSet::new(),
-                &mut PriceCache::default(),
-            );
+            let mut prices = PriceCache::default();
+            let planned = plan(&scene, &board, view, None, &BTreeSet::new(), &mut prices);
+            let culls = prices.culls();
             let p = planned
                 .iter()
                 .find(|p| p.grant.detail == Detail::Full)
@@ -5687,7 +5687,7 @@ mod tests {
                     .position(|s| s.kind == SetKind::Stroke)
                     .unwrap();
             let set = &p.v.geometry.rough[index];
-            let kept = p.kept(index).unwrap();
+            let kept = p.kept(culls, index).unwrap();
             assert!(kept.len() < parts.len(), "{name}: some edge is dropped");
             let painted = painted_ops(set, spine, &e.stroke, p.v.origin, view.camera.zoom);
             let anchor = view.camera.to_screen(painted.1).0 * view.scale;
@@ -5879,24 +5879,22 @@ mod tests {
         ];
         for (name, board, at, pans) in &cases {
             let scene = Scene::build(board, &MEASURE);
+            let mut prices = PriceCache::default();
             let planned = plan(
                 &scene,
                 board,
                 at(&scene),
                 None,
                 &BTreeSet::new(),
-                &mut PriceCache::default(),
+                &mut prices,
             );
-            let culls = planned
+            let culls = prices.culls();
+            let painted = planned
                 .iter()
-                .flat_map(|p| {
-                    p.rough
-                        .iter()
-                        .chain(&p.simple)
-                        .map(move |c| p.culls.kept(c))
-                })
+                .flat_map(|p| p.rough.iter().chain(&p.simple))
+                .map(|c| culls.kept(c.culled))
                 .any(|k| k.is_some_and(|k| !k.is_empty()));
-            assert!(culls, "{name}: the frame paints a culled set");
+            assert!(painted, "{name}: the frame paints a culled set");
             assert_shaded_within(name, board, ("culled", *at), pans);
         }
         // A frame that bins no set would pass the sweep vacuously, so every band frame must bin one.
@@ -5998,22 +5996,17 @@ mod tests {
         for (name, board, at) in &cases {
             let scene = Scene::build(board, &MEASURE);
             let view = at(&scene);
-            let planned = plan(
-                &scene,
-                board,
-                view,
-                None,
-                &BTreeSet::new(),
-                &mut PriceCache::default(),
-            );
+            let mut prices = PriceCache::default();
+            let planned = plan(&scene, board, view, None, &BTreeSet::new(), &mut prices);
+            let culls = prices.culls();
             let mut culled = 0;
             for p in &planned {
                 let e = board.get(p.item.id).unwrap();
                 let spine = p.v.geometry.spine.as_ref();
                 for (i, set) in p.sets().enumerate() {
-                    let (Some(kept), Some(starts)) = (p.kept(i), p.starts(i)) else {
+                    let (Some(kept), Some(starts)) = (p.kept(culls, i), p.starts(culls, i)) else {
                         assert!(
-                            p.kept(i).is_none() && p.starts(i).is_none(),
+                            p.kept(culls, i).is_none() && p.starts(culls, i).is_none(),
                             "{name}: starts follow the kept list"
                         );
                         continue;
@@ -6127,6 +6120,7 @@ mod tests {
             walked,
             "past the cap a dropped set is re-walked"
         );
+        let culls = capped.culls();
         for p in again {
             let e = board.get(p.item.id).unwrap();
             let spine = p.v.geometry.spine.as_ref();
@@ -6151,7 +6145,7 @@ mod tests {
             }
             for i in 0..p.sets().count() {
                 assert!(
-                    p.kept(i).is_none() && p.starts(i).is_none(),
+                    p.kept(culls, i).is_none() && p.starts(culls, i).is_none(),
                     "{}: set {i} paints its full path",
                     p.item.id
                 );

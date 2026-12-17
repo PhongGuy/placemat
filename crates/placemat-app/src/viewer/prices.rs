@@ -7,8 +7,6 @@
 //! paint rank: 72 B per set plus 56 B per subpath plus 16 B per rank, with at most 32 MiB of
 //! records per cache.
 
-use std::rc::Rc;
-
 use placemat_core::scene::Rect;
 
 use crate::viewer::budget::{
@@ -41,12 +39,6 @@ impl Key {
         }
     }
 }
-
-/// The subpaths of a set that reach the canvas, as ascending indices into its records.
-pub(crate) type Kept = Rc<[u32]>;
-
-/// Where each kept subpath's run opens in its set's unthinned ops, index for index with `Kept`.
-pub(crate) type Starts = Rc<[u32]>;
 
 /// Which of an item's two set lists is priced; the discriminant is its column in the index.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -255,6 +247,10 @@ pub(crate) struct PriceCache {
     /// The most records the arena holds under one key.
     cap: usize,
     spill: Vec<Entry>,
+    /// The last culled set's kept record indices, ascending, reused across sets.
+    kept: Vec<u32>,
+    /// Where each of `kept` opens in its set's unthinned ops, index for index.
+    starts: Vec<u32>,
     /// Records summed by the culled path, so tests can see the fast path read none.
     #[cfg(test)]
     summed: usize,
@@ -272,6 +268,8 @@ impl Default for PriceCache {
             records: Vec::new(),
             cap: RECORDS_MAX_BYTES / size_of::<Record>(),
             spill: Vec::new(),
+            kept: Vec::new(),
+            starts: Vec::new(),
             #[cfg(test)]
             summed: 0,
             #[cfg(test)]
@@ -317,8 +315,8 @@ impl PriceCache {
         }
     }
 
-    /// One (price, kept, starts, dash) per set of `list` at `anchor` under `clip`, in set order,
-    /// filling on a miss as `list` does; the starts are Some exactly when the kept list is. A
+    /// One (price, kept and starts, dash) per set of `list` at `anchor` under `clip`, in set
+    /// order, filling on a miss as `list` does; the slices live for the call only. A
     /// set wholly on the canvas, without records, with a non-finite box or whose every record
     /// touches the clip prices whole with no kept list. Otherwise only the records that touch
     /// the clip are priced, over the union of their boxes. `walk(i, out)` pushes the records
@@ -336,7 +334,7 @@ impl PriceCache {
         clip: Rect,
         fill: impl FnOnce(&mut Sets<'_>),
         mut walk: impl FnMut(usize, &mut Vec<Record>),
-        mut each: impl FnMut(PathCost, Option<Kept>, Option<Starts>, Option<[f32; 2]>),
+        mut each: impl FnMut(PathCost, Option<(&[u32], &[u32])>, Option<[f32; 2]>),
     ) {
         // Copy each entry out by index, so the arena stays free to borrow for its records.
         let span = self.span(rank, list, fill);
@@ -363,41 +361,38 @@ impl PriceCache {
                 }
             }
             let (cost, culled) = self.cost_of(&e, anchor, clip);
-            let (kept, starts) = culled.unzip();
-            each(cost, kept, starts, e.dash());
+            let kept = culled.then_some((self.kept.as_slice(), self.starts.as_slice()));
+            each(cost, kept, e.dash());
         }
     }
 
-    /// The price of one set, culled to the records that touch `clip` when some do not, with
-    /// the kept records' indices and starts.
-    fn cost_of(
-        &mut self,
-        e: &Entry,
-        anchor: (f64, f64),
-        clip: Rect,
-    ) -> (PathCost, Option<(Kept, Starts)>) {
+    /// The price of one set, culled to the records that touch `clip` when some do not; true
+    /// when culled, with the kept records' indices and starts left in `kept` and `starts`.
+    fn cost_of(&mut self, e: &Entry, anchor: (f64, f64), clip: Rect) -> (PathCost, bool) {
         let held = e.records != Span::EMPTY && e.records != Span::PENDING;
         if !held || !crosses(moved(e.rel, anchor), clip) {
-            return (e.cost(anchor, clip), None);
+            return (e.cost(anchor, clip), false);
         }
         let start = e.records.start as usize;
         let records = &self.records[start..start + e.records.len as usize];
         // Decide before collecting, so a crossing set whose records all touch allocates nothing.
         let touching = |r: &Record| touches(moved(r.rel, anchor), clip);
         if records.iter().all(touching) {
-            return (e.cost(anchor, clip), None);
+            return (e.cost(anchor, clip), false);
         }
-        let kept: Vec<u32> = (0_u32..)
-            .zip(records)
-            .filter(|(_, r)| touching(r))
-            .map(|(i, _)| i)
-            .collect();
+        let (kept, starts) = (&mut self.kept, &mut self.starts);
+        kept.clear();
+        starts.clear();
+        for (i, r) in (0_u32..).zip(records).filter(|(_, r)| touching(r)) {
+            kept.push(i);
+            starts.push(r.start);
+        }
         #[cfg(test)]
         {
             self.summed += kept.len();
         }
         let mut sum: Option<(u64, f64, Rect)> = None;
-        for &i in &kept {
+        for &i in kept.iter() {
             let r = &records[i as usize];
             let b = moved(r.rel, anchor);
             sum = Some(match sum {
@@ -409,8 +404,7 @@ impl PriceCache {
             None => PathCost::new(0, 0),
             Some((curves, l1, union)) => path_cost_near(curves, union, l1 * (1.0 + L1_EPS), clip),
         };
-        let starts: Vec<u32> = kept.iter().map(|&i| records[i as usize].start).collect();
-        (cost, Some((Kept::from(kept), Starts::from(starts))))
+        (cost, true)
     }
 
     /// The span of `list` of the item at `rank`, filling on a miss; `None` when the walk was
@@ -669,7 +663,7 @@ mod tests {
             clip(),
             |s| s.push(entry, [rec(3, 100.0, 150.0), rec(4, 400.0, 460.0)]),
             |_, _| {},
-            |c, k, _, _| got.push((c, k)),
+            |c, k, _| got.push((c, k.map(|(k, _)| k.to_vec()))),
         );
         assert_eq!(got, [(entry.cost(at, clip()), None)]);
         assert_eq!(cache.summed(), 0, "the fast path reads no record");
@@ -700,7 +694,7 @@ mod tests {
                 s.push(past, [rec(-9000.0, -8000.0), rec(100.0, 150.0)]);
             },
             |_, _| {},
-            |_, k, _, d| got.push((k.is_some(), d)),
+            |_, k, d| got.push((k.is_some(), d)),
         );
         assert_eq!(got, [(false, pattern), (true, pattern), (true, None)]);
     }
@@ -732,16 +726,13 @@ mod tests {
             clip(),
             |s| s.push(entry, [off, on, band, past]),
             |_, _| {},
-            |c, k, _, _| got.push((c, k)),
+            |c, k, _| got.push((c, k.map(|(k, _)| k.to_vec()))),
         );
         let union = Rect::new(-21.0, 100.0, 150.0, 110.0);
         let l1 = (6.0 + 10.0) * (1.0 + L1_EPS);
         assert_eq!(
             got,
-            [(
-                path_cost_near(8, union, l1, clip()),
-                Some(Kept::from([1, 2]))
-            )]
+            [(path_cost_near(8, union, l1, clip()), Some(vec![1, 2]))]
         );
         assert_eq!(cache.summed(), 2, "only the kept records are summed");
         // Straddling, but every record touches: the fast path, with nothing summed.
@@ -756,7 +747,7 @@ mod tests {
             clip(),
             |s| s.push(straddle, [on, band]),
             |_, _| {},
-            |c, k, _, _| got.push((c, k)),
+            |c, k, _| got.push((c, k.map(|(k, _)| k.to_vec()))),
         );
         assert_eq!(got, [(straddle.cost(at, clip()), None)]);
         assert_eq!(wide.summed(), 0, "all kept: no record is summed");
@@ -769,9 +760,9 @@ mod tests {
             clip(),
             |_| panic!("held"),
             |_, _| {},
-            |c, k, _, _| got.push((c, k)),
+            |c, k, _| got.push((c, k.map(|(k, _)| k.to_vec()))),
         );
-        assert_eq!(got, [(PathCost::new(0, 0), Some(Kept::from([])))]);
+        assert_eq!(got, [(PathCost::new(0, 0), Some(vec![]))]);
         // A non-finite anchor keeps today's answer, which degrades the item.
         got.clear();
         cache.costs(
@@ -781,7 +772,7 @@ mod tests {
             clip(),
             |_| panic!("held"),
             |_, _| {},
-            |c, k, _, _| got.push((c, k)),
+            |c, k, _| got.push((c, k.map(|(k, _)| k.to_vec()))),
         );
         assert_eq!(got, [(PathCost::MAX, None)]);
     }
@@ -808,12 +799,9 @@ mod tests {
             clip(),
             |s| s.push(entry, records),
             |_, _| {},
-            |_, k, s, _| got.push((k, s)),
+            |_, k, _| got.push(k.map(|(k, s)| (k.to_vec(), s.to_vec()))),
         );
-        assert_eq!(
-            got,
-            [(Some(Kept::from([1, 2])), Some(Starts::from([12, 30])))]
-        );
+        assert_eq!(got, [Some((vec![1, 2], vec![12, 30]))]);
     }
 
     #[test]
@@ -842,7 +830,7 @@ mod tests {
                     walks.push(i);
                     out.extend([rec(7, -9000.0, -8000.0, 0), rec(3, 100.0, 150.0, 4)]);
                 },
-                |_, k, s, _| got.push((k, s)),
+                |_, k, _| got.push(k.map(|(k, s)| (k.to_vec(), s.to_vec()))),
             );
         }
         assert_eq!(
@@ -851,8 +839,8 @@ mod tests {
             "only the crossing set walks, and only on its first frame"
         );
         assert_eq!(cache.records(), 2);
-        let culled = (Some(Kept::from([1])), Some(Starts::from([4])));
-        assert_eq!(got, [(None, None), culled.clone(), (None, None), culled]);
+        let culled = Some((vec![1], vec![4]));
+        assert_eq!(got, [None, culled.clone(), None, culled]);
     }
 
     #[test]
@@ -933,12 +921,12 @@ mod tests {
                 s.push(entry, []);
             },
             |_, out| out.extend([rec(7, -9000.0, -8000.0, 0), rec(3, 100.0, 150.0, 4)]),
-            |c, k, _, _| got.push((c, k)),
+            |c, k, _| got.push((c, k.map(|(k, _)| k.to_vec()))),
         );
         let union = Rect::new(100.0, 100.0, 150.0, 110.0);
         let culled = (
             path_cost_near(3, union, 2.0 * (1.0 + L1_EPS), clip()),
-            Some(Kept::from([1])),
+            Some(vec![1]),
         );
         assert_eq!(
             got,

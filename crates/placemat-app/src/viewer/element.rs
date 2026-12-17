@@ -467,7 +467,7 @@ impl Planned<'_> {
 
     /// The dash pattern the price walk recorded for the `index`th set `sets()` yields.
     fn dash(&self, index: usize) -> Option<[f32; 2]> {
-        self.priced(index)?.dash
+        self.priced(index)?.pattern()
     }
 
     /// The price of the `index`th set `sets()` yields at the granted detail.
@@ -487,10 +487,17 @@ struct Priced {
     bytes: u64,
     /// Curve-pixel evaluations the set may cost the GPU.
     shade: u64,
-    /// Where the set's kept subpaths sit in the frame's `Culls`; None when all paint.
-    culled: Option<Culled>,
-    /// The `[on, off]` pattern the whole set dashes with, as its price walk decided it.
-    dash: Option<[f32; 2]>,
+    /// Where the set's kept subpaths sit in the frame's `Culls`; `Culled::WHOLE` when all paint.
+    culled: Culled,
+    /// The `[on, off]` pattern the whole set dashes with, `[0, 0]` for none, as on `Entry`.
+    dash: [f32; 2],
+}
+
+impl Priced {
+    /// The dash pattern; None when the set strokes undashed.
+    fn pattern(&self) -> Option<[f32; 2]> {
+        (self.dash != [0.0; 2]).then_some(self.dash)
+    }
 }
 
 /// Where the frame paints: the canvas as the camera sees it, and the device scale.
@@ -734,8 +741,8 @@ fn cached_list<'b>(
             priced.push(Priced {
                 bytes: c.bytes,
                 shade: c.shade,
-                culled: kept.and_then(|(kept, starts)| culls.push(kept, starts)),
-                dash,
+                culled: kept.map_or(Culled::WHOLE, |(kept, starts)| culls.push(kept, starts)),
+                dash: dash.unwrap_or([0.0; 2]),
             })
         },
     );
@@ -975,8 +982,8 @@ fn price(
     Priced {
         bytes: c.bytes,
         shade: c.shade,
-        culled: None,
-        dash,
+        culled: Culled::WHOLE,
+        dash: dash.unwrap_or([0.0; 2]),
     }
 }
 
@@ -3564,7 +3571,7 @@ mod tests {
                         view.scale,
                         prices.culls().kept(cached.culled),
                         None,
-                        cached.dash,
+                        cached.pattern(),
                     );
                     let Some(path) = built else {
                         continue;
@@ -4154,7 +4161,7 @@ mod tests {
                         let e = board.get(p.item.id).unwrap();
                         let spine = p.v.geometry.spine.as_ref();
                         for (set, priced) in p.sets().zip(priced) {
-                            if priced.culled.is_none() {
+                            if priced.culled == Culled::WHOLE {
                                 continue;
                             }
                             let sh = shape(set, spine, &e.stroke, p.v.origin, view);
@@ -4353,16 +4360,35 @@ mod tests {
     }
 
     #[test]
-    fn a_price_is_plain_data_of_40_bytes() {
+    fn a_price_is_plain_data_of_32_bytes_whose_whole_marker_is_not_an_empty_cull() {
         fn copy<T: Copy>(_: &T) {}
-        let p = Priced {
+        let whole = Priced {
             bytes: 1,
             shade: 2,
-            culled: None,
-            dash: None,
+            culled: Culled::WHOLE,
+            dash: [0.0; 2],
         };
-        copy(&p);
-        assert_eq!(size_of::<Priced>(), 40);
+        copy(&whole);
+        assert_eq!(size_of::<Priced>(), 32);
+        assert_eq!(whole.pattern(), None, "a zero pattern strokes undashed");
+        let dashed = Priced {
+            dash: [12.0, 15.0],
+            ..whole
+        };
+        assert_eq!(dashed.pattern(), Some([12.0, 15.0]));
+        let mut culls = Culls::default();
+        let nothing = culls.push(&[], &[]);
+        assert_ne!(
+            nothing,
+            Culled::WHOLE,
+            "a set culled to nothing is not one that paints whole"
+        );
+        assert_eq!(culls.kept(nothing), Some(&[][..]));
+        assert_eq!(culls.starts(nothing), Some(&[][..]));
+        assert_eq!(culls.kept(Culled::WHOLE), None);
+        let two = culls.push(&[3, 7], &[0, 40]);
+        assert_eq!(culls.kept(two), Some(&[3, 7][..]));
+        assert_eq!(culls.starts(two), Some(&[0, 40][..]));
     }
 
     /// One priced set's (rank, index, kept, starts).
@@ -6100,7 +6126,7 @@ mod tests {
             plan(&scene, &board, view, None, &BTreeSet::new(), prices)
                 .iter()
                 .flat_map(|p| p.rough.iter().chain(&p.simple))
-                .filter(|c| c.culled.is_some())
+                .filter(|c| c.culled != Culled::WHOLE)
                 .count()
         };
         assert!(

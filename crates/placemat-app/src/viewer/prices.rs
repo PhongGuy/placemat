@@ -268,6 +268,27 @@ pub(crate) struct Culled {
     len: u32,
 }
 
+impl Culled {
+    /// The set paints whole. Every other value is a run of the table, `len == 0` included:
+    /// a set culled to nothing, which paints nothing.
+    pub(crate) const WHOLE: Culled = Culled {
+        at: u32::MAX,
+        len: 0,
+    };
+
+    /// The run of `len` entries from `at`; `WHOLE` when `at` or `at + len` does not fit u32
+    /// or `at` is `u32::MAX`, so no run is ever mistaken for the whole marker.
+    pub(crate) fn run(at: usize, len: usize) -> Culled {
+        let fits = |at: usize, len: usize| {
+            let at = u32::try_from(at).ok().filter(|&at| at != u32::MAX)?;
+            let len = u32::try_from(len).ok()?;
+            at.checked_add(len)?;
+            Some(Culled { at, len })
+        };
+        fits(at, len).unwrap_or(Culled::WHOLE)
+    }
+}
+
 /// One frame's kept subpaths, for every culled set of every item.
 #[derive(Debug, Default, PartialEq)]
 pub(crate) struct Culls {
@@ -279,36 +300,41 @@ pub(crate) struct Culls {
 
 impl Culls {
     /// The kept list `culled` points at; None when the set paints whole.
-    pub(crate) fn kept(&self, culled: Option<Culled>) -> Option<&[u32]> {
+    pub(crate) fn kept(&self, culled: Culled) -> Option<&[u32]> {
         Self::run(&self.kept, culled)
     }
 
     /// The kept subpaths' starts, as `kept` gives its list.
-    pub(crate) fn starts(&self, culled: Option<Culled>) -> Option<&[u32]> {
+    pub(crate) fn starts(&self, culled: Culled) -> Option<&[u32]> {
         Self::run(&self.starts, culled)
     }
 
     /// `culled`'s run of `table`; None when the set paints whole.
-    fn run(table: &[u32], culled: Option<Culled>) -> Option<&[u32]> {
-        let Culled { at, len } = culled?;
+    fn run(table: &[u32], culled: Culled) -> Option<&[u32]> {
+        let (at, len) = Self::at_len(culled)?;
         table.get(at as usize..at as usize + len as usize)
     }
 
-    /// Appends one culled set's kept list and starts and returns where they sit; None when
-    /// the table would pass u32, so the set paints whole.
-    pub(crate) fn push(&mut self, kept: &[u32], starts: &[u32]) -> Option<Culled> {
-        let at = u32::try_from(self.kept.len()).ok()?;
-        let len = u32::try_from(kept.len()).ok()?;
-        at.checked_add(len)?;
-        self.kept.extend_from_slice(kept);
-        self.starts.extend_from_slice(starts);
-        Some(Culled { at, len })
+    /// Appends one culled set's kept list and starts and returns where they sit; `WHOLE`,
+    /// appending nothing, when the table would pass u32, so the set paints whole.
+    pub(crate) fn push(&mut self, kept: &[u32], starts: &[u32]) -> Culled {
+        let culled = Culled::run(self.kept.len(), kept.len());
+        if culled != Culled::WHOLE {
+            self.kept.extend_from_slice(kept);
+            self.starts.extend_from_slice(starts);
+        }
+        culled
+    }
+
+    /// `culled`'s (at, len), read from `culled` alone; None when the set paints whole.
+    fn at_len(culled: Culled) -> Option<(u32, u32)> {
+        (culled != Culled::WHOLE).then_some((culled.at, culled.len))
     }
 
     /// `culled`'s (at, len); None when the set paints whole.
     #[cfg(test)]
-    pub(crate) fn span(&self, culled: Option<Culled>) -> Option<(u32, u32)> {
-        culled.map(|Culled { at, len }| (at, len))
+    pub(crate) fn span(&self, culled: Culled) -> Option<(u32, u32)> {
+        Self::at_len(culled)
     }
 
     /// Entries in the table.
@@ -614,6 +640,43 @@ mod tests {
             e.cost((-900.0, 200.0), clip),
             path_cost_near(4, at(-890.0, 220.0), l1, clip)
         );
+    }
+
+    #[test]
+    fn a_run_past_u32_paints_whole() {
+        let max = u32::MAX as usize;
+        assert_eq!(Culled::run(max + 1, 0), Culled::WHOLE, "a start past u32");
+        assert_eq!(Culled::run(0, max + 1), Culled::WHOLE, "a len past u32");
+        assert_eq!(Culled::run(max - 1, 2), Culled::WHOLE, "an end past u32");
+        assert_ne!(
+            Culled::run(max - 2, 1),
+            Culled::WHOLE,
+            "the last run that fits"
+        );
+        let mut culls = Culls::default();
+        assert_eq!(
+            culls.push(&[5], &[9]),
+            Culled::run(0, 1),
+            "push answers what run answers"
+        );
+    }
+
+    #[test]
+    fn no_run_starts_at_the_whole_marker() {
+        let max = u32::MAX as usize;
+        assert_eq!(
+            Culled::run(max, 0),
+            Culled::WHOLE,
+            "an empty run at u32::MAX is whole"
+        );
+        for at in [0, 1, max - 1] {
+            let run = Culled::run(at, 0);
+            assert_ne!(run, Culled::WHOLE, "at {at}");
+            assert_eq!(
+                Culls::default().span(run).map(|(a, _)| a as usize),
+                Some(at)
+            );
+        }
     }
 
     #[test]

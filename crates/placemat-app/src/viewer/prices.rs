@@ -348,6 +348,8 @@ impl PriceCache {
     /// the clip are priced, over the union of their boxes. `walk(i, out)` pushes the records
     /// of the list's `i`th set in subpath order, at most once per set under a key and only when
     /// its moved box crosses the clip; a walk that pushes none leaves the set pricing whole.
+    /// `inside` says the item's reach lies wholly inside `clip`: then no set can cross, so none
+    /// is tested, walked or culled, and every set prices whole from its entry.
     #[expect(
         clippy::too_many_arguments,
         reason = "the fill, the walk and the reader are three parts of one pass"
@@ -358,6 +360,7 @@ impl PriceCache {
         list: List,
         anchor: (f64, f64),
         clip: Rect,
+        inside: bool,
         fill: impl FnOnce(&mut Sets<'_>),
         mut walk: impl FnMut(usize, &mut Vec<Record>),
         mut each: impl FnMut(PathCost, Option<(&[u32], &[u32])>, Option<[f32; 2]>),
@@ -372,7 +375,8 @@ impl PriceCache {
             };
             // A pending set walks on the first frame it crosses the clip, appending its
             // records to the arena's end; spilled sets are never pending.
-            if let Some(s) = span
+            if !inside
+                && let Some(s) = span
                 && e.records == Span::PENDING
                 && crosses(moved(e.rel, anchor), clip)
             {
@@ -386,7 +390,11 @@ impl PriceCache {
                     self.walked += 1;
                 }
             }
-            let (cost, culled) = self.cost_of(&e, anchor, clip);
+            let (cost, culled) = if inside {
+                (e.cost(anchor, clip), false)
+            } else {
+                self.cost_of(&e, anchor, clip)
+            };
             let kept = culled.then_some((self.kept.as_slice(), self.starts.as_slice()));
             each(cost, kept, e.dash());
         }
@@ -688,6 +696,7 @@ mod tests {
             List::Rough,
             at,
             clip(),
+            false,
             |s| s.push(entry, [rec(3, 100.0, 150.0), rec(4, 400.0, 460.0)]),
             |_, _| {},
             |c, k, _| got.push((c, k.map(|(k, _)| k.to_vec()))),
@@ -712,6 +721,7 @@ mod tests {
             List::Rough,
             at,
             clip(),
+            false,
             |s| {
                 s.push(inside.with_dash(pattern), [rec(100.0, 150.0)]);
                 s.push(
@@ -751,6 +761,7 @@ mod tests {
             List::Rough,
             at,
             clip(),
+            false,
             |s| s.push(entry, [off, on, band, past]),
             |_, _| {},
             |c, k, _| got.push((c, k.map(|(k, _)| k.to_vec()))),
@@ -772,6 +783,7 @@ mod tests {
             List::Rough,
             at,
             clip(),
+            false,
             |s| s.push(straddle, [on, band]),
             |_, _| {},
             |c, k, _| got.push((c, k.map(|(k, _)| k.to_vec()))),
@@ -785,6 +797,7 @@ mod tests {
             List::Rough,
             (at.0 - 1.0e6, at.1),
             clip(),
+            false,
             |_| panic!("held"),
             |_, _| {},
             |c, k, _| got.push((c, k.map(|(k, _)| k.to_vec()))),
@@ -797,6 +810,7 @@ mod tests {
             List::Rough,
             (f64::NAN, at.1),
             clip(),
+            false,
             |_| panic!("held"),
             |_, _| {},
             |c, k, _| got.push((c, k.map(|(k, _)| k.to_vec()))),
@@ -824,6 +838,7 @@ mod tests {
             List::Rough,
             at,
             clip(),
+            false,
             |s| s.push(entry, records),
             |_, _| {},
             |_, k, _| got.push(k.map(|(k, s)| (k.to_vec(), s.to_vec()))),
@@ -849,6 +864,7 @@ mod tests {
                 List::Rough,
                 at,
                 clip(),
+                false,
                 |s| {
                     s.push(inside, []);
                     s.push(crossing, []);
@@ -943,6 +959,7 @@ mod tests {
             List::Rough,
             at,
             clip(),
+            false,
             |s| {
                 s.push(entry, []);
                 s.push(entry, []);
@@ -980,11 +997,57 @@ mod tests {
             List::Rough,
             at,
             clip(),
+            false,
             |s| s.push_walked(crossing, []),
             |_, _| panic!("a walked set never walks again"),
             |c, k, _| got.push((c, k.is_some())),
         );
         assert_eq!(got, [(crossing.cost(at, clip()), false)]);
         assert_eq!((cache.walked(), cache.records()), (0, 0));
+    }
+
+    #[test]
+    fn an_item_inside_the_clip_never_tests_or_walks_its_sets() {
+        let at = (1000.0, 50.0);
+        // The entry's own box crosses; `inside` must win, so this pins that no set is tested.
+        let crossing = Entry::new(10, Rect::new(-9000.0, 100.0, 150.0, 110.0), 4.0, at);
+        let mut cache = PriceCache::default();
+        cache.begin(Key::new(1, 1.0, 2.0));
+        let mut got = Vec::new();
+        cache.costs(
+            0,
+            List::Rough,
+            at,
+            clip(),
+            true,
+            |s| s.push(crossing, []),
+            |_, _| panic!("an inside item walks nothing"),
+            |c, k, _| got.push((c, k.is_some())),
+        );
+        assert_eq!(got, [(crossing.cost(at, clip()), false)]);
+        assert_eq!(cache.walked(), 0);
+    }
+
+    #[test]
+    fn an_item_inside_the_clip_prices_held_records_whole_and_sums_none() {
+        let at = (1000.0, 50.0);
+        let rec = |x0: f64, x1: f64| Record::new(2, Rect::new(x0, 100.0, x1, 110.0), 2.0, at, 0);
+        // Held records that would cull with `inside` false: one off the canvas, one on it.
+        let crossing = Entry::new(4, Rect::new(-9000.0, 100.0, 150.0, 110.0), 4.0, at);
+        let mut cache = PriceCache::default();
+        cache.begin(Key::new(1, 1.0, 2.0));
+        let mut got = Vec::new();
+        cache.costs(
+            0,
+            List::Rough,
+            at,
+            clip(),
+            true,
+            |s| s.push(crossing, [rec(-9000.0, -8000.0), rec(100.0, 150.0)]),
+            |_, _| panic!("held records are never walked"),
+            |c, k, _| got.push((c, k.is_some())),
+        );
+        assert_eq!(got, [(crossing.cost(at, clip()), false)]);
+        assert_eq!(cache.summed(), 0, "an inside item reads no record");
     }
 }

@@ -660,10 +660,17 @@ fn price_sets<'b>(
     // Both lists of a Full item share the one lookup, which a hit on both never makes.
     let found = OnceCell::new();
     let element = || *found.get_or_init(&lookup);
-    let mut priced = |list| cached_list(prices, list, v, element, view, culls);
+    let mut priced = |list, inside| cached_list(prices, list, v, element, view, inside, culls);
+    // Whether the item lies inside the canvas is decided once here, so a dot pays nothing.
     match natural {
-        Detail::Full => (priced(List::Rough), priced(List::Outline)),
-        Detail::Simple => (Vec::new(), priced(List::Outline)),
+        Detail::Full => {
+            let inside = within(item_reach(v, view), clip_of(view));
+            (priced(List::Rough, inside), priced(List::Outline, inside))
+        }
+        Detail::Simple => (
+            Vec::new(),
+            priced(List::Outline, within(item_reach(v, view), clip_of(view))),
+        ),
         Detail::Dot | _ => (Vec::new(), Vec::new()),
     }
 }
@@ -672,13 +679,15 @@ fn price_sets<'b>(
 /// whole, a set already crossing the canvas edge in the same walk as its subpaths, and a set
 /// crossing on a later frame walks its subpaths then, once; only those call `element`. An
 /// element gone from the board prices nothing. Each culled set's kept subpaths are appended
-/// to `culls`, which its price points into.
+/// to `culls`, which its price points into. `inside` says the item's reach lies inside the
+/// canvas, as `price_sets` decides it.
 fn cached_list<'b>(
     prices: &mut PriceCache,
     list: List,
     v: &Visible<'_>,
     element: impl Fn() -> Option<&'b BoardItem>,
     view: View,
+    inside: bool,
     culls: &mut Culls,
 ) -> Vec<Priced> {
     let sets = match list {
@@ -699,6 +708,7 @@ fn cached_list<'b>(
         list,
         anchor,
         clip,
+        inside,
         |out| {
             let Some(e) = element() else {
                 return;
@@ -706,7 +716,7 @@ fn cached_list<'b>(
             // Records are left pending for an item wholly inside the canvas: none of its sets
             // can cross, and most never will. Otherwise a set already crossing walks its parts
             // in the same walk as its entry, sparing the lazy walk a second pass this frame.
-            if within(item_reach(v, view), clip) {
+            if inside {
                 for set in sets {
                     let sh = shape(set, spine, &e.stroke, v.origin, view);
                     let entry = Entry::new(sh.curves, sh.bounds, sh.l1, anchor).with_dash(sh.dash);
@@ -1892,32 +1902,42 @@ mod tests {
             ("extremes", extremes_board()),
             ("stacked", three_of(&stacked_hachure_board())),
         ];
+        // A drag moves every item's bounds and origin by one world offset; the reach must follow.
+        let offsets = [(0.0, 0.0), (0.375, -0.625), (37.25, -21.5)];
+        let mut dragged = 0;
         for (name, board) in &boards {
             let scene = Scene::build(board, &MEASURE);
             for at in [FIT, ZOOM, ZOOM_ON_ELEMENT] {
                 let view = (at.1)(&scene);
-                for v in scene.visible(view.camera.view(view.viewport)) {
-                    let e = board.get(v.id).unwrap();
-                    let reach = item_reach(&v, view);
-                    for set in v.geometry.rough.iter().chain(&v.geometry.outline) {
-                        let b =
-                            shape(set, v.geometry.spine.as_ref(), &e.stroke, v.origin, view).bounds;
-                        if ![b.x0, b.y0, b.x1, b.y1].iter().all(|c| c.is_finite()) {
-                            continue;
+                for offset in offsets {
+                    let moved =
+                        scene.visible_moved(view.camera.view(view.viewport), offset, |_| true);
+                    for v in moved {
+                        let e = board.get(v.id).unwrap();
+                        let reach = item_reach(&v, view);
+                        for set in v.geometry.rough.iter().chain(&v.geometry.outline) {
+                            let b =
+                                shape(set, v.geometry.spine.as_ref(), &e.stroke, v.origin, view)
+                                    .bounds;
+                            if ![b.x0, b.y0, b.x1, b.y1].iter().all(|c| c.is_finite()) {
+                                continue;
+                            }
+                            dragged += usize::from(offset != (0.0, 0.0));
+                            assert!(
+                                b.x0 >= reach.x0
+                                    && b.y0 >= reach.y0
+                                    && b.x1 <= reach.x1
+                                    && b.y1 <= reach.y1,
+                                "{name} {} {} at {offset:?}: set box {b:?} outside item reach {reach:?}",
+                                at.0,
+                                v.id
+                            );
                         }
-                        assert!(
-                            b.x0 >= reach.x0
-                                && b.y0 >= reach.y0
-                                && b.x1 <= reach.x1
-                                && b.y1 <= reach.y1,
-                            "{name} {} {}: set box {b:?} outside item reach {reach:?}",
-                            at.0,
-                            v.id
-                        );
                     }
                 }
             }
         }
+        assert!(dragged > 0, "some dragged set was checked");
     }
 
     #[test]
@@ -5290,6 +5310,7 @@ mod tests {
                             &v,
                             || board.get(v.id),
                             view,
+                            within(item_reach(&v, view), clip_of(view)),
                             &mut culls,
                         );
                         prop_assert!(
@@ -5931,6 +5952,7 @@ mod tests {
             List::Outline,
             (0.0, 0.0),
             clip_of(view),
+            false,
             |sets| sets.push(entry, [record(on), record(far)]),
             |_, _| {},
             |c, k, _| got.push((c, k.map(|(k, _)| k.to_vec()))),

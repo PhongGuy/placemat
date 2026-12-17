@@ -25,7 +25,9 @@ use placemat_core::scene::{
     dash_array, fill_of, label_px, round_caps, set_colour, set_paint, stroke_px,
 };
 
-use crate::viewer::budget::{Cost, Grant, allocate, label_cost, stroke_curves, stroke_l1, whole};
+use crate::viewer::budget::{
+    CULL_PX, Cost, Grant, allocate, label_cost, stroke_curves, stroke_l1, whole,
+};
 use crate::viewer::editor::{BoardEditor, ViewState};
 use crate::viewer::frame::{self, Item, Leaf};
 use crate::viewer::glyphs;
@@ -36,7 +38,7 @@ use crate::viewer::outline::stroke_at;
 use crate::viewer::outline::{Measured, Outline, Placing, Seg, Sink, set_measured, stroke_part};
 use crate::viewer::outline_cache::{OutlineCache, Parts};
 use crate::viewer::paint;
-use crate::viewer::prices::{Entry, Key, List, PriceCache, Record};
+use crate::viewer::prices::{Entry, Key, List, PriceCache, Record, crosses, within};
 use crate::viewer::text_edit::Hidden;
 
 /// The side of the square a `Dot`-detail element paints, in logical pixels.
@@ -667,9 +669,10 @@ fn price_sets<'b>(
 }
 
 /// Prices every set of `list` of `v` in list order through `prices`. A miss walks every set
-/// whole, and a set crossing the canvas edge walks its subpaths once; only those call
-/// `element`. An element gone from the board prices nothing. Each culled set's kept subpaths
-/// are appended to `culls`, which its price points into.
+/// whole, a set already crossing the canvas edge in the same walk as its subpaths, and a set
+/// crossing on a later frame walks its subpaths then, once; only those call `element`. An
+/// element gone from the board prices nothing. Each culled set's kept subpaths are appended
+/// to `culls`, which its price points into.
 fn cached_list<'b>(
     prices: &mut PriceCache,
     list: List,
@@ -687,6 +690,7 @@ fn cached_list<'b>(
     let (sx, sy) = view.camera.to_screen(v.origin);
     let anchor = (sx * view.scale, sy * view.scale);
     let spine = v.geometry.spine.as_ref();
+    let clip = clip_of(view);
     let mut priced = Vec::with_capacity(sets.len());
     let mut parts = Vec::new();
     let mut starts = Vec::new();
@@ -694,16 +698,45 @@ fn cached_list<'b>(
         v.rank,
         list,
         anchor,
-        clip_of(view),
+        clip,
         |out| {
             let Some(e) = element() else {
                 return;
             };
-            // Records are left pending: most sets never cross the canvas edge.
+            // Records are left pending for an item wholly inside the canvas: none of its sets
+            // can cross, and most never will. Otherwise a set already crossing walks its parts
+            // in the same walk as its entry, sparing the lazy walk a second pass this frame.
+            if within(item_reach(v, view), clip) {
+                for set in sets {
+                    let sh = shape(set, spine, &e.stroke, v.origin, view);
+                    let entry = Entry::new(sh.curves, sh.bounds, sh.l1, anchor).with_dash(sh.dash);
+                    out.push(entry, []);
+                }
+                return;
+            }
+            let (mut parts, mut starts) = (Vec::new(), Vec::new());
             for set in sets {
-                let sh = shape(set, spine, &e.stroke, v.origin, view);
+                parts.clear();
+                starts.clear();
+                let sh = shape_parts(
+                    set,
+                    spine,
+                    &e.stroke,
+                    v.origin,
+                    view,
+                    &mut parts,
+                    &mut starts,
+                );
                 let entry = Entry::new(sh.curves, sh.bounds, sh.l1, anchor).with_dash(sh.dash);
-                out.push(entry, []);
+                if crosses(sh.bounds, clip) {
+                    let records = parts
+                        .iter()
+                        .zip(&starts)
+                        .map(|(p, &start)| Record::new(p.curves, p.bounds, p.l1, anchor, start));
+                    out.push_walked(entry, records);
+                } else {
+                    out.push(entry, []);
+                }
             }
         },
         |i, out| {
@@ -737,6 +770,20 @@ fn cached_list<'b>(
         },
     );
     priced
+}
+
+/// `v`'s world bounds on the canvas in device px, grown by CULL_PX: every set box of the item
+/// lies within it, which `every_set_box_lies_within_its_item_reach` pins.
+fn item_reach(v: &Visible<'_>, view: View) -> Rect {
+    let (x0, y0) = view.camera.to_screen((v.bounds.x0, v.bounds.y0));
+    let (x1, y1) = view.camera.to_screen((v.bounds.x1, v.bounds.y1));
+    let s = view.scale;
+    Rect::new(
+        x0 * s - CULL_PX,
+        y0 * s - CULL_PX,
+        x1 * s + CULL_PX,
+        y1 * s + CULL_PX,
+    )
 }
 
 /// The canvas in device px, which every price clips its box to.
@@ -1825,15 +1872,121 @@ mod tests {
         plan(&scene, &board, view, None, &BTreeSet::new(), &mut prices);
         let (records, walked) = (prices.records(), prices.walked());
         assert!(
-            records > 0 && walked > 0,
-            "extremes at zoom 30 walks the crossing sets"
+            records > 0,
+            "extremes at zoom 30 holds the crossing sets' records"
         );
+        assert_eq!(walked, 0, "each crossing set walked once, at fill");
         plan(&scene, &board, view, None, &BTreeSet::new(), &mut prices);
         assert_eq!(
             (prices.records(), prices.walked()),
             (records, walked),
             "the same key walks none again"
         );
+    }
+
+    #[test]
+    fn every_set_box_lies_within_its_item_reach() {
+        let boards = [
+            ("grid-1000", grid("grid-1000.board")),
+            ("limits", limits_board()),
+            ("extremes", extremes_board()),
+            ("stacked", three_of(&stacked_hachure_board())),
+        ];
+        for (name, board) in &boards {
+            let scene = Scene::build(board, &MEASURE);
+            for at in [FIT, ZOOM, ZOOM_ON_ELEMENT] {
+                let view = (at.1)(&scene);
+                for v in scene.visible(view.camera.view(view.viewport)) {
+                    let e = board.get(v.id).unwrap();
+                    let reach = item_reach(&v, view);
+                    for set in v.geometry.rough.iter().chain(&v.geometry.outline) {
+                        let b =
+                            shape(set, v.geometry.spine.as_ref(), &e.stroke, v.origin, view).bounds;
+                        if ![b.x0, b.y0, b.x1, b.y1].iter().all(|c| c.is_finite()) {
+                            continue;
+                        }
+                        assert!(
+                            b.x0 >= reach.x0
+                                && b.y0 >= reach.y0
+                                && b.x1 <= reach.x1
+                                && b.y1 <= reach.y1,
+                            "{name} {} {}: set box {b:?} outside item reach {reach:?}",
+                            at.0,
+                            v.id
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_set_crossing_at_fill_takes_one_walk_and_its_entry_is_shapes_bit_for_bit() {
+        let board = extremes_board();
+        let scene = Scene::build(&board, &MEASURE);
+        let view = at_max_zoom(&scene);
+        let clip = clip_of(view);
+        let mut prices = PriceCache::default();
+        plan(&scene, &board, view, None, &BTreeSet::new(), &mut prices);
+        assert_eq!(prices.walked(), 0, "every crossing set walked at fill");
+        let (mut compared, mut crossing) = (0, 0);
+        for v in scene.visible(view.camera.view(view.viewport)) {
+            let e = board.get(v.id).unwrap();
+            let spine = v.geometry.spine.as_ref();
+            let (sx, sy) = view.camera.to_screen(v.origin);
+            let anchor = (sx * view.scale, sy * view.scale);
+            for (list, sets) in [
+                (List::Rough, &v.geometry.rough),
+                (List::Outline, &v.geometry.outline),
+            ] {
+                // A list the plan never priced fills empty here and is skipped.
+                let held = prices.list(v.rank, list, |_| {}).to_vec();
+                assert!(
+                    held.is_empty() || held.len() == sets.len(),
+                    "{} {list:?}",
+                    v.id
+                );
+                for (got, set) in held.iter().zip(sets) {
+                    let sh = shape(set, spine, &e.stroke, v.origin, view);
+                    let want = Entry::new(sh.curves, sh.bounds, sh.l1, anchor).with_dash(sh.dash);
+                    assert_eq!(
+                        got.bits(),
+                        want.bits(),
+                        "{} {list:?}: the fused entry is shape's",
+                        v.id
+                    );
+                    compared += 1;
+                    crossing += usize::from(crosses(sh.bounds, clip));
+                }
+            }
+        }
+        assert!(
+            compared > 0 && crossing > 0,
+            "the board has crossing sets to compare"
+        );
+    }
+
+    #[test]
+    fn a_set_that_crosses_only_after_a_pan_still_walks_lazily_once() {
+        let board = limits_board();
+        let scene = Scene::build(&board, &MEASURE);
+        let mut view = fitted(&scene);
+        let mut prices = PriceCache::default();
+        plan(&scene, &board, view, None, &BTreeSet::new(), &mut prices);
+        assert_eq!(
+            (prices.records(), prices.walked()),
+            (0, 0),
+            "limits at fit crosses nowhere"
+        );
+        view.camera.pan(VIEWPORT.0 / 2.0, 0.0);
+        plan(&scene, &board, view, None, &BTreeSet::new(), &mut prices);
+        let walked = prices.walked();
+        assert!(
+            walked > 0,
+            "the pan brings held sets across the right edge; they walk lazily"
+        );
+        plan(&scene, &board, view, None, &BTreeSet::new(), &mut prices);
+        assert_eq!(prices.walked(), walked, "the same key walks none again");
     }
 
     fn grid(name: &str) -> Board {
@@ -5943,9 +6096,9 @@ mod tests {
         assert_eq!(culls(&mut capped), 0, "past the cap no set is culled");
         assert_eq!(capped.records(), 0, "past the cap no record is held");
         let clip = clip_of(view);
-        // A set whose records the cap dropped is walked once, never again on a later frame.
+        // A set whose records the cap dropped walks once, at fill, and never on a later frame.
         let walked = capped.walked();
-        assert!(walked > 0, "the first frame walks the crossing sets");
+        assert_eq!(walked, 0, "the first frame walks the crossing sets at fill");
         let again = plan(&scene, &board, view, None, &BTreeSet::new(), &mut capped);
         assert_eq!(
             capped.walked(),

@@ -109,7 +109,7 @@ pub(crate) fn touches(bounds: Rect, clip: Rect) -> bool {
 }
 
 /// Whether `bounds`, grown by CULL_PX on each side, lies wholly inside `clip`.
-fn within(bounds: Rect, clip: Rect) -> bool {
+pub(crate) fn within(bounds: Rect, clip: Rect) -> bool {
     bounds.x0 - CULL_PX >= clip.x0
         && bounds.x1 + CULL_PX <= clip.x1
         && bounds.y0 - CULL_PX >= clip.y0
@@ -118,7 +118,7 @@ fn within(bounds: Rect, clip: Rect) -> bool {
 
 /// Whether `bounds` is finite and, grown by CULL_PX, not wholly inside `clip`: the sets whose
 /// subpaths are worth culling.
-fn crosses(bounds: Rect, clip: Rect) -> bool {
+pub(crate) fn crosses(bounds: Rect, clip: Rect) -> bool {
     [bounds.x0, bounds.y0, bounds.x1, bounds.y1]
         .iter()
         .all(|v| v.is_finite())
@@ -187,6 +187,18 @@ impl Entry {
         (self.dash != [0.0; 2]).then_some(self.dash)
     }
 
+    /// The walk's curves, L1, relative box and dash as raw bits, for bit-for-bit tests.
+    #[cfg(test)]
+    pub(crate) fn bits(&self) -> (u64, u64, [u64; 4], [u32; 2]) {
+        let r = self.rel;
+        (
+            self.curves,
+            self.l1.to_bits(),
+            [r.x0, r.y0, r.x1, r.y1].map(f64::to_bits),
+            self.dash.map(f32::to_bits),
+        )
+    }
+
     /// The box relative to the item anchor.
     #[cfg(test)]
     pub(crate) fn rel(&self) -> Rect {
@@ -219,6 +231,20 @@ impl Sets<'_> {
             0 => Span::PENDING,
             len => record_span(self.records, start, len, self.cap),
         };
+        self.entries.push(entry);
+    }
+
+    /// Pushes `entry` with `records`, its subpaths in order, as walked: none leaves it pricing
+    /// whole for the rest of the key, as a lazy walk that pushes none does. The cap applies.
+    pub(crate) fn push_walked(
+        &mut self,
+        mut entry: Entry,
+        records: impl IntoIterator<Item = Record>,
+    ) {
+        let start = self.records.len();
+        self.records.extend(records);
+        let len = self.records.len() - start;
+        entry.records = record_span(self.records, start, len, self.cap);
         self.entries.push(entry);
     }
 }
@@ -456,7 +482,8 @@ impl PriceCache {
         self.summed
     }
 
-    /// How many sets have walked their records since the cache was made.
+    /// How many sets have walked their records lazily, in `costs`, since the cache was made;
+    /// a set walked by its fill is not counted.
     #[cfg(test)]
     pub(crate) fn walked(&self) -> usize {
         self.walked
@@ -939,5 +966,25 @@ mod tests {
     #[test]
     fn the_record_cap_is_32_mib() {
         assert_eq!(RECORDS_MAX_BYTES, 32 * 1024 * 1024);
+    }
+
+    #[test]
+    fn a_set_pushed_walked_without_records_prices_whole_and_never_walks() {
+        let at = (1000.0, 50.0);
+        let crossing = Entry::new(10, Rect::new(-9000.0, 100.0, 150.0, 110.0), 4.0, at);
+        let mut cache = PriceCache::default();
+        cache.begin(Key::new(1, 1.0, 2.0));
+        let mut got = Vec::new();
+        cache.costs(
+            0,
+            List::Rough,
+            at,
+            clip(),
+            |s| s.push_walked(crossing, []),
+            |_, _| panic!("a walked set never walks again"),
+            |c, k, _| got.push((c, k.is_some())),
+        );
+        assert_eq!(got, [(crossing.cost(at, clip()), false)]);
+        assert_eq!((cache.walked(), cache.records()), (0, 0));
     }
 }

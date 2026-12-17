@@ -184,6 +184,20 @@ impl Framing {
         }
     }
 
+    /// Hands a fitted camera to the user, so it stays put through a resize, and returns the
+    /// fit it replaced. Unfitted, Placed, and a fit to a viewport with no area are left as
+    /// they were and give None; that last one must still give way to a real fit.
+    pub fn pin(&mut self) -> Option<Framing> {
+        let fitted = *self;
+        match fitted {
+            Self::Fitted { viewport, camera } if viewport.0 > 0.0 && viewport.1 > 0.0 => {
+                *self = Self::Placed(camera);
+                Some(fitted)
+            }
+            Self::Unfitted | Self::Fitted { .. } | Self::Placed(_) => None,
+        }
+    }
+
     /// The current camera, None while Unfitted.
     pub fn camera(&self) -> Option<Camera> {
         match *self {
@@ -359,6 +373,46 @@ mod framing_tests {
         framing.place(fitted);
         let camera = framing.camera_for(Some(BOARD), (1200.0, 900.0));
         assert_eq!(camera, Camera::fit(BOARD, (1200.0, 900.0)));
+    }
+
+    #[test]
+    fn a_pinned_fit_keeps_its_camera_across_a_new_viewport() {
+        let mut framing = Framing::default();
+        let fitted = framing.camera_for(Some(BOARD), (800.0, 600.0));
+        let before = framing;
+        assert_eq!(framing.pin(), Some(before));
+        assert_eq!(framing, Framing::Placed(fitted));
+        assert_eq!(framing.camera_for(Some(BOARD), (1200.0, 900.0)), fitted);
+    }
+
+    #[test]
+    fn pinning_an_unfitted_framing_does_nothing() {
+        let mut framing = Framing::Unfitted;
+        assert_eq!(framing.pin(), None);
+        assert_eq!(framing, Framing::Unfitted);
+    }
+
+    #[test]
+    fn pinning_a_placed_camera_does_nothing() {
+        let mut framing = Framing::Placed(Camera::new((10.0, 20.0), 2.0));
+        let before = framing;
+        assert_eq!(framing.pin(), None);
+        assert_eq!(framing, before);
+    }
+
+    // Pinning the degenerate fit of an unsettled canvas would freeze a camera no real window
+    // ever showed.
+    #[test]
+    fn pinning_a_zero_area_fit_does_nothing_and_a_real_size_still_fits() {
+        for degenerate in [(0.0, 800.0), (1280.0, 0.0)] {
+            let mut framing = Framing::default();
+            framing.camera_for(Some(BOARD), degenerate);
+            let before = framing;
+            assert_eq!(framing.pin(), None);
+            assert_eq!(framing, before);
+            let camera = framing.camera_for(Some(BOARD), (1280.0, 800.0));
+            assert_eq!(camera, Camera::fit(BOARD, (1280.0, 800.0)));
+        }
     }
 
     #[test]

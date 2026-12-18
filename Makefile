@@ -103,8 +103,8 @@ clean:
 workflows-lint:
 	scripts/actionlint.sh
 
-# Lint the core's Windows-only (cfg(not(unix))) code from Linux. Core only: the GUI crates need
+# Lint the Windows-only (cfg(not(unix))) code of the core and the command line from Linux. The GUI crates need
 # mingw's windres, so CI's Windows job, which runs on every push and pull request, compiles and
 # tests them. Needs the x86_64-pc-windows-gnu target and a mingw C compiler for ring.
 windows-check:
-	$(CARGO) clippy $(LOCKED) -p placemat-core --all-targets --all-features --target x86_64-pc-windows-gnu -- -Dwarnings
+	$(CARGO) clippy $(LOCKED) -p placemat-core -p placemat-cli --all-targets --all-features --target x86_64-pc-windows-gnu -- -Dwarnings

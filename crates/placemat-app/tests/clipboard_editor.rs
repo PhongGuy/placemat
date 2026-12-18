@@ -70,7 +70,7 @@ fn frame(cx: &mut TestAppContext, win: AnyWindowHandle) {
 /// `text` opened in a test window, framed and focused, measured at a fixed advance.
 fn rig(cx: &mut TestAppContext, text: &str) -> Rig {
     cx.update(|cx| {
-        gpui_kit::init(cx);
+        placemat_app::theme::init_kit(cx);
         placemat_app::theme::install(cx);
         placemat_app::viewer::init(cx);
     });

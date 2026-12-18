@@ -23,6 +23,12 @@ pub const FONTS: [&[u8]; 4] = [
     include_bytes!("../../../assets/fonts/inter/Inter-Italic.ttf"),
 ];
 
+/// Initializes gpui-kit. Every entry point (the binary, the pilot host, test rigs) starts the
+/// kit through here.
+pub fn init_kit(cx: &mut App) {
+    gpui_kit::init(cx);
+}
+
 /// Registers the bundled fonts (Inter and the hand face) and themes, sets the `Faces` global
 /// to the faces that loaded, and makes the themes the kit's light and dark themes. Fonts or a
 /// theme that fail to load leave the system fonts or the kit default and log to stderr; calling

@@ -49,7 +49,7 @@ fn aria_labelled<'a>(tree: &'a serde_json::Value, label: &str) -> &'a serde_json
 #[gpui_kit::test]
 fn a_multi_line_shape_carries_its_description_and_a_one_line_shape_none(cx: &mut TestAppContext) {
     cx.update(|cx| {
-        gpui_kit::init(cx);
+        placemat_app::theme::init_kit(cx);
         placemat_app::theme::install(cx);
         placemat_app::viewer::init(cx);
     });

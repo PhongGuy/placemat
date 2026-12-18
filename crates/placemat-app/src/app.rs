@@ -94,7 +94,7 @@ pub fn window_options(screen: Option<Bounds<Pixels>>) -> WindowOptions {
 }
 
 /// Opens the main window, opening the board at `path` into it when one is named, and returns
-/// the open task; dropping it cancels the open. The caller has run `gpui_kit::init` and
+/// the open task; dropping it cancels the open. The caller has run `theme::init_kit` and
 /// `theme::install`.
 pub fn start(
     cx: &mut App,

@@ -57,7 +57,7 @@ fn frame(cx: &mut TestAppContext, win: AnyWindowHandle) {
 /// The board in a test window with the board focused, measured at a fixed advance.
 fn rig(cx: &mut TestAppContext) -> Rig {
     cx.update(|cx| {
-        gpui_kit::init(cx);
+        placemat_app::theme::init_kit(cx);
         placemat_app::theme::install(cx);
         placemat_app::viewer::init(cx);
     });

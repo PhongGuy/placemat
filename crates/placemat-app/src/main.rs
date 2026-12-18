@@ -10,13 +10,13 @@ fn main() {
     // The command line is settled before GPUI starts, so help, version and a bad argument all
     // answer without a display.
     let path = match launch::parse(std::env::args_os().skip(1)) {
-        Ok(Launch::Help) => return println!("{}", launch::USAGE),
+        Ok(Launch::Help) => return println!("{}", launch::usage("placemat")),
         Ok(Launch::Version) => return println!("placemat {}", env!("CARGO_PKG_VERSION")),
         Ok(Launch::Open { path }) => path,
         // A launch kind this binary does not know yet opens the empty window.
         Ok(_) => None,
         Err(e) => {
-            eprintln!("placemat: {e}\n\n{}", launch::USAGE);
+            eprintln!("placemat: {e}\n\n{}", launch::usage("placemat"));
             std::process::exit(2);
         }
     };

@@ -8,6 +8,7 @@ pub mod export;
 pub mod font;
 mod fsx;
 pub mod kdl;
+pub mod launch;
 pub mod scene;
 pub mod text;
 pub mod update;

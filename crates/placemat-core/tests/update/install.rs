@@ -230,8 +230,9 @@ fn install_into_a_read_only_directory_is_not_writable() {
     }
 }
 
+/// A bundle tarball holding `files` (name, body) in `Contents/MacOS`, each mode 0755.
 #[cfg(unix)]
-fn bundle_tarball(exe: &[u8]) -> Vec<u8> {
+fn bundle_tarball(files: &[(&str, &[u8])]) -> Vec<u8> {
     use std::io::Write as _;
     let mut b = tar::Builder::new(Vec::new());
     for d in [
@@ -245,31 +246,41 @@ fn bundle_tarball(exe: &[u8]) -> Vec<u8> {
         h.set_size(0);
         b.append_data(&mut h, d, std::io::empty()).unwrap();
     }
-    let mut h = tar::Header::new_gnu();
-    h.set_mode(0o755);
-    h.set_size(exe.len() as u64);
-    b.append_data(&mut h, "Placemat.app/Contents/MacOS/placemat", exe)
-        .unwrap();
+    for (name, body) in files {
+        let mut h = tar::Header::new_gnu();
+        h.set_mode(0o755);
+        h.set_size(body.len() as u64);
+        b.append_data(&mut h, format!("Placemat.app/Contents/MacOS/{name}"), *body)
+            .unwrap();
+    }
     let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
     gz.write_all(&b.into_inner().unwrap()).unwrap();
     gz.finish().unwrap()
 }
 
+// The installed bundle is v0.2.0's, with the GUI at `placemat`; the tarball is the split one.
 #[cfg(unix)]
 #[test]
-fn install_mac_app_from_its_tarball_and_restarts() {
+fn install_mac_app_swaps_in_a_bundle_holding_both_executables() {
     let dir = tempfile::tempdir().unwrap();
     let bundle = dir.path().join("Placemat.app");
-    std::fs::create_dir_all(bundle.join("Contents/MacOS")).unwrap();
-    std::fs::write(bundle.join("Contents/MacOS/placemat"), b"old exe").unwrap();
-    let st = stage(dir.path(), "app", &bundle_tarball(b"new exe"));
+    let macos = bundle.join("Contents/MacOS");
+    std::fs::create_dir_all(&macos).unwrap();
+    std::fs::write(macos.join("placemat"), b"old gui").unwrap();
+    let tarball = bundle_tarball(&[
+        ("placemat-app", &b"new gui"[..]),
+        ("placemat", &b"new cli"[..]),
+    ]);
+    let st = stage(dir.path(), "app", &tarball);
     assert_eq!(
         install(&InstallKind::MacApp(bundle.clone()), st),
         Ok(Relaunch::Restart(bundle.clone()))
     );
     assert_eq!(
-        std::fs::read(bundle.join("Contents/MacOS/placemat")).unwrap(),
-        b"new exe"
+        std::fs::read(macos.join("placemat-app")).unwrap(),
+        b"new gui"
     );
+    assert_eq!(std::fs::read(macos.join("placemat")).unwrap(), b"new cli");
+    assert_eq!(mode(&macos.join("placemat-app")), 0o755);
     assert_eq!(leftovers(dir.path()), ["Placemat.app"]);
 }

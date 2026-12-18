@@ -95,7 +95,8 @@ impl Command {
     }
 }
 
-/// Why a path is not handed to the app. Each case carries the absolute path that was checked.
+/// Why a path is not handed to the app. Each case carries the path that was checked: absolute,
+/// or the argument as given when it was empty or could not be made absolute.
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum TargetError {

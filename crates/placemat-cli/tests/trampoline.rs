@@ -65,7 +65,7 @@ impl Install {
         self.dir.path().join("record")
     }
 
-    // In `impl Install`. A display is named because the command line refuses to start the
+    // A display is named because the command line refuses to start the
     // app without one on Linux, and CI has none; the stand-in never connects to it.
     fn command(&self, program: &Path, args: &[OsString]) -> Command {
         let mut command = Command::new(program);

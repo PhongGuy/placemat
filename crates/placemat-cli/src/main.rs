@@ -31,7 +31,9 @@ fn main() -> ExitCode {
 /// Starts the app beside this executable with `args` unchanged. Returns only when the app
 /// could not be started (exit 1) or, on Windows, once it has been started (exit 0).
 fn forward(args: &[OsString]) -> ExitCode {
-    let exe = match std::env::current_exe() {
+    // Links are resolved first, so the app is the one beside the real command line and never
+    // one planted beside a link to it. That one absolute path is the only one tried.
+    let exe = match std::env::current_exe().and_then(std::fs::canonicalize) {
         Ok(exe) => exe,
         Err(error) => {
             eprintln!("placemat: cannot find the command line's own path: {error}");
@@ -66,5 +68,8 @@ fn start(app: &Path, args: &[OsString]) -> io::Result<()> {
 /// flags and no redirection, so the app keeps this console's streams.
 #[cfg(not(unix))]
 fn start(app: &Path, args: &[OsString]) -> io::Result<()> {
+    // Known gap (#348): the app inherits our streams, so a caller that captures this output
+    // waits until the app exits. Fixed by CommandExt::inherit_handles(false) once
+    // rust-version reaches 1.101.
     Command::new(app).args(args).spawn().map(drop)
 }

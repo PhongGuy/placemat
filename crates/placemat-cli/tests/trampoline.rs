@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 
 const RECORD: &str = "PLACEMAT_CLI_TEST_RECORD";
 const EXIT: &str = "PLACEMAT_CLI_TEST_EXIT";
+const LINGER: &str = "PLACEMAT_CLI_TEST_LINGER_MS";
 const EXE: &str = std::env::consts::EXE_SUFFIX;
 /// How long a detached start on Windows may take, and how long a wrong start is given to show.
 const STARTED: Duration = Duration::from_secs(if cfg!(windows) { 20 } else { 0 });
@@ -24,6 +25,11 @@ const SETTLED: Duration = Duration::from_millis(if cfg!(windows) { 500 } else { 
 /// The stand-in app: each argument's bytes and a NUL go to the record file, written beside
 /// and renamed so a waiting test never reads half of it.
 fn stand_in(record: &OsStr) -> ! {
+    std::fs::write(
+        Path::new(record).with_extension("pid"),
+        std::process::id().to_string(),
+    )
+    .unwrap();
     let mut bytes = Vec::new();
     for arg in std::env::args_os().skip(1) {
         bytes.extend_from_slice(arg.as_encoded_bytes());
@@ -33,6 +39,7 @@ fn stand_in(record: &OsStr) -> ! {
     std::fs::write(&part, bytes).unwrap();
     std::fs::rename(&part, record).unwrap();
     let number = |name: &str| std::env::var(name).ok().and_then(|v| v.parse::<u64>().ok());
+    std::thread::sleep(Duration::from_millis(number(LINGER).unwrap_or(0)));
     std::process::exit(number(EXIT).unwrap_or(0) as i32)
 }
 
@@ -197,6 +204,84 @@ fn reserved_words_exit_2() {
     );
 }
 
+fn a_missing_app_exits_1() {
+    let lone = Install::new(false);
+    // A complete install elsewhere, offered as the working directory and the whole PATH.
+    let decoy = Install::new(true);
+    let out = lone
+        .command(&lone.cli, &os(&["a.board"]))
+        .current_dir(decoy.dir.path())
+        .env("PATH", decoy.dir.path())
+        .env(RECORD, decoy.record())
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    let looked_for = std::fs::canonicalize(lone.dir.path())
+        .unwrap()
+        .join(format!("placemat-app{EXE}"));
+    assert_eq!(out.status.code(), Some(1), "{err}");
+    assert!(err.starts_with("placemat: cannot start "), "{err}");
+    assert!(err.contains(&looked_for.display().to_string()), "{err}");
+    assert_eq!(decoy.recorded(SETTLED), None, "the decoy was started");
+}
+
+#[cfg(unix)]
+fn a_link_to_the_cli_finds_the_real_app() {
+    let install = Install::new(true);
+    let elsewhere = tempfile::tempdir().unwrap();
+    let link = elsewhere.path().join("placemat");
+    std::os::unix::fs::symlink(&install.cli, &link).unwrap();
+    // Planted beside the link and not executable: starting it could only fail.
+    std::fs::write(elsewhere.path().join("placemat-app"), b"planted").unwrap();
+    let args = os(&["a.board"]);
+    let out = install.command(&link, &args).output().unwrap();
+    assert_eq!(out.status.code(), Some(7), "{out:?}");
+    assert_eq!(install.recorded(STARTED), Some(joined(&args)));
+}
+
+// Never `output()` here: the app inherits the streams, and a pipe would hold this test until
+// the app exits. The app is the stand-in, asleep for a minute, and is killed at the end.
+#[cfg(windows)]
+fn the_cli_returns_while_the_app_runs() {
+    use std::process::Stdio;
+    let install = Install::new(true);
+    let mut cli = install
+        .command(&install.cli, &os(&["a.board"]))
+        .env(LINGER, "60000")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let status = loop {
+        if let Some(status) = cli.try_wait().unwrap() {
+            break status;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the command line waited for the app"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert_eq!(status.code(), Some(0));
+    assert_eq!(install.recorded(STARTED), Some(joined(&os(&["a.board"]))));
+    let pid = std::fs::read_to_string(install.record().with_extension("pid")).unwrap();
+    let alive = Command::new("tasklist")
+        .args(["/FI", &format!("PID eq {pid}"), "/NH"])
+        .output()
+        .unwrap();
+    assert!(
+        String::from_utf8_lossy(&alive.stdout).contains(&pid),
+        "the app had already exited"
+    );
+    let killed = Command::new("taskkill")
+        .args(["/F", "/PID", &pid])
+        .status()
+        .unwrap();
+    assert!(killed.success(), "the stand-in app was left running");
+}
+
 type Check = (&'static str, fn());
 
 fn checks() -> Vec<Check> {
@@ -209,6 +294,17 @@ fn checks() -> Vec<Check> {
         ("help_and_version_need_no_app", help_and_version_need_no_app),
         ("usage_errors_exit_2", usage_errors_exit_2),
         ("reserved_words_exit_2", reserved_words_exit_2),
+        ("a_missing_app_exits_1", a_missing_app_exits_1),
+        #[cfg(unix)]
+        (
+            "a_link_to_the_cli_finds_the_real_app",
+            a_link_to_the_cli_finds_the_real_app,
+        ),
+        #[cfg(windows)]
+        (
+            "the_cli_returns_while_the_app_runs",
+            the_cli_returns_while_the_app_runs,
+        ),
     ]
 }
 

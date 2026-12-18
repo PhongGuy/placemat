@@ -5,10 +5,11 @@
 use std::ffi::OsString;
 use std::io;
 use std::path::Path;
-use std::process::{Command, ExitCode};
+use std::process::{Command, ExitCode, Stdio};
 
 use clap::Parser as _;
 use placemat_cli::{Cli, Form, app_args, describe, resolve_target, sibling_app};
+use placemat_core::launch::has_display;
 
 fn main() -> ExitCode {
     // Help, the version and usage errors are clap's: it prints them and exits with its codes.
@@ -36,11 +37,17 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    // A window needs a display; saying so here beats an app that dies unseen with its
+    // streams closed.
+    if cfg!(target_os = "linux") && !has_display(|name| std::env::var_os(name)) {
+        eprintln!("placemat: no graphical display (WAYLAND_DISPLAY or DISPLAY is not set)");
+        return ExitCode::FAILURE;
+    }
     forward(&app_args(target.as_deref()))
 }
 
-/// Starts the app beside this executable with `args`. Returns only when the app could not be
-/// started (exit 1) or, on Windows, once it has been started (exit 0).
+/// Starts the app beside this executable with `args`. Exit 0 means it was started, exit 1
+/// that it could not be.
 fn forward(args: &[OsString]) -> ExitCode {
     // Links are resolved first, so the app is the one beside the real command line and never
     // one planted beside a link to it. That one absolute path is the only one tried.
@@ -67,20 +74,37 @@ fn forward(args: &[OsString]) -> ExitCode {
     }
 }
 
-/// Replaces this process with the app, so the terminal sees the app's streams and exit code.
-/// Returns only the error of a failed exec.
+/// Starts the app and lets it go, so the prompt returns at once. Its streams are closed and
+/// it leads its own process group, so Ctrl-C at the prompt does not reach it.
 #[cfg(unix)]
 fn start(app: &Path, args: &[OsString]) -> io::Result<()> {
     use std::os::unix::process::CommandExt as _;
-    Err(Command::new(app).args(args).exec())
+    detached(app, args).process_group(0).spawn().map(drop)
 }
 
-/// Starts the app and lets it go: a prompt must not wait for a window to close. No creation
-/// flags and no redirection, so the app keeps this console's streams.
+/// Starts the app and lets it go, so the prompt returns at once: no console of its own and
+/// its own process group.
 #[cfg(not(unix))]
 fn start(app: &Path, args: &[OsString]) -> io::Result<()> {
-    // Known gap (#348): the app inherits our streams, so a caller that captures this output
-    // waits until the app exits. Fixed by CommandExt::inherit_handles(false) once
-    // rust-version reaches 1.101.
-    Command::new(app).args(args).spawn().map(drop)
+    use std::os::windows::process::CommandExt as _;
+    const DETACHED_PROCESS: u32 = 0x0000_0008;
+    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+    // Known gap (#348): the app still inherits a caller's pipe handles, so a caller that
+    // captures this output waits until the app exits. Fixed by
+    // CommandExt::inherit_handles(false) once rust-version reaches 1.101.
+    detached(app, args)
+        .creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP)
+        .spawn()
+        .map(drop)
+}
+
+/// The app's command with all three streams closed, so it holds nothing of the terminal's.
+fn detached(app: &Path, args: &[OsString]) -> Command {
+    let mut command = Command::new(app);
+    command
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    command
 }

@@ -336,9 +336,89 @@ fn a_link_to_the_cli_finds_the_real_app() {
     );
 }
 
-// Never `output()` here: the app inherits the streams, and a pipe would hold this test until
-// the app exits. The app is the stand-in, asleep for a minute, and is killed at the end.
-#[cfg(windows)]
+#[cfg(target_os = "linux")]
+fn no_display_exits_1() {
+    const NO_DISPLAY: &str =
+        "placemat: no graphical display (WAYLAND_DISPLAY or DISPLAY is not set)\n";
+    let install = Install::new(true);
+    install.board("a.board");
+    for row in [&["a.board"][..], &[]] {
+        let out = install
+            .command(&install.cli, &os(row))
+            .env_remove("DISPLAY")
+            .env_remove("WAYLAND_DISPLAY")
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1), "{row:?}");
+        assert_eq!(String::from_utf8_lossy(&out.stderr), NO_DISPLAY, "{row:?}");
+    }
+    // Help and a refused path still answer without a display.
+    let help = install
+        .command(&install.cli, &os(&["--help"]))
+        .env_remove("DISPLAY")
+        .env_remove("WAYLAND_DISPLAY")
+        .output()
+        .unwrap();
+    assert_eq!(help.status.code(), Some(0));
+    let refused = install
+        .command(&install.cli, &os(&["nope.board"]))
+        .env_remove("DISPLAY")
+        .env_remove("WAYLAND_DISPLAY")
+        .output()
+        .unwrap();
+    assert_eq!(refused.status.code(), Some(2));
+    assert_eq!(
+        String::from_utf8_lossy(&refused.stderr),
+        "placemat: no such file or command \"nope.board\"\n"
+    );
+    assert_eq!(install.recorded(SETTLED), None, "started without a display");
+}
+
+/// The stand-in's process id, once it has written it.
+fn stand_in_pid(install: &Install) -> String {
+    let file = install.record().with_extension("pid");
+    let deadline = Instant::now() + STARTED;
+    loop {
+        if let Ok(pid) = std::fs::read_to_string(&file)
+            && !pid.is_empty()
+        {
+            return pid;
+        }
+        assert!(Instant::now() < deadline, "the stand-in never started");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn is_alive(pid: &str) -> bool {
+    if cfg!(windows) {
+        let list = Command::new("tasklist")
+            .args(["/FI", &format!("PID eq {pid}"), "/NH"])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&list.stdout).contains(pid)
+    } else {
+        Command::new("kill")
+            .args(["-0", pid])
+            .status()
+            .unwrap()
+            .success()
+    }
+}
+
+fn stop(pid: &str) {
+    let stopped = if cfg!(windows) {
+        Command::new("taskkill").args(["/F", "/PID", pid]).status()
+    } else {
+        Command::new("kill").arg(pid).status()
+    };
+    assert!(
+        stopped.unwrap().success(),
+        "the stand-in app was left running"
+    );
+}
+
+// Null streams here, never `output()`: on Windows the app still inherits a caller's pipes
+// (#348). The app is the stand-in, asleep for a minute, and is stopped at the end.
 fn the_cli_returns_while_the_app_runs() {
     use std::process::Stdio;
     let install = Install::new(true);
@@ -364,20 +444,37 @@ fn the_cli_returns_while_the_app_runs() {
     };
     assert_eq!(status.code(), Some(0));
     assert_eq!(install.recorded(STARTED), Some(want));
-    let pid = std::fs::read_to_string(install.record().with_extension("pid")).unwrap();
-    let alive = Command::new("tasklist")
-        .args(["/FI", &format!("PID eq {pid}"), "/NH"])
+    let pid = stand_in_pid(&install);
+    let alive = is_alive(&pid);
+    // The app leads its own process group, so Ctrl-C at the prompt does not reach it.
+    #[cfg(target_os = "linux")]
+    let group = {
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
+        let after_name = stat.rsplit_once(')').unwrap().1;
+        after_name.split_whitespace().nth(2).unwrap().to_owned()
+    };
+    stop(&pid);
+    assert!(alive, "the app had already exited");
+    #[cfg(target_os = "linux")]
+    assert_eq!(group, pid, "the app shares the caller's process group");
+}
+
+// With the app's streams closed to the terminal, a caller that captures the command line's
+// output is not held by the app. Windows waits for #348.
+#[cfg(unix)]
+fn captured_output_does_not_wait_for_the_app() {
+    let install = Install::new(true);
+    install.board("a.board");
+    let began = Instant::now();
+    let out = install
+        .command(&install.cli, &os(&["a.board"]))
+        .env(LINGER, "60000")
         .output()
         .unwrap();
-    assert!(
-        String::from_utf8_lossy(&alive.stdout).contains(&pid),
-        "the app had already exited"
-    );
-    let killed = Command::new("taskkill")
-        .args(["/F", "/PID", &pid])
-        .status()
-        .unwrap();
-    assert!(killed.success(), "the stand-in app was left running");
+    let took = began.elapsed();
+    stop(&stand_in_pid(&install));
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert!(took < Duration::from_secs(20), "held for {took:?}");
 }
 
 type Check = (&'static str, fn());
@@ -407,10 +504,16 @@ fn checks() -> Vec<Check> {
             "a_link_to_the_cli_finds_the_real_app",
             a_link_to_the_cli_finds_the_real_app,
         ),
-        #[cfg(windows)]
+        #[cfg(target_os = "linux")]
+        ("no_display_exits_1", no_display_exits_1),
         (
             "the_cli_returns_while_the_app_runs",
             the_cli_returns_while_the_app_runs,
+        ),
+        #[cfg(unix)]
+        (
+            "captured_output_does_not_wait_for_the_app",
+            captured_output_does_not_wait_for_the_app,
         ),
     ]
 }

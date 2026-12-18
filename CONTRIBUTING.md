@@ -28,14 +28,15 @@ Some checks need extra tools, named with each target under [Checks and tests](#c
 
 ## Build from source
 
-From a checkout, plain `make` installs the app (the same as `make install`), and `make run` builds with 4 jobs (`make JOBS=8 run` for more) and opens it without installing. `cargo build --release` puts the `placemat` binary in `target/release`.
+From a checkout, plain `make` installs `placemat-app` and the `placemat` command line that starts it (the same as `make install`), and `make run` builds with 4 jobs (`make JOBS=8 run` for more) and opens it without installing. `cargo build --release` puts `placemat-app` and `placemat` in `target/release`.
 
 ## Layout
 
 | Path | What it is |
 | --- | --- |
 | `crates/placemat-core` | The UI-free core. For now it holds the trust anchor for updates: the keys in `assets/update/keys.txt` and the update feed. |
-| `crates/placemat-app` | The `placemat` desktop app, built on GPUI and gpui-kit. |
+| `crates/placemat-app` | The `placemat-app` desktop app, built on GPUI and gpui-kit. |
+| `crates/placemat-cli` | The `placemat` command line, which starts the app beside it. |
 | `crates/xtask` | Repository automation, run as `cargo xtask`: the third-party notices and the packager config. |
 | `tools/placemat-pilot` | The gpui-pilot driver for the app, a separate workspace with its own lock. |
 | `scripts/` | The packaging, release and lint scripts, with their tests in `scripts/tests`. |
@@ -55,7 +56,7 @@ From a checkout, plain `make` installs the app (the same as `make install`), and
 | `make notices-check` | Renders the third-party notices with `cargo-about` 0.9.2 and fails on a licence `about.toml` does not accept. |
 | `make package` | The Linux `.deb` and AppImage, verified, in `target/dist/linux`. Needs `cargo-packager` 0.11.8. |
 | `make run` | Builds and opens the app without installing it. |
-| `make install` | The default target: installs `placemat` with its desktop entry and icons. `make uninstall` removes them. |
+| `make install` | The default target: installs `placemat-app` and the `placemat` command line that starts it, with the desktop entry and icons. `make uninstall` removes them. |
 
 ## CI
 
@@ -89,7 +90,7 @@ The pilot crate (`tools/placemat-pilot`) runs the app under [gpui-pilot](https:/
 cargo install --locked --git https://github.com/PhongGuy/gpui-pilot --tag v0.7.0 gpui-pilot
 ```
 
-`gpui-pilot.toml` tells the pilot how to build and launch Placemat. Headless mode runs `tools/placemat-pilot` against a fresh data directory; session mode runs the optimised `placemat` from the `timing` profile in a private KDE KWin session. `.mcp.json` registers the server for an agent working in this repository.
+`gpui-pilot.toml` tells the pilot how to build and launch Placemat. Headless mode runs `tools/placemat-pilot` against a fresh data directory; session mode runs the optimised `placemat-app` from the `timing` profile in a private KDE KWin session. `.mcp.json` registers the server for an agent working in this repository.
 
 ## Releases
 

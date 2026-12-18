@@ -8,35 +8,101 @@ trap 'rm -rf "$WORK"' EXIT
 FAILS=0
 fail() { echo "FAIL: $*" >&2; FAILS=$((FAILS + 1)); }
 
-test_deb_layout_names_each_missing_file() {
-  local data=$WORK/data f
-  for f in usr/bin/placemat usr/share/applications/placemat.desktop usr/lib/placemat/Inter-OFL.txt \
-    usr/lib/placemat/Lucide-ISC.txt usr/lib/placemat/PlacematHand-OFL.txt \
-    usr/lib/placemat/THIRD-PARTY-NOTICES.html; do
+# deb_tree <dir>: every file the .deb must ship, empty, under <dir>.
+deb_tree() {
+  local data=$1 f
+  for f in usr/bin/placemat-app usr/bin/placemat usr/share/applications/placemat-app.desktop \
+    usr/lib/placemat-app/Inter-OFL.txt usr/lib/placemat-app/Lucide-ISC.txt \
+    usr/lib/placemat-app/PlacematHand-OFL.txt usr/lib/placemat-app/THIRD-PARTY-NOTICES.html; do
     mkdir -p "$data/$(dirname "$f")" && : >"$data/$f"
   done
+}
+
+test_deb_layout_names_each_missing_file() {
+  local data=$WORK/data
+  deb_tree "$data"
   [[ -z $(deb_layout_missing "$data") ]] || fail "complete layout reported: $(deb_layout_missing "$data")"
-  rm "$data/usr/lib/placemat/THIRD-PARTY-NOTICES.html"
-  [[ $(deb_layout_missing "$data") == usr/lib/placemat/THIRD-PARTY-NOTICES.html ]] || fail "missing notices not named"
+  rm "$data/usr/lib/placemat-app/THIRD-PARTY-NOTICES.html"
+  [[ $(deb_layout_missing "$data") == usr/lib/placemat-app/THIRD-PARTY-NOTICES.html ]] || fail "missing notices not named"
 }
 
 test_deb_layout_needs_the_hand_font_licence() {
-  local data=$WORK/data-hand f
+  local data=$WORK/data-hand
+  deb_tree "$data"
+  rm "$data/usr/lib/placemat-app/PlacematHand-OFL.txt"
+  [[ $(deb_layout_missing "$data") == usr/lib/placemat-app/PlacematHand-OFL.txt ]] || fail "missing hand font licence not named"
+}
+
+test_deb_layout_needs_both_binaries() {
+  local data=$WORK/data-bins
+  deb_tree "$data"
+  rm "$data/usr/bin/placemat"
+  [[ $(deb_layout_missing "$data") == usr/bin/placemat ]] || fail "missing command line not named"
+  deb_tree "$data"
+  rm "$data/usr/bin/placemat-app"
+  [[ $(deb_layout_missing "$data") == usr/bin/placemat-app ]] || fail "missing app not named"
+}
+
+test_deb_layout_refuses_the_names_of_the_single_binary_package() {
+  local data=$WORK/data-old f
   for f in usr/bin/placemat usr/share/applications/placemat.desktop usr/lib/placemat/Inter-OFL.txt \
     usr/lib/placemat/Lucide-ISC.txt usr/lib/placemat/PlacematHand-OFL.txt \
     usr/lib/placemat/THIRD-PARTY-NOTICES.html; do
     mkdir -p "$data/$(dirname "$f")" && : >"$data/$f"
   done
-  [[ -z $(deb_layout_missing "$data") ]] || fail "complete layout reported: $(deb_layout_missing "$data")"
-  rm "$data/usr/lib/placemat/PlacematHand-OFL.txt"
-  [[ $(deb_layout_missing "$data") == usr/lib/placemat/PlacematHand-OFL.txt ]] || fail "missing hand font licence not named"
+  [[ $(deb_layout_missing "$data" | wc -l) == 6 ]] || fail "old layout accepted: $(deb_layout_missing "$data")"
 }
 
 test_desktop_entry_needs_the_window_class_and_icon() {
-  printf '[Desktop Entry]\nIcon=placemat\nStartupWMClass=placemat\n' >"$WORK/ok.desktop"
-  desktop_entry_ok "$WORK/ok.desktop" placemat || fail "complete entry refused"
-  printf '[Desktop Entry]\nIcon=placemat\n' >"$WORK/bad.desktop"
-  if desktop_entry_ok "$WORK/bad.desktop" placemat 2>/dev/null; then fail "entry without StartupWMClass accepted"; fi
+  printf '[Desktop Entry]\nIcon=placemat-app\nStartupWMClass=placemat-app\n' >"$WORK/ok.desktop"
+  desktop_entry_ok "$WORK/ok.desktop" placemat-app || fail "complete entry refused"
+  printf '[Desktop Entry]\nIcon=placemat-app\n' >"$WORK/bad.desktop"
+  if desktop_entry_ok "$WORK/bad.desktop" placemat-app 2>/dev/null; then fail "entry without StartupWMClass accepted"; fi
+  printf '[Desktop Entry]\nIcon=placemat\nStartupWMClass=placemat\n' >"$WORK/old.desktop"
+  if desktop_entry_ok "$WORK/old.desktop" placemat-app 2>/dev/null; then fail "the old window class accepted"; fi
+}
+
+test_desktop_exec_starts_the_app_not_the_command_line() {
+  local msg
+  # cargo-packager renders `Exec={{exec}} {{exec_arg}}`, so the line ends in a space with no argument code.
+  printf '[Desktop Entry]\nExec=placemat-app \n' >"$WORK/exec.desktop"
+  desktop_exec_ok "$WORK/exec.desktop" placemat-app || fail "Exec=placemat-app refused"
+  printf '[Desktop Entry]\nExec=placemat-app %%F\n' >"$WORK/exec-arg.desktop"
+  desktop_exec_ok "$WORK/exec-arg.desktop" placemat-app || fail "Exec with an argument code refused"
+  printf '[Desktop Entry]\nExec=placemat \n' >"$WORK/exec-cli.desktop"
+  if msg=$(desktop_exec_ok "$WORK/exec-cli.desktop" placemat-app 2>&1); then fail "Exec=placemat accepted"; fi
+  [[ $msg == *"exec-cli.desktop runs 'placemat', want placemat-app"* ]] || fail "exec message: $msg"
+  printf '[Desktop Entry]\nExec=placemat-apple \n' >"$WORK/exec-prefix.desktop"
+  if desktop_exec_ok "$WORK/exec-prefix.desktop" placemat-app 2>/dev/null; then fail "a longer program name accepted"; fi
+  printf '[Desktop Entry]\n' >"$WORK/exec-none.desktop"
+  if desktop_exec_ok "$WORK/exec-none.desktop" placemat-app 2>/dev/null; then fail "an entry without Exec accepted"; fi
+}
+
+test_cli_ok_needs_an_executable_that_prints_its_version() {
+  local d=$WORK/cli msg
+  mkdir -p "$d/usr/bin"
+  if msg=$(cli_ok "$d" 1.2.3 2>&1); then fail "a missing command line accepted"; fi
+  [[ $msg == *"lacks usr/bin/placemat"* ]] || fail "missing message: $msg"
+  printf '#!/bin/sh\n[ "$1" = --version ] && echo "placemat 1.2.3"\n' >"$d/usr/bin/placemat"
+  if msg=$(cli_ok "$d" 1.2.3 2>&1); then fail "a command line without its exec bit accepted"; fi
+  [[ $msg == *"usr/bin/placemat is not executable"* ]] || fail "exec-bit message: $msg"
+  chmod +x "$d/usr/bin/placemat"
+  cli_ok "$d" 1.2.3 || fail "a working command line refused"
+  if cli_ok "$d" 1.2.4 2>/dev/null; then fail "the wrong version accepted"; fi
+  printf '#!/bin/sh\necho "placemat-app 1.2.3"\n' >"$d/usr/bin/placemat"
+  if cli_ok "$d" 1.2.3 2>/dev/null; then fail "the app's version line accepted for the command line"; fi
+}
+
+test_the_linux_build_names_both_packages_and_renames_before_verifying() {
+  local sh build rename verify
+  sh=$(dirname "${BASH_SOURCE[0]}")/../package-linux.sh
+  [[ $(grep -E '^[[:space:]]*"\$cargo" build ' "$sh") == '  "$cargo" build --release --locked -p placemat-app -p placemat-cli' ]] ||
+    fail "package-linux.sh builds: $(grep -E '"\$cargo" build ' "$sh")"
+  build=$(grep -n '^  package_app "\$out"$' "$sh" | cut -d: -f1 || true)
+  rename=$(grep -n '^  rename_outputs "\$out"$' "$sh" | cut -d: -f1 || true)
+  verify=$(grep -n '^  verify_packages "\$out" "\$version"$' "$sh" | cut -d: -f1 || true)
+  [[ -n $build && -n $rename && -n $verify && $build -lt $rename && $rename -lt $verify ]] ||
+    fail "main does not package, rename, then verify (lines '$build' '$rename' '$verify')"
 }
 
 test_missing_depends_skips_the_c_runtime_and_names_the_rest() {

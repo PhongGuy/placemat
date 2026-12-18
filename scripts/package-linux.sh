@@ -169,12 +169,26 @@ desktop_entry_ok() {
   done
 }
 
-# Print each file the .deb must ship that is absent from its unpacked DATA_DIR.
+# Succeed when the first word of the desktop FILE's Exec= value is BIN, so the launcher
+# starts the app and never the command line; otherwise name the program it would run.
+desktop_exec_ok() {
+  local file=$1 bin=$2 exec
+  # An unreadable file leaves the word empty, which is refused below like any other mismatch.
+  exec=$(sed -n 's/^Exec=//p' "$file" 2>/dev/null | head -n1) || true
+  exec=${exec%% *}
+  if [[ $exec != "$bin" ]]; then
+    echo "package-linux: verify: $file runs '$exec', want $bin" >&2
+    return 1
+  fi
+}
+
+# Print each file the .deb must ship that is absent from its unpacked DATA_DIR. The desktop
+# entry and the resource directory carry the main binary's name, placemat-app.
 deb_layout_missing() {
   local data=$1 f
-  for f in usr/bin/placemat usr/share/applications/placemat.desktop \
-    usr/lib/placemat/Inter-OFL.txt usr/lib/placemat/Lucide-ISC.txt usr/lib/placemat/PlacematHand-OFL.txt \
-    usr/lib/placemat/THIRD-PARTY-NOTICES.html; do
+  for f in usr/bin/placemat-app usr/bin/placemat usr/share/applications/placemat-app.desktop \
+    usr/lib/placemat-app/Inter-OFL.txt usr/lib/placemat-app/Lucide-ISC.txt \
+    usr/lib/placemat-app/PlacematHand-OFL.txt usr/lib/placemat-app/THIRD-PARTY-NOTICES.html; do
     [[ -f $data/$f ]] || echo "$f"
   done
 }
@@ -231,8 +245,24 @@ expect_version() {
   fi
 }
 
-# Check that the .deb and AppImage in OUT hold a working binary of VERSION, ship the
-# notices, and that the .deb declares every library the app loads. Any failure is fatal.
+# Succeed when the package tree at ROOT ships the command line as an executable
+# usr/bin/placemat that prints "placemat VERSION"; otherwise say what is wrong with it.
+cli_ok() {
+  local root=$1 version=$2
+  if [[ ! -f $root/usr/bin/placemat ]]; then
+    echo "package-linux: verify: $root lacks usr/bin/placemat" >&2
+    return 1
+  fi
+  if [[ ! -x $root/usr/bin/placemat ]]; then
+    echo "package-linux: verify: $root/usr/bin/placemat is not executable" >&2
+    return 1
+  fi
+  expect_version placemat "$version" "$root/usr/bin/placemat"
+}
+
+# Check that the .deb and AppImage in OUT hold a working app and command line of VERSION,
+# start the app from their desktop entries, ship the notices, and that the .deb declares
+# every library the app loads. Any failure is fatal.
 verify_packages() {
   local out=$1 version=$2
   (
@@ -246,22 +276,28 @@ verify_packages() {
     data=$work/deb/data
     missing=$(deb_layout_missing "$data")
     [[ -z $missing ]] || die ".deb lacks: $(paste -sd' ' <<<"$missing")"
-    desktop_entry_ok "$data/usr/share/applications/placemat.desktop" placemat ||
-      die ".deb desktop entry is incomplete"
-    expect_version placemat "$version" "$data/usr/bin/placemat" || exit 1
+    local entry=$data/usr/share/applications/placemat-app.desktop
+    desktop_entry_ok "$entry" placemat-app || die ".deb desktop entry is incomplete"
+    desktop_exec_ok "$entry" placemat-app || die ".deb desktop entry does not start the app"
+    expect_version placemat-app "$version" "$data/usr/bin/placemat-app" || exit 1
+    cli_ok "$data" "$version" || exit 1
     local sonames
-    sonames=$(binary_sonames "$data/usr/bin/placemat") || die "cannot read the libraries placemat loads"
+    sonames=$(binary_sonames "$data/usr/bin/placemat-app") || die "cannot read the libraries placemat-app loads"
     missing=$(missing_depends "$sonames" "$(deb_depends "$work/deb")")
     [[ -z $missing ]] || die "libraries missing from Depends: $missing"
 
     # Both AppImage modes unpack in user space, so no FUSE is needed.
     local appimage=$out/placemat_${version}_$(uname -m).AppImage root=$work/squashfs-root
-    expect_version placemat "$version" env APPIMAGE_EXTRACT_AND_RUN=1 "$appimage" || exit 1
+    expect_version placemat-app "$version" env APPIMAGE_EXTRACT_AND_RUN=1 "$appimage" || exit 1
     (cd "$work" && "$appimage" --appimage-extract >/dev/null) || die "cannot extract the AppImage"
-    desktop_entry_ok "$root/usr/share/applications/placemat.desktop" placemat ||
+    desktop_entry_ok "$root/usr/share/applications/placemat-app.desktop" placemat-app ||
       die "AppImage desktop entry is incomplete"
-    [[ -f $root/usr/lib/placemat/THIRD-PARTY-NOTICES.html ]] ||
-      die "AppImage lacks usr/lib/placemat/THIRD-PARTY-NOTICES.html"
+    # AppRun starts whatever the entry at the AppDir root names; it is a link into usr/share.
+    desktop_exec_ok "$root/placemat-app.desktop" placemat-app ||
+      die "AppImage root desktop entry does not start the app"
+    cli_ok "$root" "$version" || exit 1
+    [[ -f $root/usr/lib/placemat-app/THIRD-PARTY-NOTICES.html ]] ||
+      die "AppImage lacks usr/lib/placemat-app/THIRD-PARTY-NOTICES.html"
   )
 }
 
@@ -306,8 +342,9 @@ main() {
   "$cargo" fetch --locked
   "$cargo" xtask notices --out "$out/THIRD-PARTY-NOTICES.html"
 
-  "$cargo" build --release --locked -p placemat-app
+  "$cargo" build --release --locked -p placemat-app -p placemat-cli
   package_app "$out"
+  rename_outputs "$out"
   rm -rf -- "$out/.cargo-packager"
   verify_packages "$out" "$version"
   write_sums "$out"

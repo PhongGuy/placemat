@@ -2,7 +2,8 @@
 //! can be tested as tables.
 #![deny(missing_docs)]
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
+use std::io;
 use std::path::{Path, PathBuf};
 
 use placemat_core::launch::{Launch, LaunchError, parse};
@@ -92,6 +93,103 @@ impl Command {
             Self::Mcp { .. } => Some("mcp"),
             Self::Update { .. } => Some("update"),
         }
+    }
+}
+
+/// Why a path is not handed to the app. Each case carries the absolute path that was checked.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum TargetError {
+    /// Nothing is there, or the argument is empty.
+    Missing(PathBuf),
+    /// A folder.
+    Folder(PathBuf),
+    /// Neither a file nor a folder: a pipe, a socket, a device.
+    NotAFile(PathBuf),
+    /// The file system would not say what is there.
+    Unreadable(PathBuf, io::Error),
+}
+
+/// Which spelling the user typed; it picks the missing-path message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Form {
+    /// `placemat PATH`.
+    Bare,
+    /// `placemat open PATH`.
+    Open,
+}
+
+/// Absolute (links unresolved) path of an existing regular file, or why it is refused.
+pub fn resolve_target(arg: &Path) -> Result<PathBuf, TargetError> {
+    // An empty argument names nothing; making it absolute would fail with a message about
+    // the path's form rather than about a missing file.
+    if arg.as_os_str().is_empty() {
+        return Err(TargetError::Missing(arg.to_path_buf()));
+    }
+    let path = std::path::absolute(arg)
+        .map_err(|error| TargetError::Unreadable(arg.to_path_buf(), error))?;
+    // Links are followed for the check only, so the app is handed the name the user typed.
+    match std::fs::metadata(&path) {
+        Ok(found) if found.is_file() => Ok(path),
+        Ok(found) if found.is_dir() => Err(TargetError::Folder(path)),
+        Ok(_) => Err(TargetError::NotAFile(path)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Err(TargetError::Missing(path)),
+        Err(error) => Err(TargetError::Unreadable(path, error)),
+    }
+}
+
+/// The subcommands the help lists; only these are offered as a correction.
+const VISIBLE: [&str; 2] = ["open", "help"];
+
+/// The visible subcommand within edit distance 2 of `word`; `None` when `word` holds a path
+/// separator.
+pub fn nearest_subcommand(word: &OsStr) -> Option<&'static str> {
+    // A word with a separator was meant as a path, and so was one that is not text.
+    let word = word
+        .to_str()
+        .filter(|w| !w.contains(std::path::is_separator))?;
+    VISIBLE
+        .into_iter()
+        .map(|name| (edit_distance(word, name), name))
+        .filter(|(distance, _)| *distance <= 2)
+        .min_by_key(|(distance, _)| *distance)
+        .map(|(_, name)| name)
+}
+
+/// The Levenshtein distance between two short words, kept as one row of the table.
+fn edit_distance(a: &str, b: &str) -> usize {
+    let b: Vec<char> = b.chars().collect();
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, x) in a.chars().enumerate() {
+        // `diagonal` is the cell up and to the left of the one being filled.
+        let mut diagonal = row[0];
+        row[0] = i + 1;
+        for (j, y) in b.iter().enumerate() {
+            let substituted = diagonal + usize::from(x != *y);
+            diagonal = row[j + 1];
+            row[j + 1] = substituted.min(row[j] + 1).min(diagonal + 1);
+        }
+    }
+    row[b.len()]
+}
+
+/// The text after `placemat: ` for a refusal; `arg` is quoted as typed, with Debug escaping.
+pub fn describe(error: &TargetError, arg: &OsStr, form: Form) -> String {
+    match (error, form) {
+        (TargetError::Missing(_), Form::Open) => format!("no such file {arg:?}"),
+        (TargetError::Missing(_), Form::Bare) => {
+            // Only the bare form can be a mistyped subcommand.
+            let hint = nearest_subcommand(arg)
+                .map(|name| format!("; did you mean '{name}'?"))
+                .unwrap_or_default();
+            format!("no such file or command {arg:?}{hint}")
+        }
+        (TargetError::Folder(_), _) => {
+            format!("{arg:?} is a folder; folders open with pages, name a .board file")
+        }
+        (TargetError::NotAFile(_), _) => format!("{arg:?} is not a regular file"),
+        (TargetError::Unreadable(_, error), _) => format!("cannot read {arg:?}: {error}"),
     }
 }
 

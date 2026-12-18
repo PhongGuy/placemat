@@ -227,16 +227,23 @@ fn a_missing_app_exits_1() {
 
 #[cfg(unix)]
 fn a_link_to_the_cli_finds_the_real_app() {
+    use std::os::unix::fs::PermissionsExt as _;
     let install = Install::new(true);
     let elsewhere = tempfile::tempdir().unwrap();
     let link = elsewhere.path().join("placemat");
     std::os::unix::fs::symlink(&install.cli, &link).unwrap();
-    // Planted beside the link and not executable: starting it could only fail.
-    std::fs::write(elsewhere.path().join("placemat-app"), b"planted").unwrap();
+    // Planted beside the link and runnable: started, it would leave `ran` beside itself.
+    let planted = elsewhere.path().join("placemat-app");
+    std::fs::write(&planted, "#!/bin/sh\n: >\"$0.ran\"\nexit 9\n").unwrap();
+    std::fs::set_permissions(&planted, std::fs::Permissions::from_mode(0o755)).unwrap();
     let args = os(&["a.board"]);
     let out = install.command(&link, &args).output().unwrap();
     assert_eq!(out.status.code(), Some(7), "{out:?}");
     assert_eq!(install.recorded(STARTED), Some(joined(&args)));
+    assert!(
+        !planted.with_extension("ran").exists(),
+        "the app planted beside the link was started"
+    );
 }
 
 // Never `output()` here: the app inherits the streams, and a pipe would hold this test until

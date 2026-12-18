@@ -32,7 +32,7 @@ base64 = "0.23.1"
 clap = { version = "4.6.7", features = ["derive"] }
 fastrand = "=2.5.0"
 flate2 = "1.1.11"
-gpui-kit = { version = "=0.13.0", features = ["tree-sitter", "tree-sitter-bash", "tree-sitter-javascript", "tree-sitter-sql"] }
+gpui-kit = { version = "=1.0.0", features = ["tree-sitter", "tree-sitter-bash", "tree-sitter-javascript", "tree-sitter-sql"] }
 hex = "0.4.3"
 kdl = { version = "=6.7.1", default-features = false }
 libc = "0.2.191"
@@ -70,7 +70,7 @@ debug = false
 opt-level = 3
 
 # The viewer's binning oracles run GPUI's path binning on every set; optimised, they take a fraction of the time.
-[profile.test.package.gpui-pre]
+[profile.test.package.gpui]
 opt-level = 3
 
 [profile.release]

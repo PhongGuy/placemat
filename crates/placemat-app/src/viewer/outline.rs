@@ -64,7 +64,7 @@ impl Outline {
         Self { segs, even_odd }
     }
 
-    /// `path` stroked as gpui-pre strokes, dashed `[on, off]` when given; nonzero. Empty when
+    /// `path` stroked as GPUI strokes, dashed `[on, off]` when given; nonzero. Empty when
     /// tiny-skia makes nothing of it or a point is non-finite.
     pub(crate) fn stroke(path: &[Seg], width: f32, dash: Option<[f32; 2]>) -> Self {
         let Some(p) = skia_path(path) else {

@@ -14,6 +14,18 @@ workspace = true
 [dependencies]
 placemat-core = { path = "../placemat-core" }
 
+[[bin]]
+name = "placemat"
+path = "src/main.rs"
+
 [[test]]
 name = "integration"
 path = "tests/main.rs"
+
+[[test]]
+name = "trampoline"
+path = "tests/trampoline.rs"
+harness = false
+
+[dev-dependencies]
+tempfile.workspace = true

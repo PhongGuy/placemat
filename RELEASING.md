@@ -124,8 +124,13 @@ The release after v0.2.0 moves the app to `placemat-app` and makes `placemat` th
 
 Two more checks do not go through the updater, and no CI job covers them:
 
-5. macOS, a link to the command line: in an empty folder, run `ln -s /Applications/Placemat.app/Contents/MacOS/placemat placemat`, then `./placemat` with a board path. The app from `/Applications` opens the board. macOS is the only platform where the command line has to resolve the link itself to find the app beside the real file, and CI runs no tests there.
-6. Source install: from a v0.2.0 checkout run `make install PREFIX=<scratch>` on Linux, with `XDG_DATA_HOME` set to a scratch folder too. Then run the same command from the candidate's checkout. It says it removed the `placemat` binary an earlier install left, `<scratch>/bin` holds `placemat-app` and `placemat`, `placemat --version` prints the candidate's version, and the scratch `applications` folder holds `placemat-app.desktop` and no `placemat.desktop`. Run it once more: it succeeds and leaves the same files.
+5. macOS, a link to the command line: in an empty folder, run `ln -s /Applications/Placemat.app/Contents/MacOS/placemat placemat`, then `./placemat` with a board path. The app from `/Applications` opens the board. Linux hands a program its own path with links already resolved, so the tests that run on Linux cannot show whether the command line resolves the link itself. That has to be seen on macOS, and CI runs no tests there. A start through a link on Windows is untested.
+6. Source install, with real cargo on Linux: the bash tests run the install script against a stand-in for cargo, so this is the only check of what cargo itself does. `<scratch>` and `<data>` are two empty folders given as absolute paths, and the candidate's version is later than 0.2.0. Every command below carries `PREFIX=<scratch> XDG_DATA_HOME=<data>`.
+
+   1. In a checkout of the `v0.2.0` tag, run `make install`. `<scratch>/bin` holds `placemat` alone and `<data>/applications` holds `placemat.desktop`.
+   2. In the candidate's checkout, at another path, run `make install`. It prints `Replacing <scratch>/bin/placemat, left by an earlier make install of Placemat.` and finishes. `<scratch>/bin` holds `placemat-app` and `placemat`, `<scratch>/bin/placemat --version` prints the candidate's version, and `<data>/applications` holds `placemat-app.desktop` and no `placemat.desktop`.
+   3. Run `make install` there again. It finishes without the `Replacing` line and leaves the same files.
+   4. Run `make uninstall` there. It prints `Uninstalled placemat.`, `cargo install --list --root <scratch>` prints nothing, `<scratch>/bin` is empty and `<data>/applications` holds no Placemat entry.
 
 Add these lines to that release's notes:
 
@@ -138,7 +143,7 @@ Add these lines to that release's notes:
 - Linux `.deb`: the launcher entry is now `placemat-app.desktop`, so a favourite of the old entry has to be added again.
 - AppImage: the `placemat` command line cannot be reached from an AppImage. The `.deb` and a source install have it.
 - AppImage: a launcher entry AppImageLauncher made from v0.2.0 does not group with the updated window until it is made again.
-- Source install: run `make` again from the new checkout. If cargo reports that `placemat` already exists, that file did not come from Placemat; move it aside and run `make` again.
+- Source install: run `make` from the new checkout. It replaces the `placemat` an earlier source install left and says so. A `placemat` that belongs to another cargo package, or that cargo did not install, stops the install with a message and is not overwritten.
 
 ## Actions minutes
 

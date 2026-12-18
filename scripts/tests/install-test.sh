@@ -88,32 +88,136 @@ test_bad_arguments_are_a_usage_error() {
   [[ ! -e $WORK/bad ]] || fail "a usage error touched the data home"
 }
 
-# A fake cargo that logs its arguments and CARGO_BUILD_JOBS to FAKE_LOG.
-make_fake_cargo() {
-  cat >"$WORK/fake-cargo" <<'EOF'
+# A fake cargo that logs its arguments and CARGO_BUILD_JOBS to FAKE_LOG and keeps cargo's
+# ownership rule in FAKE_STATE: `owners` holds "<bin> <package>" lines, `files/<bin>` is a file
+# no package owns. Like cargo, a reinstall keeps the binaries a package used to build, and an
+# install is refused when its binary belongs to another package or to nobody.
+cat >"$WORK/fake-cargo" <<'EOF'
 #!/usr/bin/env bash
 echo "jobs=${CARGO_BUILD_JOBS:-} $*" >>"$FAKE_LOG"
+owners=$FAKE_STATE/owners
+mkdir -p "$FAKE_STATE/files"
+touch "$owners"
+cmd=$1
+shift
+pkg='' only=''
+while (($#)); do
+  case $1 in
+    --root) shift ;;
+    --path) pkg=${2##*/}; shift ;;
+    --bin) only=$2; shift ;;
+    --locked) ;;
+    *) pkg=$1 ;;
+  esac
+  shift
+done
+# keep_lines_not <awk condition>: rewrite the owners file without the lines that match.
+keep_lines_not() {
+  awk -v b="$only" -v p="$pkg" "!($1)" "$owners" >"$owners.new"
+  mv "$owners.new" "$owners"
+}
+case $cmd in
+  install)
+    [[ ${FAKE_FAIL:-} != "$pkg" ]] || exit 101
+    case $pkg in placemat-cli) bin=placemat ;; *) bin=$pkg ;; esac
+    owner=$(awk -v b="$bin" '$1 == b { print $2 }' "$owners")
+    if [[ -n $owner && $owner != "$pkg" ]] || [[ -z $owner && -e $FAKE_STATE/files/$bin ]]; then
+      echo "error: binary \`$bin\` already exists in destination" >&2
+      exit 101
+    fi
+    [[ -n $owner ]] || echo "$bin $pkg" >>"$owners"
+    ;;
+  uninstall)
+    if [[ -n $only ]]; then
+      grep -qxF -- "$only $pkg" "$owners" || exit 101
+      keep_lines_not '$1 == b && $2 == p'
+    else
+      grep -q -- " $pkg\$" "$owners" || exit 101
+      keep_lines_not '$2 == p'
+    fi
+    ;;
+esac
 EOF
-  chmod +x "$WORK/fake-cargo"
+chmod +x "$WORK/fake-cargo"
+
+# Run install.sh ACTION in DIR against the fake cargo, with DIR/state as its state, DIR/cargo.log
+# as its log, `p` as the prefix and any further arguments as environment; output goes to DIR/out.
+fake_run() {
+  local d=$1 action=$2
+  shift 2
+  mkdir -p "$d/state/files"
+  (cd "$d" && env "$@" CARGO="$WORK/fake-cargo" FAKE_LOG="$d/cargo.log" FAKE_STATE="$d/state" \
+    PLACEMAT_PREFIX=p XDG_DATA_HOME="$d/data" bash "$INSTALL_SH" "$action" >"$d/out" 2>&1 </dev/null)
 }
 
 test_install_runs_cargo_install_into_the_prefix() {
-  make_fake_cargo
   local d=$WORK/cargo log
-  mkdir -p "$d"
   log=$d/cargo.log
-  (cd "$d" && CARGO=$WORK/fake-cargo FAKE_LOG=$log JOBS=3 PLACEMAT_PREFIX=p XDG_DATA_HOME=$d/data \
-    bash "$INSTALL_SH" install >/dev/null 2>&1 </dev/null) || fail "install with fake cargo failed"
-  # The app goes first: reinstalling it drops the `placemat` binary an earlier install of it
-  # owned, which would otherwise block the command-line package from installing that name.
+  fake_run "$d" install JOBS=3 || fail "install with fake cargo failed: $(cat "$d/out")"
+  # Between the two installs cargo is asked to drop a `placemat` the app package still owns
+  # from before the split: a reinstall keeps it, and it would block the command line's name.
   [[ $(cat "$log") == "jobs=3 install --locked --root $d/p --path $ROOT/crates/placemat-app
+jobs= uninstall --root $d/p placemat-app --bin placemat
 jobs=3 install --locked --root $d/p --path $ROOT/crates/placemat-cli" ]] ||
     fail "cargo install calls: $(cat "$log")"
   : >"$log"
-  (cd "$d" && CARGO=$WORK/fake-cargo FAKE_LOG=$log PLACEMAT_PREFIX=p XDG_DATA_HOME=$d/data \
-    bash "$INSTALL_SH" uninstall >/dev/null 2>&1 </dev/null) || fail "uninstall with fake cargo failed"
+  fake_run "$d" uninstall || fail "uninstall with fake cargo failed: $(cat "$d/out")"
   [[ $(cat "$log") == "jobs= uninstall --root $d/p placemat-app
 jobs= uninstall --root $d/p placemat-cli" ]] || fail "cargo uninstall calls: $(cat "$log")"
+}
+
+test_install_upgrades_a_single_binary_install() {
+  local d=$WORK/upgrade
+  old_install "$d"
+  mkdir -p "$d/state"
+  echo "placemat placemat-app" >"$d/state/owners"
+  fake_run "$d" install || { fail "upgrade install failed: $(cat "$d/out")"; return; }
+  grep -qxF "placemat placemat-cli" "$d/state/owners" ||
+    fail "the command line does not own placemat: $(cat "$d/state/owners")"
+  [[ -f $d/data/applications/placemat-app.desktop ]] || fail "no new entry"
+  [[ ! -e $d/data/applications/placemat.desktop ]] || fail "the old entry is still there"
+  grep -qxF "Removed the placemat binary an earlier make install left." "$d/out" ||
+    fail "the removal was not reported: $(cat "$d/out")"
+}
+
+test_install_reruns_cleanly() {
+  local d=$WORK/rerun run
+  for run in first second; do
+    fake_run "$d" install || { fail "$run install failed: $(cat "$d/out")"; return; }
+    ! grep -q Removed "$d/out" || fail "$run install reported a removal: $(cat "$d/out")"
+  done
+  [[ $(LC_ALL=C sort "$d/state/owners") == "placemat placemat-cli
+placemat-app placemat-app" ]] || fail "owners after two installs: $(cat "$d/state/owners")"
+}
+
+test_install_refuses_an_unrelated_placemat() {
+  local d=$WORK/foreign code=0
+  mkdir -p "$d/state/files"
+  echo mine >"$d/state/files/placemat"
+  fake_run "$d" install || code=$?
+  [[ $code != 0 ]] || fail "an install over an unrelated placemat was reported as success"
+  [[ $(cat "$d/state/files/placemat") == mine ]] || fail "the unrelated placemat was touched"
+  grep -q "did not come from Placemat" "$d/out" || fail "no hint: $(cat "$d/out")"
+  grep -qxF "placemat-app placemat-app" "$d/state/owners" || fail "the app was not installed"
+  [[ -f $d/data/applications/placemat-app.desktop ]] || fail "no entry for the installed app"
+}
+
+test_a_failed_cli_install_leaves_a_working_entry() {
+  local d=$WORK/cli-fail code=0
+  fake_run "$d" install FAKE_FAIL=placemat-cli || code=$?
+  [[ $code != 0 ]] || fail "a failed command-line install was reported as success"
+  has_line "$d" "Exec=\"$d/p/bin/placemat-app\"" || fail "no entry starting the app: $(cat "$d/out")"
+  grep -qxF "placemat-app placemat-app" "$d/state/owners" || fail "the app was not installed"
+}
+
+test_uninstall_from_a_single_binary_install() {
+  local d=$WORK/old-uninstall
+  old_install "$d"
+  mkdir -p "$d/state"
+  echo "placemat placemat-app" >"$d/state/owners"
+  fake_run "$d" uninstall || { fail "uninstall failed: $(cat "$d/out")"; return; }
+  [[ ! -s $d/state/owners ]] || fail "cargo still owns: $(cat "$d/state/owners")"
+  [[ ! -e $d/data/applications/placemat.desktop ]] || fail "the old entry kept"
 }
 
 test_an_exported_prefix_does_not_move_the_install() {

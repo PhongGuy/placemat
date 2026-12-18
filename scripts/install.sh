@@ -11,8 +11,6 @@ fi
 action=$1
 root=$(cd "$(dirname "$0")/.." && pwd)
 cargo=${CARGO:-cargo}
-# The app goes first, so a failed app build stops before the command line is installed and
-# nothing is left pointing at an app that is not there.
 packages=(placemat-app placemat-cli)
 skip_cargo=${PLACEMAT_INSTALL_SKIP_CARGO:-}
 
@@ -63,6 +61,26 @@ remove_old_entry() {
   done
 }
 
+cargo_install() {
+  CARGO_BUILD_JOBS=${JOBS:-4} "$cargo" install --locked ${root_args[@]+"${root_args[@]}"} \
+    --path "$root/crates/$1"
+}
+
+# Before the split the app package built `placemat`, and cargo keeps that file and its claim on
+# the name when the package is reinstalled. Cargo is asked to drop it, which it does only when
+# its own record says the app package owns it; any other `placemat` stops the install below.
+install_command_line() {
+  [ -z "$skip_cargo" ] || return 0
+  if "$cargo" uninstall ${root_args[@]+"${root_args[@]}"} placemat-app --bin placemat 2>/dev/null; then
+    echo "Removed the placemat binary an earlier make install left."
+  fi
+  if ! cargo_install placemat-cli; then
+    echo "install.sh: the app is installed, the placemat command is not. If $bin/placemat" >&2
+    echo "exists and did not come from Placemat, move it aside and run this again." >&2
+    exit 1
+  fi
+}
+
 os=$(uname -s)
 if [ "$os" != Linux ] && [ "$os" != Darwin ]; then
   echo "install.sh: $os is not supported; only Linux and macOS are" >&2
@@ -70,13 +88,13 @@ if [ "$os" != Linux ] && [ "$os" != Darwin ]; then
 fi
 
 if [ "$action" = install ]; then
+  # The app goes first and alone: if its build fails nothing has been touched, and an older
+  # install keeps working.
   if [ -z "$skip_cargo" ]; then
-    for package in "${packages[@]}"; do
-      CARGO_BUILD_JOBS=${JOBS:-4} "$cargo" install --locked ${root_args[@]+"${root_args[@]}"} \
-        --path "$root/crates/$package"
-    done
+    cargo_install placemat-app
   fi
   if [ "$os" = Darwin ]; then
+    install_command_line
     echo "Installed placemat in $bin; the .app bundle comes with the release milestone."
     exit 0
   fi
@@ -98,6 +116,9 @@ Categories=Office;
 EOF
   remove_old_entry
   refresh_caches
+  # The entry is in place before the command line is tried, so a failure below still leaves
+  # a launcher item that starts the app just installed.
+  install_command_line
   echo "Installed placemat in $bin, with a desktop entry at $desktop."
 else
   if [ -z "$skip_cargo" ]; then

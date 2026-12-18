@@ -1,35 +1,46 @@
-//! The `placemat` command line: answers help, version and usage errors itself, and hands
-//! everything else to the `placemat-app` beside it. A console program in every profile.
+//! The `placemat` command line: reads the line with clap, checks the board's path itself, and
+//! starts the `placemat-app` beside it with that one absolute path. A console program in every
+//! profile.
 
 use std::ffi::OsString;
 use std::io;
 use std::path::Path;
 use std::process::{Command, ExitCode};
 
-use placemat_cli::{Action, decide, sibling_app};
-use placemat_core::launch::usage;
+use clap::Parser as _;
+use placemat_cli::{Cli, Form, app_args, describe, resolve_target, sibling_app};
 
 fn main() -> ExitCode {
-    let args: Vec<OsString> = std::env::args_os().skip(1).collect();
-    match decide(&args) {
-        Action::Help => println!("{}", usage("placemat")),
-        Action::Version => println!("placemat {}", env!("CARGO_PKG_VERSION")),
-        Action::Refuse(refusal) => {
-            eprintln!("placemat: {refusal}\n\n{}", usage("placemat"));
+    // Help, the version and usage errors are clap's: it prints them and exits with its codes.
+    let cli = Cli::parse();
+    let (arg, form) = match (cli.command, cli.path) {
+        (Some(placemat_cli::Command::Open { path }), _) => (Some(path), Form::Open),
+        (Some(other), _) => {
+            // A word kept for a later version, whatever followed it.
+            if let Some(word) = other.unavailable() {
+                eprintln!("placemat: '{word}' is not available in this version");
+            }
             return ExitCode::from(2);
         }
-        Action::Reserved(word) => {
-            eprintln!("placemat: '{word}' is not available in this version");
+        (None, path) => (path, Form::Bare),
+    };
+    // The path is checked here, before any window, so a typo is answered at the prompt.
+    let target = match arg
+        .as_deref()
+        .map(|arg| (arg, resolve_target(Path::new(arg))))
+    {
+        None => None,
+        Some((_, Ok(path))) => Some(path),
+        Some((arg, Err(refusal))) => {
+            eprintln!("placemat: {}", describe(&refusal, arg, form));
             return ExitCode::from(2);
         }
-        // Forward, and any action a later version adds: the app answers the arguments itself.
-        Action::Forward | _ => return forward(&args),
-    }
-    ExitCode::SUCCESS
+    };
+    forward(&app_args(target.as_deref()))
 }
 
-/// Starts the app beside this executable with `args` unchanged. Returns only when the app
-/// could not be started (exit 1) or, on Windows, once it has been started (exit 0).
+/// Starts the app beside this executable with `args`. Returns only when the app could not be
+/// started (exit 1) or, on Windows, once it has been started (exit 0).
 fn forward(args: &[OsString]) -> ExitCode {
     // Links are resolved first, so the app is the one beside the real command line and never
     // one planted beside a link to it. That one absolute path is the only one tried.

@@ -1,7 +1,7 @@
-//! The built `placemat` beside a stand-in `placemat-app`: what reaches the app, and the exit
-//! codes. No libtest: the stand-in is this binary, copied beside the command line, and started
-//! with `PLACEMAT_CLI_TEST_RECORD` set it records its arguments and exits. Takes name filters
-//! and `--list`; a failing check panics.
+//! The built `placemat` beside a stand-in `placemat-app`: which lines start the app, what it
+//! is handed, and the exit codes. No libtest: the stand-in is this binary, copied beside the
+//! command line, and started with `PLACEMAT_CLI_TEST_RECORD` set it records its arguments and
+//! exits. Takes name filters and `--list`; a failing check panics.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -18,9 +18,9 @@ const RECORD: &str = "PLACEMAT_CLI_TEST_RECORD";
 const EXIT: &str = "PLACEMAT_CLI_TEST_EXIT";
 const LINGER: &str = "PLACEMAT_CLI_TEST_LINGER_MS";
 const EXE: &str = std::env::consts::EXE_SUFFIX;
-/// How long a detached start on Windows may take, and how long a wrong start is given to show.
-const STARTED: Duration = Duration::from_secs(if cfg!(windows) { 20 } else { 0 });
-const SETTLED: Duration = Duration::from_millis(if cfg!(windows) { 500 } else { 0 });
+/// How long a detached start may take, and how long a wrong start is given to show.
+const STARTED: Duration = Duration::from_secs(20);
+const SETTLED: Duration = Duration::from_millis(500);
 
 /// The stand-in app: each argument's bytes and a NUL go to the record file, written beside
 /// and renamed so a waiting test never reads half of it.
@@ -65,10 +65,39 @@ impl Install {
         self.dir.path().join("record")
     }
 
+    // In `impl Install`. A display is named because the command line refuses to start the
+    // app without one on Linux, and CI has none; the stand-in never connects to it.
     fn command(&self, program: &Path, args: &[OsString]) -> Command {
         let mut command = Command::new(program);
-        command.args(args).env(RECORD, self.record()).env(EXIT, "7");
         command
+            .args(args)
+            .current_dir(self.work())
+            .env(RECORD, self.record())
+            .env("DISPLAY", ":0");
+        command
+    }
+
+    /// The directory the command line runs in, spelled the way the OS reports it.
+    fn work(&self) -> PathBuf {
+        let dir = self.dir.path().join("work");
+        std::fs::create_dir_all(&dir).unwrap();
+        if cfg!(unix) {
+            std::fs::canonicalize(dir).unwrap()
+        } else {
+            dir
+        }
+    }
+
+    /// An empty file in the working directory, and the vector the app must receive for it.
+    /// `name` is split at `/` and joined a component at a time, so the expected path carries
+    /// the separator the OS reports.
+    fn board(&self, name: &str) -> Vec<u8> {
+        let path = name
+            .split('/')
+            .fold(self.work(), |dir, part| dir.join(part));
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "").unwrap();
+        joined(&[OsString::from("--"), path.into_os_string()])
     }
 
     fn run(&self, args: &[OsString]) -> Output {
@@ -103,28 +132,40 @@ fn joined(args: &[OsString]) -> Vec<u8> {
     bytes
 }
 
-fn arguments_reach_the_app_unchanged() {
-    let rows: [&[&str]; 5] = [
-        &[],
-        &["a.board"],
-        &["--", "-notes.board"],
-        &["--", "open"],
-        &["dir with space/\u{fc} \"q\".board", "--"],
+fn the_app_gets_the_absolute_path_after_a_separator() {
+    let rows: [(&[&str], &str); 6] = [
+        (&["a.board"], "a.board"),
+        (&["open", "a.board"], "a.board"),
+        (&["open", "--", "-notes.board"], "-notes.board"),
+        (&["--", "open"], "open"),
+        (&["./open"], "open"),
+        (
+            &["dir with space/\u{fc} q.board"],
+            "dir with space/\u{fc} q.board",
+        ),
     ];
-    for row in rows {
+    for (row, name) in rows {
         let install = Install::new(true);
-        let args = os(row);
-        let out = install.run(&args);
-        assert_eq!(
-            install.recorded(STARTED),
-            Some(joined(&args)),
+        let want = install.board(name);
+        let out = install.run(&os(row));
+        assert_eq!(out.status.code(), Some(0), "{row:?}: {out:?}");
+        assert!(
+            out.stdout.is_empty() && out.stderr.is_empty(),
             "{row:?}: {out:?}"
         );
-        let code = if cfg!(windows) { 0 } else { 7 };
-        assert_eq!(out.status.code(), Some(code), "{row:?}");
+        assert_eq!(install.recorded(STARTED), Some(want), "{row:?}");
     }
 }
 
+fn no_argument_starts_the_app_with_none() {
+    let install = Install::new(true);
+    let out = install.run(&[]);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert_eq!(install.recorded(STARTED), Some(Vec::new()));
+}
+
+// macOS file systems refuse names that are not UTF-8, so there is no such file to open there.
+#[cfg(not(target_os = "macos"))]
 fn non_utf8_bytes_survive() {
     #[cfg(unix)]
     let raw = {
@@ -137,47 +178,53 @@ fn non_utf8_bytes_survive() {
         OsString::from_wide(&[0x63, 0xd800, 0x2e, 0x62])
     };
     let install = Install::new(true);
-    let args = vec![OsString::from("--"), raw];
-    let out = install.run(&args);
-    assert_eq!(install.recorded(STARTED), Some(joined(&args)), "{out:?}");
+    let path = install.work().join(&raw);
+    std::fs::write(&path, "").unwrap();
+    let out = install.run(&[raw]);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert_eq!(
+        install.recorded(STARTED),
+        Some(joined(&[OsString::from("--"), path.into_os_string()]))
+    );
 }
 
 fn help_and_version_need_no_app() {
     let install = Install::new(false);
-    let help = install.run(&os(&["--help"]));
-    assert_eq!(help.status.code(), Some(0));
-    assert_eq!(
-        String::from_utf8_lossy(&help.stdout),
-        format!("{}\n", placemat_core::launch::usage("placemat"))
-    );
-    let version = install.run(&os(&["-V", "--bogus"]));
+    for row in [&["--help"][..], &["help"]] {
+        let help = install.run(&os(row));
+        let text = String::from_utf8_lossy(&help.stdout);
+        assert_eq!(help.status.code(), Some(0), "{row:?}");
+        assert!(text.contains("Usage: placemat"), "{text}");
+        assert!(
+            text.contains("Exit status 0 means the app was started"),
+            "{text}"
+        );
+        assert!(help.stderr.is_empty(), "{row:?}");
+    }
+    let version = install.run(&os(&["-V"]));
     assert_eq!(version.status.code(), Some(0));
     assert_eq!(
         String::from_utf8_lossy(&version.stdout),
         format!("placemat {}\n", env!("CARGO_PKG_VERSION"))
     );
-    assert!(help.stderr.is_empty() && version.stderr.is_empty());
+    assert!(version.stderr.is_empty());
 }
 
 fn usage_errors_exit_2() {
     let install = Install::new(true);
-    let rows: [(&[&str], &str); 3] = [
-        (&["--bogus"], "placemat: unknown option '--bogus'"),
-        (
-            &["a.board", "b.board"],
-            "placemat: unexpected argument b.board\n",
-        ),
-        (&["open", "extra"], "placemat: unexpected argument extra\n"),
+    install.board("a.board");
+    install.board("b.board");
+    let rows: [&[&str]; 4] = [
+        &["--bogus"],
+        &["a.board", "b.board"],
+        &["open"],
+        &["open", "a.board", "b.board"],
     ];
-    for (row, first) in rows {
+    for row in rows {
         let out = install.run(&os(row));
         let err = String::from_utf8_lossy(&out.stderr);
         assert_eq!(out.status.code(), Some(2), "{row:?}: {err}");
-        assert!(err.starts_with(first), "{row:?}: {err}");
-        assert!(
-            err.contains("\n\nUsage: placemat [PATH]\n"),
-            "{row:?}: {err}"
-        );
+        assert!(err.starts_with("error:"), "{row:?}: {err}");
         assert!(out.stdout.is_empty(), "{row:?}");
     }
     assert_eq!(
@@ -187,20 +234,62 @@ fn usage_errors_exit_2() {
     );
 }
 
-fn reserved_words_exit_2() {
+fn words_kept_for_later_exit_2() {
     let install = Install::new(true);
-    for word in placemat_cli::RESERVED {
-        let out = install.run(&os(&[word]));
-        assert_eq!(out.status.code(), Some(2), "{word}");
-        assert_eq!(
-            String::from_utf8_lossy(&out.stderr),
-            format!("placemat: '{word}' is not available in this version\n")
-        );
+    for word in ["completions", "export", "mcp", "update"] {
+        for rest in [&[][..], &["--help"], &["x", "-y"]] {
+            let mut line = vec![word];
+            line.extend_from_slice(rest);
+            let out = install.run(&os(&line));
+            assert_eq!(out.status.code(), Some(2), "{line:?}");
+            assert_eq!(
+                String::from_utf8_lossy(&out.stderr),
+                format!("placemat: '{word}' is not available in this version\n"),
+                "{line:?}"
+            );
+            assert!(out.stdout.is_empty(), "{line:?}");
+        }
     }
     assert_eq!(
         install.recorded(SETTLED),
         None,
-        "a reserved word started the app"
+        "a kept word started the app"
+    );
+}
+
+fn refused_paths_exit_2_and_start_nothing() {
+    let install = Install::new(true);
+    let rows: [(&[&str], &str); 6] = [
+        (&["nope.board"], r#"no such file or command "nope.board""#),
+        (
+            &["opn"],
+            r#"no such file or command "opn"; did you mean 'open'?"#,
+        ),
+        (&["open", "nope.board"], r#"no such file "nope.board""#),
+        (&[""], r#"no such file or command """#),
+        (
+            &["."],
+            r#""." is a folder; folders open with pages, name a .board file"#,
+        ),
+        (
+            &["open", "."],
+            r#""." is a folder; folders open with pages, name a .board file"#,
+        ),
+    ];
+    for (row, message) in rows {
+        let out = install.run(&os(row));
+        assert_eq!(out.status.code(), Some(2), "{row:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&out.stderr),
+            format!("placemat: {message}\n"),
+            "{row:?}"
+        );
+        assert!(out.stdout.is_empty(), "{row:?}");
+    }
+    assert_eq!(
+        install.recorded(SETTLED),
+        None,
+        "a refused path started the app"
     );
 }
 
@@ -208,6 +297,7 @@ fn a_missing_app_exits_1() {
     let lone = Install::new(false);
     // A complete install elsewhere, offered as the working directory and the whole PATH.
     let decoy = Install::new(true);
+    std::fs::write(decoy.dir.path().join("a.board"), "").unwrap();
     let out = lone
         .command(&lone.cli, &os(&["a.board"]))
         .current_dir(decoy.dir.path())
@@ -229,6 +319,7 @@ fn a_missing_app_exits_1() {
 fn a_link_to_the_cli_finds_the_real_app() {
     use std::os::unix::fs::PermissionsExt as _;
     let install = Install::new(true);
+    let want = install.board("a.board");
     let elsewhere = tempfile::tempdir().unwrap();
     let link = elsewhere.path().join("placemat");
     std::os::unix::fs::symlink(&install.cli, &link).unwrap();
@@ -236,10 +327,9 @@ fn a_link_to_the_cli_finds_the_real_app() {
     let planted = elsewhere.path().join("placemat-app");
     std::fs::write(&planted, "#!/bin/sh\n: >\"$0.ran\"\nexit 9\n").unwrap();
     std::fs::set_permissions(&planted, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let args = os(&["a.board"]);
-    let out = install.command(&link, &args).output().unwrap();
-    assert_eq!(out.status.code(), Some(7), "{out:?}");
-    assert_eq!(install.recorded(STARTED), Some(joined(&args)));
+    let out = install.command(&link, &os(&["a.board"])).output().unwrap();
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert_eq!(install.recorded(STARTED), Some(want));
     assert!(
         !planted.with_extension("ran").exists(),
         "the app planted beside the link was started"
@@ -252,6 +342,7 @@ fn a_link_to_the_cli_finds_the_real_app() {
 fn the_cli_returns_while_the_app_runs() {
     use std::process::Stdio;
     let install = Install::new(true);
+    let want = install.board("a.board");
     let mut cli = install
         .command(&install.cli, &os(&["a.board"]))
         .env(LINGER, "60000")
@@ -272,7 +363,7 @@ fn the_cli_returns_while_the_app_runs() {
         std::thread::sleep(Duration::from_millis(20));
     };
     assert_eq!(status.code(), Some(0));
-    assert_eq!(install.recorded(STARTED), Some(joined(&os(&["a.board"]))));
+    assert_eq!(install.recorded(STARTED), Some(want));
     let pid = std::fs::read_to_string(install.record().with_extension("pid")).unwrap();
     let alive = Command::new("tasklist")
         .args(["/FI", &format!("PID eq {pid}"), "/NH"])
@@ -294,13 +385,22 @@ type Check = (&'static str, fn());
 fn checks() -> Vec<Check> {
     vec![
         (
-            "arguments_reach_the_app_unchanged",
-            arguments_reach_the_app_unchanged,
+            "the_app_gets_the_absolute_path_after_a_separator",
+            the_app_gets_the_absolute_path_after_a_separator,
         ),
+        (
+            "no_argument_starts_the_app_with_none",
+            no_argument_starts_the_app_with_none,
+        ),
+        #[cfg(not(target_os = "macos"))]
         ("non_utf8_bytes_survive", non_utf8_bytes_survive),
         ("help_and_version_need_no_app", help_and_version_need_no_app),
         ("usage_errors_exit_2", usage_errors_exit_2),
-        ("reserved_words_exit_2", reserved_words_exit_2),
+        ("words_kept_for_later_exit_2", words_kept_for_later_exit_2),
+        (
+            "refused_paths_exit_2_and_start_nothing",
+            refused_paths_exit_2_and_start_nothing,
+        ),
         ("a_missing_app_exits_1", a_missing_app_exits_1),
         #[cfg(unix)]
         (

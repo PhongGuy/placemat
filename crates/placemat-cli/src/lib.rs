@@ -1,12 +1,11 @@
-//! The decisions of the Placemat command line, kept free of process and terminal work so they
-//! can be tested as tables.
+//! The decisions of the Placemat command line: its grammar, which paths it agrees to open and
+//! what the app is handed. Kept free of process and terminal work so they can be tested as
+//! tables.
 #![deny(missing_docs)]
 
 use std::ffi::{OsStr, OsString};
 use std::io;
 use std::path::{Path, PathBuf};
-
-use placemat_core::launch::{Launch, LaunchError, parse};
 
 /// Open a Placemat board in the app.
 #[derive(Debug, clap::Parser)]
@@ -193,46 +192,12 @@ pub fn describe(error: &TargetError, arg: &OsStr, form: Form) -> String {
     }
 }
 
-/// Words kept for later subcommands; as the first word before `--` they are refused.
-pub const RESERVED: [&str; 6] = ["open", "export", "completions", "mcp", "help", "update"];
-
-/// What the command line asks the CLI to do.
-#[derive(Debug, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum Action {
-    /// Print the usage, exit 0.
-    Help,
-    /// Print the version, exit 0.
-    Version,
-    /// A usage error from the shared grammar, exit 2.
-    Refuse(LaunchError),
-    /// A reserved word, exit 2.
-    Reserved(&'static str),
-    /// Start the app with the arguments unchanged.
-    Forward,
-}
-
-/// Decides in two steps: the shared grammar answers first, then the reserved words.
-pub fn decide(args: &[OsString]) -> Action {
-    match parse(args.iter().cloned()) {
-        Ok(Launch::Help) => Action::Help,
-        Ok(Launch::Version) => Action::Version,
-        Err(refusal) => Action::Refuse(refusal),
-        // A launch this build does not know is the app's to answer, so it forwards too.
-        Ok(Launch::Open { .. } | _) => {
-            reserved_word(args).map_or(Action::Forward, Action::Reserved)
-        }
-    }
-}
-
-/// The reserved word the command line leads with, if any. The grammar reports the path but
-/// not which side of `--` it stood on, so this looks at the first word before the separator.
-fn reserved_word(args: &[OsString]) -> Option<&'static str> {
-    let first = args
-        .iter()
-        .take_while(|arg| arg.as_encoded_bytes() != b"--")
-        .find(|arg| !arg.as_encoded_bytes().starts_with(b"-"))?;
-    RESERVED.into_iter().find(|word| first == word)
+/// What the app is started with: nothing, or `--` and the board, so a name that starts with
+/// `-` is never read as one of the app's options.
+pub fn app_args(target: Option<&Path>) -> Vec<OsString> {
+    target.map_or_else(Vec::new, |path| {
+        vec![OsString::from("--"), path.as_os_str().to_owned()]
+    })
 }
 
 /// The app beside the command line at `cli`: `placemat-app`, or `placemat-app.exe` when

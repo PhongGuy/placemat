@@ -29,7 +29,7 @@ fn main() {
     gpui_kit::application()
         .with_assets(placemat_app::ui::AppAssets)
         .run(|cx| {
-            gpui_kit::init(cx);
+            placemat_app::theme::init_kit(cx);
             placemat_app::theme::install(cx);
             placemat_app::viewer::init(cx);
             placemat_app::app::init(cx);

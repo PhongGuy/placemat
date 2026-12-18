@@ -23,6 +23,15 @@ pub const FONTS: [&[u8]; 4] = [
     include_bytes!("../../../assets/fonts/inter/Inter-Italic.ttf"),
 ];
 
+/// Initializes gpui-kit with the layout pinned left to right. Every entry point (the binary,
+/// the pilot host, test rigs) starts the kit through here.
+pub fn init_kit(cx: &mut App) {
+    // Placemat has no right-to-left layout yet, so the direction is set before the kit would
+    // take it from the system language and mirror only its own parts.
+    gpui_kit::base::LayoutDirection::Ltr.set_global(cx);
+    gpui_kit::init(cx);
+}
+
 /// Registers the bundled fonts (Inter and the hand face) and themes, sets the `Faces` global
 /// to the faces that loaded, and makes the themes the kit's light and dark themes. Fonts or a
 /// theme that fail to load leave the system fonts or the kit default and log to stderr; calling

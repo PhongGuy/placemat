@@ -56,7 +56,7 @@ fn one_box(x: i32) -> Board {
 /// `text` opened in a focused test window, with every notify of the editor counted.
 fn rig(cx: &mut TestAppContext, text: &str) -> Rig {
     cx.update(|cx| {
-        gpui_kit::init(cx);
+        placemat_app::theme::init_kit(cx);
         placemat_app::theme::install(cx);
         placemat_app::viewer::init(cx);
     });

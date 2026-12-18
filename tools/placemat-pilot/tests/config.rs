@@ -133,6 +133,25 @@ fn ci_installs_the_server_at_the_commit_the_host_is_locked_to() {
 }
 
 #[test]
+fn the_contributing_guide_installs_the_server_at_the_pinned_tag() {
+    let text =
+        std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml")).unwrap();
+    let manifest: toml::Table = toml::from_str(&text).unwrap();
+    let tag = manifest["dependencies"]["gpui-pilot-host"]["tag"]
+        .as_str()
+        .unwrap();
+    let guide = std::fs::read_to_string(repo_root().join("CONTRIBUTING.md")).unwrap();
+    assert!(
+        guide.contains(&format!("--tag {tag} gpui-pilot")),
+        "the install command names {tag}"
+    );
+    assert!(
+        !guide.contains("gpui-pilot) v"),
+        "only the command names a version"
+    );
+}
+
+#[test]
 fn the_project_registers_the_server_over_stdio() {
     let text = std::fs::read_to_string(repo_root().join(".mcp.json")).unwrap();
     let config: serde_json::Value = serde_json::from_str(&text).unwrap();

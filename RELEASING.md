@@ -122,7 +122,7 @@ The release after v0.2.0 moves the app to `placemat-app` and makes `placemat` th
 3. AppImage: press Restart now. The app opens, and the file kept its name and its mode.
 4. `.deb`: run `dpkg -i` over v0.2.0. One launcher entry remains, it starts the app with the Placemat icon, and `placemat --version` answers.
 
-Two more checks do not go through the updater, and no CI job covers them:
+Three more checks do not go through the updater, and no CI job covers them:
 
 5. macOS, a link to the command line: in an empty folder, run `ln -s /Applications/Placemat.app/Contents/MacOS/placemat placemat`, then `./placemat` with a board path. The app from `/Applications` opens the board. Linux hands a program its own path with links already resolved, so the tests that run on Linux cannot show whether the command line resolves the link itself. That has to be seen on macOS, and CI runs no tests there. A start through a link on Windows is untested.
 6. Source install, with real cargo on Linux: the bash tests run the install script against a stand-in for cargo, so this is the only check of what cargo itself does. `<scratch>` and `<data>` are two empty folders given as absolute paths, and the candidate's version is later than 0.2.0. Every command below carries `PREFIX=<scratch> XDG_DATA_HOME=<data>`.
@@ -131,11 +131,13 @@ Two more checks do not go through the updater, and no CI job covers them:
    2. In the candidate's checkout, at another path, run `make install`. It prints `Replacing <scratch>/bin/placemat, left by an earlier make install of Placemat.` and finishes. `<scratch>/bin` holds `placemat-app` and `placemat`, `<scratch>/bin/placemat --version` prints the candidate's version, and `<data>/applications` holds `placemat-app.desktop` and no `placemat.desktop`.
    3. Run `make install` there again. It finishes without the install script's own line, `Replacing <scratch>/bin/placemat, left by an earlier make install of Placemat.`, and leaves the same files. Lines from cargo that start with `Replacing` are expected: cargo prints them on every reinstall.
    4. Run `make uninstall` there. It prints `Uninstalled placemat.`, `cargo install --list --root <scratch>` prints nothing, `<scratch>/bin` is empty and `<data>/applications` holds no Placemat entry.
+7. macOS, from Terminal: run `/Applications/Placemat.app/Contents/MacOS/placemat` with a board path. A focused window comes forward with the Placemat Dock icon, and the prompt returns while the app is still open.
 
 Add these lines to that release's notes:
 
 - The released files keep the names they had in 0.2.0.
-- The words `open`, `export`, `completions`, `mcp`, `help` and `update` are kept for later commands, so `placemat open` is refused. Open a file with such a name as `placemat ./open`.
+- `placemat open board.board` opens a board, the same as `placemat board.board`, and `placemat help` prints the help. The words `completions`, `export`, `mcp` and `update` are kept for later commands and are refused until they exist. Open a file with such a name as `placemat open export` or `placemat ./export`.
+- `placemat board.board` now returns the prompt on every platform and no longer reports the app's exit code. A missing file or a folder is refused before the app starts. Run `placemat-app` directly to see the app's output.
 - Windows: a taskbar pin made before this release opens a console window for a moment before the app. Unpin it and pin the running app again. The same goes for a shortcut that still points at `placemat.exe`, such as the desktop shortcut after running the installer by hand with its desktop shortcut box left unticked: delete it and make a new one to `placemat-app.exe`.
 - Windows: an update puts the desktop shortcut back if you had deleted it.
 - Windows: an update that found the old app still running leaves `placemat.exe.old` in the install folder until the next update. Uninstalling before then leaves the folder behind; it is safe to delete by hand.

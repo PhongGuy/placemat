@@ -26,7 +26,7 @@ pub enum Action {
     Forward,
 }
 
-/// Decides in the spec's order: the shared grammar first, then the reserved words.
+/// Decides in two steps: the shared grammar answers first, then the reserved words.
 pub fn decide(args: &[OsString]) -> Action {
     match parse(args.iter().cloned()) {
         Ok(Launch::Help) => Action::Help,

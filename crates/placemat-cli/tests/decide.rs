@@ -87,4 +87,7 @@ fn the_app_is_the_one_file_beside_the_command_line() {
     );
     assert_eq!(sibling_app(Path::new("/"), false), None);
     assert_eq!(sibling_app(Path::new(""), false), None);
+    // A bare name has an empty parent; an answer here would be a name a spawn finds on PATH.
+    assert_eq!(sibling_app(Path::new("placemat"), false), None);
+    assert_eq!(sibling_app(Path::new("placemat"), true), None);
 }

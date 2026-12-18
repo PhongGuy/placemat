@@ -396,6 +396,24 @@ fn a_cut_with_no_flagged_word_in_it_leaves_the_mark_bare() {
     assert_eq!(lines.first().unwrap().lookalike, [0..4]);
 }
 
+#[test]
+fn a_cut_line_above_the_last_takes_no_mark_for_a_word_on_a_later_line() {
+    let text = format!("{}\np\u{430}y", "a".repeat(300));
+    let (lines, _, _) = layout(&text, 10.0, FontFamily::Hand, &STUB);
+    assert!(lines.first().unwrap().lookalike.is_empty());
+    assert_eq!(lines.get(1).unwrap().lookalike, [0..4]);
+}
+
+#[test]
+fn a_flagged_word_ending_at_the_cap_stops_before_a_plain_tails_mark() {
+    // The flagged word ends on the last shown char; only " plain" is cut.
+    let text = format!("{} p\u{430}ypa plain", "a".repeat(250));
+    let (lines, _, _) = layout(&text, 10.0, FontFamily::Hand, &STUB);
+    let line = lines.first().unwrap();
+    assert!(line.text.ends_with("ypa\u{2026}"));
+    assert_eq!(line.lookalike, [251..257]);
+}
+
 /// `text` laid out as a label.
 fn label(text: &str) -> Label {
     let (lines, _, _) = layout(text, 10.0, FontFamily::Hand, &STUB);

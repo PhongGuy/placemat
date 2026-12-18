@@ -56,6 +56,43 @@ test_write_sums_covers_the_packages_only() {
   [[ ! -e $WORK/empty/SHA256SUMS ]] || fail "empty SHA256SUMS left behind"
 }
 
+test_rename_outputs_gives_the_packages_their_public_names() {
+  local d=$WORK/rename f
+  mkdir -p "$d"
+  for f in placemat-app_1.2.3_amd64.deb placemat-app_1.2.3_x86_64.AppImage placemat-app_1.2.3_x64-setup.exe \
+    THIRD-PARTY-NOTICES.html; do
+    printf '%s' "$f" >"$d/$f"
+  done
+  rename_outputs "$d" || fail "rename_outputs failed"
+  [[ $(find "$d" -type f -printf '%f\n' | LC_ALL=C sort | tr '\n' ' ') == \
+    "THIRD-PARTY-NOTICES.html placemat_1.2.3_amd64.deb placemat_1.2.3_x64-setup.exe placemat_1.2.3_x86_64.AppImage " ]] ||
+    fail "renamed: $(find "$d" -type f -printf '%f ')"
+  [[ $(cat "$d/placemat_1.2.3_amd64.deb") == placemat-app_1.2.3_amd64.deb ]] || fail "the .deb lost its content"
+  rename_outputs "$d" || fail "a second run with nothing to rename failed"
+}
+
+test_rename_outputs_refuses_to_overwrite() {
+  local d=$WORK/rename-clash msg
+  mkdir -p "$d"
+  printf new >"$d/placemat-app_1.2.3_amd64.deb"
+  printf old >"$d/placemat_1.2.3_amd64.deb"
+  if msg=$(rename_outputs "$d" 2>&1); then fail "an existing public name was overwritten"; fi
+  [[ $msg == *"refusing to overwrite $d/placemat_1.2.3_amd64.deb"* ]] || fail "clash message: $msg"
+  [[ $(cat "$d/placemat_1.2.3_amd64.deb") == old && $(cat "$d/placemat-app_1.2.3_amd64.deb") == new ]] ||
+    fail "a refused rename changed a file"
+}
+
+test_prepare_out_dir_clears_both_spellings_of_an_earlier_package() {
+  local root=$WORK/prep out=$WORK/prep/target/dist f
+  mkdir -p "$out"
+  for f in placemat-app_1.0.0_amd64.deb placemat-app_1.0.0_x86_64.AppImage placemat-app_1.0.0_x64-setup.exe \
+    placemat_1.0.0_amd64.deb placemat_1.0.0_x86_64.AppImage placemat_1.0.0_x64-setup.exe keep.txt; do
+    : >"$out/$f"
+  done
+  prepare_out_dir "$root" "$out" || fail "prepare_out_dir failed"
+  [[ $(find "$out" -type f -printf '%f ') == "keep.txt " ]] || fail "left behind: $(find "$out" -type f -printf '%f ')"
+}
+
 for t in $(declare -F | awk '{print $3}' | grep '^test_'); do "$t"; done
 if ((FAILS > 0)); then echo "$FAILS failure(s)" >&2; exit 1; fi
 echo "package-linux-test: ok"

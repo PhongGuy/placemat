@@ -55,7 +55,26 @@ prepare_out_dir() {
   mkdir -p -- "$o"
   rm -rf -- "$o/.cargo-packager" "$o/Placemat.app"
   rm -f -- "$o/THIRD-PARTY-NOTICES.html" "$o/SHA256SUMS" \
-    "$o"/placemat_*.deb "$o"/placemat_*.AppImage "$o"/placemat_*.exe "$o"/Placemat_*.dmg
+    "$o"/placemat_*.deb "$o"/placemat_*.AppImage "$o"/placemat_*.exe "$o"/Placemat_*.dmg \
+    "$o"/placemat-app_*.deb "$o"/placemat-app_*.AppImage "$o"/placemat-app_*.exe
+}
+
+# cargo-packager names its outputs after the main binary, placemat-app; give each package
+# directly in OUT its public placemat_ name. An existing public name is never overwritten:
+# the whole output directory is uploaded, so a stale file must stop the run instead.
+rename_outputs() {
+  local out=$1 f target
+  for f in "$out"/placemat-app_*.deb "$out"/placemat-app_*.AppImage "$out"/placemat-app_*.exe; do
+    # An unmatched glob stays as its literal pattern, which is no file.
+    [[ -f $f ]] || continue
+    target=${f##*/}
+    target=$out/placemat_${target#placemat-app_}
+    if [[ -e $target ]]; then
+      echo "package-linux: refusing to overwrite $target" >&2
+      return 1
+    fi
+    mv -- "$f" "$target" || return 1
+  done
 }
 
 # Generate the packager config, which may hold signing values, into a private temporary

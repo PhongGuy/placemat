@@ -10,6 +10,7 @@ use anyhow::{Context, bail};
 pub mod icons;
 pub mod notices;
 pub mod packager_config;
+pub mod pe;
 
 /// The repository root, two levels above this crate's manifest.
 pub fn workspace_root() -> PathBuf {

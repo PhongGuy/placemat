@@ -5781,7 +5781,6 @@ dependencies = [
  "lyon_path",
  "placemat-core",
  "rust-embed",
- "thiserror 2.0.21",
  "tiny-skia-path",
  "winresource",
 ]

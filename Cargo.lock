@@ -5795,10 +5795,17 @@ dependencies = [
  "rust-embed",
  "serde_json",
  "tempfile",
- "thiserror 2.0.21",
  "tiny-skia-path",
  "ttf-parser",
  "winresource",
+]
+
+[[package]]
+name = "placemat-cli"
+version = "0.2.0"
+dependencies = [
+ "placemat-core",
+ "tempfile",
 ]
 
 [[package]]

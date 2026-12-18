@@ -39,6 +39,13 @@ enum Cmd {
         #[arg(long)]
         check: bool,
     },
+    /// Check that a Windows executable was linked for the console or the GUI subsystem.
+    PeSubsystem {
+        /// The executable to read.
+        exe: std::path::PathBuf,
+        /// The subsystem it must have been linked for.
+        want: xtask::pe::Subsystem,
+    },
 }
 
 fn main() -> anyhow::Result<()> {
@@ -51,6 +58,7 @@ fn main() -> anyhow::Result<()> {
             target,
         } => xtask::packager_config::run(&out_dir, &output, target.as_deref(), &notices),
         Cmd::Icons { check } => exit(xtask::icons::run(check)),
+        Cmd::PeSubsystem { exe, want } => exit(xtask::pe::run(&exe, want)),
     }
 }
 

@@ -89,7 +89,7 @@ The guard fails on a tag that does not match the workspace version, before any b
 
 ## Rules crate tags
 
-`placemat-rules-vX.Y.Z` tags the `placemat-rules` crate, which Potluck pins by tag; the first is `placemat-rules-v0.1.0`. It is an annotated tag on a `master` merge commit, pushed once the crate's pull request has merged and master CI is green. It does not start with `v`, so `release.yml` never runs, and `scripts/release.sh` builds only `placemat-app`. It is not an app release and needs no maintainer approval. A tag never moves; a fix is a new patch tag.
+`placemat-rules-vX.Y.Z` tags the `placemat-rules` crate, which Potluck pins by tag; the first is `placemat-rules-v0.1.0`. It is an annotated tag on a `master` merge commit, pushed once the crate's pull request has merged and master CI is green. It does not start with `v`, so `release.yml` never runs, and `scripts/release.sh` builds only `placemat-app` and `placemat-cli`. It is not an app release and needs no maintainer approval. A tag never moves; a fix is a new patch tag.
 
 ## Draft review
 
@@ -103,7 +103,7 @@ The guard fails on a tag that does not match the workspace version, before any b
    ```
 
 3. Mount the `.dmg` and run `codesign -v` on the `.app`.
-4. Install the `.deb` on stock Ubuntu 22.04 or 24.04; it installs `/usr/bin/placemat`.
+4. Install the `.deb` on stock Ubuntu 22.04 or 24.04; it installs `/usr/bin/placemat-app` and `/usr/bin/placemat`.
 5. Check that each package holds `THIRD-PARTY-NOTICES.html`, and that the release carries no loose copy.
 6. Edit the notes: replace the intro placeholder with one to three sentences on this release's headline changes. The in-app notes for this release carry no intro, since `notes.json` was signed before this edit; the intro written here appears in the app's notes from the next release on. Check it is gone; this must print `0`:
 
@@ -112,6 +112,38 @@ The guard fails on a tag that does not match the workspace version, before any b
    ```
 
 7. Publish the release in the GitHub UI.
+
+## First release with the command-line split
+
+The release after v0.2.0 moves the app to `placemat-app` and makes `placemat` the command line. A v0.2.0 install has to cross that change with the updater it already has, so check each upgrade by hand before publishing that release. Each check starts from an installed v0.2.0 and updates through its own notice to a release-built candidate. Remove this section once that release is out.
+
+1. Windows: press Restart now. The installer finishes with no dialog, `placemat-app.exe` starts, the desktop and Start menu shortcuts open the app, and `placemat.exe --version` prints in a console. From a console in another folder, run the install folder's `placemat.exe` with a board path: the app from that install folder opens the board. Repeat with the old app held open past the installer's start, so the installer finds `placemat.exe` locked: it still finishes with no dialog and leaves `placemat.exe.old` beside the new files. Then update once more and confirm `placemat.exe.old` is gone.
+2. macOS: press Restart now. The app opens. Record which executable the relaunch started, with `ps -axo comm | grep Placemat.app`: `placemat-app`, or `placemat` when the old name was cached. Either is correct.
+3. AppImage: press Restart now. The app opens, and the file kept its name and its mode.
+4. `.deb`: run `dpkg -i` over v0.2.0. One launcher entry remains, it starts the app with the Placemat icon, and `placemat --version` answers.
+
+Two more checks do not go through the updater, and no CI job covers them:
+
+5. macOS, a link to the command line: in an empty folder, run `ln -s /Applications/Placemat.app/Contents/MacOS/placemat placemat`, then `./placemat` with a board path. The app from `/Applications` opens the board. Linux hands a program its own path with links already resolved, so the tests that run on Linux cannot show whether the command line resolves the link itself. That has to be seen on macOS, and CI runs no tests there. A start through a link on Windows is untested.
+6. Source install, with real cargo on Linux: the bash tests run the install script against a stand-in for cargo, so this is the only check of what cargo itself does. `<scratch>` and `<data>` are two empty folders given as absolute paths, and the candidate's version is later than 0.2.0. Every command below carries `PREFIX=<scratch> XDG_DATA_HOME=<data>`.
+
+   1. In a checkout of the `v0.2.0` tag, run `make install`. `<scratch>/bin` holds `placemat` alone and `<data>/applications` holds `placemat.desktop`.
+   2. In the candidate's checkout, at another path, run `make install`. It prints `Replacing <scratch>/bin/placemat, left by an earlier make install of Placemat.` and finishes. `<scratch>/bin` holds `placemat-app` and `placemat`, `<scratch>/bin/placemat --version` prints the candidate's version, and `<data>/applications` holds `placemat-app.desktop` and no `placemat.desktop`.
+   3. Run `make install` there again. It finishes without the install script's own line, `Replacing <scratch>/bin/placemat, left by an earlier make install of Placemat.`, and leaves the same files. Lines from cargo that start with `Replacing` are expected: cargo prints them on every reinstall.
+   4. Run `make uninstall` there. It prints `Uninstalled placemat.`, `cargo install --list --root <scratch>` prints nothing, `<scratch>/bin` is empty and `<data>/applications` holds no Placemat entry.
+
+Add these lines to that release's notes:
+
+- The released files keep the names they had in 0.2.0.
+- The words `open`, `export`, `completions`, `mcp`, `help` and `update` are kept for later commands, so `placemat open` is refused. Open a file with such a name as `placemat ./open`.
+- Windows: a taskbar pin made before this release opens a console window for a moment before the app. Unpin it and pin the running app again. The same goes for a shortcut that still points at `placemat.exe`, such as the desktop shortcut after running the installer by hand with its desktop shortcut box left unticked: delete it and make a new one to `placemat-app.exe`.
+- Windows: an update puts the desktop shortcut back if you had deleted it.
+- Windows: an update that found the old app still running leaves `placemat.exe.old` in the install folder until the next update. Uninstalling before then leaves the folder behind; it is safe to delete by hand.
+- Windows: `placemat.exe` returns as soon as it has started the app. A script that captures its output still waits until the app closes (#348).
+- Linux `.deb`: the launcher entry is now `placemat-app.desktop`, so a favourite of the old entry has to be added again.
+- AppImage: the `placemat` command line cannot be reached from an AppImage. The `.deb` and a source install have it.
+- AppImage: a launcher entry AppImageLauncher made from v0.2.0 does not group with the updated window until it is made again.
+- Source install: run `make` from the new checkout. It replaces the `placemat` an earlier source install left and says so. A `placemat` that belongs to another cargo package, or that cargo did not install, stops the install with a message and is not overwritten.
 
 ## Actions minutes
 

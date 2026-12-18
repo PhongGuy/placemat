@@ -1,0 +1,31 @@
+[package]
+name = "placemat-cli"
+version.workspace = true
+description = "The Placemat command line: reads the arguments and starts the app beside it"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+autotests = false
+
+[lints]
+workspace = true
+
+[dependencies]
+placemat-core = { path = "../placemat-core" }
+
+[[bin]]
+name = "placemat"
+path = "src/main.rs"
+
+[[test]]
+name = "integration"
+path = "tests/main.rs"
+
+[[test]]
+name = "trampoline"
+path = "tests/trampoline.rs"
+harness = false
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -157,19 +157,34 @@ build_main() {
   prepare_out_dir "$ROOT" "$OUT" || return 1
   OUT=$(realpath -m -- "$OUT")
   cd "$ROOT"
-  cargo build --release --locked -p placemat-app
+  cargo build --release --locked -p placemat-app -p placemat-cli
   cargo fetch --locked
   cargo xtask notices --out "$OUT/THIRD-PARTY-NOTICES.html"
   echo "release: $os build in $OUT"
 }
 
+# Print the target directory as cargo itself reports it: the value the packager
+# config takes its binaries from. Read with sed, which the Windows path already runs; a path
+# that needs any JSON escape other than a backslash is refused.
+target_dir() {
+  local json dir
+  json=$(cargo metadata --no-deps --format-version 1) || return 1
+  dir=$(printf '%s\n' "$json" | sed -nE 's/.*"target_directory":"(([^"\\]|\\\\)*)".*/\1/p' | sed 's/\\\\/\\/g')
+  if [[ -z $dir ]]; then
+    echo "release: cargo metadata names no usable target directory" >&2
+    return 1
+  fi
+  echo "$dir"
+}
+
 # Package what build_main left into the app installer. macOS is ad-hoc signed; Windows ships
-# unsigned, since there is no CA-issued certificate.
+# unsigned, since there is no CA-issued certificate, and only once both binaries carry the
+# subsystem they need: a check that fails stops the script before NSIS runs.
 package_main() {
   local os
   os=$(package_os) || return 1
   package_dirs "$os"
-  local out version target
+  local out version target bin
   out=$(realpath -m -- "$OUT")
   UPDATE=$(realpath -m -- "$UPDATE")
   if [[ ! -f $out/THIRD-PARTY-NOTICES.html ]]; then
@@ -184,7 +199,11 @@ package_main() {
     package_app "$out" app
     TAR=gtar macos_dmg "$out" "$version" "${target%%-*}" "$UPDATE"
   else
+    bin=$(target_dir)/release
+    cargo xtask pe-subsystem "$bin/placemat-app.exe" gui
+    cargo xtask pe-subsystem "$bin/placemat.exe" console
     package_app "$out" nsis
+    rename_outputs "$out"
   fi
   rm -rf -- "$out/.cargo-packager"
   echo "release: $os artifacts in $out ($([[ $os == macos ]] && echo ad-hoc signed || echo unsigned))"

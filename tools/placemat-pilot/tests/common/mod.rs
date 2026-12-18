@@ -50,7 +50,7 @@ pub fn session_app() -> PathBuf {
     let target = std::env::var_os("CARGO_TARGET_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target"));
-    let app = target.join("timing/placemat");
+    let app = target.join("timing/placemat-app");
     std::fs::canonicalize(&app).unwrap_or(app)
 }
 

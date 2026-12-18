@@ -13,7 +13,8 @@ LOCKED :=
 run:
 	CARGO_BUILD_JOBS="$(JOBS)" $(CARGO) run -p placemat-app
 
-# The placemat binary through cargo install, plus a desktop entry and icons on Linux.
+# The placemat-app and placemat binaries through cargo install, plus a desktop entry and icons on
+# Linux.
 # PREFIX becomes cargo's --root.
 install:
 	CARGO="$(CARGO)" JOBS="$(JOBS)" PLACEMAT_PREFIX="$(PREFIX)" scripts/install.sh install
@@ -53,7 +54,7 @@ PILOT := --manifest-path tools/placemat-pilot/Cargo.toml
 pilot-check-ci:
 	$(CARGO) fmt --check $(PILOT)
 	$(CARGO) clippy $(LOCKED) $(PILOT) --all-targets -- -Dwarnings
-	$(CARGO) build $(LOCKED) -p placemat-app --bin placemat --profile timing
+	$(CARGO) build $(LOCKED) -p placemat-app --bin placemat-app --profile timing
 	env -u WAYLAND_DISPLAY -u DISPLAY $(CARGO) test $(LOCKED) $(PILOT) -- --show-output
 
 pilot-check: pilot-check-ci
@@ -62,7 +63,7 @@ pilot-check: pilot-check-ci
 # Frame cost and GPU memory of the board canvas on this machine's GPU, never in CI: the timing
 # app for the session step, then both ignored perf scenarios; only the frame one has a gate.
 pilot-perf:
-	$(CARGO) build $(LOCKED) -p placemat-app --bin placemat --profile timing
+	$(CARGO) build $(LOCKED) -p placemat-app --bin placemat-app --profile timing
 	env -u WAYLAND_DISPLAY -u DISPLAY $(CARGO) test $(LOCKED) $(PILOT) --test perf -- --ignored --nocapture
 
 # GPU time and fragment counts of the perf boards on this machine's GPU, never in CI. Recording

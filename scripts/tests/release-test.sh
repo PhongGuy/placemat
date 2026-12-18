@@ -158,6 +158,96 @@ test_sums_list_the_release_notes() {
   [[ $(cut -d' ' -f3 "$d/SHA256SUMS" | tr '\n' ' ') == "notes.json placemat_1.2.3_amd64.deb " ]] || fail "sums: $(cat "$d/SHA256SUMS")"
 }
 
+test_the_installer_moves_a_locked_old_gui_aside() {
+  local root=${RELEASE_SH%/scripts/release.sh} got want
+  got=$("${CARGO:-cargo}" metadata --locked --no-deps --format-version 1 --manifest-path "$root/Cargo.toml" |
+    jq -r '.packages[] | select(.name == "placemat-app") | .metadata.packager.nsis.preinstallSection // empty') || true
+  want=$(cat <<'NSIS'
+; v0.2.0 kept its GUI at placemat.exe, and that process may still be exiting when this
+; installer writes the command line to the same name. A locked file is moved aside, never
+; deleted in place, and the next update sweeps it.
+Section PlacematMoveOldGui
+  Delete "$INSTDIR\placemat.exe.old"
+  ${If} ${FileExists} "$INSTDIR\placemat.exe"
+    ClearErrors
+    FileOpen $0 "$INSTDIR\placemat.exe" a
+    ${If} ${Errors}
+      Rename "$INSTDIR\placemat.exe" "$INSTDIR\placemat.exe.old"
+    ${Else}
+      FileClose $0
+    ${EndIf}
+  ${EndIf}
+  ClearErrors
+SectionEnd
+NSIS
+)
+  [[ -n $got ]] || { fail "placemat-app has no nsis.preinstallSection"; return 0; }
+  [[ $got == "$want" ]] || fail "pre-install section differs: $(diff <(echo "$want") <(echo "$got") || true)"
+}
+
+# windows_host <dir>: a PATH directory whose uname, rustc and cargo stand in for a Windows runner.
+# The cargo logs each call to FAKE_LOG, reports FAKE_TARGET as the target directory, and its packager writes the installer under the name
+# cargo-packager gives it; FAKE_PE_FAIL=gui|console makes that one subsystem check fail.
+windows_host() {
+  local bin=$1/bin
+  mkdir -p "$bin"
+  printf '#!/bin/sh\necho MINGW64_NT-10.0\n' >"$bin/uname"
+  printf '#!/bin/sh\necho "host: x86_64-pc-windows-msvc"\n' >"$bin/rustc"
+  cat >"$bin/cargo" <<'CARGO'
+#!/usr/bin/env bash
+echo "$*" >>"$FAKE_LOG"
+case "$1 ${2:-}" in
+  "pkgid "*) echo "path+file:///x/crates/placemat-app#1.2.3" ;;
+  "metadata "*) printf '{"target_directory":"%s","packages":[]}\n' "$FAKE_TARGET" ;;
+  "xtask pe-subsystem") [[ ${FAKE_PE_FAIL:-} != "${4:-}" ]] || exit 1 ;;
+  "packager "*) : >"$OUT_DIR/placemat-app_1.2.3_x64-setup.exe" ;;
+esac
+CARGO
+  chmod +x "$bin/uname" "$bin/rustc" "$bin/cargo"
+  echo "$bin"
+}
+
+# package_on_windows <dir> [VAR=value]: run `release.sh package` on the stand-in host; the log is
+# <dir>/log and the output directory <dir>/out.
+package_on_windows() {
+  local d=$1 bin
+  shift
+  bin=$(windows_host "$d")
+  mkdir -p "$d/out"
+  : >"$d/out/THIRD-PARTY-NOTICES.html"
+  : >"$d/log"
+  env -u CARGO -u PACKAGE_LINUX_CARGO PATH="$bin:$PATH" FAKE_LOG="$d/log" OUT_DIR="$d/out" \
+    UPDATE_DIR="$d/update" FAKE_TARGET="$d/target" CARGO_TARGET_DIR="$d/elsewhere" "$@" bash "$RELEASE_SH" package >"$d/stdout" 2>&1
+}
+
+test_windows_package_checks_both_subsystems_then_renames_the_installer() {
+  local d=$WORK/win gui console pack
+  package_on_windows "$d" || { fail "package failed: $(cat "$d/stdout")"; return 0; }
+  gui=$(grep -nxF "xtask pe-subsystem $d/target/release/placemat-app.exe gui" "$d/log" | cut -d: -f1 || true)
+  console=$(grep -nxF "xtask pe-subsystem $d/target/release/placemat.exe console" "$d/log" | cut -d: -f1 || true)
+  pack=$(grep -n '^packager --config .* --formats nsis$' "$d/log" | cut -d: -f1 || true)
+  [[ -n $gui && -n $console && -n $pack && $gui -lt $pack && $console -lt $pack ]] ||
+    fail "subsystem checks do not both run before NSIS: $(cat "$d/log")"
+  [[ $(find "$d/out" -name '*.exe' -printf '%f ') == "placemat_1.2.3_x64-setup.exe " ]] ||
+    fail "installer name: $(find "$d/out" -name '*.exe' -printf '%f ')"
+}
+
+test_windows_package_stops_before_nsis_on_a_wrong_subsystem() {
+  local kind d
+  for kind in gui console; do
+    d=$WORK/win-bad-$kind
+    if package_on_windows "$d" FAKE_PE_FAIL=$kind; then fail "a wrong $kind subsystem still packaged"; fi
+    if grep -q '^packager ' "$d/log"; then fail "NSIS ran after a failed $kind check: $(cat "$d/log")"; fi
+    [[ -z $(find "$d/out" -name '*.exe') ]] || fail "an installer was written after a failed $kind check"
+  done
+}
+
+test_the_desktop_build_names_both_packages() {
+  local builds
+  builds=$(grep -E '^[[:space:]]*cargo build ' "$RELEASE_SH" || true)
+  [[ $builds == "  cargo build --release --locked -p placemat-app -p placemat-cli" ]] || fail "release.sh builds: $builds"
+}
+
 for t in $(declare -F | awk '{print $3}' | grep '^test_'); do "$t"; done
 if ((FAILS > 0)); then echo "$FAILS failure(s)" >&2; exit 1; fi
 echo "release-test: ok"

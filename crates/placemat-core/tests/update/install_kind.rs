@@ -155,6 +155,35 @@ fn install_kind_table() {
             None,
             K::WindowsNsis,
         ),
+        // The same layouts with the GUI under its new name.
+        (
+            Linux,
+            true,
+            "/tmp/.mount_PlAbc/usr/bin/placemat-app",
+            IMAGE,
+            K::AppImage(p("/home/u/Apps/Placemat.AppImage")),
+        ),
+        (
+            Linux,
+            true,
+            "/usr/bin/placemat-app",
+            None,
+            K::NotOwned(R::SystemPackage),
+        ),
+        (
+            Macos,
+            true,
+            "/Applications/Placemat.app/Contents/MacOS/placemat-app",
+            None,
+            K::MacApp(p("/Applications/Placemat.app")),
+        ),
+        (
+            Windows,
+            true,
+            r"C:\Users\u\AppData\Local\Placemat\placemat-app.exe",
+            None,
+            K::WindowsNsis,
+        ),
         // Anything else.
         (
             Linux,

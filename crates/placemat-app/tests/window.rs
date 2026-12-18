@@ -12,7 +12,7 @@ fn the_window_is_titled_placemat_and_carries_the_app_id() {
     let title = options.titlebar.and_then(|t| t.title);
     assert_eq!(title.as_deref(), Some("Placemat"));
     assert_eq!(options.app_id.as_deref(), Some(APP_ID));
-    assert_eq!(APP_ID, "placemat");
+    assert_eq!(APP_ID, "placemat-app");
 }
 
 #[test]

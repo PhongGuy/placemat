@@ -146,12 +146,8 @@ impl LabelLine {
             // that runs on stays open for a later piece.
             while let Some(r) = ranges.peek() {
                 if open.is_none() && r.start < src_end {
-                    let into = if is_text {
-                        r.start.saturating_sub(src)
-                    } else {
-                        0
-                    };
-                    open = Some(shown_from + into);
+                    // A tag is one source char, so a range starting on it starts at offset 0.
+                    open = Some(shown_from + r.start.saturating_sub(src));
                 }
                 let (Some(from), true) = (open, r.end <= src_end) else {
                     break;

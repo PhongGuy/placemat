@@ -241,7 +241,7 @@ fn the_editor_grows_with_each_character_and_line(cx: &mut TestAppContext) {
     cx.simulate_keystrokes(rig.win, "enter");
     cx.simulate_input(rig.win, "x");
     let two = overlay_bounds(cx, &rig);
-    // gpui rounds a text style's line height to whole px (gpui-pre style.rs:555) and the kit
+    // gpui rounds a text style's line height to whole px (gpui 0.3.0 style.rs:555) and the kit
     // grows a row of it per line; LINE_HEIGHT_EM is 1.25, so 124.195 px at the fit zoom is 124.
     let line = (1.25 * font_px).round();
     for (n, b) in [(1.0, wider), (2.0, two)] {

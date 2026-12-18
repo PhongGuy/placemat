@@ -1126,7 +1126,7 @@ mod tests {
         }
     }
 
-    /// gpui-pre 0.3.16's cell pick for a path whose curves span `x0..x1` by `y0..y1` device px:
+    /// gpui 0.3.0's cell pick for a path whose curves span `x0..x1` by `y0..y1` device px:
     /// `Grid::covering`'s sizing, floor included, then `cell_size`, in f32 as GPUI runs them.
     fn gpui_pick(curves: u64, l1: f64, x0: f64, y0: f64, x1: f64, y1: f64) -> f64 {
         const MARGIN: f32 = 0.5 + 1.0 / 256.0;

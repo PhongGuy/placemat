@@ -7,6 +7,94 @@ use std::path::{Path, PathBuf};
 
 use placemat_core::launch::{Launch, LaunchError, parse};
 
+/// Open a Placemat board in the app.
+#[derive(Debug, clap::Parser)]
+#[command(
+    name = "placemat",
+    version,
+    args_conflicts_with_subcommands = true,
+    after_help = "Exit status 0 means the app was started, not that the board opened."
+)]
+#[non_exhaustive]
+pub struct Cli {
+    /// The board to open.
+    #[arg(value_name = "PATH", value_hint = clap::ValueHint::FilePath)]
+    pub path: Option<OsString>,
+    /// The subcommand, when the line names one.
+    #[command(subcommand)]
+    pub command: Option<Command>,
+}
+
+/// The subcommands. Only `open` exists yet; the hidden words are kept so a later version can
+/// give them meaning without a line that works today changing what it does.
+#[derive(Debug, PartialEq, Eq, clap::Subcommand)]
+#[non_exhaustive]
+pub enum Command {
+    /// Open a board, even one named like a subcommand.
+    Open {
+        /// The board to open.
+        #[arg(value_name = "PATH", value_hint = clap::ValueHint::FilePath)]
+        path: OsString,
+    },
+    /// Kept for a later version.
+    #[command(
+        hide = true,
+        disable_help_flag = true,
+        about = "Not available in this version"
+    )]
+    Completions {
+        /// Everything after the word, unread.
+        #[arg(hide = true, trailing_var_arg = true, allow_hyphen_values = true)]
+        rest: Vec<OsString>,
+    },
+    /// Kept for a later version.
+    #[command(
+        hide = true,
+        disable_help_flag = true,
+        about = "Not available in this version"
+    )]
+    Export {
+        /// Everything after the word, unread.
+        #[arg(hide = true, trailing_var_arg = true, allow_hyphen_values = true)]
+        rest: Vec<OsString>,
+    },
+    /// Kept for a later version.
+    #[command(
+        hide = true,
+        disable_help_flag = true,
+        about = "Not available in this version"
+    )]
+    Mcp {
+        /// Everything after the word, unread.
+        #[arg(hide = true, trailing_var_arg = true, allow_hyphen_values = true)]
+        rest: Vec<OsString>,
+    },
+    /// Kept for a later version.
+    #[command(
+        hide = true,
+        disable_help_flag = true,
+        about = "Not available in this version"
+    )]
+    Update {
+        /// Everything after the word, unread.
+        #[arg(hide = true, trailing_var_arg = true, allow_hyphen_values = true)]
+        rest: Vec<OsString>,
+    },
+}
+
+impl Command {
+    /// The word of a subcommand this version does not have yet; `None` for `Open`.
+    pub fn unavailable(&self) -> Option<&'static str> {
+        match self {
+            Self::Open { .. } => None,
+            Self::Completions { .. } => Some("completions"),
+            Self::Export { .. } => Some("export"),
+            Self::Mcp { .. } => Some("mcp"),
+            Self::Update { .. } => Some("update"),
+        }
+    }
+}
+
 /// Words kept for later subcommands; as the first word before `--` they are refused.
 pub const RESERVED: [&str; 6] = ["open", "export", "completions", "mcp", "help", "update"];
 

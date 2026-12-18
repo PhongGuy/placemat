@@ -1,5 +1,8 @@
 //! Text blocks: the line and character caps, CRLF, and a measurer that misbehaves.
 
+// A line's ranges are compared with literal ranges, and many lines have exactly one.
+#![allow(clippy::single_range_in_vec_init)]
+
 use super::{CHARS_MAX, LINES_MAX, layout};
 use crate::board::FontFamily;
 use crate::scene::{FixedAdvance, LabelLine, TextMeasure};
@@ -224,4 +227,96 @@ fn an_emoji_selector_in_the_tail_is_not_tagged() {
     let want = format!("{}\u{2764}\u{2026}", "a".repeat(CHARS_MAX - 1));
     assert_eq!(line.text, want);
     assert!(line.hidden.is_empty());
+}
+
+/// Each laid-out line's lookalike ranges.
+fn marks(text: &str) -> Vec<Vec<std::ops::Range<usize>>> {
+    let (lines, _, _) = layout(text, 10.0, FontFamily::Hand, &STUB);
+    lines.into_iter().map(|l| l.lookalike).collect()
+}
+
+#[test]
+fn a_flagged_word_is_ranged_in_display_bytes() {
+    assert_eq!(marks("p\u{430}ypal.com login"), [vec![0..7]]);
+    assert_eq!(
+        marks("see p\u{430}ypal and c\u{430}t"),
+        [vec![4..11, 16..20]]
+    );
+}
+
+#[test]
+fn a_tag_before_the_word_shifts_its_range() {
+    let (lines, _, _) = layout("x\u{202E}p\u{430}ypal", 10.0, FontFamily::Hand, &STUB);
+    let line = lines.first().unwrap();
+    assert_eq!(line.text, "x<U+202E>p\u{430}ypal");
+    assert_eq!(line.lookalike, [9..16]);
+    assert_eq!(line.text.get(9..16), Some("p\u{430}ypal"));
+}
+
+#[test]
+fn a_stray_selector_inside_the_word_is_covered_with_its_tag() {
+    // The first selector attaches to the p; the second is stray, tagged, and Inherited, so it
+    // stays in the word.
+    let (lines, _, _) = layout(
+        "p\u{FE0F}\u{FE0F}\u{430}ypal",
+        10.0,
+        FontFamily::Hand,
+        &STUB,
+    );
+    let line = lines.first().unwrap();
+    assert_eq!(line.text, "p\u{FE0F}<U+FE0F>\u{430}ypal");
+    assert_eq!(line.lookalike, [0..18]);
+}
+
+#[test]
+fn a_word_opening_on_a_stray_selector_starts_at_its_tag() {
+    // A selector cannot attach to a tab, so it is tagged, and being Inherited it opens the
+    // word: the range starts where the tag does.
+    let (lines, _, _) = layout("a\t\u{FE0F}p\u{430}ypal", 10.0, FontFamily::Hand, &STUB);
+    let line = lines.first().unwrap();
+    assert_eq!(line.text, "a <U+FE0F>p\u{430}ypal");
+    assert_eq!(line.lookalike, [2..17]);
+    assert_eq!(
+        LabelLine::marked("\u{FE0F}p\u{430}ypal", &[0..10]).lookalike,
+        [0..15]
+    );
+}
+
+#[test]
+fn a_hidden_format_char_ends_the_word() {
+    // U+200B is Common: "pаy" is judged alone and flagged, "pal" alone is Latin.
+    let (lines, _, _) = layout("p\u{430}y\u{200B}pal", 10.0, FontFamily::Hand, &STUB);
+    let line = lines.first().unwrap();
+    assert_eq!(line.text, "p\u{430}y<U+200B>pal");
+    assert_eq!(line.lookalike, [0..4]);
+}
+
+#[test]
+fn tabs_line_breaks_and_carriage_returns_keep_the_offsets_right() {
+    assert_eq!(marks("a\tp\u{430}ypal"), [vec![2..9]]);
+    assert_eq!(
+        marks("ok\r\np\u{430}ypal\r\nc\u{430}t"),
+        [vec![], vec![0..7], vec![0..4]]
+    );
+    // A lone CR mid-line is a tag eight bytes long.
+    assert_eq!(marks("a\rp\u{430}y"), [vec![9..13]]);
+}
+
+#[test]
+fn allowed_mixes_and_ascii_get_no_ranges() {
+    for text in [
+        "plain ascii",
+        "abc\u{6F22}\u{5B57}",
+        "Hello \u{41F}\u{440}\u{438}",
+    ] {
+        assert_eq!(marks(text), [vec![]], "{text:?}");
+    }
+}
+
+#[test]
+fn marked_maps_source_ranges_and_new_marks_nothing() {
+    let s = "x\u{202E}p\u{430}ypal";
+    assert_eq!(LabelLine::marked(s, &[4..11]).lookalike, [9..16]);
+    assert_eq!(LabelLine::new(s), LabelLine::marked(s, &[]));
+    assert!(LabelLine::new("p\u{430}ypal").lookalike.is_empty());
 }

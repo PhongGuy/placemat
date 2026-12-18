@@ -4,6 +4,7 @@
 use super::{Label, LabelLine, TextMeasure};
 use crate::board::{Align, FontFamily};
 use crate::text::{self, Piece};
+use std::ops::Range;
 
 /// The most lines a block keeps; later lines are dropped.
 pub(crate) const LINES_MAX: usize = crate::board::TEXT_LINES_MAX;
@@ -17,19 +18,28 @@ const CUT_MARK: char = '\u{2026}';
 /// [`CHARS_MAX`] source chars and then expanded for display, and the block's width (widest
 /// display line) and height (lines * line height), measured in `family`; a non-finite or
 /// negative measurement counts as 0. A cut line, and the last kept line when a dropped line
-/// has text, ends in `…` followed by the tag of the first hidden code point it hides.
+/// has text, ends in `…` followed by the tag of the first hidden code point it hides. Each
+/// word of the whole text that mixes lookalike scripts is ranged on the line that shows it.
 pub(crate) fn layout(
     text: &str,
     size: f32,
     family: FontFamily,
     m: &dyn TextMeasure,
 ) -> (Vec<LabelLine>, f32, f32) {
-    let mut source = text.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l));
-    let kept: Vec<&str> = source.by_ref().take(LINES_MAX).collect();
+    // Each line carries its byte offset in the raw text, so the detector's ranges, found once
+    // on the whole text, can be made line-local; a stripped '\r' still counts in the offset.
+    let mut next = 0;
+    let mut source = text.split('\n').map(|raw| {
+        let start = next;
+        next += raw.len() + 1;
+        (start, raw.strip_suffix('\r').unwrap_or(raw))
+    });
+    let kept: Vec<(usize, &str)> = source.by_ref().take(LINES_MAX).collect();
+    let flagged: Vec<Range<usize>> = text::lookalike_words(text).collect();
     // What the dropped lines hide is shown on the last kept line: whether any has text, and
     // the first hidden code point among them.
     let (mut dropped, mut dropped_hidden) = (false, None);
-    for d in source {
+    for (_, d) in source {
         dropped |= !d.is_empty();
         dropped_hidden = dropped_hidden.or_else(|| text::first_hidden_past(d, 0));
     }
@@ -37,9 +47,17 @@ pub(crate) fn layout(
     let lines: Vec<LabelLine> = kept
         .iter()
         .enumerate()
-        .map(|(n, l)| {
+        .map(|(n, &(start, l))| {
             let capped: String = l.chars().take(CHARS_MAX).collect();
-            let mut line = LabelLine::new(&capped);
+            // Keep the part of each flagged word that falls on the shown text of this line.
+            let end = start + capped.len();
+            let local: Vec<Range<usize>> = flagged
+                .iter()
+                .map(|r| r.start.max(start)..r.end.min(end))
+                .filter(|r| r.start < r.end)
+                .map(|r| r.start - start..r.end - start)
+                .collect();
+            let mut line = LabelLine::marked(&capped, &local);
             let cut = capped.len() < l.len();
             let (below, below_hidden) = if n == last {
                 (dropped, dropped_hidden)
@@ -97,19 +115,63 @@ impl LabelLine {
     /// One source line expanded for display, with no cap: each hidden code point becomes its
     /// tag, recorded as a byte range, and each tab one space.
     pub fn new(line: &str) -> LabelLine {
+        LabelLine::marked(line, &[])
+    }
+
+    /// `line` expanded as [`LabelLine::new`] expands it, with each of `flagged` (source byte
+    /// ranges of `line`, ascending and disjoint, on char boundaries) mapped to the display
+    /// bytes it becomes.
+    pub(crate) fn marked(line: &str, flagged: &[Range<usize>]) -> LabelLine {
         let mut out = String::with_capacity(line.len());
         let mut hidden = Vec::new();
+        let mut lookalike = Vec::with_capacity(flagged.len());
+        // Walk the pieces with the source offset beside the display offset. Text keeps its
+        // byte length, so an offset inside it shifts; a tag stands whole for its one char.
+        let (mut ranges, mut open) = (flagged.iter().peekable(), None);
+        let mut src = 0;
         for piece in text::pieces(line) {
-            match piece {
-                Piece::Text(t) => out.extend(t.chars().map(text::shown)),
-                Piece::Hidden(c) => {
-                    let start = out.len();
-                    out.push_str(&text::tag(c));
-                    hidden.push(start..out.len());
+            let shown_from = out.len();
+            let (src_end, is_text) = match piece {
+                Piece::Text(t) => {
+                    out.extend(t.chars().map(text::shown));
+                    (src + t.len(), true)
                 }
+                Piece::Hidden(c) => {
+                    out.push_str(&text::tag(c));
+                    hidden.push(shown_from..out.len());
+                    (src + c.len_utf8(), false)
+                }
+            };
+            // Open each range that starts in this piece and close each that ends in it; one
+            // that runs on stays open for a later piece.
+            while let Some(r) = ranges.peek() {
+                if open.is_none() && r.start < src_end {
+                    let into = if is_text {
+                        r.start.saturating_sub(src)
+                    } else {
+                        0
+                    };
+                    open = Some(shown_from + into);
+                }
+                let (Some(from), true) = (open, r.end <= src_end) else {
+                    break;
+                };
+                let to = if is_text {
+                    shown_from + r.end.saturating_sub(src)
+                } else {
+                    out.len()
+                };
+                lookalike.push(from..to);
+                open = None;
+                ranges.next();
             }
+            src = src_end;
         }
-        LabelLine { text: out, hidden }
+        LabelLine {
+            text: out,
+            hidden,
+            lookalike,
+        }
     }
 
     /// Ends the line with the cut mark and, when the cut text hides `hidden`, its tag.

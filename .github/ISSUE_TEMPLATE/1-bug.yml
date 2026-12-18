@@ -29,8 +29,8 @@ body:
     id: version
     attributes:
       label: Placemat version
-      description: From `placemat --version`.
-      placeholder: v0.1.0
+      description: From `placemat --version`. With the AppImage, run the AppImage file itself with `--version`.
+      placeholder: 0.2.0
     validations:
       required: true
   - type: input

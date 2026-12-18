@@ -26,8 +26,12 @@ pub const SHADE_SOLO_MAX: u64 = 1 << 33;
 /// Glyph slots one tag's background quad is charged: two 112-byte sprites hold a 160-byte quad.
 pub const QUAD_GLYPHS: usize = 2;
 
+/// Glyph slots one marked char is charged: a wave span is one underline instance, and a
+/// label never has more spans than marked chars.
+pub const MARK_GLYPHS: usize = 1;
+
 /// A label's glyph sprites: its stored non-whitespace char count, one sprite each, plus
-/// [`QUAD_GLYPHS`] for each tag's background quad.
+/// [`QUAD_GLYPHS`] for each tag's background quad and [`MARK_GLYPHS`] for each marked char.
 pub fn label_cost(label: &Label) -> usize {
     let tags = label
         .lines
@@ -37,6 +41,7 @@ pub fn label_cost(label: &Label) -> usize {
     label
         .glyphs()
         .saturating_add(tags.saturating_mul(QUAD_GLYPHS))
+        .saturating_add(label.marks().saturating_mul(MARK_GLYPHS))
 }
 
 /// The most curves a filled cubic of control polygon `len_px` logical pixels becomes.
@@ -527,7 +532,7 @@ pub fn allocate_solo(
 mod tests {
     use std::mem::size_of;
 
-    use gpui_kit::{MonochromeSprite, PathCurve, PathPaint, PathTile, Quad};
+    use gpui_kit::{MonochromeSprite, PathCurve, PathPaint, PathTile, Quad, Underline};
     use placemat_core::scene::ROUND_CAP_MIN_PX;
     use proptest::prelude::{
         Just, ProptestConfig, Strategy, prop_assert, prop_assume, prop_oneof, proptest,
@@ -543,6 +548,7 @@ mod tests {
         assert_eq!(size_of::<PathTile>(), 56, "path tile");
         assert_eq!(size_of::<PathPaint>(), 112, "path paint");
         assert_eq!(size_of::<Quad>(), 160, "quad");
+        assert_eq!(size_of::<Underline>(), 64, "underline");
     }
 
     #[test]
@@ -792,6 +798,22 @@ mod tests {
             1 + 8 + QUAD_GLYPHS,
             "{:?}",
             tagged.lines
+        );
+    }
+
+    #[test]
+    fn label_cost_adds_one_slot_per_marked_char() {
+        let mixed = laid_out("p\u{430}ypal.com login");
+        assert_eq!(mixed.marks(), 6);
+        assert_eq!(label_cost(&mixed), 15 + 6 * MARK_GLYPHS);
+        assert_eq!(label_cost(&laid_out("paypal.com login")), 15);
+    }
+
+    #[test]
+    fn a_mark_span_fits_in_the_glyph_slot_it_is_charged() {
+        assert!(
+            MARK_GLYPHS * size_of::<MonochromeSprite>() >= size_of::<Underline>(),
+            "an underline is charged at least its bytes"
         );
     }
 

@@ -80,3 +80,10 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Launch, LaunchE
     }
     refused.map_or(Ok(Launch::Open { path }), Err)
 }
+
+/// Whether a Wayland or X11 display is named, given an environment lookup.
+pub fn has_display(var: impl Fn(&str) -> Option<OsString>) -> bool {
+    ["WAYLAND_DISPLAY", "DISPLAY"]
+        .iter()
+        .any(|v| var(v).is_some_and(|s| !s.is_empty()))
+}

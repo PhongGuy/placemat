@@ -187,7 +187,7 @@ NSIS
 
 # windows_host <dir>: a PATH directory whose uname, rustc and cargo stand in for a Windows runner.
 # The cargo logs each call to FAKE_LOG, reports FAKE_TARGET as the target directory, and its packager writes the installer under the name
-# cargo-packager gives it; FAKE_PE_FAIL makes the subsystem check fail.
+# cargo-packager gives it; FAKE_PE_FAIL=gui|console makes that one subsystem check fail.
 windows_host() {
   local bin=$1/bin
   mkdir -p "$bin"
@@ -199,7 +199,7 @@ echo "$*" >>"$FAKE_LOG"
 case "$1 ${2:-}" in
   "pkgid "*) echo "path+file:///x/crates/placemat-app#1.2.3" ;;
   "metadata "*) printf '{"target_directory":"%s","packages":[]}\n' "$FAKE_TARGET" ;;
-  "xtask pe-subsystem") [[ -z ${FAKE_PE_FAIL:-} ]] || exit 1 ;;
+  "xtask pe-subsystem") [[ ${FAKE_PE_FAIL:-} != "${4:-}" ]] || exit 1 ;;
   "packager "*) : >"$OUT_DIR/placemat-app_1.2.3_x64-setup.exe" ;;
 esac
 CARGO
@@ -233,10 +233,13 @@ test_windows_package_checks_both_subsystems_then_renames_the_installer() {
 }
 
 test_windows_package_stops_before_nsis_on_a_wrong_subsystem() {
-  local d=$WORK/win-bad
-  if package_on_windows "$d" FAKE_PE_FAIL=1; then fail "a wrong subsystem still packaged"; fi
-  if grep -q '^packager ' "$d/log"; then fail "NSIS ran after a failed subsystem check: $(cat "$d/log")"; fi
-  [[ -z $(find "$d/out" -name '*.exe') ]] || fail "an installer was written"
+  local kind d
+  for kind in gui console; do
+    d=$WORK/win-bad-$kind
+    if package_on_windows "$d" FAKE_PE_FAIL=$kind; then fail "a wrong $kind subsystem still packaged"; fi
+    if grep -q '^packager ' "$d/log"; then fail "NSIS ran after a failed $kind check: $(cat "$d/log")"; fi
+    [[ -z $(find "$d/out" -name '*.exe') ]] || fail "an installer was written after a failed $kind check"
+  done
 }
 
 test_the_desktop_build_names_both_packages() {

@@ -283,6 +283,18 @@ fn a_word_opening_on_a_stray_selector_starts_at_its_tag() {
 }
 
 #[test]
+fn a_word_closing_on_a_stray_selector_ends_at_its_tag() {
+    // The first trailing selector attaches to the l; the second is stray, tagged, and still in
+    // the word, so the range runs to the end of the tag: the whole display line.
+    let s = "p\u{430}ypal\u{FE0F}\u{FE0F}";
+    let (lines, _, _) = layout(s, 10.0, FontFamily::Hand, &STUB);
+    let line = lines.first().unwrap();
+    assert_eq!(line.text, "p\u{430}ypal\u{FE0F}<U+FE0F>");
+    assert_eq!(line.lookalike, [0..18]);
+    assert_eq!(LabelLine::marked(s, &[0..13]).lookalike, [0..18]);
+}
+
+#[test]
 fn a_hidden_format_char_ends_the_word() {
     // U+200B is Common: "pаy" is judged alone and flagged, "pal" alone is Latin.
     let (lines, _, _) = layout("p\u{430}y\u{200B}pal", 10.0, FontFamily::Hand, &STUB);

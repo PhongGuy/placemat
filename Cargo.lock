@@ -5801,6 +5801,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "placemat-cli"
+version = "0.2.0"
+dependencies = [
+ "placemat-core",
+]
+
+[[package]]
 name = "placemat-core"
 version = "0.2.0"
 dependencies = [

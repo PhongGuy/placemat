@@ -11,7 +11,9 @@ fi
 action=$1
 root=$(cd "$(dirname "$0")/.." && pwd)
 cargo=${CARGO:-cargo}
-package=placemat-app
+# The app goes first, so a failed app build stops before the command line is installed and
+# nothing is left pointing at an app that is not there.
+packages=(placemat-app placemat-cli)
 skip_cargo=${PLACEMAT_INSTALL_SKIP_CARGO:-}
 
 # The bin directory cargo installs into, in cargo's own order of precedence.
@@ -30,13 +32,13 @@ case $bin in /*) ;; *) bin=$PWD/$bin ;; esac
 
 # Exec quoted per the desktop entry spec. The string escape doubles each backslash that
 # quoting adds, so a backslash becomes four and " ` $ get two in front; % is doubled.
-exec_path=$(printf '%s' "$bin/placemat" | sed -e 's/\\/\\\\\\\\/g' -e 's/["`$]/\\\\&/g' -e 's/%/%%/g')
+exec_path=$(printf '%s' "$bin/placemat-app" | sed -e 's/\\/\\\\\\\\/g' -e 's/["`$]/\\\\&/g' -e 's/%/%%/g')
 
 # XDG requires an absolute data home and says a relative one is ignored.
 data=${XDG_DATA_HOME:-}
 case $data in /*) ;; *) data=$HOME/.local/share ;; esac
 # The same file name, icon name and window class as the .deb and AppImage entry.
-desktop=$data/applications/placemat.desktop
+desktop=$data/applications/placemat-app.desktop
 hicolor=$data/icons/hicolor
 # hicolor has no 1024 directory, so the largest committed export is left out.
 sizes=(16 24 32 48 64 128 256 512)
@@ -52,6 +54,15 @@ refresh_caches() {
   fi
 }
 
+# An install from before the split named its entry and icons after the one binary. Left in
+# place, that entry would show a second launcher item that starts the command line.
+remove_old_entry() {
+  command rm -f "$data/applications/placemat.desktop"
+  for n in "${sizes[@]}"; do
+    command rm -f "$hicolor/${n}x$n/apps/placemat.png"
+  done
+}
+
 os=$(uname -s)
 if [ "$os" != Linux ] && [ "$os" != Darwin ]; then
   echo "install.sh: $os is not supported; only Linux and macOS are" >&2
@@ -60,8 +71,10 @@ fi
 
 if [ "$action" = install ]; then
   if [ -z "$skip_cargo" ]; then
-    CARGO_BUILD_JOBS=${JOBS:-4} "$cargo" install --locked ${root_args[@]+"${root_args[@]}"} \
-      --path "$root/crates/$package"
+    for package in "${packages[@]}"; do
+      CARGO_BUILD_JOBS=${JOBS:-4} "$cargo" install --locked ${root_args[@]+"${root_args[@]}"} \
+        --path "$root/crates/$package"
+    done
   fi
   if [ "$os" = Darwin ]; then
     echo "Installed placemat in $bin; the .app bundle comes with the release milestone."
@@ -70,7 +83,7 @@ if [ "$action" = install ]; then
   mkdir -p "$(dirname "$desktop")"
   for n in "${sizes[@]}"; do
     mkdir -p "$hicolor/${n}x$n/apps"
-    command cp -f "$root/assets/icon/generated/png/${n}x$n.png" "$hicolor/${n}x$n/apps/placemat.png"
+    command cp -f "$root/assets/icon/generated/png/${n}x$n.png" "$hicolor/${n}x$n/apps/placemat-app.png"
   done
   cat >"$desktop" <<EOF
 [Desktop Entry]
@@ -78,23 +91,27 @@ Type=Application
 Name=Placemat
 Comment=A repo-native whiteboard, diagram and notes app
 Exec="$exec_path"
-Icon=placemat
-StartupWMClass=placemat
+Icon=placemat-app
+StartupWMClass=placemat-app
 Terminal=false
 Categories=Office;
 EOF
+  remove_old_entry
   refresh_caches
   echo "Installed placemat in $bin, with a desktop entry at $desktop."
 else
   if [ -z "$skip_cargo" ]; then
     # A package that is not installed is not an error here.
-    "$cargo" uninstall ${root_args[@]+"${root_args[@]}"} "$package" 2>/dev/null || true
+    for package in "${packages[@]}"; do
+      "$cargo" uninstall ${root_args[@]+"${root_args[@]}"} "$package" 2>/dev/null || true
+    done
   fi
   if [ "$os" = Linux ]; then
     command rm -f "$desktop"
     for n in "${sizes[@]}"; do
-      command rm -f "$hicolor/${n}x$n/apps/placemat.png"
+      command rm -f "$hicolor/${n}x$n/apps/placemat-app.png"
     done
+    remove_old_entry
     refresh_caches
   fi
   echo "Uninstalled placemat."

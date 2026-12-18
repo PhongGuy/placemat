@@ -13,7 +13,8 @@ LOCKED :=
 run:
 	CARGO_BUILD_JOBS="$(JOBS)" $(CARGO) run -p placemat-app
 
-# The placemat binary through cargo install, plus a desktop entry and icons on Linux.
+# The placemat-app and placemat binaries through cargo install, plus a desktop entry and icons on
+# Linux.
 # PREFIX becomes cargo's --root.
 install:
 	CARGO="$(CARGO)" JOBS="$(JOBS)" PLACEMAT_PREFIX="$(PREFIX)" scripts/install.sh install

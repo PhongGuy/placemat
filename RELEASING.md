@@ -129,14 +129,14 @@ Two more checks do not go through the updater, and no CI job covers them:
 
    1. In a checkout of the `v0.2.0` tag, run `make install`. `<scratch>/bin` holds `placemat` alone and `<data>/applications` holds `placemat.desktop`.
    2. In the candidate's checkout, at another path, run `make install`. It prints `Replacing <scratch>/bin/placemat, left by an earlier make install of Placemat.` and finishes. `<scratch>/bin` holds `placemat-app` and `placemat`, `<scratch>/bin/placemat --version` prints the candidate's version, and `<data>/applications` holds `placemat-app.desktop` and no `placemat.desktop`.
-   3. Run `make install` there again. It finishes without the `Replacing` line and leaves the same files.
+   3. Run `make install` there again. It finishes without the install script's own line, `Replacing <scratch>/bin/placemat, left by an earlier make install of Placemat.`, and leaves the same files. Lines from cargo that start with `Replacing` are expected: cargo prints them on every reinstall.
    4. Run `make uninstall` there. It prints `Uninstalled placemat.`, `cargo install --list --root <scratch>` prints nothing, `<scratch>/bin` is empty and `<data>/applications` holds no Placemat entry.
 
 Add these lines to that release's notes:
 
 - The released files keep the names they had in 0.2.0.
 - The words `open`, `export`, `completions`, `mcp`, `help` and `update` are kept for later commands, so `placemat open` is refused. Open a file with such a name as `placemat ./open`.
-- Windows: a taskbar pin made before this release opens a console window for a moment before the app. Unpin it and pin the running app again.
+- Windows: a taskbar pin made before this release opens a console window for a moment before the app. Unpin it and pin the running app again. The same goes for a shortcut that still points at `placemat.exe`, such as the desktop shortcut after running the installer by hand with its desktop shortcut box left unticked: delete it and make a new one to `placemat-app.exe`.
 - Windows: an update puts the desktop shortcut back if you had deleted it.
 - Windows: an update that found the old app still running leaves `placemat.exe.old` in the install folder until the next update. Uninstalling before then leaves the folder behind; it is safe to delete by hand.
 - Windows: `placemat.exe` returns as soon as it has started the app. A script that captures its output still waits until the app closes (#348).

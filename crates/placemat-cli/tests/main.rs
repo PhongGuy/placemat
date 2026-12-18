@@ -3,5 +3,7 @@
 // #[test] functions, not the helpers they call.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-mod decide;
+mod cli;
+mod start;
 mod subsystem;
+mod target;

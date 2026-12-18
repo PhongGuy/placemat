@@ -5804,6 +5804,7 @@ dependencies = [
 name = "placemat-cli"
 version = "0.2.0"
 dependencies = [
+ "clap",
  "placemat-core",
  "tempfile",
 ]

@@ -158,6 +158,33 @@ test_sums_list_the_release_notes() {
   [[ $(cut -d' ' -f3 "$d/SHA256SUMS" | tr '\n' ' ') == "notes.json placemat_1.2.3_amd64.deb " ]] || fail "sums: $(cat "$d/SHA256SUMS")"
 }
 
+test_the_installer_moves_a_locked_old_gui_aside() {
+  local root=${RELEASE_SH%/scripts/release.sh} got want
+  got=$("${CARGO:-cargo}" metadata --locked --no-deps --format-version 1 --manifest-path "$root/Cargo.toml" |
+    jq -r '.packages[] | select(.name == "placemat-app") | .metadata.packager.nsis.preinstallSection // empty') || true
+  want=$(cat <<'NSIS'
+; v0.2.0 kept its GUI at placemat.exe, and that process may still be exiting when this
+; installer writes the command line to the same name. A locked file is moved aside, never
+; deleted in place, and the next update sweeps it.
+Section PlacematMoveOldGui
+  Delete "$INSTDIR\placemat.exe.old"
+  ${If} ${FileExists} "$INSTDIR\placemat.exe"
+    ClearErrors
+    FileOpen $0 "$INSTDIR\placemat.exe" a
+    ${If} ${Errors}
+      Rename "$INSTDIR\placemat.exe" "$INSTDIR\placemat.exe.old"
+    ${Else}
+      FileClose $0
+    ${EndIf}
+  ${EndIf}
+  ClearErrors
+SectionEnd
+NSIS
+)
+  [[ -n $got ]] || { fail "placemat-app has no nsis.preinstallSection"; return 0; }
+  [[ $got == "$want" ]] || fail "pre-install section differs: $(diff <(echo "$want") <(echo "$got") || true)"
+}
+
 for t in $(declare -F | awk '{print $3}' | grep '^test_'); do "$t"; done
 if ((FAILS > 0)); then echo "$FAILS failure(s)" >&2; exit 1; fi
 echo "release-test: ok"

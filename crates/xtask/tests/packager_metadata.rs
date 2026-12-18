@@ -35,10 +35,37 @@ fn identity_and_binaries() {
     assert_eq!(c["productName"], "Placemat");
     assert_eq!(c["identifier"], "dev.placemat.app");
     assert_eq!(c["category"], "Productivity");
-    assert_eq!(c["binaries"], json!([{ "path": "placemat", "main": true }]));
+    assert_eq!(
+        c["binaries"],
+        json!([
+            { "path": "placemat-app", "main": true },
+            { "path": "placemat", "main": false }
+        ])
+    );
     assert!(
         c.get("formats").is_none(),
         "formats are chosen per OS on the command line"
+    );
+}
+
+#[test]
+fn the_installer_carries_one_pre_install_section_under_the_key_the_packager_reads() {
+    let (c, _) = section();
+    let nsis = c["nsis"].as_object().expect("an nsis table");
+    let keys: Vec<&str> = nsis.keys().map(String::as_str).collect();
+    assert_eq!(keys, ["preinstallSection"]);
+    let text = nsis["preinstallSection"].as_str().unwrap();
+    assert!(text.contains("\nSection PlacematMoveOldGui\n"), "{text}");
+    assert!(text.trim_end().ends_with("\nSectionEnd"), "{text}");
+    // cargo-packager turns the two characters `$\n` into a line break before NSIS reads the text.
+    assert!(!text.contains("$\\n"), "{text}");
+    // The old GUI is overwritten or moved aside, never deleted where it stands.
+    assert!(
+        !text
+            .lines()
+            .any(|l| l.trim_start().starts_with("Delete")
+                && l.trim_end().ends_with("placemat.exe\"")),
+        "{text}"
     );
 }
 

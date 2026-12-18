@@ -67,6 +67,20 @@ fn fills_name_version_and_directories() {
 }
 
 #[test]
+fn binaries_and_the_nsis_section_reach_the_generated_config_unchanged() {
+    let mut committed = base();
+    committed["binaries"] = json!([
+        { "path": "placemat-app", "main": true },
+        { "path": "placemat", "main": false }
+    ]);
+    committed["nsis"] =
+        json!({ "preinstallSection": "Section X\n  Delete \"$INSTDIR\\a.old\"\nSectionEnd\n" });
+    let c = unsigned(&metadata(committed.clone()), None);
+    assert_eq!(c["binaries"], committed["binaries"]);
+    assert_eq!(c["nsis"], committed["nsis"]);
+}
+
+#[test]
 fn icons_resolve_against_the_manifest_directory() {
     assert_eq!(
         unsigned(&metadata(base()), None)["icons"],

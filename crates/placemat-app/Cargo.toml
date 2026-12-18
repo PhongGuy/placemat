@@ -44,7 +44,7 @@ description = "A repo-native whiteboard, diagram and notes app"
 longDescription = "Placemat keeps hand-drawn boards, diagrams, ERD tables and markdown pages as plain files in your git repository."
 authors = ["The Placemat authors"]
 category = "Productivity"
-binaries = [{ path = "placemat", main = true }]
+binaries = [{ path = "placemat-app", main = true }, { path = "placemat", main = false }]
 icons = [
     "../../assets/icon/generated/png/*.png",
     "../../assets/icon/generated/placemat.icns",
@@ -59,6 +59,27 @@ depends = ["libxcb1", "libxkbcommon0", "libxkbcommon-x11-0", "libvulkan1", "libw
 section = "graphics"
 # cargo-packager's default template plus StartupWMClass, so the shell matches the window to it.
 desktopTemplate = "packaging/placemat.desktop"
+
+[package.metadata.packager.nsis]
+# Rendered before `Section Install`, so it runs before any file is written.
+preinstallSection = '''
+; v0.2.0 kept its GUI at placemat.exe, and that process may still be exiting when this
+; installer writes the command line to the same name. A locked file is moved aside, never
+; deleted in place, and the next update sweeps it.
+Section PlacematMoveOldGui
+  Delete "$INSTDIR\placemat.exe.old"
+  ${If} ${FileExists} "$INSTDIR\placemat.exe"
+    ClearErrors
+    FileOpen $0 "$INSTDIR\placemat.exe" a
+    ${If} ${Errors}
+      Rename "$INSTDIR\placemat.exe" "$INSTDIR\placemat.exe.old"
+    ${Else}
+      FileClose $0
+    ${EndIf}
+  ${EndIf}
+  ClearErrors
+SectionEnd
+'''
 
 [[test]]
 name = "integration"

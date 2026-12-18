@@ -616,7 +616,9 @@ impl PriceCache {
 
 #[cfg(test)]
 mod tests {
-    use proptest::prelude::{Just, ProptestConfig, prop_assert, prop_assume, prop_oneof, proptest};
+    use proptest::prelude::{
+        Just, ProptestConfig, Strategy, prop_assert, prop_assume, prop_oneof, proptest,
+    };
 
     use super::*;
     use crate::viewer::budget::{CULL_PX, NEAR_PX, PathCost, path_cost, path_cost_near};
@@ -1060,6 +1062,17 @@ mod tests {
         );
     }
 
+    /// The reach a pan may use up: the cached box sits a few f64 roundings from the exactly
+    /// panned one, under 1e-9 px for anchors below 2^20 px, and the reach is measured from it.
+    const PAN_ERR_PX: f64 = 1.0 / 1_048_576.0;
+
+    /// A fresh edge's shift from the exactly panned box, its endpoints drawn as often as the
+    /// interior, leaving the pan error inside the reach.
+    fn shift() -> impl Strategy<Value = f64> {
+        let n = NEAR_PX - PAN_ERR_PX;
+        prop_oneof![Just(-n), Just(n), -n..=n]
+    }
+
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(2048))]
         #[test]
@@ -1071,24 +1084,53 @@ mod tests {
             x0 in -3.0e3_f64..3.0e3, y0 in -3.0e3_f64..3.0e3,
             ax in -1.0e6_f64..1.0e6, ay in -1.0e6_f64..1.0e6,
             px in -3.0e3_f64..3.0e3, py in -3.0e3_f64..3.0e3,
-            n0 in prop_oneof![Just(-NEAR_PX), Just(NEAR_PX), -NEAR_PX..=NEAR_PX],
-            n1 in prop_oneof![Just(-NEAR_PX), Just(NEAR_PX), -NEAR_PX..=NEAR_PX],
-            n2 in prop_oneof![Just(-NEAR_PX), Just(NEAR_PX), -NEAR_PX..=NEAR_PX],
-            n3 in prop_oneof![Just(-NEAR_PX), Just(NEAR_PX), -NEAR_PX..=NEAR_PX],
+            n0 in shift(), n1 in shift(), n2 in shift(), n3 in shift(),
         ) {
             // Filled at one anchor, read back after a pan of (px, py); the fresh walk finds the
-            // moved box with each edge within reach.
+            // moved box with each edge within reach of the box the cache holds.
             let l1 = fill * curves as f64 * (w + h);
             let entry = Entry::new(curves, Rect::new(x0, y0, x0 + w, y0 + h), l1, (ax, ay));
             let (mx, my) = (x0 + px, y0 + py);
             let fresh = Rect::new(mx + n0, my + n1, mx + w + n2, my + h + n3);
             prop_assume!(fresh.x0 <= fresh.x1 && fresh.y0 <= fresh.y1);
             let clip = Rect::new(0.0, 0.0, 2560.0, 1600.0);
+            let held = moved(entry.rel(), (ax + px, ay + py));
+            let gaps = [held.x0 - fresh.x0, held.y0 - fresh.y0, held.x1 - fresh.x1, held.y1 - fresh.y1];
+            prop_assert!(gaps.iter().all(|g| g.abs() <= NEAR_PX), "out of reach by {gaps:?}");
             let cached = entry.cost((ax + px, ay + py), clip);
             let exact = path_cost(curves, fresh, l1, clip);
             prop_assert!(cached.shade >= exact.shade, "cached shade {} < fresh {} for {fresh:?}", cached.shade, exact.shade);
             prop_assert!(cached.bytes >= exact.bytes, "cached bytes {} < fresh {} for {fresh:?}", cached.bytes, exact.bytes);
         }
+    }
+
+    #[test]
+    fn a_far_anchor_costs_the_reach_its_translation_error() {
+        // Filled 8e5 px out and panned back, the cached box lands 2.5e-11 px short of the
+        // exactly panned one, so a fresh box a whole NEAR_PX past that one is out of reach
+        // and may price a unit higher; a pan error's width inside the reach, it is covered.
+        let (curves, w, h) = (1238_u64, 1315.6926444568637_f64, 15220.6461063035_f64);
+        let (x0, ax, px) = (
+            -1717.8393390980364_f64,
+            -803806.7620829882_f64,
+            418.3473534386_f64,
+        );
+        let l1 = 0.6661800673626739 * curves as f64 * (w + h);
+        let entry = Entry::new(curves, Rect::new(x0, 0.0, x0 + w, h), l1, (ax, 0.0));
+        let held = moved(entry.rel(), (ax + px, 0.0));
+        let clip = Rect::new(0.0, 0.0, 2560.0, 1600.0);
+        let cached = entry.cost((ax + px, 0.0), clip);
+        let mx = x0 + px;
+        let at = |n: f64| Rect::new(mx - n, -n, mx + w + n, h - n);
+
+        let past = at(NEAR_PX);
+        assert!(past.x1 - held.x1 > NEAR_PX, "{}", past.x1 - held.x1);
+        assert_eq!(cached.shade + 1, path_cost(curves, past, l1, clip).shade);
+
+        let fresh = at(NEAR_PX - PAN_ERR_PX);
+        assert!(fresh.x1 - held.x1 <= NEAR_PX && held.x0 - fresh.x0 <= NEAR_PX);
+        let exact = path_cost(curves, fresh, l1, clip);
+        assert!(cached.shade >= exact.shade && cached.bytes >= exact.bytes);
     }
 
     #[test]

@@ -4,8 +4,8 @@
 #![allow(clippy::single_range_in_vec_init)]
 
 use super::{CHARS_MAX, LINES_MAX, layout};
-use crate::board::FontFamily;
-use crate::scene::{FixedAdvance, LabelLine, TextMeasure};
+use crate::board::{Align, FontFamily};
+use crate::scene::{FixedAdvance, Label, LabelLine, TextMeasure};
 
 const STUB: FixedAdvance = FixedAdvance::new(0.5, 1.25);
 
@@ -331,4 +331,84 @@ fn marked_maps_source_ranges_and_new_marks_nothing() {
     assert_eq!(LabelLine::marked(s, &[4..11]).lookalike, [9..16]);
     assert_eq!(LabelLine::new(s), LabelLine::marked(s, &[]));
     assert!(LabelLine::new("p\u{430}ypal").lookalike.is_empty());
+}
+
+#[test]
+fn a_flagged_word_past_the_cut_underlines_the_cut_mark_only() {
+    let text = format!("{} p\u{430}ypal", "a".repeat(CHARS_MAX));
+    let (lines, _, _) = layout(&text, 10.0, FontFamily::Hand, &STUB);
+    let line = lines.first().unwrap();
+    assert_eq!(line.text, format!("{}\u{2026}", "a".repeat(CHARS_MAX)));
+    assert_eq!(line.lookalike, [CHARS_MAX..CHARS_MAX + 3]);
+}
+
+#[test]
+fn a_flagged_word_on_a_dropped_line_underlines_the_last_kept_lines_mark() {
+    let text = format!("{}p\u{430}ypal", "a\n".repeat(LINES_MAX));
+    let (lines, _, _) = layout(&text, 10.0, FontFamily::Hand, &STUB);
+    let last = lines.last().unwrap();
+    assert_eq!(last.text, "a\u{2026}");
+    assert_eq!(last.lookalike, [1..4]);
+    let above = lines.get(..LINES_MAX - 1).unwrap();
+    assert!(above.iter().all(|l| l.lookalike.is_empty()));
+}
+
+#[test]
+fn a_word_straddling_the_cap_covers_its_shown_part_and_the_mark() {
+    // 250 a's, a space, then "pаypa" fills the cap and the final l is cut.
+    let text = format!("{} p\u{430}ypal", "a".repeat(250));
+    let (lines, _, _) = layout(&text, 10.0, FontFamily::Hand, &STUB);
+    let line = lines.first().unwrap();
+    assert_eq!(
+        line.text,
+        format!("{} p\u{430}ypa\u{2026}", "a".repeat(250))
+    );
+    assert_eq!(line.lookalike, [251..260]);
+}
+
+#[test]
+fn a_word_running_through_the_cap_covers_its_shown_part_and_the_mark() {
+    // No break before the Cyrillic letter, so the whole line is one mixed word.
+    let text = format!("{}p\u{430}ypal", "a".repeat(CHARS_MAX));
+    let (lines, _, _) = layout(&text, 10.0, FontFamily::Hand, &STUB);
+    assert_eq!(lines.first().unwrap().lookalike, [0..CHARS_MAX + 3]);
+}
+
+#[test]
+fn the_tag_after_the_cut_mark_is_not_underlined() {
+    let text = format!("{}\u{202E} p\u{430}y", "a".repeat(CHARS_MAX));
+    let (lines, _, _) = layout(&text, 10.0, FontFamily::Hand, &STUB);
+    let line = lines.first().unwrap();
+    assert_eq!(
+        line.text,
+        format!("{}\u{2026}<U+202E>", "a".repeat(CHARS_MAX))
+    );
+    assert_eq!(line.lookalike, [CHARS_MAX..CHARS_MAX + 3]);
+    assert_eq!(tags(line), ["<U+202E>"]);
+}
+
+#[test]
+fn a_cut_with_no_flagged_word_in_it_leaves_the_mark_bare() {
+    let (lines, _, _) = layout(&"a".repeat(300), 10.0, FontFamily::Hand, &STUB);
+    assert!(lines.first().unwrap().lookalike.is_empty());
+    let text = format!("p\u{430}y {}", "a".repeat(300));
+    let (lines, _, _) = layout(&text, 10.0, FontFamily::Hand, &STUB);
+    assert_eq!(lines.first().unwrap().lookalike, [0..4]);
+}
+
+/// `text` laid out as a label.
+fn label(text: &str) -> Label {
+    let (lines, _, _) = layout(text, 10.0, FontFamily::Hand, &STUB);
+    Label::new(lines, 10.0, FontFamily::Hand, (0.0, 0.0), Align::Left)
+}
+
+#[test]
+fn a_label_counts_the_chars_under_its_marks() {
+    assert_eq!(label("plain").marks(), 0);
+    assert_eq!(label("p\u{430}ypal.com login").marks(), 6);
+    assert_eq!(label("p\u{430}y\nc\u{430}t").marks(), 6);
+    // p, its selector, the eight chars of the stray selector's tag, then "аypal".
+    assert_eq!(label("p\u{FE0F}\u{FE0F}\u{430}ypal").marks(), 15);
+    let cut = format!("{} p\u{430}ypal", "a".repeat(CHARS_MAX));
+    assert_eq!(label(&cut).marks(), 1, "the cut mark alone");
 }

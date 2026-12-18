@@ -336,6 +336,8 @@ pub struct Label {
     pub align: Align,
     /// The non-whitespace chars across `lines`, counted once when the label is laid out.
     glyphs: usize,
+    /// The chars inside the lines' lookalike ranges, counted once when the label is laid out.
+    marks: usize,
 }
 
 impl Label {
@@ -344,6 +346,12 @@ impl Label {
     #[must_use]
     pub fn glyphs(&self) -> usize {
         self.glyphs
+    }
+
+    /// The chars inside the lines' lookalike ranges, counted once when the label is laid out.
+    #[must_use]
+    pub fn marks(&self) -> usize {
+        self.marks
     }
 }
 

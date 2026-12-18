@@ -19,7 +19,8 @@ const CUT_MARK: char = '\u{2026}';
 /// display line) and height (lines * line height), measured in `family`; a non-finite or
 /// negative measurement counts as 0. A cut line, and the last kept line when a dropped line
 /// has text, ends in `…` followed by the tag of the first hidden code point it hides. Each
-/// word of the whole text that mixes lookalike scripts is ranged on the line that shows it.
+/// word of the whole text that mixes lookalike scripts is ranged on the line that shows it,
+/// and one that is cut or dropped, wholly or in part, is ranged on the `…` that stands for it.
 pub(crate) fn layout(
     text: &str,
     size: f32,
@@ -65,7 +66,18 @@ pub(crate) fn layout(
                 (false, None)
             };
             if cut || below {
-                line.mark_cut(text::first_hidden_past(l, CHARS_MAX).or(below_hidden));
+                // What the mark stands for: this line's cut tail and, on the last kept line,
+                // every dropped line after it. A flagged word reaching in there marks the mark.
+                let tail_end = if n == last {
+                    text.len()
+                } else {
+                    start + l.len()
+                };
+                let lookalike = flagged.iter().any(|r| r.start < tail_end && end < r.end);
+                line.mark_cut(
+                    text::first_hidden_past(l, CHARS_MAX).or(below_hidden),
+                    lookalike,
+                );
             }
             line
         })
@@ -88,7 +100,8 @@ pub(crate) fn shows_hidden(text: &str) -> bool {
 }
 
 impl Label {
-    /// A label over laid-out `lines`, its glyph count taken here so no frame walks the text.
+    /// A label over laid-out `lines`, its glyph and marked-char counts taken here so no frame
+    /// walks the text.
     pub(crate) fn new(
         lines: Vec<LabelLine>,
         world_size: f32,
@@ -100,6 +113,12 @@ impl Label {
             .iter()
             .map(|l| l.text.chars().filter(|c| !c.is_whitespace()).count())
             .fold(0, usize::saturating_add);
+        // Every char under a flagged range, tag and cut-mark chars included.
+        let marks = lines
+            .iter()
+            .flat_map(|l| l.lookalike.iter().filter_map(|r| l.text.get(r.clone())))
+            .map(|s| s.chars().count())
+            .fold(0, usize::saturating_add);
         Label {
             lines,
             world_size,
@@ -107,6 +126,7 @@ impl Label {
             at,
             align,
             glyphs,
+            marks,
         }
     }
 }
@@ -170,9 +190,20 @@ impl LabelLine {
         }
     }
 
-    /// Ends the line with the cut mark and, when the cut text hides `hidden`, its tag.
-    fn mark_cut(&mut self, hidden: Option<char>) {
+    /// Ends the line with the cut mark and, when the cut text hides `hidden`, its tag; when
+    /// `lookalike`, the cut mark's three bytes join the lookalike ranges, merged into a range
+    /// that ends where the mark starts.
+    fn mark_cut(&mut self, hidden: Option<char>, lookalike: bool) {
+        let mark = self.text.len();
         self.text.push(CUT_MARK);
+        if lookalike {
+            // The ranges end at or before the mark, so only the last can touch it; growing
+            // that one keeps a word and its cut tail one range.
+            match self.lookalike.last_mut() {
+                Some(r) if r.end == mark => r.end = self.text.len(),
+                _ => self.lookalike.push(mark..self.text.len()),
+            }
+        }
         if let Some(c) = hidden {
             let start = self.text.len();
             self.text.push_str(&text::tag(c));

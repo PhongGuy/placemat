@@ -2,7 +2,7 @@
 
 use std::ffi::OsString;
 
-use placemat_core::launch::{Launch, LaunchError, parse, usage};
+use placemat_core::launch::{Launch, LaunchError, has_display, parse, usage};
 
 fn args(list: &[&str]) -> Vec<OsString> {
     list.iter().map(OsString::from).collect()
@@ -180,4 +180,28 @@ fn the_usage_explains_the_separator() {
     let usage = usage("placemat");
     assert!(usage.contains("--  "), "{usage}");
     assert!(usage.contains("start with '-'"), "{usage}");
+}
+
+#[test]
+fn a_display_is_a_non_empty_wayland_or_x11_variable() {
+    let env = |pairs: &'static [(&'static str, &'static str)]| {
+        move |name: &str| {
+            pairs
+                .iter()
+                .find(|(key, _)| *key == name)
+                .map(|(_, val)| OsString::from(val))
+        }
+    };
+    assert!(has_display(env(&[("WAYLAND_DISPLAY", "wayland-0")])));
+    assert!(has_display(env(&[("DISPLAY", ":0")])));
+    assert!(has_display(env(&[
+        ("DISPLAY", ""),
+        ("WAYLAND_DISPLAY", "w")
+    ])));
+    assert!(!has_display(env(&[("DISPLAY", "")])));
+    assert!(!has_display(env(&[
+        ("WAYLAND_DISPLAY", ""),
+        ("DISPLAY", "")
+    ])));
+    assert!(!has_display(env(&[])));
 }

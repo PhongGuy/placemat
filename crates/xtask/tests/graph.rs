@@ -44,12 +44,12 @@ fn the_app_graph_holds_no_crate_that_never_ships() {
     }
 }
 
-// The command line must start without a GPU stack, and clap arrives with the first subcommand.
+// The command line must start without a GPU stack.
 #[test]
-fn the_command_line_links_no_gui_and_no_argument_parser() {
+fn the_command_line_links_no_gui() {
     let names = normal_tree("placemat-cli");
     assert!(names.iter().any(|n| n == "placemat-core"), "{names:?}");
-    for never in ["placemat-app", "gpui", "gpui-kit", "clap"] {
+    for never in ["placemat-app", "gpui", "gpui-kit"] {
         assert!(
             !names.iter().any(|n| n == never),
             "{never} in the command line's graph: {names:?}"

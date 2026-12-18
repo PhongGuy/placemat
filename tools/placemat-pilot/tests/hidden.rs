@@ -246,7 +246,7 @@ async fn the_banner_steps_through_lookalike_and_hidden_labels() {
     );
     assert_eq!(
         node(&tree, "shape-lkMix001")["name"],
-        json!("p\u{430}ypal.com login (mixes Latin and Cyrillic)")
+        json!("p\u{430}ypal.com login (mixes Latin and Cyrillic in \"p\u{430}ypal\")")
     );
     assert_eq!(
         node(&tree, "shape-lkPlain1")["name"],

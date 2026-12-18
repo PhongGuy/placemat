@@ -21,9 +21,11 @@ job_body() {
        in_jobs && on' "$1"
 }
 
-# Print the lines of the step named NAME in job JOB of FILE, up to the next step.
+# Print the lines of the step named NAME in job JOB of FILE, up to the next step. The reader drains
+# its input after the step ends: exiting early would kill job_body with SIGPIPE under pipefail.
 step_body() {
-  job_body "$1" "$2" | awk -v name="      - name: $3" '$0 == name { on = 1; print; next } on && /^      - / { exit } on'
+  job_body "$1" "$2" | awk -v name="      - name: $3" \
+    'done { next } $0 == name { on = 1; print; next } on && /^      - / { done = 1; next } on'
 }
 
 test_every_release_job_has_its_timeout() {

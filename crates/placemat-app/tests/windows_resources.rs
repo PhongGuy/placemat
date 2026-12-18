@@ -1,4 +1,4 @@
-//! The Windows build of `placemat.exe` carries the Placemat icon and version resources.
+//! The Windows build of `placemat-app.exe` carries the Placemat icon and version resources.
 #![cfg(windows)]
 // Test helpers may panic on a malformed exe; clippy's in-tests exemption covers only #[test] fns.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -10,7 +10,7 @@ use object::read::pe::PeFile64;
 const ICO: &[u8] = include_bytes!("../../../assets/icon/generated/placemat.ico");
 
 fn exe() -> Vec<u8> {
-    std::fs::read(env!("CARGO_BIN_EXE_placemat")).unwrap()
+    std::fs::read(env!("CARGO_BIN_EXE_placemat-app")).unwrap()
 }
 
 /// Every payload of one resource type, walking type -> name -> language as the PE tree nests them.
@@ -21,7 +21,7 @@ fn payloads(exe: &[u8], kind: u16) -> Vec<Vec<u8>> {
         .data_directories()
         .resource_directory(exe, &sections)
         .unwrap()
-        .expect("placemat.exe has no resource directory");
+        .expect("placemat-app.exe has no resource directory");
     let mut found = Vec::new();
     for ty in dir.root().unwrap().entries {
         if ty.name_or_id().id() != Some(kind) {
@@ -126,9 +126,14 @@ fn the_version_info_names_placemat_and_the_crate_version() {
     let versions = payloads(&exe(), pe::RT_VERSION);
     assert_eq!(versions.len(), 1, "expected exactly one RT_VERSION");
     assert_eq!(version_string(&versions[0], "ProductName"), "Placemat");
+    assert_eq!(
+        version_string(&versions[0], "OriginalFilename"),
+        "placemat-app.exe"
+    );
+    assert_eq!(version_string(&versions[0], "InternalName"), "placemat-app");
     for text in [
         "Placemat",
-        "placemat.exe",
+        "placemat-app.exe",
         "The Placemat authors",
         env!("CARGO_PKG_VERSION"),
     ] {
@@ -137,4 +142,20 @@ fn the_version_info_names_placemat_and_the_crate_version() {
             "VERSIONINFO lacks {text:?}"
         );
     }
+}
+
+// The subsystem follows `windows_subsystem` in main.rs: GUI in a release build, console in debug.
+#[test]
+fn a_release_build_has_no_console_and_a_debug_build_keeps_one() {
+    let bytes = exe();
+    let file = PeFile64::parse(&*bytes).unwrap();
+    let want = if cfg!(debug_assertions) {
+        pe::IMAGE_SUBSYSTEM_WINDOWS_CUI
+    } else {
+        pe::IMAGE_SUBSYSTEM_WINDOWS_GUI
+    };
+    assert_eq!(
+        file.nt_headers().optional_header.subsystem.get(LE).0,
+        want.0
+    );
 }

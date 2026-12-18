@@ -88,7 +88,7 @@ fn the_desktop_template_names_the_window_class() {
         "Exec={{exec}} {{exec_arg}}",
         "Icon={{icon}}",
         "Name={{name}}",
-        "StartupWMClass=placemat",
+        "StartupWMClass=placemat-app",
         "Type=Application",
     ] {
         assert!(

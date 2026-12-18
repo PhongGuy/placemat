@@ -4,5 +4,5 @@ build = ["cargo", "build", "--manifest-path", "tools/placemat-pilot/Cargo.toml"]
 binary = "tools/placemat-pilot/target/debug/placemat-pilot"
 
 [session]
-build = ["cargo", "build", "-p", "placemat-app", "--bin", "placemat", "--profile", "timing"]
-binary = "target/timing/placemat"
+build = ["cargo", "build", "-p", "placemat-app", "--bin", "placemat-app", "--profile", "timing"]
+binary = "target/timing/placemat-app"

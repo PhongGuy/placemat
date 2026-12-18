@@ -15,7 +15,7 @@ use crate::main_view::MainView;
 
 /// The window's app id and X11 class: the stem and `StartupWMClass` of the installed
 /// desktop entry.
-pub const APP_ID: &str = "placemat";
+pub const APP_ID: &str = "placemat-app";
 
 /// The 256 px icon for X11's `_NET_WM_ICON`, decoded from the committed
 /// `assets/icon/generated/png/256x256.png` on first use and shared after; None if it fails

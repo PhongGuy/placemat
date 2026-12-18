@@ -6,7 +6,7 @@ Comment={{comment}}
 Exec={{exec}} {{exec_arg}}
 Icon={{icon}}
 Name={{name}}
-StartupWMClass=placemat
+StartupWMClass=placemat-app
 Terminal=false
 Type=Application
 {{#if mime_type}}

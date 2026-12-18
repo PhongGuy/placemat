@@ -17,7 +17,7 @@ fn the_app_reads_its_command_line_with_the_shared_grammar() {
         parse([OsString::from("--bogus")]),
         Err(LaunchError::UnknownFlag("--bogus".into()))
     );
-    assert!(usage("placemat").starts_with("Usage: placemat [PATH]\n"));
+    assert!(usage("placemat-app").starts_with("Usage: placemat-app [PATH]\n"));
 }
 
 #[test]
@@ -34,4 +34,35 @@ fn a_display_is_wayland_or_x11_and_never_an_empty_value() {
     assert!(has_display(env(&[("DISPLAY", ":0")])));
     assert!(!has_display(env(&[("DISPLAY", "")])));
     assert!(!has_display(env(&[])));
+}
+
+fn run(arg: &str) -> std::process::Output {
+    std::process::Command::new(env!("CARGO_BIN_EXE_placemat-app"))
+        .arg(arg)
+        .env_remove("DISPLAY")
+        .env_remove("WAYLAND_DISPLAY")
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn the_binary_answers_under_its_own_name_without_a_display() {
+    let version = run("--version");
+    assert_eq!(
+        String::from_utf8_lossy(&version.stdout),
+        format!("placemat-app {}\n", env!("CARGO_PKG_VERSION"))
+    );
+    let help = run("--help");
+    assert_eq!(
+        String::from_utf8_lossy(&help.stdout),
+        format!("{}\n", usage("placemat-app"))
+    );
+    let refused = run("--bogus");
+    let err = String::from_utf8_lossy(&refused.stderr);
+    assert_eq!(refused.status.code(), Some(2), "{err}");
+    assert!(
+        err.starts_with("placemat: unknown option '--bogus'"),
+        "{err}"
+    );
+    assert!(err.contains("\n\nUsage: placemat-app [PATH]\n"), "{err}");
 }

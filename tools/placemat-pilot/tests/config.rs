@@ -53,16 +53,35 @@ fn the_session_config_builds_and_runs_the_optimised_app() {
             "-p",
             "placemat-app",
             "--bin",
-            "placemat",
+            "placemat-app",
             "--profile",
             "timing"
         ]
     );
-    assert_eq!(session["binary"].as_str(), Some("target/timing/placemat"));
+    assert_eq!(
+        session["binary"].as_str(),
+        Some("target/timing/placemat-app")
+    );
     assert!(
         session.get("refresh_hz").is_none(),
         "the default 144 Hz stays"
     );
+}
+
+#[test]
+fn the_makefile_builds_the_binary_the_session_config_runs() {
+    let text = std::fs::read_to_string(repo_root().join("Makefile")).unwrap();
+    let builds: Vec<&str> = text
+        .lines()
+        .filter(|l| l.contains("--profile timing"))
+        .collect();
+    assert_eq!(builds.len(), 2, "{builds:?}");
+    for line in builds {
+        assert!(
+            line.contains("-p placemat-app --bin placemat-app --profile timing"),
+            "{line}"
+        );
+    }
 }
 
 #[test]

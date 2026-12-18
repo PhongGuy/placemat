@@ -246,7 +246,7 @@ async fn the_banner_steps_through_lookalike_and_hidden_labels() {
     );
     assert_eq!(
         node(&tree, "shape-lkMix001")["name"],
-        json!("p\u{430}ypal.com login (mixes Latin and Cyrillic)")
+        json!("p\u{430}ypal.com login (mixes Latin and Cyrillic in \"p\u{430}ypal\")")
     );
     assert_eq!(
         node(&tree, "shape-lkPlain1")["name"],
@@ -304,4 +304,116 @@ async fn a_cut_label_is_described_whole_and_a_short_one_not_at_all() {
     assert!(long.get("description_cut").is_none(), "{long}");
     let short = node(&tree, "shape-descNone");
     assert!(short.get("description").is_none(), "{short}");
+}
+
+/// The dark theme's `muted.foreground`: the colour of tags and of the lookalike wave.
+const MARK: [u8; 3] = [0xA1, 0xA1, 0xAA];
+/// The light theme's `muted.foreground`.
+const MARK_LIGHT: [u8; 3] = [0x52, 0x52, 0x5E];
+/// Tight, so neutral glyph antialiasing never matches the bluish mark colour.
+const MARK_TOL: u8 = 3;
+
+/// The logical box `(x, y, w, h)` of what is painted on the one line centred in the logical
+/// box `b`: the columns that differ from the bare canvas, over the middle half of the box's
+/// height; `inset` keeps the shape's stroke out.
+fn line_ink(shot: &Shot, b: (f64, f64, f64, f64), inset: f64) -> (f64, f64, f64, f64) {
+    let s = f64::from(shot.width) / WINDOW_W;
+    let (x0, x1) = (
+        ((b.0 + inset) * s) as usize,
+        ((b.0 + b.2 - inset) * s) as usize,
+    );
+    let y0 = ((b.1 + b.3 / 4.0) * s) as usize;
+    let y1 = ((b.1 + b.3 * 3.0 / 4.0) * s) as usize;
+    let at = |x: usize, y: usize| {
+        let i = y * shot.line + x * shot.samples;
+        [shot.data[i], shot.data[i + 1], shot.data[i + 2]]
+    };
+    let canvas = at(x0, y0);
+    let marked =
+        |x: usize| (y0..y1).any(|y| at(x, y).iter().zip(canvas).any(|(&a, b)| a.abs_diff(b) > 8));
+    let left = (x0..x1).find(|&x| marked(x)).expect("the line is painted");
+    let right = (x0..x1)
+        .rev()
+        .find(|&x| marked(x))
+        .expect("the line is painted");
+    (
+        left as f64 / s,
+        y0 as f64 / s,
+        (right + 1 - left) as f64 / s,
+        (y1 - y0) as f64 / s,
+    )
+}
+
+/// Mark-coloured pixels in the stretch of `line` between the fractions `from` and `to` of its
+/// width.
+fn wave(shot: &Shot, line: (f64, f64, f64, f64), from: f64, to: f64, mark: [u8; 3]) -> usize {
+    let part = (line.0 + line.2 * from, line.1, line.2 * (to - from), line.3);
+    near(shot, part, mark, MARK_TOL)
+}
+
+/// Opens `board` headless in `appearance` and returns the tree and a decoded screenshot.
+async fn shot_of(board: &str, appearance: &str) -> (Value, Shot) {
+    let pilot = Pilot::start().await;
+    let dir = tempfile::TempDir::new().unwrap();
+    let mut launch = launch_with("headless", &[&fixture(board)]);
+    launch["appearance"] = json!(appearance);
+    pilot.ok("launch", launch).await;
+    let tree = pilot
+        .ok("tree", json!({"wait_for": {"id": ["board"]}}))
+        .await;
+    let path = dir.path().join(format!("mark-{appearance}.png"));
+    pilot.ok("screenshot", json!({"save_to": path})).await;
+    (tree, decode(&path))
+}
+
+/// The wave sits under "pаypal", the first six of the label's sixteen characters, and
+/// nowhere under ".com", under "login" or on the label whose words each keep to one script.
+async fn the_wave_shows(appearance: &str, mark: [u8; 3]) {
+    let (tree, shot) = shot_of("hidden/lookalike.board", appearance).await;
+    let mixed = line_ink(&shot, rect(node(&tree, "shape-lkMix001")), 8.0);
+    let word = wave(&shot, mixed, 0.0, 0.25, mark);
+    // "pаypal" ends just past 0.38 of the ink in the hand face, so the strip under ".com"
+    // starts clear of the wave's last crest.
+    let dot_com = wave(&shot, mixed, 0.42, 0.62, mark);
+    let login = wave(&shot, mixed, 0.7, 1.0, mark);
+    let plain = line_ink(&shot, rect(node(&tree, "shape-lkPlain1")), 8.0);
+    let quiet = wave(&shot, plain, 0.0, 1.0, mark);
+    assert!(word >= 10, "a wave under the mixed word: {word} pixels");
+    assert!(
+        dot_com < 5,
+        "no wave past the mixed word's end: {dot_com} pixels"
+    );
+    assert!(login < 5, "no wave under the plain word: {login} pixels");
+    assert!(
+        quiet < 5,
+        "no wave on a script-per-word label: {quiet} pixels"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_mixed_script_word_is_underlined_on_the_canvas() {
+    the_wave_shows("dark", MARK).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_mixed_script_word_is_underlined_in_the_light_appearance() {
+    the_wave_shows("light", MARK_LIGHT).await;
+}
+
+/// Between two Arabic words the flagged word is in the middle whichever way the line runs,
+/// so the wave is in the middle fifth and not under the outer fifths.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_wave_follows_its_word_on_a_right_to_left_line() {
+    let (tree, shot) = shot_of("hidden/lookalike-rtl.board", "dark").await;
+    let line = line_ink(&shot, rect(node(&tree, "shape-lkRtl001")), 8.0);
+    let (left, mid, right) = (
+        wave(&shot, line, 0.0, 0.2, MARK),
+        wave(&shot, line, 0.4, 0.6, MARK),
+        wave(&shot, line, 0.8, 1.0, MARK),
+    );
+    assert!(mid >= 5, "a wave under the mixed word: {mid} pixels");
+    assert!(
+        left < 5 && right < 5,
+        "no wave under the Arabic: {left} left, {right} right"
+    );
 }

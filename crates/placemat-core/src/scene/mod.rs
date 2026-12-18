@@ -336,6 +336,8 @@ pub struct Label {
     pub align: Align,
     /// The non-whitespace chars across `lines`, counted once when the label is laid out.
     glyphs: usize,
+    /// The chars inside the lines' lookalike ranges, counted once when the label is laid out.
+    marks: usize,
 }
 
 impl Label {
@@ -344,6 +346,12 @@ impl Label {
     #[must_use]
     pub fn glyphs(&self) -> usize {
         self.glyphs
+    }
+
+    /// The chars inside the lines' lookalike ranges, counted once when the label is laid out.
+    #[must_use]
+    pub fn marks(&self) -> usize {
+        self.marks
     }
 }
 
@@ -355,6 +363,9 @@ pub struct LabelLine {
     pub text: String,
     /// Byte ranges of `text` that are tags, ascending and disjoint.
     pub hidden: Vec<std::ops::Range<usize>>,
+    /// Display byte ranges under a flagged word, ascending and disjoint; may cover tags and the
+    /// cut mark.
+    pub lookalike: Vec<std::ops::Range<usize>>,
 }
 
 /// An element's cached geometry: the hand-drawn sets, a plain outline for selection and

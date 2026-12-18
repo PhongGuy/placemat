@@ -203,12 +203,12 @@ fn an_empty_first_line_over_later_text_names_the_kind_and_marks_it() {
 #[test]
 fn a_label_mixing_lookalike_scripts_names_them_after_the_text() {
     assert_eq!(
-        named("p\u{430}ypal"),
-        "p\u{430}ypal (mixes Latin and Cyrillic)"
+        named("p\u{430}ypal.com login"),
+        "p\u{430}ypal.com login (mixes Latin and Cyrillic in \"p\u{430}ypal\")"
     );
     assert_eq!(
         named("\u{3BF}k p\u{430}y"),
-        "\u{3BF}k p\u{430}y (mixes Greek, Latin and Cyrillic)"
+        "\u{3BF}k p\u{430}y (mixes Greek, Latin and Cyrillic in \"\u{3BF}k\")"
     );
     assert_eq!(
         named("Hello \u{41F}\u{440}\u{438}"),
@@ -221,7 +221,25 @@ fn the_scripts_follow_the_cut_mark_and_its_tag() {
     // The mixed word sits on a dropped line, so the scripts still name the whole label.
     assert_eq!(
         named("a\n\u{202E}p\u{430}y"),
-        "a…<U+202E> (mixes Latin and Cyrillic)"
+        "a…<U+202E> (mixes Latin and Cyrillic in \"p\u{430}y\")"
+    );
+}
+
+#[test]
+fn the_quoted_word_is_capped_at_32_source_chars_and_shows_its_tags() {
+    let long = format!("p{}", "\u{430}".repeat(40));
+    assert_eq!(
+        named(&long),
+        format!(
+            "{long} (mixes Latin and Cyrillic in \"p{}\")",
+            "\u{430}".repeat(31)
+        )
+    );
+    let stray = "p\u{FE0F}\u{FE0F}\u{430}y";
+    let shown = "p\u{FE0F}<U+FE0F>\u{430}y";
+    assert_eq!(
+        named(stray),
+        format!("{shown} (mixes Latin and Cyrillic in \"{shown}\")")
     );
 }
 
@@ -325,7 +343,7 @@ fn a_cut_description_leaves_the_lookalike_note_to_the_name() {
     let got = described(&label).unwrap();
     assert!(got.ends_with('…'), "cut: {}", got.chars().count());
     assert!(!got.contains("(mixes"));
-    assert!(named(&label).contains("(mixes Latin and Cyrillic)"));
+    assert!(named(&label).contains("(mixes Latin and Cyrillic in \"p\u{430}ypal\")"));
 }
 
 #[test]

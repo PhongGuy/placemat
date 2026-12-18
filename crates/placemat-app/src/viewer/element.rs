@@ -3,6 +3,7 @@
 
 use std::cell::OnceCell;
 use std::collections::BTreeSet;
+use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
@@ -13,8 +14,8 @@ use gpui_kit::{
     A11ySubtreeBuilder, App, BorderStyle, Bounds, ContentMask, CursorStyle, DecorationRun,
     DispatchPhase, Element, ElementId, Entity, GlobalElementId, Hitbox, HitboxBehavior, Hsla,
     InspectorElementId, LayoutId, LineLayout, MouseMoveEvent, MouseUpEvent, Path, Pixels, Point,
-    Rgba, SharedString, Style, TextAlign, TextRun, Window, fill, font, outline, point, px,
-    relative, size,
+    Rgba, SharedString, Style, TextAlign, TextRun, UnderlineStyle, Window, fill, font, outline,
+    point, px, relative, size, underline_y_offset,
 };
 #[cfg(test)]
 use gpui_kit::{LineCap, LineJoin, PathBuilder, PathStyle, StrokeOptions};
@@ -103,12 +104,16 @@ enum Draw {
 }
 
 /// One label line laid out at its exact size from glyphs shaped at its raster size, the
-/// colours and tag backgrounds it paints with, and where it starts once aligned.
+/// colours and tag backgrounds it paints with, and where it starts once aligned. `marks` are
+/// the spans `(x, width)` from the origin that `mark` underlines: the words mixing lookalike
+/// scripts.
 struct TextLine {
     layout: LineLayout,
     decorations: Vec<DecorationRun>,
     origin: Point<Pixels>,
     line_height: Pixels,
+    marks: Vec<(Pixels, Pixels)>,
+    mark: UnderlineStyle,
 }
 
 /// What one prepaint built: the accessibility leaves and everything to paint. It holds only
@@ -358,6 +363,8 @@ impl Element for BoardElement {
                             decorations,
                             origin,
                             line_height,
+                            marks,
+                            mark,
                         } = *text;
                         // Tag backgrounds go down first, under the glyphs; a line that fails
                         // to paint leaves a gap and the frame goes on. The origin is already
@@ -378,6 +385,13 @@ impl Element for BoardElement {
                         layout
                             .paint(origin, line_height, left, None, &decorations, window, cx)
                             .ok();
+                        // The waves go over the glyphs, placed from the glyphs themselves so
+                        // a mixed-direction line is marked where its word is drawn.
+                        let y = origin.y
+                            + underline_y_offset(line_height, layout.ascent, layout.descent);
+                        for (x, width) in marks {
+                            window.paint_underline(point(origin.x + x, y), width, &mark);
+                        }
                     }
                 }
             }
@@ -1606,6 +1620,7 @@ fn label_lines(
     // Glyphs raster at a bounded set of sizes at or below the exact one; their shaped
     // positions scale up so the line spans exactly what was measured.
     let raster = glyphs::raster_px(size_px, view.scale, view.moving);
+    let mut marks = Vec::with_capacity(label.lines.len());
     let laid: Vec<(LineLayout, Vec<DecorationRun>)> = label
         .lines
         .iter()
@@ -1617,16 +1632,101 @@ fn label_lines(
                 &runs,
                 None,
             );
-            (glyphs::scaled(&shaped, size_px), glyphs::decorations(&runs))
+            let layout = glyphs::scaled(&shaped, size_px);
+            // The budget priced one slot per marked char, so that is the most spans to draw.
+            let cap = line
+                .lookalike
+                .iter()
+                .filter_map(|r| line.text.get(r.clone()))
+                .map(|s| s.chars().count())
+                .sum();
+            marks.push(mark_spans(&layout, &line.text, &line.lookalike, cap));
+            (layout, glyphs::decorations(&runs))
         })
         .collect();
     let top_left = point(px(corner.0 + x), px(corner.1 + y));
     let placed = place(laid, top_left, px(line_height), align);
-    draws.extend(placed.into_iter().map(|line| Draw::Text(Box::new(line))));
+    let mark = UnderlineStyle {
+        thickness: px(mark_thickness(size_px)),
+        color: Some(view.tags.fg),
+        wavy: true,
+    };
+    draws.extend(placed.into_iter().zip(marks).map(|(line, marks)| {
+        Draw::Text(Box::new(TextLine {
+            marks,
+            mark,
+            ..line
+        }))
+    }));
+}
+
+/// The visual spans `(x, width)` from the line's origin under the glyphs whose source byte
+/// `index` in `text` lies in one of `ranges`, in whatever order the glyphs arrive. A glyph
+/// reaches from its x to the next greater x, the last to `layout.width`; glyphs sharing an x
+/// are marked only if all are, and the bidi marks U+061C, U+200E and U+200F are passed over.
+/// Touching marked stretches are one span. At most `cap` spans, the leftmost first; a span of
+/// no width is left out.
+fn mark_spans(
+    layout: &LineLayout,
+    text: &str,
+    ranges: &[Range<usize>],
+    cap: usize,
+) -> Vec<(Pixels, Pixels)> {
+    let mut spans = Vec::new();
+    if ranges.is_empty() {
+        return spans;
+    }
+    // A direction mark has no advance and is never in a range, so left in it would share the
+    // x of the letter beside it and unmark that letter.
+    let bidi_mark = |index: usize| {
+        let at = text.get(index..).and_then(|rest| rest.chars().next());
+        matches!(at, Some('\u{061C}' | '\u{200E}' | '\u{200F}'))
+    };
+    // Order the glyphs by their left edge: a right-to-left line hands them over from the right
+    // edge leftwards, and only their place on the line says what each one reaches to.
+    let mut glyphs: Vec<(Pixels, bool)> = layout
+        .runs
+        .iter()
+        .flat_map(|run| run.glyphs.iter())
+        .filter(|g| !bidi_mark(g.index))
+        .map(|g| (g.position.x, ranges.iter().any(|r| r.contains(&g.index))))
+        .collect();
+    glyphs.sort_by(|a, b| f32::from(a.0).total_cmp(&f32::from(b.0)));
+    // Glyphs stacked on one x become a single stop, so a marked glyph of no advance cannot
+    // claim the box of an unmarked one.
+    let mut stops: Vec<(Pixels, bool)> = Vec::with_capacity(glyphs.len());
+    for (x, marked) in glyphs {
+        match stops.last_mut() {
+            Some(last) if last.0 == x => last.1 &= marked,
+            _ => stops.push((x, marked)),
+        }
+    }
+    // With the line's end as a closing sentinel, a marked stop opens a span and the next
+    // unmarked one closes it.
+    let mut open = None;
+    for (x, marked) in stops.into_iter().chain([(layout.width, false)]) {
+        match (open, marked) {
+            (None, true) => open = Some(x),
+            (Some(start), false) => {
+                if x > start {
+                    spans.push((start, x - start));
+                }
+                open = None;
+            }
+            _ => {}
+        }
+    }
+    spans.truncate(cap);
+    spans
+}
+
+/// The wave's stroke for a label `size_px` tall: `(size_px / 14.0).clamp(1.0, 2.5)`.
+fn mark_thickness(size_px: f32) -> f32 {
+    (size_px / 14.0).clamp(1.0, 2.5)
 }
 
 /// Stacks `laid` lines `line_height` apart from `top_left`, each starting where `align` puts
-/// it within the widest line.
+/// it within the widest line, with no marks yet.
 fn place(
     laid: Vec<(LineLayout, Vec<DecorationRun>)>,
     top_left: Point<Pixels>,
@@ -1646,6 +1746,8 @@ fn place(
                 layout,
                 decorations,
                 line_height,
+                marks: Vec::new(),
+                mark: UnderlineStyle::default(),
             }
         })
         .collect()
@@ -4977,6 +5079,245 @@ mod tests {
             let one = place(short_then_long().split_off(1), top_left, px(12.), align);
             assert_eq!(origins(&one), [(5., 7.)]);
         }
+    }
+
+    /// A line of glyphs 10 px apart from x = 0, grouped into runs, each glyph with the source
+    /// byte index given, in paint order.
+    fn glyph_runs(runs: &[&[usize]]) -> LineLayout {
+        use gpui_kit::{FontId, GlyphId, ShapedGlyph, ShapedRun};
+        let mut n = 0;
+        let runs: Vec<ShapedRun> = runs
+            .iter()
+            .enumerate()
+            .map(|(font, indices)| ShapedRun {
+                font_id: FontId(font),
+                glyphs: indices
+                    .iter()
+                    .map(|&index| {
+                        let x = 10.0 * n as f32;
+                        n += 1;
+                        ShapedGlyph {
+                            id: GlyphId(0),
+                            position: point(px(x), px(0.)),
+                            index,
+                            is_emoji: false,
+                        }
+                    })
+                    .collect(),
+            })
+            .collect();
+        LineLayout {
+            width: px(10.0 * n as f32),
+            runs,
+            len: n,
+            ..LineLayout::default()
+        }
+    }
+
+    #[test]
+    #[expect(
+        clippy::single_range_in_vec_init,
+        reason = "the ranges under test are literal, and often there is one"
+    )]
+    fn a_range_becomes_the_span_under_its_glyphs() {
+        let line = glyph_runs(&[&[0, 1, 2, 3, 4]]);
+        assert_eq!(mark_spans(&line, "", &[1..3], 8), [(px(10.), px(20.))]);
+        assert_eq!(mark_spans(&line, "", &[3..5], 8), [(px(30.), px(20.))]);
+        assert_eq!(
+            mark_spans(&line, "", &[0..1, 3..4], 8),
+            [(px(0.), px(10.)), (px(30.), px(10.))]
+        );
+        assert!(mark_spans(&line, "", &[], 8).is_empty());
+        assert!(mark_spans(&LineLayout::default(), "", &[0..4], 8).is_empty());
+    }
+
+    #[test]
+    #[expect(
+        clippy::single_range_in_vec_init,
+        reason = "the ranges under test are literal, and often there is one"
+    )]
+    fn a_range_split_by_a_right_to_left_run_is_two_spans_and_the_cap_drops_the_excess() {
+        // Indices 2..6 paint right to left, so the range 1..4 is glyph 1 and, apart, glyphs 3, 2.
+        let line = glyph_runs(&[&[0, 1, 5, 4, 3, 2]]);
+        let both = [(px(10.), px(10.)), (px(40.), px(20.))];
+        assert_eq!(mark_spans(&line, "", &[1..4], 8), both);
+        assert_eq!(mark_spans(&line, "", &[1..4], 2), both);
+        assert_eq!(mark_spans(&line, "", &[1..4], 1), [(px(10.), px(10.))]);
+        assert!(mark_spans(&line, "", &[1..4], 0).is_empty());
+    }
+
+    #[test]
+    #[expect(
+        clippy::single_range_in_vec_init,
+        reason = "the ranges under test are literal, and often there is one"
+    )]
+    fn a_word_shaped_in_several_runs_is_one_span() {
+        let line = glyph_runs(&[&[0], &[1, 3], &[4]]);
+        assert_eq!(mark_spans(&line, "", &[0..5], 8), [(px(0.), px(40.))]);
+    }
+
+    #[test]
+    fn spans_never_outnumber_the_marked_chars() {
+        let line = glyph_runs(&[&[0, 1, 2, 3, 4]]);
+        let ranges = [0..1, 2..3, 4..5];
+        assert_eq!(mark_spans(&line, "", &ranges, 3).len(), 3);
+    }
+
+    /// A line `width` wide of one run whose glyphs arrive in the order given, each `(x, index)`:
+    /// its left edge and its source byte index.
+    fn glyphs_at(width: f32, glyphs: &[(f32, usize)]) -> LineLayout {
+        use gpui_kit::{FontId, GlyphId, ShapedGlyph, ShapedRun};
+        let glyphs = glyphs
+            .iter()
+            .map(|&(x, index)| ShapedGlyph {
+                id: GlyphId(0),
+                position: point(px(x), px(0.)),
+                index,
+                is_emoji: false,
+            })
+            .collect();
+        LineLayout {
+            width: px(width),
+            runs: vec![ShapedRun {
+                font_id: FontId(0),
+                glyphs,
+            }],
+            len: 0,
+            ..LineLayout::default()
+        }
+    }
+
+    /// "مرحبا pаypal مرحبا" as a right-to-left line shapes it: runs in source order from the
+    /// right edge leftwards, the Latin and Cyrillic word rising in x inside its own run.
+    const RTL_TEXT: &str = "مرحبا pаypal مرحبا";
+    const RTL_GLYPHS: [(f32, usize); 18] = [
+        (48., 0),
+        (46., 2),
+        (44., 4),
+        (42., 6),
+        (40., 8),
+        (36., 10),
+        (12., 11),
+        (16., 12),
+        (20., 14),
+        (24., 15),
+        (28., 16),
+        (32., 17),
+        (10., 18),
+        (8., 19),
+        (6., 21),
+        (4., 23),
+        (2., 25),
+        (0., 27),
+    ];
+
+    #[test]
+    #[expect(
+        clippy::single_range_in_vec_init,
+        reason = "the ranges under test are literal, and often there is one"
+    )]
+    fn a_word_on_a_right_to_left_line_is_one_span_where_it_is_drawn() {
+        let line = glyphs_at(50., &RTL_GLYPHS);
+        assert_eq!(
+            mark_spans(&line, RTL_TEXT, &[11..18], 8),
+            [(px(12.), px(24.))]
+        );
+    }
+
+    #[test]
+    #[expect(
+        clippy::single_range_in_vec_init,
+        reason = "the ranges under test are literal, and often there is one"
+    )]
+    fn the_order_glyphs_arrive_in_does_not_move_the_spans() {
+        let mut glyphs = RTL_GLYPHS.to_vec();
+        glyphs.reverse();
+        let reversed = glyphs_at(50., &glyphs);
+        glyphs.rotate_left(7);
+        glyphs.swap(2, 11);
+        let shuffled = glyphs_at(50., &glyphs);
+        for line in [reversed, shuffled] {
+            assert_eq!(
+                mark_spans(&line, RTL_TEXT, &[11..18], 8),
+                [(px(12.), px(24.))]
+            );
+        }
+    }
+
+    #[test]
+    fn the_cap_keeps_the_leftmost_span_when_glyphs_arrive_right_to_left() {
+        let line = glyphs_at(50., &[(40., 0), (30., 1), (20., 2), (10., 3), (0., 4)]);
+        let ranges = [0..1, 3..4];
+        assert_eq!(
+            mark_spans(&line, "abcde", &ranges, 8),
+            [(px(10.), px(10.)), (px(40.), px(10.))]
+        );
+        assert_eq!(mark_spans(&line, "abcde", &ranges, 1), [(px(10.), px(10.))]);
+    }
+
+    #[test]
+    #[expect(
+        clippy::single_range_in_vec_init,
+        reason = "the ranges under test are literal, and often there is one"
+    )]
+    fn a_direction_mark_sharing_the_first_letters_x_does_not_cut_the_span() {
+        // The mark has no advance and lies outside the range, on either side of the letter.
+        for text in ["\u{200E}ab c", "\u{200F}ab c", "\u{061C}ab c"] {
+            let a = text.len() - 4;
+            let space = a + 2;
+            let glyphs = [(0., 0), (0., a), (10., a + 1), (20., space), (30., a + 3)];
+            let mut swapped = glyphs;
+            swapped.swap(0, 1);
+            for glyphs in [glyphs, swapped] {
+                let line = glyphs_at(40., &glyphs);
+                assert_eq!(
+                    mark_spans(&line, text, &[a..space], 8),
+                    [(px(0.), px(20.))],
+                    "{text:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    #[expect(
+        clippy::single_range_in_vec_init,
+        reason = "the ranges under test are literal, and often there is one"
+    )]
+    fn a_marked_glyph_of_no_advance_does_not_pull_the_span_under_an_unmarked_one() {
+        // The accent trails "b" with no advance, so it sits at the space's x.
+        let text = "ab\u{0301} c";
+        let glyphs = [(0., 0), (10., 1), (20., 2), (20., 4), (30., 5)];
+        let mut swapped = glyphs;
+        swapped.swap(2, 3);
+        for glyphs in [glyphs, swapped] {
+            let line = glyphs_at(40., &glyphs);
+            assert_eq!(mark_spans(&line, text, &[0..4], 8), [(px(0.), px(20.))]);
+        }
+    }
+
+    #[test]
+    #[expect(
+        clippy::single_range_in_vec_init,
+        reason = "the ranges under test are literal, and often there is one"
+    )]
+    fn a_mark_offset_into_its_base_glyph_stays_in_the_one_span() {
+        let text = "ab\u{0301}c";
+        let glyphs = [(0., 0), (10., 1), (13., 2), (20., 4)];
+        let mut swapped = glyphs;
+        swapped.swap(1, 2);
+        for glyphs in [glyphs, swapped] {
+            let line = glyphs_at(30., &glyphs);
+            assert_eq!(mark_spans(&line, text, &[1..4], 8), [(px(10.), px(10.))]);
+        }
+    }
+
+    #[test]
+    fn the_wave_thickens_with_the_label_and_stays_within_its_bounds() {
+        assert_eq!(mark_thickness(4.0), 1.0);
+        assert_eq!(mark_thickness(14.0), 1.0);
+        assert_eq!(mark_thickness(28.0), 2.0);
+        assert_eq!(mark_thickness(70.0), 2.5);
     }
 
     #[test]

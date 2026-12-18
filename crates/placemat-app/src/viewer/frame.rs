@@ -85,8 +85,8 @@ const CUT_MARK: char = '\u{2026}';
 /// The first line of the element's label or content, cut to 256 source chars with hidden code
 /// points shown as tags; `<Kind> <id>` when that line is empty. When the line is cut or a later
 /// line has text, the name ends in `…` and the tag of the first hidden code point it drops.
-/// A label with a word mixing lookalike scripts ends in the scripts, such as
-/// ` (mixes Latin and Cyrillic)`.
+/// A label with a word mixing lookalike scripts ends in the scripts and the first such word,
+/// such as ` (mixes Latin and Cyrillic in "pаypal")`.
 pub fn leaf_name(e: &Element) -> String {
     let (kind, text) = label_of(e);
     let mut lines = source_lines(text.unwrap_or_default());
@@ -183,18 +183,28 @@ fn push_cut(out: &mut String, hidden: Option<char>) {
     }
 }
 
-/// ` (mixes A and B)` or ` (mixes A, B and C)` for the scripts a label's flagged words mix, or
-/// a generic form when they name fewer than two; empty when no word is flagged.
+/// The most source chars of a flagged word the name quotes.
+const QUOTED_WORD_MAX_CHARS: usize = 32;
+
+/// ` (mixes A and B in "word")` or ` (mixes A, B and C in "word")` for the scripts a label's
+/// flagged words mix, or a generic form when they name fewer than two; empty when no word is
+/// flagged. The word is the first flagged one, its first 32 source chars with hidden code
+/// points shown as tags.
 fn mixed_scripts(label: &str) -> String {
+    let Some(word) = text::lookalike_words(label)
+        .next()
+        .and_then(|r| label.get(r))
+    else {
+        return String::new();
+    };
+    let quoted: String = word.chars().take(QUOTED_WORD_MAX_CHARS).collect();
+    let quoted = text::display(&quoted);
     let names = text::lookalike_scripts(label);
     match names.split_last() {
         Some((last, head)) if !head.is_empty() => {
-            format!(" (mixes {} and {last})", head.join(", "))
+            format!(" (mixes {} and {last} in \"{quoted}\")", head.join(", "))
         }
-        _ if text::lookalike_words(label).next().is_some() => {
-            " (mixes lookalike scripts)".to_owned()
-        }
-        _ => String::new(),
+        _ => format!(" (mixes lookalike scripts in \"{quoted}\")"),
     }
 }
 

@@ -30,7 +30,7 @@ impl PilotApp for Placemat {
     }
 
     fn init(&self, cx: &mut App) {
-        gpui_kit::init(cx);
+        placemat_app::theme::init_kit(cx);
         placemat_app::theme::install(cx);
         placemat_app::viewer::init(cx);
         // The updater starts in `open`, where the launch's data dir is known.

@@ -6,7 +6,7 @@ use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use placemat_core::board::SaveError;
+use placemat_core::board::{Access, End, SaveError, Warning};
 use placemat_core::export::{Format, PNG_SCALE, default_name};
 
 use crate::{Form, TargetError, describe, resolve_target};
@@ -193,8 +193,8 @@ pub fn check_output(out: &Path) -> Result<(), Refusal> {
 }
 
 /// The file a write to `out` would replace, judged against `board`. Nothing there: `Ok`. A link
-/// that cannot be followed: `Unwritable`. Its resolved path has a `.board` extension, any case:
-/// `LinkToBoard`. It is `board`: `IsTheBoard`.
+/// that cannot be followed: `Unwritable`. Its resolved path has a `.board` extension or is a file
+/// named exactly `.board`, any case: `LinkToBoard`. It is `board`: `IsTheBoard`.
 pub fn check_existing(out: &Path, board: &Path) -> Result<(), Refusal> {
     let named = || out.as_os_str().to_owned();
     if fs::symlink_metadata(out).is_err() {
@@ -272,4 +272,73 @@ pub fn decide(
         scale,
         sink,
     })
+}
+
+/// The most load sentences printed before the rest are only counted.
+const MAX_LOAD_LINES: usize = 5;
+
+/// One sentence per repair, in load order, the newer-Placemat sentence first and once (for
+/// `NewerData`, or for `Access::ReadOnly` without it); `OverTeamLimit` says nothing; a variant
+/// this build does not know says `the board was repaired while loading`. At most five
+/// sentences, then `and N more`.
+pub fn load_warnings(warnings: &[Warning], access: Access) -> Vec<String> {
+    let newer = matches!(access, Access::ReadOnly { .. })
+        || warnings
+            .iter()
+            .any(|w| matches!(w, Warning::NewerData { .. }));
+    let mut lines: Vec<String> = newer
+        .then(|| {
+            "this board was written by a newer Placemat; parts of it may be missing from the image"
+                .to_owned()
+        })
+        .into_iter()
+        .chain(warnings.iter().filter_map(repair_line))
+        .collect();
+    if lines.len() > MAX_LOAD_LINES {
+        let rest = lines.len() - MAX_LOAD_LINES;
+        lines.truncate(MAX_LOAD_LINES);
+        lines.push(format!("and {rest} more"));
+    }
+    lines
+}
+
+/// The sentence for one repair; `None` for what is said once up front or not at all.
+fn repair_line(warning: &Warning) -> Option<String> {
+    Some(match warning {
+        Warning::DuplicateId { original, renamed } => {
+            format!("repeated id {original} renamed to {renamed}")
+        }
+        Warning::DanglingBinding { arrow, end, target } => {
+            let side = match end {
+                End::From => "start",
+                End::To | _ => "end",
+            };
+            format!("arrow {arrow}: its {side} was bound to missing {target} and is now free")
+        }
+        Warning::SeedClamped { id } => {
+            format!("the seed of {id} was out of range and was clamped")
+        }
+        Warning::InvalidZ { id } => format!("malformed z key on {id} replaced; it paints last"),
+        Warning::NewerData { .. } | Warning::OverTeamLimit { .. } => return None,
+        _ => "the board was repaired while loading".to_owned(),
+    })
+}
+
+/// `None` for 0; `1 character has ...; drawn as a box`; `N characters have ...; drawn as boxes`.
+pub fn glyph_warning(missing: usize) -> Option<String> {
+    match missing {
+        0 => None,
+        1 => Some("1 character has no glyph in the bundled fonts; drawn as a box".to_owned()),
+        n => Some(format!(
+            "{n} characters have no glyph in the bundled fonts; drawn as boxes"
+        )),
+    }
+}
+
+/// `wrote "<OUT>", but the disk did not confirm it; export again to be sure`.
+pub fn unconfirmed_warning(out: &Path) -> String {
+    format!(
+        "wrote {:?}, but the disk did not confirm it; export again to be sure",
+        out.as_os_str()
+    )
 }

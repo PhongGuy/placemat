@@ -8,6 +8,7 @@ mod completions;
 mod export_bin;
 mod export_guards;
 mod export_rules;
+mod export_warnings;
 mod start;
 mod subsystem;
 mod target;

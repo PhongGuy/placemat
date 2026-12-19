@@ -8,7 +8,7 @@ use std::path::Path;
 use std::process::{Command, ExitCode, Stdio};
 
 use clap::Parser as _;
-use placemat_cli::export::{Sink, decide};
+use placemat_cli::export::{Sink, decide, glyph_warning, load_warnings, unconfirmed_warning};
 use placemat_cli::{
     Cli, Form, Shell, app_args, completion_script, describe, resolve_target, sibling_app,
 };
@@ -109,6 +109,10 @@ fn run_export(
             return ExitCode::FAILURE;
         }
     };
+    // Repairs are said before the render, so they reach the user even when it then fails.
+    for line in load_warnings(&loaded.warnings, loaded.access) {
+        eprintln!("placemat: {line}");
+    }
     let bytes = match export::render(
         &loaded.board,
         job.format,
@@ -116,7 +120,12 @@ fn run_export(
         &Options::default(),
         &|| false,
     ) {
-        Ok((bytes, _)) => bytes,
+        Ok((bytes, stats)) => {
+            if let Some(line) = glyph_warning(stats.missing_glyphs) {
+                eprintln!("placemat: {line}");
+            }
+            bytes
+        }
         Err(error) => {
             // A PNG past the pixel limits can still be exported as an SVG, which has none.
             let too_large = matches!(error, ExportError::TooLarge { .. });
@@ -131,7 +140,12 @@ fn run_export(
     };
     match job.sink {
         Sink::File(path) => match board::save_bytes(&path, &bytes) {
-            Ok(_) => ExitCode::SUCCESS,
+            Ok(saved) => {
+                if saved.unconfirmed.is_some() {
+                    eprintln!("placemat: {}", unconfirmed_warning(&path));
+                }
+                ExitCode::SUCCESS
+            }
             Err(error) => {
                 eprintln!("placemat: cannot write {:?}: {error}", path.as_os_str());
                 ExitCode::FAILURE

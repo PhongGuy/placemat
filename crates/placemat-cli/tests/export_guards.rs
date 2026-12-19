@@ -140,6 +140,20 @@ fn a_link_is_judged_by_the_file_it_would_replace() {
     assert_eq!(said(check_existing(&dangling, &d.join("plan.board"))), want);
 }
 
+// `Path::extension` gives a file named exactly `.board` none, yet a link to it is a link to a board.
+#[cfg(unix)]
+#[test]
+fn a_link_to_a_file_named_board_is_a_link_to_a_board() {
+    let dir = folder(&[(".board", BOX), ("plan.board", BOX)]);
+    let d = dir.path();
+    let out = d.join("out.svg");
+    std::os::unix::fs::symlink(d.join(".board"), &out).unwrap();
+    let want = usage(format!(
+        "{out:?} is a link to a board; an export never replaces one"
+    ));
+    assert_eq!(said(check_existing(&out, &d.join("plan.board"))), want);
+}
+
 // In the package directory: `Cargo.toml` is a regular file and `src` a folder.
 #[test]
 fn the_guards_come_between_the_board_and_the_format() {

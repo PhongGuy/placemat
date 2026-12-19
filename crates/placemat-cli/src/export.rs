@@ -113,7 +113,7 @@ impl fmt::Display for Refusal {
             Self::ReadOnly(out) => write!(f, "{out:?} is read-only"),
             Self::Changed(out) => write!(
                 f,
-                "{out:?} changed while the image was being made; nothing was written"
+                "{out:?} changed while the image was being made; nothing was replaced"
             ),
             Self::Save { out, error } => write!(f, "cannot write {out:?}: {error}"),
         }
@@ -189,23 +189,41 @@ impl Output {
 
     /// Writes the image to `target`, never through `typed`, unless `recheck` refuses.
     pub fn write(&self, board: &Path, bytes: &[u8]) -> Result<Saved, Refusal> {
+        self.write_with(board, bytes, || ())
+    }
+
+    /// [`Output::write`] with a step run once the temp file is filled, before the last
+    /// judgement, so a test can change the folder at that moment.
+    fn write_with(
+        &self,
+        board: &Path,
+        bytes: &[u8],
+        before_rename: impl FnOnce(),
+    ) -> Result<Saved, Refusal> {
         self.recheck(board)?;
         // Asked again between the filled temp file and the rename: a swap has only those few
         // instructions left, and the rename replaces a link there rather than following it.
         let mut changed = None;
         let saved = save_bytes_exact(&self.target, bytes, || {
+            before_rename();
             changed = self.recheck(board).err();
             changed.is_none()
         });
         match (changed, saved) {
             (Some(refusal), _) => Err(refusal),
             (None, Ok(saved)) => Ok(saved),
-            (None, Err(error)) => Err(Refusal::Save {
-                out: self.typed.as_os_str().to_owned(),
-                error,
-            }),
+            (None, Err(error)) => Err(classify(error, self.recheck(board), &self.typed)),
         }
     }
+}
+
+/// The refusal for a save that failed: a change the judgement now sees explains the failure
+/// better than the save's own words; otherwise the save's error stands.
+fn classify(error: SaveError, judged: Result<(), Refusal>, typed: &Path) -> Refusal {
+    judged.err().unwrap_or_else(|| Refusal::Save {
+        out: typed.as_os_str().to_owned(),
+        error,
+    })
 }
 
 /// An export the command line agreed to run.
@@ -445,4 +463,109 @@ pub fn unconfirmed_warning(out: &Path) -> String {
         "wrote {:?}, but the disk did not confirm it; export again to be sure",
         out.as_os_str()
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use placemat_core::board::SaveError;
+
+    use super::{Refusal, classify};
+
+    #[test]
+    fn a_failed_save_is_blamed_on_a_change_when_there_is_one() {
+        let typed = Path::new("out.png");
+        let changed = || Refusal::Changed(typed.as_os_str().to_owned());
+        let missing = || SaveError::Io(std::io::ErrorKind::NotFound.into());
+        for error in [SaveError::NotAFile, missing()] {
+            let refusal = classify(error, Err(changed()), typed);
+            assert_eq!(refusal.to_string(), changed().to_string());
+            assert_eq!(refusal.exit_code(), 1);
+        }
+        let refusal = classify(SaveError::NotAFile, Ok(()), typed);
+        let want = format!("cannot write \"out.png\": {}", SaveError::NotAFile);
+        assert_eq!((refusal.to_string(), refusal.exit_code()), (want, 1));
+        assert!(matches!(refusal, Refusal::Save { .. }), "{refusal:?}");
+    }
+
+    /// Changes made at the two moments the output is judged again: before any file work, and
+    /// with the temp file filled, right before the rename.
+    #[cfg(unix)]
+    #[allow(clippy::unwrap_used, clippy::missing_assert_message)]
+    mod swaps {
+        use std::fs;
+        use std::os::unix::fs::symlink;
+        use std::path::{Path, PathBuf};
+
+        use super::super::{Output, Refusal, plan_output};
+
+        const BOARDS: [&str; 2] = ["plan.board", "other.board"];
+
+        /// A folder holding two boards and `sub/`, and the output settled for `name`.
+        fn settled(name: &str) -> (tempfile::TempDir, PathBuf, Output) {
+            let dir = tempfile::tempdir().unwrap();
+            let d = fs::canonicalize(dir.path()).unwrap();
+            for board in BOARDS {
+                fs::write(d.join(board), board).unwrap();
+            }
+            fs::create_dir(d.join("sub")).unwrap();
+            let output = plan_output(&d.join(name), &d.join("plan.board")).unwrap();
+            (dir, d, output)
+        }
+
+        /// Asserts the write was refused as changed and every board holds what it held.
+        fn refused(d: &Path, result: Result<placemat_core::board::Saved, Refusal>) {
+            let refusal = result.expect_err("the changed output was written");
+            assert!(matches!(refusal, Refusal::Changed(_)), "{refusal:?}");
+            for board in BOARDS {
+                assert_eq!(fs::read_to_string(d.join(board)).unwrap(), board);
+            }
+        }
+
+        #[test]
+        fn a_link_planted_before_the_rename_is_refused() {
+            let (_dir, d, output) = settled("new.png");
+            let result = output.write_with(&d.join("plan.board"), b"image", || {
+                symlink(d.join("other.board"), d.join("new.png")).unwrap();
+            });
+            refused(&d, result);
+        }
+
+        #[test]
+        fn a_parent_folder_swapped_before_the_rename_is_refused() {
+            let (_dir, d, output) = settled("sub/new.png");
+            fs::create_dir(d.join("elsewhere")).unwrap();
+            let result = output.write_with(&d.join("plan.board"), b"image", || {
+                fs::rename(d.join("sub"), d.join("moved")).unwrap();
+                symlink(d.join("elsewhere"), d.join("sub")).unwrap();
+            });
+            refused(&d, result);
+            assert!(!d.join("elsewhere").join("new.png").exists());
+            assert!(!d.join("moved").join("new.png").exists());
+        }
+
+        #[test]
+        fn a_hard_link_to_the_board_made_before_the_rename_is_refused() {
+            let (_dir, d, output) = settled("new.png");
+            let result = output.write_with(&d.join("plan.board"), b"image", || {
+                fs::hard_link(d.join("plan.board"), d.join("new.png")).unwrap();
+            });
+            refused(&d, result);
+        }
+
+        // Judged before any file work: the temp file is never made, so the step never runs.
+        #[test]
+        fn a_change_made_before_the_write_is_refused_before_any_file_work() {
+            let (_dir, d, output) = settled("new.png");
+            fs::hard_link(d.join("plan.board"), d.join("new.png")).unwrap();
+            let mut filled = false;
+            let result = output.write_with(&d.join("plan.board"), b"image", || filled = true);
+            refused(&d, result);
+            assert!(
+                !filled,
+                "a temp file was filled for an output already changed"
+            );
+        }
+    }
 }

@@ -28,7 +28,7 @@ fn planned(dir: &Path, name: &str) -> Output {
 /// the write left the folder's entries and every board as they were.
 fn refused(dir: &Path, output: &Output) {
     let want = format!(
-        "{:?} changed while the image was being made; nothing was written",
+        "{:?} changed while the image was being made; nothing was replaced",
         output.typed
     );
     let board = dir.join("plan.board");

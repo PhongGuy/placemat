@@ -23,6 +23,7 @@ mod open;
 mod order;
 mod precedence;
 mod repair;
+mod revision;
 mod rng;
 mod rules;
 mod save;

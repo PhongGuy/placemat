@@ -29,6 +29,13 @@ impl DiskStamp {
         &self.target
     }
 
+    /// The revision of the bytes this stamp was taken of (the bytes that were loaded or
+    /// written): the first 16 hex digits, lowercase, of their SHA-256. It says nothing about
+    /// what the file holds now.
+    pub fn revision(&self) -> String {
+        hex::encode(&self.hash[..8])
+    }
+
     /// Stamps `target` from the metadata of a handle on it and the bytes it holds.
     pub(crate) fn new(target: PathBuf, meta: &Metadata, bytes: &[u8]) -> Self {
         Self {

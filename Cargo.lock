@@ -5847,6 +5847,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "placemat-shipped"
+version = "0.2.0"
+dependencies = [
+ "placemat-app",
+ "placemat-cli",
+]
+
+[[package]]
 name = "plotters"
 version = "0.3.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"

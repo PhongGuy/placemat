@@ -37,6 +37,7 @@ From a checkout, plain `make` installs `placemat-app` and the `placemat` command
 | `crates/placemat-core` | The UI-free core. For now it holds the trust anchor for updates: the keys in `assets/update/keys.txt` and the update feed. |
 | `crates/placemat-app` | The `placemat-app` desktop app, built on GPUI and gpui-kit. |
 | `crates/placemat-cli` | The `placemat` command line, which starts the app beside it. |
+| `crates/placemat-shipped` | No code: it depends on every package that builds a shipped binary, so the third-party notices cover all of them. |
 | `crates/xtask` | Repository automation, run as `cargo xtask`: the third-party notices and the packager config. |
 | `tools/placemat-pilot` | The gpui-pilot driver for the app, a separate workspace with its own lock. |
 | `scripts/` | The packaging, release and lint scripts, with their tests in `scripts/tests`. |

@@ -15,10 +15,11 @@ pub fn version_ok(version_output: &str) -> bool {
 }
 
 /// The `cargo` arguments that render `<root>/about.hbs` into `out` under `<root>/about.toml`,
-/// over the app's dependency graph only, so crates that never ship stay off the page.
+/// over the graph of `placemat-shipped`, which reaches every shipped binary and nothing else,
+/// so each binary's crates are on the page and crates that never ship stay off it.
 pub fn generate_args(root: &Path, out: &Path) -> Vec<OsString> {
     let mut args: Vec<OsString> = vec!["about".into(), "generate".into(), "--manifest-path".into()];
-    args.push(root.join("crates/placemat-app/Cargo.toml").into());
+    args.push(root.join("crates/placemat-shipped/Cargo.toml").into());
     args.extend(
         ["--locked", "--offline", "--fail", "--config"]
             .into_iter()

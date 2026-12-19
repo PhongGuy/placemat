@@ -88,7 +88,7 @@ fn generate_args_name_the_committed_config_and_template() {
         "about",
         "generate",
         "--manifest-path",
-        "/r/crates/placemat-app/Cargo.toml",
+        "/r/crates/placemat-shipped/Cargo.toml",
         "--locked",
         "--offline",
         "--fail",
@@ -146,7 +146,7 @@ fn out_receives_the_generated_page() {
     );
     let log = fake.log();
     assert_eq!(log.len(), 2, "{log:?}");
-    let manifest = xtask::workspace_root().join("crates/placemat-app/Cargo.toml");
+    let manifest = xtask::workspace_root().join("crates/placemat-shipped/Cargo.toml");
     let head = format!(
         "about generate --manifest-path {} --locked --offline --fail --config ",
         manifest.display()

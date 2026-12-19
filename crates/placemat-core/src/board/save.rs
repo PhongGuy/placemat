@@ -7,7 +7,8 @@ use std::io::{ErrorKind, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use super::{Board, DiskStamp, WriteError, write};
+use super::disk::check_content;
+use super::{Board, DiskCheck, DiskStamp, WriteError, write};
 
 /// Why a file was not saved.
 #[derive(Debug, thiserror::Error)]
@@ -29,6 +30,10 @@ pub enum SaveError {
     /// file is removed and nothing was touched.
     #[error("the write was called off before the file was replaced")]
     Withdrawn,
+    /// [`save_if_unchanged`] found the file no longer as its stamp describes: `DiskCheck::Changed`
+    /// with the stamp of what is there now, or `DiskCheck::Missing`. Nothing was written.
+    #[error("the file changed on disk since it was read")]
+    Changed(DiskCheck),
 }
 
 /// What a successful save wrote.
@@ -75,6 +80,34 @@ pub fn save(path: &Path, board: &Board) -> Result<Saved, SaveError> {
     save_bytes_with(path, text.as_bytes(), sync_dir)
 }
 
+/// Writes `board` to `path` as [`save`] does, but only while the file still holds the bytes
+/// `known` was taken of: immediately before the rename the file is read again and its hash and
+/// resolved target compared with the stamp. A file that differs, or is gone, is
+/// `SaveError::Changed`, with the bytes on disk untouched and no temp file left.
+pub fn save_if_unchanged(
+    path: &Path,
+    board: &Board,
+    known: &DiskStamp,
+) -> Result<Saved, SaveError> {
+    // Refuse a read-only or oversized board before any file work.
+    let text = write(board)?;
+    let target = resolve(path)?;
+    // The only check that counts is the one beside the rename, so it runs as the last-moment
+    // hook and its finding is kept to explain a refusal.
+    let mut found = None;
+    let placed = place(&target, text.as_bytes(), sync_dir, || {
+        let seen = check_content(&target, known);
+        let unchanged = matches!(seen, Ok(DiskCheck::Same | DiskCheck::Touched(_)));
+        found = Some(seen);
+        unchanged
+    });
+    match (placed, found) {
+        (Err(SaveError::Withdrawn), Some(Ok(seen))) => Err(SaveError::Changed(seen)),
+        (Err(SaveError::Withdrawn), Some(Err(e))) => Err(SaveError::Io(e)),
+        (placed, _) => placed,
+    }
+}
+
 /// Writes `bytes` to `path` as [`save`] writes a board: through a synced temp file renamed into
 /// place, following links, never truncating the original; a failed directory sync after the
 /// rename is reported in [`Saved::unconfirmed`]. It never returns [`SaveError::Write`].
@@ -100,16 +133,20 @@ fn save_bytes_with(
     bytes: &[u8],
     sync: fn(&Path) -> std::io::Result<()>,
 ) -> Result<Saved, SaveError> {
-    // Resolve links so the rename replaces the real file rather than the link.
-    let target = write_target(path).map_err(|e| {
+    place(&resolve(path)?, bytes, sync, || true)
+}
+
+/// The file a save to `path` replaces, links resolved so the rename lands on the real file
+/// rather than the link. A link that cannot be followed is [`SaveError::NotAFile`].
+fn resolve(path: &Path) -> Result<PathBuf, SaveError> {
+    write_target(path).map_err(|e| {
         let dangling = fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink());
         if dangling {
             SaveError::NotAFile
         } else {
             e.into()
         }
-    })?;
-    place(&target, bytes, sync, || true)
+    })
 }
 
 /// Fills a temp file beside `target`, asks `still_wanted`, and renames it over `target`, which

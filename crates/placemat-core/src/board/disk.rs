@@ -60,6 +60,19 @@ pub enum DiskCheck {
 /// is [`DiskCheck::Same`] without reading; otherwise up to one byte past [`LIMITS`]`.hard_bytes`
 /// is read and hashed. Fails on I/O errors other than the file being gone.
 pub fn check(path: &Path, known: &DiskStamp) -> std::io::Result<DiskCheck> {
+    compare(path, known, true)
+}
+
+/// [`check`] without its metadata shortcut: the file is always read (to one byte past the cap)
+/// and hashed. `Same` when the metadata matches too, `Touched` when only the bytes and target
+/// do, else `Changed` or `Missing`.
+pub(crate) fn check_content(path: &Path, known: &DiskStamp) -> std::io::Result<DiskCheck> {
+    compare(path, known, false)
+}
+
+/// The one comparison behind [`check`] and [`check_content`]. `trust_metadata` lets metadata
+/// equal to the stamp answer `Same` without the read.
+fn compare(path: &Path, known: &DiskStamp, trust_metadata: bool) -> std::io::Result<DiskCheck> {
     let target = match write_target(path) {
         Ok(target) => target,
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(DiskCheck::Missing),
@@ -71,7 +84,8 @@ pub fn check(path: &Path, known: &DiskStamp) -> std::io::Result<DiskCheck> {
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(DiskCheck::Missing),
         Err(e) => return Err(e),
     };
-    if target == known.target && same_metadata(&meta, known) {
+    let untouched = target == known.target && same_metadata(&meta, known);
+    if untouched && trust_metadata {
         return Ok(DiskCheck::Same);
     }
     // Reading one byte past the cap keeps a grown file distinct from its capped prefix.
@@ -81,10 +95,12 @@ pub fn check(path: &Path, known: &DiskStamp) -> std::io::Result<DiskCheck> {
     let mut bytes = Vec::new();
     file.take(cap).read_to_end(&mut bytes)?;
     let new = DiskStamp::new(target, &meta, &bytes);
-    if new.hash == known.hash && new.target == known.target && new.len == known.len {
-        Ok(DiskCheck::Touched(new))
-    } else {
+    if new.hash != known.hash || new.target != known.target || new.len != known.len {
         Ok(DiskCheck::Changed(new))
+    } else if untouched {
+        Ok(DiskCheck::Same)
+    } else {
+        Ok(DiskCheck::Touched(new))
     }
 }
 

@@ -13,6 +13,7 @@ mod disk;
 mod edit;
 mod ends;
 mod fixtures;
+mod guarded;
 mod load;
 mod merge_lab;
 mod model;

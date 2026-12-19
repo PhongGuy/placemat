@@ -6,6 +6,7 @@
 mod cli;
 mod completions;
 mod export_bin;
+mod export_guards;
 mod export_rules;
 mod start;
 mod subsystem;

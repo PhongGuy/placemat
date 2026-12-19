@@ -3,6 +3,7 @@
 
 use std::ffi::{OsStr, OsString};
 use std::fmt;
+use std::fs;
 use std::path::{Path, PathBuf};
 
 use placemat_core::board::SaveError;
@@ -152,9 +153,86 @@ pub struct Job {
     pub sink: Sink,
 }
 
+/// A file named `.board`, or with that extension, in any case.
+fn is_board_name(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("board"))
+        || path
+            .file_name()
+            .is_some_and(|name| name.eq_ignore_ascii_case(".board"))
+}
+
+/// A typed or default output name, judged before anything is rendered. In order: empty
+/// (`EmptyOutput`); ends in a path separator or is an existing folder, links followed
+/// (`OutputIsFolder`); is named `.board` or has that extension, any case (`OutputIsBoard`);
+/// its parent, `.` for a bare name, is not an existing folder (`NoFolder`).
+pub fn check_output(out: &Path) -> Result<(), Refusal> {
+    let text = out.as_os_str();
+    // `Path::extension` ignores a closing separator, so `x.board/` must be a folder first.
+    let closing_separator = text
+        .as_encoded_bytes()
+        .last()
+        .is_some_and(|byte| std::path::is_separator(char::from(*byte)));
+    if text.is_empty() {
+        Err(Refusal::EmptyOutput)
+    } else if closing_separator || out.is_dir() {
+        Err(Refusal::OutputIsFolder(text.to_owned()))
+    } else if is_board_name(out) {
+        Err(Refusal::OutputIsBoard(text.to_owned()))
+    } else {
+        let parent = out
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        if parent.is_dir() {
+            Ok(())
+        } else {
+            Err(Refusal::NoFolder(text.to_owned()))
+        }
+    }
+}
+
+/// The file a write to `out` would replace, judged against `board`. Nothing there: `Ok`. A link
+/// that cannot be followed: `Unwritable`. Its resolved path has a `.board` extension, any case:
+/// `LinkToBoard`. It is `board`: `IsTheBoard`.
+pub fn check_existing(out: &Path, board: &Path) -> Result<(), Refusal> {
+    let named = || out.as_os_str().to_owned();
+    if fs::symlink_metadata(out).is_err() {
+        return Ok(());
+    }
+    if fs::metadata(out).is_err() {
+        return Err(Refusal::Unwritable(named()));
+    }
+    if fs::canonicalize(out).is_ok_and(|resolved| is_board_name(&resolved)) {
+        return Err(Refusal::LinkToBoard(named()));
+    }
+    if same_file(out, board) {
+        return Err(Refusal::IsTheBoard(named()));
+    }
+    Ok(())
+}
+
+/// Whether two paths name one file, hard links included; an error on the way is not a match,
+/// since the write reports it.
+#[cfg(unix)]
+fn same_file(a: &Path, b: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let id = |path: &Path| fs::metadata(path).map(|meta| (meta.dev(), meta.ino()));
+    matches!((id(a), id(b)), (Ok(a), Ok(b)) if a == b)
+}
+
+/// Whether two paths name one file. Both resolved forms are compared with each other, never
+/// with a typed path, since Windows resolves to `\\?\` forms; a hard link is not seen here.
+#[cfg(not(unix))]
+fn same_file(a: &Path, b: &Path) -> bool {
+    matches!((fs::canonicalize(a), fs::canonicalize(b)), (Ok(a), Ok(b)) if a == b)
+}
+
 /// Everything settled before the board is read; the first refusal in this order wins:
-/// `resolve_target(board)`, `infer`, `scale_for`, then `PngToTerminal` for a PNG to a standard
-/// output that is a terminal. No output means `default_name(Some(board as typed), format)`.
+/// `resolve_target(board)`; `check_output` for a typed output other than `-`; `infer`;
+/// `scale_for`; `PngToTerminal` for a PNG to a standard output that is a terminal;
+/// `check_output` for the default name, `default_name(Some(board as typed), format)`; then
+/// `check_existing` for any file.
 pub fn decide(
     board: &OsStr,
     format: Option<Format>,
@@ -167,15 +245,26 @@ pub fn decide(
         error,
         typed: board.to_owned(),
     })?;
+    if let Some(out) = output.filter(|out| *out != STDOUT) {
+        check_output(Path::new(out))?;
+    }
     let format = infer(format, output)?;
     let scale = scale_for(format, scale)?;
     let sink = match output {
         Some(out) if out == STDOUT => Sink::Stdout,
         Some(out) => Sink::File(PathBuf::from(out)),
-        None => Sink::File(default_name(Some(typed), format)),
+        None => {
+            let name = default_name(Some(typed), format);
+            check_output(&name)?;
+            Sink::File(name)
+        }
     };
-    if matches!(sink, Sink::Stdout) && format == Format::Png && stdout_is_terminal {
-        return Err(Refusal::PngToTerminal);
+    match &sink {
+        Sink::Stdout if format == Format::Png && stdout_is_terminal => {
+            return Err(Refusal::PngToTerminal);
+        }
+        Sink::Stdout => {}
+        Sink::File(out) => check_existing(out, &absolute)?,
     }
     Ok(Job {
         board: absolute,

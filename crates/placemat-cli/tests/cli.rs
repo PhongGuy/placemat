@@ -5,8 +5,9 @@ use std::ffi::OsString;
 use clap::Parser as _;
 use clap::error::ErrorKind;
 use placemat_cli::{Cli, Command, Shell};
+use placemat_core::export::Format;
 
-const HIDDEN: [&str; 3] = ["export", "mcp", "update"];
+const HIDDEN: [&str; 2] = ["mcp", "update"];
 
 fn parse(list: &[&str]) -> Result<Cli, clap::Error> {
     Cli::try_parse_from(std::iter::once("placemat").chain(list.iter().copied()))
@@ -206,4 +207,143 @@ fn a_non_utf8_path_is_kept_as_given() {
     let cli =
         Cli::try_parse_from([OsString::from("placemat"), "open".into(), raw.clone()]).unwrap();
     assert_eq!(cli.command, Some(Command::Open { path: raw }));
+}
+
+const EXIT_CODES: &str = "Exit status 0 means the image was written, 1 that the board could not \
+                          be exported or the image could not be written, 2 that the command line \
+                          was refused.";
+
+fn export(
+    board: &str,
+    format: Option<Format>,
+    output: Option<&str>,
+    scale: Option<u8>,
+) -> Option<Command> {
+    Some(Command::Export {
+        board: board.into(),
+        format,
+        output: output.map(OsString::from),
+        scale,
+    })
+}
+
+#[test]
+fn export_takes_one_board_a_format_an_output_and_a_scale() {
+    let (svg, png) = (Some(Format::Svg), Some(Format::Png));
+    let rows: [(&[&str], Option<Command>); 10] = [
+        (&["export", "a.board"], export("a.board", None, None, None)),
+        (
+            &["export", "-f", "png", "a.board"],
+            export("a.board", png, None, None),
+        ),
+        (
+            &["export", "a.board", "--format=svg"],
+            export("a.board", svg, None, None),
+        ),
+        (
+            &["export", "a.board", "-fpng"],
+            export("a.board", png, None, None),
+        ),
+        (
+            &["export", "a.board", "-o", "-"],
+            export("a.board", None, Some("-"), None),
+        ),
+        (
+            &["export", "a.board", "-o", ""],
+            export("a.board", None, Some(""), None),
+        ),
+        (
+            &["export", "a.board", "--output", "x.svg", "--scale", "1"],
+            export("a.board", None, Some("x.svg"), Some(1)),
+        ),
+        (
+            &["export", "--scale", "2", "--", "-odd.board"],
+            export("-odd.board", None, None, Some(2)),
+        ),
+        (
+            &["export", "--", "a.board"],
+            export("a.board", None, None, None),
+        ),
+        (&["export", "export"], export("export", None, None, None)),
+    ];
+    for (row, want) in rows {
+        let cli = parse(row).unwrap_or_else(|e| panic!("{row:?}: {e}"));
+        assert_eq!(cli.command, want, "{row:?}");
+        assert_eq!(cli.path, None, "{row:?}");
+        assert_eq!(
+            cli.command.as_ref().and_then(Command::unavailable),
+            None,
+            "{row:?}"
+        );
+    }
+}
+
+#[test]
+fn export_s_usage_errors_are_clap_s() {
+    let rows: [(&[&str], ErrorKind); 8] = [
+        (&["export"], ErrorKind::MissingRequiredArgument),
+        (&["export", "a.board", "-f", "pdf"], ErrorKind::InvalidValue),
+        (&["export", "a.board", "-f", "PNG"], ErrorKind::InvalidValue),
+        (
+            &["export", "a.board", "--scale", "3"],
+            ErrorKind::ValueValidation,
+        ),
+        (
+            &["export", "a.board", "--scale", "0"],
+            ErrorKind::ValueValidation,
+        ),
+        (
+            &["export", "a.board", "b.board"],
+            ErrorKind::UnknownArgument,
+        ),
+        (
+            &["export", "a.board", "-o", "-x.svg"],
+            ErrorKind::UnknownArgument,
+        ),
+        (
+            &["export", "a.board", "--bogus"],
+            ErrorKind::UnknownArgument,
+        ),
+    ];
+    for (row, kind) in rows {
+        let error = parse(row).unwrap_err();
+        assert_eq!(error.kind(), kind, "{row:?}");
+        assert_eq!(error.exit_code(), 2, "{row:?}");
+        assert!(error.use_stderr(), "{row:?}");
+    }
+}
+
+#[test]
+fn help_for_export_names_the_formats_and_the_exit_codes() {
+    for row in [
+        &["help", "export"][..],
+        &["export", "--help"],
+        &["export", "-h"],
+    ] {
+        let help = parse(row).unwrap_err();
+        assert_eq!(help.kind(), ErrorKind::DisplayHelp, "{row:?}");
+        assert_eq!(help.exit_code(), 0, "{row:?}");
+        let text = help.to_string();
+        let parts = [
+            "Usage: placemat export [OPTIONS] <BOARD>",
+            "[possible values: svg, png]",
+            "--output <OUT>",
+            "--scale <N>",
+            EXIT_CODES,
+        ];
+        for part in parts {
+            assert!(text.contains(part), "{part}:\n{text}");
+        }
+        assert!(!text.contains("Not available"), "{text}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn export_keeps_a_non_utf8_board_as_given() {
+    use std::os::unix::ffi::OsStringExt as _;
+    let raw = OsString::from_vec(b"caf\xff.board".to_vec());
+    let cli =
+        Cli::try_parse_from([OsString::from("placemat"), "export".into(), raw.clone()]).unwrap();
+    assert!(matches!(cli.command, Some(Command::Export { board, .. }) if board == raw));
 }

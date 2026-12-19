@@ -1,17 +1,23 @@
 //! The `placemat` command line: reads the line with clap, checks the board's path itself, and
-//! starts the `placemat-app` beside it with that one absolute path, or prints a shell completion
-//! script. A console program in every profile.
+//! starts the `placemat-app` beside it with that one absolute path, prints a shell completion
+//! script, or exports a board as an image. A console program in every profile.
 
-use std::ffi::OsString;
-use std::io::{self, Write as _};
+use std::ffi::{OsStr, OsString};
+use std::io::{self, IsTerminal as _, Write as _};
 use std::path::Path;
 use std::process::{Command, ExitCode, Stdio};
 
 use clap::Parser as _;
+use placemat_cli::export::{Sink, decide};
 use placemat_cli::{
     Cli, Form, Shell, app_args, completion_script, describe, resolve_target, sibling_app,
 };
+use placemat_core::export::{self, ExportError, Format, Options};
 use placemat_core::launch::has_display;
+use placemat_core::{board, text};
+
+/// How much of a loader's message is printed, in characters.
+const LOAD_ERROR_CHARS: usize = 240;
 
 fn main() -> ExitCode {
     // Help, the version and usage errors are clap's: it prints them and exits with its codes.
@@ -20,6 +26,16 @@ fn main() -> ExitCode {
         (Some(placemat_cli::Command::Open { path }), _) => (Some(path), Form::Open),
         // The script needs neither a display nor the app, so it is answered before both.
         (Some(placemat_cli::Command::Completions { shell }), _) => return print_script(shell),
+        // An export draws off screen, so it too returns before the display check and the app.
+        (
+            Some(placemat_cli::Command::Export {
+                board,
+                format,
+                output,
+                scale,
+            }),
+            _,
+        ) => return run_export(&board, format, output.as_deref(), scale),
         (Some(other), _) => {
             // A word kept for a later version, whatever followed it. A subcommand with no arm
             // above is refused aloud too, never in silence.
@@ -64,6 +80,73 @@ fn print_script(shell: Shell) -> ExitCode {
         Err(error) => {
             eprintln!("placemat: cannot write the completion script: {error}");
             ExitCode::FAILURE
+        }
+    }
+}
+
+/// Exports `board` as the command line asked. Exit 0 means the image was written, 1 that the
+/// board could not be exported or the image could not be written, 2 that the line was refused.
+fn run_export(
+    board: &OsStr,
+    format: Option<Format>,
+    output: Option<&OsStr>,
+    scale: Option<u8>,
+) -> ExitCode {
+    let job = match decide(board, format, output, scale, io::stdout().is_terminal()) {
+        Ok(job) => job,
+        Err(refusal) => {
+            eprintln!("placemat: {refusal}");
+            return ExitCode::from(refusal.exit_code());
+        }
+    };
+    // The loader quotes the board's own text back, so its message is cleaned of hidden
+    // characters; the names are already escaped by `{:?}`.
+    let loaded = match board::read_file(&job.board) {
+        Ok(loaded) => loaded,
+        Err(error) => {
+            let reason = text::clean(&error.to_string(), LOAD_ERROR_CHARS);
+            eprintln!("placemat: cannot export {board:?}: {reason}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let bytes = match export::render(
+        &loaded.board,
+        job.format,
+        job.scale,
+        &Options::default(),
+        &|| false,
+    ) {
+        Ok((bytes, _)) => bytes,
+        Err(error) => {
+            // A PNG past the pixel limits can still be exported as an SVG, which has none.
+            let too_large = matches!(error, ExportError::TooLarge { .. });
+            let hint = if too_large && job.format == Format::Png {
+                "; try -f svg"
+            } else {
+                ""
+            };
+            eprintln!("placemat: cannot export {board:?}: {error}{hint}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match job.sink {
+        Sink::File(path) => match board::save_bytes(&path, &bytes) {
+            Ok(_) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("placemat: cannot write {:?}: {error}", path.as_os_str());
+                ExitCode::FAILURE
+            }
+        },
+        // Unlike the completion script, a closed pipe fails here: a cut image is lost data.
+        Sink::Stdout | _ => {
+            let mut out = io::stdout().lock();
+            match out.write_all(&bytes).and_then(|()| out.flush()) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(error) => {
+                    eprintln!("placemat: cannot write the export: {error}");
+                    ExitCode::FAILURE
+                }
+            }
         }
     }
 }

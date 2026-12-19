@@ -1,43 +1,52 @@
 #compdef placemat
 # zsh completion for placemat: boards and directories where a path goes, words elsewhere.
-# Save it as _placemat in a directory on fpath, before compinit runs.
+# Save it as _placemat in a directory on fpath, or source it once compinit has run.
 
-local slot=top literal= word ret=1
-local -a subcommands shells
-subcommands=(@SUBCOMMANDS@)
-shells=(@SHELLS@)
+_placemat() {
+  local slot=top literal= word ret=1
+  local -a subcommands shells
+  subcommands=(@SUBCOMMANDS@)
+  shells=(@SHELLS@)
 
-# Walk the words before the cursor to learn what the word under it is.
-for word in "${(@Q)words[2,CURRENT-1]}"; do
-  if [[ -z $literal && $word == -* ]]; then
-    if [[ $word == -- ]]; then
-      literal=1
-      [[ $slot == top ]] && slot=path
-    else
-      slot=none
+  # Walk the words before the cursor to learn what the word under it is.
+  for word in "${(@Q)words[2,CURRENT-1]}"; do
+    if [[ -z $literal && $word == -* ]]; then
+      if [[ $word == -- ]]; then
+        literal=1
+        [[ $slot == top ]] && slot=path
+      else
+        slot=none
+      fi
+      continue
     fi
-    continue
-  fi
-  case $slot:$word in
-    top:open) slot=path ;;
-    top:completions) slot=shell ;;
-    top:help) slot=topic ;;
-    *) slot=none ;;
-  esac
-done
+    case $slot:$word in
+      top:open) slot=path ;;
+      top:completions) slot=shell ;;
+      top:help) slot=topic ;;
+      *) slot=none ;;
+    esac
+  done
 
-# A word that starts with a dash is a flag until `--` has been typed.
-if [[ -z $literal && $PREFIX == -* ]]; then
+  # A word that starts with a dash is a flag until `--` has been typed.
+  if [[ -z $literal && $PREFIX == -* ]]; then
+    case $slot in
+      top) compadd -- -h --help -V --version && ret=0 ;;
+      path|shell) compadd -- -h --help && ret=0 ;;
+    esac
+    return ret
+  fi
+
   case $slot in
-    top) compadd -- -h --help -V --version && ret=0 ;;
-    path|shell) compadd -- -h --help && ret=0 ;;
+    top|topic) _describe -t commands command subcommands && ret=0 ;|
+    top|path) _path_files -g '*.board(-.) *(-/)' && ret=0 ;;
+    shell) _describe -t shells shell shells && ret=0 ;;
   esac
   return ret
-fi
+}
 
-case $slot in
-  top|topic) _describe -t commands command subcommands && ret=0 ;|
-  top|path) _path_files -g '*.board(-.) *(-/)' && ret=0 ;;
-  shell) _describe -t shells shell shells && ret=0 ;;
-esac
-return ret
+# Loaded from fpath, this file is the first call of the function; sourced, it registers it.
+if [[ $funcstack[1] == _placemat ]]; then
+  _placemat "$@"
+else
+  compdef _placemat placemat
+fi

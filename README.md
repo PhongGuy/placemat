@@ -34,9 +34,14 @@ Open a board from a terminal with `placemat board.board` or `placemat open board
 
 `placemat completions <shell>` prints a completion script for bash, zsh or fish. With it, Tab offers the subcommands, and `.board` files and folders where a board goes. Load it once per shell:
 
-- bash: `mkdir -p ~/.local/share/bash-completion/completions && placemat completions bash > ~/.local/share/bash-completion/completions/placemat`. That needs the bash-completion package; without it, add `source <(placemat completions bash)` to `~/.bashrc`.
-- zsh: `placemat completions zsh > <dir>/_placemat`, where `<dir>` is a directory on your `fpath` that is set before `compinit` runs.
-- fish: `placemat completions fish > ~/.config/fish/completions/placemat.fish`
+- bash (4 or newer): `mkdir -p ~/.local/share/bash-completion/completions && placemat completions bash > ~/.local/share/bash-completion/completions/placemat`. That needs the bash-completion package; without it, add `source <(placemat completions bash)` to `~/.bashrc`. On macOS the stock bash is 3.2, where the script loads nothing: use zsh or a newer bash.
+- zsh: add `source <(placemat completions zsh)` to `~/.zshrc`, after the line that runs `compinit`. A fresh account has no such line; these two do it:
+
+      autoload -U compinit && compinit
+      source <(placemat completions zsh)
+
+  Or save it where zsh loads completions from on demand: `mkdir -p ~/.zfunc && placemat completions zsh > ~/.zfunc/_placemat`, with `fpath=(~/.zfunc $fpath)` in `~/.zshrc` before the line that runs `compinit`.
+- fish: `mkdir -p ~/.config/fish/completions && placemat completions fish > ~/.config/fish/completions/placemat.fish`
 
 ## Updates
 

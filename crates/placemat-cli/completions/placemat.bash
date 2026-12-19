@@ -1,8 +1,14 @@
 # bash completion for placemat: boards and directories where a path goes, words elsewhere.
-# Source this file, or save it as "placemat" in a bash-completion directory.
+# Needs bash 4 or newer. Source it, or save it as "placemat" in a bash-completion directory.
+
+# An older bash lacks these builtins; there nothing is registered, so no TAB ends in an error.
+if [[ $(type -t mapfile) != builtin || $(type -t compopt) != builtin ]]; then
+    return 0 2>/dev/null || exit 0
+fi
 
 _placemat() {
-    local cur=${COMP_WORDS[COMP_CWORD]} slot=top literal= word words= i
+    # $2 is the word up to the cursor. IFS is the user's, so it is set for the word lists.
+    local cur=$2 slot=top literal= word words= i IFS=$' \t\n'
     COMPREPLY=()
     # Walk the words before the cursor to learn what the word under it is.
     for ((i = 1; i < COMP_CWORD; i++)); do

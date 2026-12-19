@@ -175,6 +175,74 @@ mod driven {
         ]
     }
 
+    /// A row typed at a real TAB, with `|` where the cursor stands when it is not at the end:
+    /// what is offered, and the line the shell is left with.
+    type Edit = (&'static str, Vec<&'static str>, &'static str);
+
+    /// Readline replaces the part of the word before the cursor and keeps the rest, so a TAB
+    /// inside a word leaves its tail behind; bash does the same for its own completions.
+    fn bash_edits() -> Vec<Edit> {
+        let everything = WORDS.iter().chain(&PATHS).copied().collect();
+        vec![
+            ("placemat |alpha.board", everything, "placemat alpha.board"),
+            (
+                "placemat o|xyz",
+                vec!["open", "other.board", "old"],
+                "placemat oxyz",
+            ),
+            ("placemat ope|n x", vec!["open"], "placemat openn x"),
+            (
+                "placemat comp| bash",
+                vec!["completions"],
+                "placemat completions bash",
+            ),
+            (
+                "placemat open al",
+                vec!["alpha.board"],
+                "placemat open alpha.board ",
+            ),
+            (
+                "placemat open my",
+                vec!["my board.board"],
+                "placemat open my\\ board.board ",
+            ),
+            ("placemat open su", vec!["sub"], "placemat open sub/"),
+            (
+                "placemat -",
+                vec!["-h", "--help", "-V", "--version"],
+                "placemat -",
+            ),
+        ]
+    }
+
+    /// zsh completes the whole word the cursor is in, unless the user set it up otherwise.
+    fn zsh_edits() -> Vec<Edit> {
+        vec![
+            (
+                "placemat |alpha.board",
+                vec!["alpha.board"],
+                "placemat alpha.board ",
+            ),
+            ("placemat ope|n x", vec!["open"], "placemat open  x"),
+            (
+                "placemat comp| bash",
+                vec!["completions"],
+                "placemat completions  bash",
+            ),
+            (
+                "placemat open al",
+                vec!["alpha.board"],
+                "placemat open alpha.board ",
+            ),
+            (
+                "placemat open my",
+                vec!["my board.board"],
+                "placemat open my\\ board.board ",
+            ),
+            ("placemat open su", vec!["sub"], "placemat open sub/"),
+        ]
+    }
+
     fn support(name: &str) -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/shell")
@@ -275,33 +343,54 @@ mod driven {
         std::fs::read_to_string(&out).unwrap()
     }
 
-    /// The candidates of each row, from text that ends every row with `==END`. A candidate
-    /// is cut to its last path component and loses a folder's closing slash and anything
-    /// after a tab (fish's description), so the three shells compare alike.
-    fn candidates(text: &str) -> Vec<Vec<String>> {
+    /// The candidates of each row and the line it left, from text that ends every row with
+    /// `==END`. A candidate is cut to its last path component and loses a folder's closing
+    /// slash and anything after a tab (fish's description), so the three shells compare alike.
+    fn answers(text: &str) -> Vec<(Vec<String>, Option<String>)> {
         let mut all = vec![];
         let mut row = vec![];
+        let mut left = None;
         for line in text.lines() {
             if line == "==END" {
                 row.sort();
-                all.push(std::mem::take(&mut row));
-                continue;
+                all.push((std::mem::take(&mut row), left.take()));
+            } else if let Some(buffer) = line.strip_prefix("==LINE ") {
+                left = Some(buffer.to_owned());
+            } else {
+                let name = line.split('\t').next().unwrap_or(line);
+                let name = name.strip_suffix('/').unwrap_or(name);
+                row.push(name.rsplit('/').next().unwrap_or(name).to_owned());
             }
-            let name = line.split('\t').next().unwrap_or(line);
-            let name = name.strip_suffix('/').unwrap_or(name);
-            row.push(name.rsplit('/').next().unwrap_or(name).to_owned());
         }
         assert!(row.is_empty(), "candidates after the last row: {row:?}");
         all
     }
 
     fn assert_rows(shell: &str, rows: &[Row], text: &str) {
-        let got = candidates(text);
+        let got = answers(text);
         assert_eq!(got.len(), rows.len(), "{shell}: one answer per row\n{text}");
-        for ((line, want), got) in rows.iter().zip(got) {
+        for ((line, want), (got, _)) in rows.iter().zip(got) {
             let mut want: Vec<String> = want.iter().map(|w| (*w).to_owned()).collect();
             want.sort();
             assert_eq!(got, want, "{shell}: `{line}<TAB>`");
+        }
+    }
+
+    /// The rows and then the edits, typed in one go: every candidate set, and for the edits
+    /// the line each TAB left as well.
+    fn assert_typed(shell: &str, edits: &[Edit], type_them: impl FnOnce(&[Row]) -> String) {
+        let mut rows = all_rows();
+        let first_edit = rows.len();
+        rows.extend(edits.iter().map(|(line, want, _)| (*line, want.clone())));
+        let text = type_them(&rows);
+        assert_rows(shell, &rows, &text);
+        let left = answers(&text).into_iter().skip(first_edit);
+        for ((line, _, want), (_, got)) in edits.iter().zip(left) {
+            assert_eq!(
+                got.as_deref(),
+                Some(*want),
+                "{shell}: the line after `{line}<TAB>`"
+            );
         }
     }
 
@@ -329,8 +418,9 @@ mod driven {
         rows
     }
 
-    #[test]
-    fn bash_answers_every_row_when_its_function_is_called() {
+    /// What bash's function answers for every row when it is called the way bash calls it,
+    /// with `separator` as the shell's `IFS` when one is given.
+    fn called(separator: Option<&str>) {
         let bash = on_path("bash").expect("bash is on PATH on every unix this suite runs on");
         let dir = fixture();
         let script = dir.path().join("placemat.bash");
@@ -342,11 +432,46 @@ mod driven {
             .arg(support("call.bash"))
             .arg(&script)
             .args(lines(&rows));
+        if let Some(separator) = separator {
+            command.env("CALL_IFS", separator);
+        }
         let text = finish(command, dir.path());
         // The registration names no fallback, so a row with no candidate offers no file.
         let (registration, answers) = text.split_once('\n').unwrap();
         assert_eq!(registration, "complete -F _placemat placemat");
         assert_rows("bash", &rows, answers);
+    }
+
+    #[test]
+    fn bash_answers_every_row_when_its_function_is_called() {
+        called(None);
+    }
+
+    #[test]
+    fn bash_answers_every_row_whatever_the_field_separator() {
+        called(Some(":"));
+    }
+
+    // macOS ships bash 3.2, which has neither builtin the script needs. Switching one off
+    // stands in for it: a bash major version cannot be faked.
+    #[test]
+    fn bash_without_mapfile_registers_nothing_and_says_nothing() {
+        let bash = on_path("bash").expect("bash is on PATH on every unix this suite runs on");
+        let dir = fixture();
+        let script = dir.path().join("placemat.bash");
+        let text = completion_script(Shell::Bash);
+        assert!(text.contains("Needs bash 4 or newer"), "{text}");
+        std::fs::write(&script, text).unwrap();
+        let mut command = isolated(&bash, dir.path());
+        command
+            .args(["--norc", "--noprofile", "-c"])
+            .arg(
+                "enable -n mapfile; source \"$1\" 2>&1; echo \"sourced $?\"; \
+                 complete -p placemat 2>/dev/null; echo \"registered $?\"",
+            )
+            .arg("bash")
+            .arg(&script);
+        assert_eq!(finish(command, dir.path()), "sourced 0\nregistered 1\n");
     }
 
     #[test]
@@ -358,29 +483,44 @@ mod driven {
         let dir = fixture();
         let script = dir.path().join("placemat.bash");
         std::fs::write(&script, completion_script(Shell::Bash)).unwrap();
-        let rows = all_rows();
         let inner = format!(
             "SCRIPT={} bash --norc --noprofile -i",
             script.to_str().unwrap()
         );
-        let text = typed(&zsh, &inner, "setup.bash", dir.path(), &rows);
-        assert_rows("bash at a TAB", &rows, &text);
+        assert_typed("bash at a TAB", &bash_edits(), |rows| {
+            typed(&zsh, &inner, "setup.bash", dir.path(), rows)
+        });
     }
 
-    #[test]
-    fn zsh_answers_every_row_at_a_real_tab() {
-        let test = "zsh_answers_every_row_at_a_real_tab";
+    /// zsh with the script loaded one of the two ways the README gives: as `_placemat` in a
+    /// directory on `fpath`, or sourced once `compinit` has run.
+    fn zsh_typed(test: &str, sourced: bool) {
         let Some(zsh) = shell_or_skip(test, "zsh") else {
             return;
         };
         let dir = fixture();
         let functions = dir.path().join("functions");
         std::fs::create_dir(&functions).unwrap();
-        std::fs::write(functions.join("_placemat"), completion_script(Shell::Zsh)).unwrap();
-        let rows = all_rows();
-        let inner = format!("COMPLETION_DIR={} zsh -f -i", functions.to_str().unwrap());
-        let text = typed(&zsh, &inner, "setup.zsh", dir.path(), &rows);
-        assert_rows("zsh", &rows, &text);
+        let script = functions.join("_placemat");
+        std::fs::write(&script, completion_script(Shell::Zsh)).unwrap();
+        let inner = if sourced {
+            format!("SCRIPT={} zsh -f -i", script.to_str().unwrap())
+        } else {
+            format!("COMPLETION_DIR={} zsh -f -i", functions.to_str().unwrap())
+        };
+        assert_typed("zsh", &zsh_edits(), |rows| {
+            typed(&zsh, &inner, "setup.zsh", dir.path(), rows)
+        });
+    }
+
+    #[test]
+    fn zsh_answers_every_row_at_a_real_tab() {
+        zsh_typed("zsh_answers_every_row_at_a_real_tab", false);
+    }
+
+    #[test]
+    fn zsh_answers_every_row_when_the_script_is_sourced() {
+        zsh_typed("zsh_answers_every_row_when_the_script_is_sourced", true);
     }
 
     #[test]

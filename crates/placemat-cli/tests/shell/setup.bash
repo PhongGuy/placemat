@@ -1,5 +1,5 @@
-# Loads the completion from $SCRIPT and writes what a TAB makes it answer to $OUT, then `==END`
-# when the end-of-row key is pressed.
+# Loads the completion from $SCRIPT and writes what a TAB makes it answer to $OUT, then the line
+# and `==END` when the end-of-row key is pressed.
 source "$SCRIPT"
 unset HISTFILE
 __probe() {
@@ -9,7 +9,7 @@ __probe() {
 complete -F __probe placemat
 __row=0
 __end() {
-    echo '==END' >> "$OUT"
+    printf '==LINE %s\n==END\n' "$READLINE_LINE" >> "$OUT"
     READLINE_LINE=
     READLINE_POINT=0
     __row=$((__row + 1))

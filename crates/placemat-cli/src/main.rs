@@ -40,8 +40,8 @@ fn main() -> ExitCode {
             // A word kept for a later version, whatever followed it. A subcommand with no arm
             // above is refused aloud too, never in silence.
             match other.unavailable() {
-                Some(word) => eprintln!("placemat: '{word}' is not available in this version"),
-                None => eprintln!("placemat: that subcommand is not available in this version"),
+                Some(word) => say(format_args!("'{word}' is not available in this version")),
+                None => say("that subcommand is not available in this version"),
             }
             return ExitCode::from(2);
         }
@@ -55,30 +55,36 @@ fn main() -> ExitCode {
         None => None,
         Some((_, Ok(path))) => Some(path),
         Some((arg, Err(refusal))) => {
-            eprintln!("placemat: {}", describe(&refusal, arg, form));
+            say(describe(&refusal, arg, form));
             return ExitCode::from(2);
         }
     };
     // A window needs a display; saying so here beats an app that dies unseen with its
     // streams closed.
     if cfg!(target_os = "linux") && !has_display(|name| std::env::var_os(name)) {
-        eprintln!("placemat: no graphical display (WAYLAND_DISPLAY or DISPLAY is not set)");
+        say("no graphical display (WAYLAND_DISPLAY or DISPLAY is not set)");
         return ExitCode::FAILURE;
     }
     forward(&app_args(target.as_deref()))
+}
+
+/// Writes `placemat: <line>` to standard error. A failed write is ignored, so a closed or
+/// full standard error never changes what the command does or how it exits.
+fn say(line: impl std::fmt::Display) {
+    let _ = writeln!(io::stderr().lock(), "placemat: {line}");
 }
 
 /// Writes the completion script for `shell` to standard output. Exit 0 also when the reader
 /// closed the pipe early, exit 1 when the script could not be written.
 fn print_script(shell: Shell) -> ExitCode {
     let script = completion_script(shell);
-    // Written by hand because `print!` panics on a failed write.
+    // Written by hand: the printing macros panic on a failed write.
     let mut out = io::stdout().lock();
     match out.write_all(script.as_bytes()).and_then(|()| out.flush()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) if error.kind() == io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("placemat: cannot write the completion script: {error}");
+            say(format_args!("cannot write the completion script: {error}"));
             ExitCode::FAILURE
         }
     }
@@ -95,7 +101,7 @@ fn run_export(
     let job = match decide(board, format, output, scale, io::stdout().is_terminal()) {
         Ok(job) => job,
         Err(refusal) => {
-            eprintln!("placemat: {refusal}");
+            say(&refusal);
             return ExitCode::from(refusal.exit_code());
         }
     };
@@ -105,13 +111,13 @@ fn run_export(
         Ok(loaded) => loaded,
         Err(error) => {
             let reason = text::clean(&error.to_string(), LOAD_ERROR_CHARS);
-            eprintln!("placemat: cannot export {board:?}: {reason}");
+            say(format_args!("cannot export {board:?}: {reason}"));
             return ExitCode::FAILURE;
         }
     };
     // Repairs are said before the render, so they reach the user even when it then fails.
     for line in load_warnings(&loaded.warnings, loaded.access) {
-        eprintln!("placemat: {line}");
+        say(line);
     }
     let bytes = match export::render(
         &loaded.board,
@@ -122,7 +128,7 @@ fn run_export(
     ) {
         Ok((bytes, stats)) => {
             if let Some(line) = glyph_warning(stats.missing_glyphs) {
-                eprintln!("placemat: {line}");
+                say(line);
             }
             bytes
         }
@@ -134,7 +140,7 @@ fn run_export(
             } else {
                 ""
             };
-            eprintln!("placemat: cannot export {board:?}: {error}{hint}");
+            say(format_args!("cannot export {board:?}: {error}{hint}"));
             return ExitCode::FAILURE;
         }
     };
@@ -142,12 +148,12 @@ fn run_export(
         Sink::File(output) => match output.write(&job.board, &bytes) {
             Ok(saved) => {
                 if saved.unconfirmed.is_some() {
-                    eprintln!("placemat: {}", unconfirmed_warning(&output.typed));
+                    say(unconfirmed_warning(&output.typed));
                 }
                 ExitCode::SUCCESS
             }
             Err(refusal) => {
-                eprintln!("placemat: {refusal}");
+                say(&refusal);
                 ExitCode::from(refusal.exit_code())
             }
         },
@@ -157,7 +163,7 @@ fn run_export(
             match out.write_all(&bytes).and_then(|()| out.flush()) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(error) => {
-                    eprintln!("placemat: cannot write the export: {error}");
+                    say(format_args!("cannot write the export: {error}"));
                     ExitCode::FAILURE
                 }
             }
@@ -173,21 +179,23 @@ fn forward(args: &[OsString]) -> ExitCode {
     let exe = match std::env::current_exe().and_then(std::fs::canonicalize) {
         Ok(exe) => exe,
         Err(error) => {
-            eprintln!("placemat: cannot find the command line's own path: {error}");
+            say(format_args!(
+                "cannot find the command line's own path: {error}"
+            ));
             return ExitCode::FAILURE;
         }
     };
     let Some(app) = sibling_app(&exe, cfg!(windows)) else {
-        eprintln!(
-            "placemat: no directory to look for placemat-app beside {}",
+        say(format_args!(
+            "no directory to look for placemat-app beside {}",
             exe.display()
-        );
+        ));
         return ExitCode::FAILURE;
     };
     match start(&app, args) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("placemat: cannot start {}: {error}", app.display());
+            say(format_args!("cannot start {}: {error}", app.display()));
             ExitCode::FAILURE
         }
     }

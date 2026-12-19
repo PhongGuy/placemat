@@ -11,5 +11,6 @@ mod export_race;
 mod export_rules;
 mod export_warnings;
 mod start;
+mod stderr;
 mod subsystem;
 mod target;

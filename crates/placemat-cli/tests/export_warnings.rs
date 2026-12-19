@@ -118,7 +118,7 @@ fn a_missing_glyph_warns_for_both_formats_and_exits_0() {
 }
 
 /// A board of the core's fixtures, read from the sibling crate.
-fn core_fixture(rel: &str) -> String {
+pub fn core_fixture(rel: &str) -> String {
     let boards =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../placemat-core/tests/fixtures/boards");
     std::fs::read_to_string(boards.join(rel)).unwrap()

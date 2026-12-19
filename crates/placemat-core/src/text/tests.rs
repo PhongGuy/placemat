@@ -2,8 +2,8 @@
 //! words that mix lookalike scripts.
 
 use super::{
-    HIDDEN, Piece, UNIFIED_IDEOGRAPH, common_letter_script, display, first_hidden_past, is_hidden,
-    lookalike_scripts, lookalike_words, pieces, shown, tag,
+    HIDDEN, Piece, UNIFIED_IDEOGRAPH, clean, common_letter_script, display, first_hidden_past,
+    is_hidden, lookalike_scripts, lookalike_words, pieces, shown, tag,
 };
 
 const ENGLAND: &str = "\u{1F3F4}\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}";
@@ -350,4 +350,22 @@ fn the_letter_fast_path_agrees_with_the_script_tables() {
         }
     }
     assert!(covered > 500, "{covered}");
+}
+
+#[test]
+fn clean_flattens_tags_and_cuts_at_the_bound() {
+    assert_eq!(
+        clean("one\ntwo\tthree\u{7}\u{85}", 240),
+        "one two three<U+0007><U+0085>"
+    );
+    assert_eq!(clean("a\u{1b}[31m", 240), "a<U+001B>[31m");
+    assert_eq!(clean("abcde", 5), "abcde");
+    assert_eq!(clean("abcdef", 5), "abcd\u{2026}");
+    // A tag stays whole or goes.
+    assert_eq!(clean("ab\u{202E}", 10), "ab<U+202E>");
+    assert_eq!(clean("ab\u{202E}c", 10), "ab\u{2026}");
+    assert_eq!(clean("ab\u{202E}", 9), "ab\u{2026}");
+    let long = clean(&"\u{e9}".repeat(241), 240);
+    assert_eq!(long.chars().count(), 240);
+    assert!(long.ends_with('\u{2026}'));
 }

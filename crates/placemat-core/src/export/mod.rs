@@ -7,9 +7,50 @@ mod svg;
 #[cfg(test)]
 mod tests;
 
+use std::ffi::OsStr;
 use std::io::Write;
+use std::path::{Path, PathBuf};
 
 use crate::board::{Board, Colour};
+
+/// The file format an export writes.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Format {
+    /// A vector SVG with labels as glyph outlines.
+    Svg,
+    /// A raster PNG.
+    Png,
+}
+
+impl Format {
+    /// The file extension for the format, without the dot: "svg" or "png".
+    pub fn extension(self) -> &'static str {
+        match self {
+            Format::Svg => "svg",
+            Format::Png => "png",
+        }
+    }
+
+    /// The format whose extension is `ext`, in any ASCII case; `None` for any other.
+    pub fn from_extension(ext: &OsStr) -> Option<Format> {
+        [Format::Svg, Format::Png]
+            .into_iter()
+            .find(|f| ext.eq_ignore_ascii_case(f.extension()))
+    }
+}
+
+/// The scale a PNG export draws at by default: two pixels per world unit.
+pub const PNG_SCALE: u8 = 2;
+
+/// `file`'s file name with its extension replaced by `format`'s, or `Untitled.<ext>` when
+/// there is no file or it has no file name.
+pub fn default_name(file: Option<&Path>, format: Format) -> PathBuf {
+    let name = file
+        .and_then(Path::file_name)
+        .map_or_else(|| PathBuf::from("Untitled"), PathBuf::from);
+    name.with_extension(format.extension())
+}
 
 /// The largest SVG the export writes, in bytes.
 // The measured worst text board with headroom.
@@ -131,6 +172,7 @@ pub(crate) fn render_png(
         png::BATCH_BYTES_MIN,
         &|| false,
     )
+    .map(|(png, _)| png)
 }
 
 /// [`png`] that gives up with `Cancelled` once `stop` returns true at a stop point: after the
@@ -153,4 +195,35 @@ pub fn png_until(
         png::BATCH_BYTES_MIN,
         stop,
     )
+    .map(|(png, _)| png)
+}
+
+/// `board` in `format`: the [`svg`] bytes (`scale` and `stop` unused), or the [`png_until`]
+/// bytes at `scale` with the stats of the SVG pass beneath them.
+///
+/// # Errors
+/// Those of [`svg`] or [`png_until`].
+pub fn render(
+    board: &Board,
+    format: Format,
+    scale: u8,
+    options: &Options,
+    stop: &dyn Fn() -> bool,
+) -> Result<(Vec<u8>, Stats), ExportError> {
+    match format {
+        Format::Svg => {
+            let mut out = Vec::new();
+            let stats = svg(board, options, &mut out)?;
+            Ok((out, stats))
+        }
+        Format::Png => png::render(
+            board,
+            scale,
+            options,
+            PNG_SVG_BYTES_MAX,
+            PNG_NODES_MAX,
+            png::BATCH_BYTES_MIN,
+            stop,
+        ),
+    }
 }

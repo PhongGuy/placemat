@@ -91,6 +91,64 @@ pub fn display(s: &str) -> String {
     out
 }
 
+/// `s` on one line for a message: newlines and tabs become spaces, hidden code points `<U+XXXX>`
+/// tags, and past `max_chars` chars it is cut to end in an ellipsis that counts toward the
+/// bound, never inside a tag.
+pub fn clean(s: &str, max_chars: usize) -> String {
+    // Expand one unit, a shown char or a whole tag, at a time and stop at the first one past
+    // the bound, so a 16 MiB message is never expanded whole.
+    let mut b = Bounded {
+        out: String::new(),
+        count: 0,
+        fit: 0,
+        max: max_chars,
+    };
+    let mut buf = [0; 4];
+    for piece in pieces(s) {
+        let more = match piece {
+            Piece::Text(t) => t.chars().all(|c| {
+                let c = if c == '\n' { ' ' } else { shown(c) };
+                b.push(c.encode_utf8(&mut buf))
+            }),
+            Piece::Hidden(c) => b.push(&tag(c)),
+        };
+        if !more {
+            break;
+        }
+    }
+    b.out
+}
+
+/// Text under construction for [`clean`].
+struct Bounded {
+    /// The text so far.
+    out: String,
+    /// How many chars `out` holds.
+    count: usize,
+    /// The byte length of the last cut that leaves room for the ellipsis.
+    fit: usize,
+    /// The most chars the text may hold, the ellipsis included.
+    max: usize,
+}
+
+impl Bounded {
+    /// Appends `unit`; false once the text passes `max`, after cutting it back to `fit` and
+    /// closing it with the ellipsis.
+    fn push(&mut self, unit: &str) -> bool {
+        self.out.push_str(unit);
+        self.count += unit.chars().count();
+        if self.count > self.max {
+            self.out.truncate(self.fit);
+            self.out.push('\u{2026}');
+            return false;
+        }
+        if self.count < self.max {
+            self.fit = self.out.len();
+        }
+        true
+    }
+}
+
 /// The first hidden code point of `line` at char offset `from` or later, or None. The whole
 /// line is read, so a context-kept code point just past `from` is judged by what stands
 /// before it.

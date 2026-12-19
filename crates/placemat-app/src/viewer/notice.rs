@@ -8,7 +8,7 @@ use gpui_kit::SharedString;
 
 use placemat_core::board::{End, LIMITS, OpenError, SaveError, Saved, Warning};
 use placemat_core::export::{ExportError, PNG_PIXELS_MAX, PNG_SIDE_MAX, Stats};
-use placemat_core::text::{self, Piece};
+use placemat_core::text;
 
 use crate::export::{Failure, Format};
 
@@ -18,63 +18,11 @@ pub const NOTICE_CHARS: usize = 240;
 /// How many repairs the warnings banner lists before it counts the rest.
 pub const WARNING_LINES: usize = 5;
 
-/// Banner text under construction.
-struct Bounded {
-    /// The text so far.
-    out: String,
-    /// How many chars `out` holds.
-    count: usize,
-    /// The byte length of the last cut that leaves room for the ellipsis.
-    fit: usize,
-}
-
-impl Bounded {
-    /// Appends `unit`; false once the text passes [`NOTICE_CHARS`], after cutting it back to
-    /// `fit` and closing it with the ellipsis.
-    fn push(&mut self, unit: &str) -> bool {
-        self.out.push_str(unit);
-        self.count += unit.chars().count();
-        if self.count > NOTICE_CHARS {
-            self.out.truncate(self.fit);
-            self.out.push('\u{2026}');
-            return false;
-        }
-        if self.count < NOTICE_CHARS {
-            self.fit = self.out.len();
-        }
-        true
-    }
-}
-
 /// Turns newlines and tabs into spaces, shows hidden code points as `<U+XXXX>` tags, and cuts
 /// the result to [`NOTICE_CHARS`] chars ending in an ellipsis when it is longer, never inside
 /// a tag.
 pub fn clean(s: &str) -> String {
-    // Expand one unit, a shown char or a whole tag, at a time and stop at the first one past
-    // the bound, so a 16 MiB loader message is never expanded whole. `if let`, not `match`:
-    // `Piece` is non-exhaustive here and the workspace warns on wildcard enum arms.
-    let mut b = Bounded {
-        out: String::new(),
-        count: 0,
-        fit: 0,
-    };
-    let mut buf = [0; 4];
-    for piece in text::pieces(s) {
-        let more = if let Piece::Text(t) = piece {
-            t.chars().all(|c| {
-                let c = if c == '\n' { ' ' } else { text::shown(c) };
-                b.push(c.encode_utf8(&mut buf))
-            })
-        } else if let Piece::Hidden(c) = piece {
-            b.push(&text::tag(c))
-        } else {
-            true
-        };
-        if !more {
-            break;
-        }
-    }
-    b.out
+    text::clean(s, NOTICE_CHARS)
 }
 
 /// "Could not open <file name>: <error>", cleaned; the file name falls back to the whole path.
@@ -186,11 +134,11 @@ pub fn export_text(
                 "Could not export {name}: {width} x {height} px is too large for a PNG. \
                  Export it as SVG instead."
             ),
-            Format::Png => format!(
+            Format::Svg => format!("Could not export {name}: the SVG would be too large."),
+            Format::Png | _ => format!(
                 "Could not export {name}: it is too detailed or too large for a PNG. \
                  Export it as SVG instead."
             ),
-            Format::Svg => format!("Could not export {name}: the SVG would be too large."),
         },
         Err(Failure::Export(ExportError::Render)) => {
             format!("Could not export {name}: the image could not be drawn.")

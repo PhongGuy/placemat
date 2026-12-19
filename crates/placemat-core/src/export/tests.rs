@@ -4,7 +4,7 @@ use resvg::tiny_skia::Pixmap;
 
 use super::png;
 use super::svg::{self, num, sig8};
-use super::{ExportError, Options, PNG_NODES_MAX, PNG_SVG_BYTES_MAX, render_png, write_svg};
+use super::{ExportError, Options, PNG_NODES_MAX, PNG_SVG_BYTES_MAX, Stats, render_png, write_svg};
 use crate::board::{
     Board, Boxed, Colour, Element, ElementId, Fill, FillStyle, Kind, Path, Point, Seed, Size, Text,
     ZKey,
@@ -497,6 +497,7 @@ fn batched(board: &Board, scale: u8, options: &Options) -> Pixmap {
         &|| false,
     )
     .unwrap()
+    .0
 }
 
 /// Asserts the one-element batches give the single render's pixmap at 1x and 2x.
@@ -550,7 +551,7 @@ fn the_production_batches_encode_the_single_render_s_png() {
 
 /// `png::render` of [`three`] one element per batch, with a stop that says yes on its `k`th
 /// ask (never, for 0); the result and how often it was asked.
-fn stopped_at(k: usize) -> (Result<Vec<u8>, ExportError>, usize) {
+fn stopped_at(k: usize) -> (Result<(Vec<u8>, Stats), ExportError>, usize) {
     let asked = std::cell::Cell::new(0);
     let stop = || {
         asked.set(asked.get() + 1);
@@ -567,7 +568,7 @@ fn a_stop_at_any_stop_point_cancels_and_nothing_runs_past_it() {
     let (whole, asked) = stopped_at(0);
     assert_eq!(asked, 5, "the stop points");
     let want = crate::export::png(&three(), 1, &Options::default()).unwrap();
-    assert!(whole.unwrap() == want, "an unstopped render is the PNG");
+    assert!(whole.unwrap().0 == want, "an unstopped render is the PNG");
     for k in [1, 3, 5] {
         let (r, asked) = stopped_at(k);
         assert!(matches!(r, Err(ExportError::Cancelled)), "stop {k}: {r:?}");

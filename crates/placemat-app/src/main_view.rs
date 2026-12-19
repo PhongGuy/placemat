@@ -594,7 +594,7 @@ impl MainView {
         }
         .unwrap_or_else(|| PathBuf::from("."));
         self.exporting = Some(Exporting::Picking);
-        let reply = cx.prompt_for_new_path(&dir, Some(&name));
+        let reply = cx.prompt_for_new_path(&dir, Some(&name.to_string_lossy()));
         cx.spawn_in(window, async move |this, cx| {
             let path = match reply.await {
                 Ok(Ok(Some(path))) => path,

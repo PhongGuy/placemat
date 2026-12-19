@@ -21,15 +21,19 @@ fn one_box() -> Board {
 
 #[test]
 fn the_default_name_is_the_board_s_stem_with_the_format_s_extension() {
+    let name = |file: Option<&str>, format| default_name(file.map(Path::new), format);
     assert_eq!(
-        default_name(Some(Path::new("/repo/plan.board")), Format::Svg),
-        "plan.svg"
+        name(Some("/repo/plan.board"), Format::Svg),
+        std::path::PathBuf::from("plan.svg")
     );
     assert_eq!(
-        default_name(Some(Path::new("plan.board")), Format::Png),
-        "plan.png"
+        name(Some("plan.board"), Format::Png),
+        std::path::PathBuf::from("plan.png")
     );
-    assert_eq!(default_name(None, Format::Svg), "Untitled.svg");
+    assert_eq!(
+        name(None, Format::Svg),
+        std::path::PathBuf::from("Untitled.svg")
+    );
 }
 
 #[test]

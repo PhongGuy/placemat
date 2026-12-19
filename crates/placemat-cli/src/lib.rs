@@ -58,7 +58,7 @@ pub enum Command {
         /// The board to export.
         #[arg(value_name = "BOARD", value_hint = clap::ValueHint::FilePath)]
         board: OsString,
-        /// The image format; when not given, taken from the output's extension.
+        /// The image format. Without it: from OUT's extension, or SVG with no -o or with -o -.
         // The core's format has no clap trait, so the two words are mapped onto it here.
         #[arg(
             short,
@@ -68,10 +68,11 @@ pub enum Command {
                 .map(|word| if word == "png" { Format::Png } else { Format::Svg })
         )]
         format: Option<Format>,
-        /// Where the image is written; - writes it to standard output.
+        /// Where the image is written; - writes it to standard output. Without it: the board's
+        /// name with the format's extension, in the current folder.
         #[arg(short, long, value_name = "OUT", value_hint = clap::ValueHint::FilePath)]
         output: Option<OsString>,
-        /// Pixels per board unit in a PNG: 1 or 2.
+        /// Pixels per board unit, 1 or 2; PNG only, 2 when not given.
         #[arg(long, value_name = "N", value_parser = clap::value_parser!(u8).range(1..=2))]
         scale: Option<u8>,
     },

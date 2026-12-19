@@ -338,6 +338,21 @@ fn help_for_export_names_the_formats_and_the_exit_codes() {
     }
 }
 
+#[test]
+fn help_for_export_states_the_defaults() {
+    let help = parse(&["export", "--help"]).unwrap_err().to_string();
+    // However the help is wrapped, the sentences read the same.
+    let text = help.split_whitespace().collect::<Vec<_>>().join(" ");
+    let parts = [
+        "or SVG with no -o or with -o -",
+        "Without it: the board's name with the format's extension, in the current folder",
+        "PNG only, 2 when not given",
+    ];
+    for part in parts {
+        assert!(text.contains(part), "{part}:\n{help}");
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn export_keeps_a_non_utf8_board_as_given() {

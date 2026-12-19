@@ -30,6 +30,13 @@ fn stand_in(record: &OsStr) -> ! {
         std::process::id().to_string(),
     )
     .unwrap();
+    // What the stand-in was started as, for the checks of a restart through an image.
+    let arg0 = std::env::args_os().next().unwrap_or_default();
+    std::fs::write(
+        Path::new(record).with_extension("arg0"),
+        arg0.as_encoded_bytes(),
+    )
+    .unwrap();
     let mut bytes = Vec::new();
     for arg in std::env::args_os().skip(1) {
         bytes.extend_from_slice(arg.as_encoded_bytes());
@@ -72,6 +79,8 @@ impl Install {
         command
             .args(args)
             .current_dir(self.work())
+            .env_remove("APPDIR")
+            .env_remove("APPIMAGE")
             .env(RECORD, self.record())
             .env("DISPLAY", ":0");
         command
@@ -548,6 +557,57 @@ fn captured_output_does_not_wait_for_the_app() {
 
 type Check = (&'static str, fn());
 
+#[cfg(target_os = "linux")]
+fn inside_an_image_open_restarts_the_image_as_the_app() {
+    // No app beside the command line: only the image can answer.
+    let install = Install::new(false);
+    let want = install.board("a.board");
+    let outside = tempfile::tempdir().unwrap();
+    let image = std::fs::canonicalize(outside.path())
+        .unwrap()
+        .join("Placemat.AppImage");
+    std::fs::copy(std::env::current_exe().unwrap(), &image).unwrap();
+    // APPDIR spelled through a link, as under a linked temp dir.
+    let appdir = outside.path().join("appdir");
+    std::os::unix::fs::symlink(install.dir.path(), &appdir).unwrap();
+    let out = install
+        .command(&install.cli, &os(&["open", "a.board"]))
+        .env("APPDIR", &appdir)
+        .env("APPIMAGE", &image)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert_eq!(install.recorded(STARTED), Some(want));
+    let arg0 = std::fs::read(install.record().with_extension("arg0")).unwrap();
+    assert_eq!(String::from_utf8_lossy(&arg0), "placemat-app");
+}
+
+// A regression guard: this passes before the change and must keep passing.
+#[cfg(target_os = "linux")]
+fn a_stale_image_pair_starts_the_app_beside_the_command_line() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let install = Install::new(true);
+    let want = install.board("a.board");
+    // What a terminal that is itself an AppImage leaves in the environment. Started, the
+    // planted image would leave `Terminal.AppImage.ran` beside itself.
+    let other = tempfile::tempdir().unwrap();
+    let planted = other.path().join("Terminal.AppImage");
+    std::fs::write(&planted, "#!/bin/sh\n: >\"$0.ran\"\nexit 9\n").unwrap();
+    std::fs::set_permissions(&planted, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let out = install
+        .command(&install.cli, &os(&["a.board"]))
+        .env("APPDIR", other.path())
+        .env("APPIMAGE", &planted)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert_eq!(install.recorded(STARTED), Some(want));
+    assert!(
+        !other.path().join("Terminal.AppImage.ran").exists(),
+        "the other image was started"
+    );
+}
+
 fn checks() -> Vec<Check> {
     vec![
         (
@@ -597,6 +657,16 @@ fn checks() -> Vec<Check> {
         (
             "captured_output_does_not_wait_for_the_app",
             captured_output_does_not_wait_for_the_app,
+        ),
+        #[cfg(target_os = "linux")]
+        (
+            "inside_an_image_open_restarts_the_image_as_the_app",
+            inside_an_image_open_restarts_the_image_as_the_app,
+        ),
+        #[cfg(target_os = "linux")]
+        (
+            "a_stale_image_pair_starts_the_app_beside_the_command_line",
+            a_stale_image_pair_starts_the_app_beside_the_command_line,
         ),
     ]
 }

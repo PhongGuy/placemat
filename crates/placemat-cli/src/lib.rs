@@ -274,3 +274,54 @@ pub fn sibling_app(cli: &Path, windows: bool) -> Option<PathBuf> {
     };
     Some(dir.join(name))
 }
+
+/// What `open` starts as the app.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum AppStart {
+    /// The AppImage the command line runs from, started again so the app gets its own mount.
+    Image(PathBuf),
+    /// The `placemat-app` beside the command line.
+    Sibling(PathBuf),
+}
+
+/// `Image(appimage)` when `appdir` is given, `cli` lies under it by whole components, and
+/// `appimage` is an absolute path that names a regular file (the `bool`). Otherwise
+/// `sibling_app(cli, windows)` as `Sibling`, or `None` when that is `None`. `cli` and `appdir`
+/// must both be canonical; nothing here touches the file system.
+pub fn app_start(
+    cli: &Path,
+    appdir: Option<&Path>,
+    appimage: Option<(&Path, bool)>,
+    windows: bool,
+) -> Option<AppStart> {
+    // Everything an AppImage starts inherits both variables, so they count only when the
+    // command line itself lies in that image. A relative image path is never started: a bare
+    // name would be looked up on PATH.
+    let inside = appdir.is_some_and(|appdir| cli.starts_with(appdir));
+    match appimage {
+        Some((image, true)) if inside && image.is_absolute() => {
+            Some(AppStart::Image(image.to_path_buf()))
+        }
+        _ => sibling_app(cli, windows).map(AppStart::Sibling),
+    }
+}
+
+/// `app_start` on the two variables' raw values: `appdir` canonicalised, and dropped when
+/// that fails (unset, empty, gone); `appimage` kept as given, with whether it is a regular
+/// file, links followed.
+pub fn app_start_from_env(
+    cli: &Path,
+    appdir: Option<&OsStr>,
+    appimage: Option<&OsStr>,
+    windows: bool,
+) -> Option<AppStart> {
+    // The runtime spells APPDIR through the temp dir as given, links unresolved, while `cli`
+    // is canonical; compared raw, a linked temp dir would look like "not in an image".
+    let appdir = appdir.and_then(|dir| std::fs::canonicalize(dir).ok());
+    let appimage = appimage.map(|image| {
+        let image = Path::new(image);
+        (image, std::fs::metadata(image).is_ok_and(|m| m.is_file()))
+    });
+    app_start(cli, appdir.as_deref(), appimage, windows)
+}

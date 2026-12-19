@@ -40,7 +40,8 @@ fn refused(dir: &Path, output: &Output) {
         let refusal = result.expect_err("the changed output passed");
         assert_eq!(
             (refusal.to_string(), refusal.exit_code()),
-            (want.clone(), 1)
+            (want.clone(), 1),
+            "the refusal is not the one for a changed output"
         );
     }
     assert_eq!(names(dir), before, "an entry was added or removed");

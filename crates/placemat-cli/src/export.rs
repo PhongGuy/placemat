@@ -70,10 +70,11 @@ pub enum Refusal {
 impl Refusal {
     /// The process exit status: 1 for a failed write, 2 for every usage error.
     pub fn exit_code(&self) -> u8 {
-        match self {
-            Self::Unwritable(_) | Self::ReadOnly(_) | Self::Changed(_) | Self::Save { .. } => 1,
-            _ => 2,
-        }
+        let failed_write = matches!(
+            self,
+            Self::Unwritable(_) | Self::ReadOnly(_) | Self::Changed(_) | Self::Save { .. }
+        );
+        if failed_write { 1 } else { 2 }
     }
 }
 

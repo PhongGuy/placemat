@@ -365,3 +365,21 @@ fn a_link_planted_at_the_last_moment_is_replaced_not_followed() {
     assert!(fs::symlink_metadata(&out).unwrap().is_file());
     assert_eq!(fs::read(&out).unwrap(), b"png");
 }
+
+// The folder is moved away with the temp file in it; where that file ends up is not promised.
+#[test]
+fn an_exact_write_called_off_after_its_folder_moved_leaves_the_target() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    fs::create_dir(d.join("sub")).unwrap();
+    let target = d.join("sub").join("x.png");
+    fs::write(&target, b"old").unwrap();
+    let r = save_bytes_exact(&target, b"new", || {
+        fs::rename(d.join("sub"), d.join("moved")).unwrap();
+        fs::create_dir(d.join("sub")).unwrap();
+        false
+    });
+    assert!(matches!(r, Err(SaveError::Withdrawn)), "{r:?}");
+    assert_eq!(fs::read(d.join("moved").join("x.png")).unwrap(), b"old");
+    assert!(!target.exists(), "the image reached the swapped-in folder");
+}

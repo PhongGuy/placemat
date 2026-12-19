@@ -3,8 +3,19 @@
 source "$1"
 shift
 complete -p placemat
+# The characters bash cuts a line at besides blanks and quotes; a run of them is a word.
+breaks=${COMP_WORDBREAKS//[$' \t\n\"\'']/}
 for row; do
-    read -r -a COMP_WORDS <<< "$row"
+    COMP_WORDS=()
+    read -r -a blanks <<< "$row"
+    for part in "${blanks[@]}"; do
+        while [[ -n $part ]]; do
+            piece=${part%%["$breaks"]*}
+            [[ -z $piece ]] && piece=${part%%[!"$breaks"]*}
+            COMP_WORDS+=("$piece")
+            part=${part#"$piece"}
+        done
+    done
     [[ $row == *' ' ]] && COMP_WORDS+=('')
     COMP_CWORD=$((${#COMP_WORDS[@]} - 1))
     COMP_LINE=$row

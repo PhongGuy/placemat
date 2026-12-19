@@ -347,3 +347,12 @@ fn export_keeps_a_non_utf8_board_as_given() {
         Cli::try_parse_from([OsString::from("placemat"), "export".into(), raw.clone()]).unwrap();
     assert!(matches!(cli.command, Some(Command::Export { board, .. }) if board == raw));
 }
+
+#[test]
+fn help_lists_export() {
+    let text = parse(&["--help"]).unwrap_err().to_string();
+    assert!(
+        text.lines().any(|l| l.trim_start().starts_with("export ")),
+        "{text}"
+    );
+}

@@ -50,7 +50,6 @@ pub enum Command {
     },
     /// Export a board as an SVG or PNG image.
     #[command(
-        hide = true,
         after_help = "Exit status 0 means the image was written, 1 that the board could not be \
                       exported or the image could not be written, 2 that the command line was \
                       refused."
@@ -197,7 +196,7 @@ pub fn resolve_target(arg: &Path) -> Result<PathBuf, TargetError> {
 }
 
 /// The subcommands the help lists; only these are offered as a correction.
-const VISIBLE: [&str; 3] = ["open", "completions", "help"];
+const VISIBLE: [&str; 4] = ["open", "completions", "export", "help"];
 
 /// The visible subcommand within edit distance 2 of `word`; `None` when `word` holds a path
 /// separator.

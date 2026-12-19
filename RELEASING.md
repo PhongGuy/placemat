@@ -66,6 +66,16 @@ Rotation takes three releases. First, generate a new pair and add its public key
 
 If a private key leaks, every client that still lists it would accept a manifest an attacker signs with it. Delete the leaked secrets, then ship a release that removes its line from `keys.txt` and is signed by another key those clients already trust. Clients that trust only the leaked key cannot verify a release signed by the new key, so tell their users to reinstall from the Releases page.
 
+## Bumping the AppImage runtime
+
+Every AppImage starts with the runtime, the small program that mounts or unpacks the rest. `scripts/appimage-tools.txt` pins one per architecture by SHA-256, and `make package` hands that file to the AppImage step, fails if the step's log shows a runtime download, and fails unless the finished image begins with the pinned file (only the 16 bytes of its `.digest_md5` section may differ, which the AppImage tool fills in). Upstream publishes the runtime only under the moving `continuous` tag, so when upstream replaces the file, the pinned hash no longer matches and the build stops with `sha256 mismatch for runtime-<arch>`. An image already built is not affected. To move to the new runtime:
+
+1. Download `runtime-x86_64`, `runtime-aarch64` and their `.sig` files from `https://github.com/AppImage/type2-runtime/releases/download/continuous/`, and `signing-pubkey.asc` from the root of the `AppImage/type2-runtime` repository.
+2. Verify both signatures in a throwaway keyring: `gpg --homedir <empty dir> --import signing-pubkey.asc`, then `gpg --homedir <empty dir> --verify runtime-<arch>.sig runtime-<arch>` for each. The key's fingerprint was `570C 77AC EA40 C0F1 B758 902C BF96 CCA5 6490 F695` when the current rows were written; a different one needs an explanation from upstream before going on.
+3. Put the two new `sha256sum` values in the `runtime-x86_64` and `runtime-aarch64` rows, and the same values in the manifest test in `scripts/tests/package-linux-test.sh`.
+4. Run `make package`. It must finish, which includes the check that the image embeds the new file.
+5. On the built image, check again what the app relies on the runtime for: `--version` prints with `APPIMAGE_EXTRACT_AND_RUN=1` and without it, `--appimage-extract` unpacks, `--appimage-offset` prints the size of the pinned file, `--appimage-version` names the commit you expect, and the app opens a board given as an argument. The runtime keeps every argument that starts with `--appimage-` for itself, so check that this has not widened to other arguments.
+
 ## Rehearsal
 
 Dispatch a dry run from `master`. It builds the chosen platforms and drafts nothing:

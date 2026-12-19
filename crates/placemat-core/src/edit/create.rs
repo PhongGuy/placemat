@@ -20,8 +20,8 @@ pub(crate) struct Style {
     pub heads: Heads,
 }
 
-/// The side of the box a click makes, centred on the press.
-const CLICK_SIDE: i32 = 100;
+/// The side of the box a click draws, and of a box built without a size or a label.
+pub const DEFAULT_BOX_SIDE: i32 = 100;
 
 /// The shape an arrow end binds to, and where on its outline.
 type Binding = (ElementId, Anchor);
@@ -282,9 +282,9 @@ fn click_box(draft: &mut Element, start: (f64, f64)) -> bool {
     let c = snapped(start);
     match &mut draft.kind {
         Kind::Rect(body) | Kind::Ellipse(body) | Kind::Diamond(body) => {
-            let half = CLICK_SIDE / 2;
+            let half = DEFAULT_BOX_SIDE / 2;
             body.at = Point::new(c.x - half, c.y - half);
-            body.size = Size::new(CLICK_SIDE, CLICK_SIDE);
+            body.size = Size::new(DEFAULT_BOX_SIDE, DEFAULT_BOX_SIDE);
             true
         }
         Kind::Line(_) | Kind::Arrow(_) | Kind::Text(_) | Kind::Freedraw(_) => false,

@@ -21,6 +21,7 @@ mod empty_text;
 mod end_entries;
 mod facing;
 mod fill;
+mod fit;
 mod flip;
 mod handles;
 mod history;

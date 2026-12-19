@@ -6,6 +6,7 @@ pub mod clip;
 mod create;
 mod handle;
 mod history;
+mod new_element;
 mod pen;
 mod resize;
 mod style;
@@ -16,10 +17,12 @@ mod tools;
 use std::collections::{BTreeMap, BTreeSet};
 
 pub use bind::{BIND_DISTANCE_PX, bind_target, facing_anchors};
+pub use create::DEFAULT_BOX_SIDE;
 pub use handle::{
     EDGE_HANDLE_MIN_PX, Geometry, Handle, LineEnd, OUTLINE_GAP_PX, handle_at, handles,
 };
 use history::{Change, Entry, History};
+pub use new_element::{BoxShape, LABEL_FIT_PAD, fit_label};
 pub use style::{FillSet, Mixed, StylePatch, StyleSummary, style_summary};
 pub use text::{TextTarget, editable_text};
 pub use tool::*;

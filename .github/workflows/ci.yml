@@ -26,8 +26,9 @@ env:
   LINUX_BUILD_DEPS: pkg-config libfontconfig-dev libfreetype-dev libwayland-dev libx11-xcb-dev libxkbcommon-x11-dev libvulkan1 libegl1
   # The mingw C compiler that ring needs for the gate's Windows cross-check.
   WINDOWS_CROSS_DEPS: gcc-mingw-w64-x86-64
-  # The shells the completion tests drive; bash is already on the runner.
-  SHELL_TEST_DEPS: zsh fish
+  # The shells the completion tests drive, bash being on the runner already; dash and
+  # shellcheck are for the AppRun suite.
+  SHELL_TEST_DEPS: zsh fish dash shellcheck
 
 jobs:
   gate:

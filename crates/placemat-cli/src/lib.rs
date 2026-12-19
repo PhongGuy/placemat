@@ -11,6 +11,8 @@ use clap::builder::TypedValueParser as _;
 use clap::{CommandFactory as _, ValueEnum as _};
 use placemat_core::export::Format;
 
+pub mod export;
+
 /// Open a Placemat board in the app.
 #[derive(Debug, clap::Parser)]
 #[command(
@@ -171,6 +173,8 @@ pub enum Form {
     Bare,
     /// `placemat open PATH`.
     Open,
+    /// `placemat export BOARD`.
+    Export,
 }
 
 /// Absolute (links unresolved) path of an existing regular file, or why it is refused.
@@ -230,13 +234,16 @@ fn edit_distance(a: &str, b: &str) -> usize {
 /// The text after `placemat: ` for a refusal; `arg` is quoted as typed, with Debug escaping.
 pub fn describe(error: &TargetError, arg: &OsStr, form: Form) -> String {
     match (error, form) {
-        (TargetError::Missing(_), Form::Open) => format!("no such file {arg:?}"),
+        (TargetError::Missing(_), Form::Open | Form::Export) => format!("no such file {arg:?}"),
         (TargetError::Missing(_), Form::Bare) => {
             // Only the bare form can be a mistyped subcommand.
             let hint = nearest_subcommand(arg)
                 .map(|name| format!("; did you mean '{name}'?"))
                 .unwrap_or_default();
             format!("no such file or command {arg:?}{hint}")
+        }
+        (TargetError::Folder(_), Form::Export) => {
+            format!("{arg:?} is a folder; export takes one .board file")
         }
         (TargetError::Folder(_), _) => {
             format!("{arg:?} is a folder; folders open with pages, name a .board file")

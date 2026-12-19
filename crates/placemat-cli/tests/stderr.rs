@@ -61,10 +61,11 @@ mod unwritable {
     }
 
     fn sinks() -> Vec<(&'static str, Stdio)> {
-        let mut sinks = vec![("closed pipe", closed_pipe())];
+        let closed = ("closed pipe", closed_pipe());
         #[cfg(target_os = "linux")]
-        sinks.push(("/dev/full", full_device()));
-        sinks
+        return vec![closed, ("/dev/full", full_device())];
+        #[cfg(not(target_os = "linux"))]
+        vec![closed]
     }
 
     fn export(dir: &std::path::Path, args: &[&str], sink: Stdio) -> Output {

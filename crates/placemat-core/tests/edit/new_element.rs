@@ -34,10 +34,10 @@ fn a_box(shape: BoxShape, size: Option<(i32, i32)>, label: Option<&str>) -> NewE
 }
 
 fn boxed(e: &Element) -> &Boxed {
-    match &e.kind {
-        Kind::Rect(b) | Kind::Ellipse(b) | Kind::Diamond(b) => b,
-        other => panic!("not a box: {other:?}"),
-    }
+    let (Kind::Rect(b) | Kind::Ellipse(b) | Kind::Diamond(b)) = &e.kind else {
+        panic!("not a box: {:?}", e.kind);
+    };
+    b
 }
 
 /// The limit a refused build names.
@@ -71,7 +71,9 @@ fn a_bare_box_is_the_default_square_in_the_default_style() {
             Kind::Rect(_) => "rect",
             Kind::Ellipse(_) => "ellipse",
             Kind::Diamond(_) => "diamond",
-            other => panic!("{other:?}"),
+            Kind::Line(_) | Kind::Arrow(_) | Kind::Text(_) | Kind::Freedraw(_) | _ => {
+                panic!("{:?}", e.kind)
+            }
         };
         assert_eq!(got, want);
         let b = boxed(&e);

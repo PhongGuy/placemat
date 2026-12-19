@@ -27,6 +27,7 @@ mod handles;
 mod history;
 mod insert;
 mod memory;
+mod mint;
 mod pen;
 mod pen_draft;
 mod pen_limits;

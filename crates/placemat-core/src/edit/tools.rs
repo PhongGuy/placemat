@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use super::create::{self, CreateTool, Reach, Style};
+use super::new_element::mint;
 use super::pen::PenTool;
 use super::style::{self, FillSet, Mixed, StylePatch, StyleSummary};
 use super::text::box_under;
@@ -232,16 +233,11 @@ impl Tools {
         if doc.is_read_only() {
             return Effect::None;
         }
-        let board = doc.board();
-        let z = match board.next_z() {
-            Ok(z) => z,
-            Err(limit) => return Effect::Refused(limit),
-        };
-        let (id, seed) = (self.rng.element_id(board), self.rng.seed());
         let body = Kind::Text(Text::new(snapped(at), String::new()));
-        let mut draft = Element::new(id, seed, z, body);
-        draft.stroke = self.style.stroke;
-        Effect::EditText(TextTarget::New(Box::new(draft)))
+        match mint(doc.board(), &mut self.rng, body, self.style.stroke) {
+            Ok(draft) => Effect::EditText(TextTarget::New(Box::new(draft))),
+            Err(limit) => Effect::Refused(limit),
+        }
     }
 
     /// Cancels a drawing or stroke in progress and keeps its tool; an idle creation tool

@@ -1,10 +1,10 @@
-//! Building blocks for a new element outside a pointer gesture: the size of a box that holds
-//! its label.
+//! Building blocks for a new element: the one step that gives it its id, seed and paint key,
+//! and the size of a box that holds its label.
 
 use std::f64::consts::SQRT_2;
 
 use super::DEFAULT_BOX_SIDE;
-use crate::board::{COORD_MAX, LABEL_FONT, Size};
+use crate::board::{Board, COORD_MAX, Element, Kind, LABEL_FONT, LimitReached, Rng, Size, Stroke};
 use crate::scene::{TextMeasure, label_size};
 use crate::text::normalise_newlines;
 
@@ -45,4 +45,19 @@ pub fn fit_label(shape: BoxShape, label: &str, m: &dyn TextMeasure) -> Size {
     };
     let (w, h) = label_size(&label, m);
     Size::new(side(w, DEFAULT_BOX_SIDE), side(h, 1))
+}
+
+/// A new element of `kind` in `stroke`: the paint key is checked before `rng` moves, then the
+/// id is drawn, then the seed.
+pub(super) fn mint(
+    board: &Board,
+    rng: &mut Rng,
+    kind: Kind,
+    stroke: Stroke,
+) -> Result<Element, LimitReached> {
+    let z = board.next_z()?;
+    let (id, seed) = (rng.element_id(board), rng.seed());
+    let mut element = Element::new(id, seed, z, kind);
+    element.stroke = stroke;
+    Ok(element)
 }

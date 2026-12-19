@@ -1,6 +1,7 @@
 //! Drawing a new shape. A press draws the shape's id, seed and paint key at once, a drag
 //! reshapes the draft, and the release commits that same draft as one insert.
 
+use super::new_element::mint;
 use super::tool::past_threshold;
 use super::{Document, Edit, Effect, ToolKind, bind_target, snapped};
 use crate::board::{
@@ -95,15 +96,10 @@ impl CreateTool {
         let Some(body) = shape(kind, at, style) else {
             return Effect::None;
         };
-        let board = doc.board();
-        // The key is checked first so a refused press leaves the rng where it was.
-        let z = match board.next_z() {
-            Ok(z) => z,
+        let draft = match mint(doc.board(), rng, body, style.stroke) {
+            Ok(draft) => draft,
             Err(limit) => return Effect::Refused(limit),
         };
-        let (id, seed) = (rng.element_id(board), rng.seed());
-        let mut draft = Element::new(id, seed, z, body);
-        draft.stroke = style.stroke;
         let from = if kind == ToolKind::Arrow {
             r.target(at, no_bind, None)
         } else {

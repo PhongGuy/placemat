@@ -3,7 +3,7 @@
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
-use placemat_cli::export::{Refusal, check_existing, check_output, decide};
+use placemat_cli::export::{Refusal, check_output, decide, plan_output};
 use placemat_core::export::Format;
 
 use crate::export_bin::{BOX, folder, names, run, stderr};
@@ -11,6 +11,11 @@ use crate::export_bin::{BOX, folder, names, run, stderr};
 /// What a guard said, as the text after `placemat: ` and the exit code; `None` when it passed.
 fn said(result: Result<(), Refusal>) -> Option<(String, u8)> {
     result.err().map(|r| (r.to_string(), r.exit_code()))
+}
+
+/// The judgement of the file a write to `out` would replace, without the path it settles.
+fn check_existing(out: &Path, board: &Path) -> Result<(), Refusal> {
+    plan_output(out, board).map(drop)
 }
 
 fn usage(text: String) -> Option<(String, u8)> {

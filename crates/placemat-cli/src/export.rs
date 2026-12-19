@@ -267,8 +267,9 @@ fn is_board_name(path: &Path) -> bool {
 
 /// A typed or default output name, judged before anything is rendered. In order: empty
 /// (`EmptyOutput`); an existing folder, links followed (`OutputIsFolder`); ends in a path
-/// separator with no folder there (`MissingFolder`); is named `.board` or has that extension, any case (`OutputIsBoard`);
-/// its parent, `.` for a bare name, is not an existing folder (`NoFolder`).
+/// separator with no folder there (`MissingFolder`); is named `.board` or has that extension,
+/// any case (`OutputIsBoard`); its parent, `.` for a bare name, is not an existing folder
+/// (`NoFolder`).
 pub fn check_output(out: &Path) -> Result<(), Refusal> {
     let text = out.as_os_str();
     // `Path::extension` ignores a closing separator, so `x.board/` must be a folder first.
@@ -295,11 +296,6 @@ pub fn check_output(out: &Path) -> Result<(), Refusal> {
             Err(Refusal::NoFolder(text.to_owned()))
         }
     }
-}
-
-/// The file a write to `out` would replace, judged against `board`; see [`plan_output`].
-pub fn check_existing(out: &Path, board: &Path) -> Result<(), Refusal> {
-    plan_output(out, board).map(drop)
 }
 
 /// Settles where a write to `out` goes, once, and judges that path against `board`. A link that

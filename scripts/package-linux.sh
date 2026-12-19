@@ -41,6 +41,19 @@ seed_tools() {
   done <"$manifest"
 }
 
+# Install Placemat's own AppRun SCRIPT as the AppRun-ARCH that cargo-packager copies into the
+# AppDir, mode 755, over whatever an earlier build left there.
+seed_apprun() {
+  local script=$1 arch=$2
+  local dest_dir="${XDG_CACHE_HOME:-$HOME/.cache}/.cargo-packager/AppImage"
+  if [[ ! -f $script ]]; then
+    echo "package-linux: no AppRun script at $script" >&2
+    return 1
+  fi
+  mkdir -p "$dest_dir" || return 1
+  install -m 0755 "$script" "$dest_dir/AppRun-$arch"
+}
+
 # Validate OUT and empty it of earlier artifacts only. OUT must be a dedicated directory
 # strictly inside ROOT that is neither ROOT nor HOME; nothing else is ever deleted.
 prepare_out_dir() {
@@ -423,6 +436,7 @@ main() {
   # A bad tool pin or an unaccepted licence fails here, before the long release build;
   # the fetch is needed because cargo-about runs offline.
   seed_tools "$root/scripts/appimage-tools.txt" "$(uname -m)"
+  seed_apprun "$root/scripts/AppRun" "$(uname -m)"
   local version
   version=$("$cargo" pkgid -p placemat-app)
   version=${version##*[#@]}

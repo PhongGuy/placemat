@@ -373,6 +373,54 @@ test_verify_checks_the_runtime_after_the_image_runs() {
     fail "verify_packages does not check the AppImage's runtime"
 }
 
+test_the_manifest_no_longer_pins_an_apprun() {
+  local manifest
+  manifest=$(dirname "${BASH_SOURCE[0]}")/../appimage-tools.txt
+  if grep -qiE 'AppRun|apprun-old' "$manifest"; then fail "the manifest still names an AppRun: $(grep -iE 'AppRun|apprun-old' "$manifest")"; fi
+  [[ $(grep -cvE '^(#|$)' "$manifest") == 6 ]] || fail "want three pinned tools per architecture: $(grep -cvE '^(#|$)' "$manifest") rows"
+}
+
+test_seed_apprun_installs_the_script_under_the_packager_s_name() {
+  local d=$WORK/apprun-seed dest msg
+  dest=$d/cache/.cargo-packager/AppImage/AppRun-$(uname -m)
+  mkdir -p "$d/cache/.cargo-packager/AppImage"
+  printf '#!/bin/sh\necho ours\n' >"$d/AppRun"
+  chmod 644 "$d/AppRun"
+  # An earlier build's pinned binary, with the mode seed_tools gave it.
+  printf 'apprun-old' >"$dest"
+  chmod 764 "$dest"
+  XDG_CACHE_HOME=$d/cache seed_apprun "$d/AppRun" "$(uname -m)" || fail "seed_apprun failed"
+  cmp -s "$d/AppRun" "$dest" || fail "the earlier AppRun was not replaced by the script"
+  [[ $(stat -c %a "$dest") == 755 ]] || fail "seeded AppRun has mode $(stat -c %a "$dest"), want 755"
+  rm -rf "$d/cache"
+  XDG_CACHE_HOME=$d/cache seed_apprun "$d/AppRun" "$(uname -m)" || fail "seed_apprun failed without a tools folder"
+  [[ -f $dest ]] || fail "seed_apprun did not make the tools folder"
+  rm -f "$dest"
+  if msg=$(XDG_CACHE_HOME=$d/cache seed_apprun "$d/no-such-script" "$(uname -m)" 2>&1); then fail "a missing script was seeded"; fi
+  [[ $msg == *"no AppRun script at $d/no-such-script"* ]] || fail "missing-script message: $msg"
+  [[ ! -e $dest ]] || fail "a missing script left an AppRun behind"
+}
+
+test_seed_tools_then_seed_apprun_leaves_ours_in_place() {
+  local d=$WORK/apprun-order dest
+  seeded_runtime "$d" >/dev/null || fail "seeding failed"
+  dest=$d/cache/.cargo-packager/AppImage/AppRun-$(uname -m)
+  printf '#!/bin/sh\n' >"$d/AppRun"
+  XDG_CACHE_HOME=$d/cache seed_apprun "$d/AppRun" "$(uname -m)" || fail "seed_apprun failed"
+  XDG_CACHE_HOME=$d/cache seed_tools "$d/manifest" "$(uname -m)" || fail "a second seed_tools failed"
+  cmp -s "$d/AppRun" "$dest" || fail "seed_tools disturbed the seeded AppRun"
+}
+
+test_main_seeds_the_apprun_after_the_tools_and_before_packaging() {
+  local sh tools apprun package
+  sh=$(dirname "${BASH_SOURCE[0]}")/../package-linux.sh
+  tools=$(grep -n '^  seed_tools "\$root/scripts/appimage-tools.txt" "\$(uname -m)"$' "$sh" | cut -d: -f1 || true)
+  apprun=$(grep -n '^  seed_apprun "\$root/scripts/AppRun" "\$(uname -m)"$' "$sh" | cut -d: -f1 || true)
+  package=$(grep -n '^  package_app "\$out"$' "$sh" | cut -d: -f1 || true)
+  [[ -n $tools && -n $apprun && -n $package && $tools -lt $apprun && $apprun -lt $package ]] ||
+    fail "main does not seed the tools, then the AppRun, then package (lines '$tools' '$apprun' '$package')"
+}
+
 for t in $(declare -F | awk '{print $3}' | grep '^test_'); do "$t"; done
 if ((FAILS > 0)); then echo "$FAILS failure(s)" >&2; exit 1; fi
 echo "package-linux-test: ok"

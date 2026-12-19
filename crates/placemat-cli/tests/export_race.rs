@@ -8,6 +8,7 @@ use std::path::Path;
 use placemat_cli::export::{Output, plan_output};
 
 use crate::export_bin::{BOX, folder, names};
+use crate::export_guards::make_read_only;
 
 /// `sub/`, the board being exported, another board, a board stored as `plan.txt`, an old image.
 fn files() -> tempfile::TempDir {
@@ -110,6 +111,16 @@ fn a_plain_file_that_appeared_meanwhile_is_replaced() {
     fs::write(d.join("new.png"), "someone else's").unwrap();
     output.write(&d.join("plan.board"), b"image").unwrap();
     assert_eq!(fs::read(d.join("new.png")).unwrap(), b"image");
+}
+
+#[test]
+fn an_image_made_read_only_meanwhile_is_refused() {
+    let dir = files();
+    let d = dir.path();
+    let output = planned(d, "old.png");
+    make_read_only(&d.join("old.png"));
+    refused(d, &output);
+    assert_eq!(fs::read(d.join("old.png")).unwrap(), b"old");
 }
 
 #[test]

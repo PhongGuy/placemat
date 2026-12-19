@@ -54,6 +54,8 @@ pub enum Refusal {
     IsTheBoard(OsString),
     /// The output is a link to nothing.
     Unwritable(OsString),
+    /// The output exists and is read-only.
+    ReadOnly(OsString),
     /// The output no longer leads where it led before the render, or leads to the board now.
     Changed(OsString),
     /// The write itself failed.
@@ -69,7 +71,7 @@ impl Refusal {
     /// The process exit status: 1 for a failed write, 2 for every usage error.
     pub fn exit_code(&self) -> u8 {
         match self {
-            Self::Unwritable(_) | Self::Changed(_) | Self::Save { .. } => 1,
+            Self::Unwritable(_) | Self::ReadOnly(_) | Self::Changed(_) | Self::Save { .. } => 1,
             _ => 2,
         }
     }
@@ -107,6 +109,7 @@ impl fmt::Display for Refusal {
             }
             Self::IsTheBoard(out) => write!(f, "{out:?} is the board itself; name another file"),
             Self::Unwritable(out) => write!(f, "cannot write {out:?}: {}", SaveError::NotAFile),
+            Self::ReadOnly(out) => write!(f, "{out:?} is read-only"),
             Self::Changed(out) => write!(
                 f,
                 "{out:?} changed while the image was being made; nothing was written"
@@ -170,12 +173,13 @@ pub struct Output {
 
 impl Output {
     /// Judges the output again, after the render: `Changed` when `typed` no longer leads to
-    /// `target`, or `target` is now a folder, a link, or `board` itself.
+    /// `target`, or `target` is now a folder, a link, read-only, or `board` itself.
     pub fn recheck(&self, board: &Path) -> Result<(), Refusal> {
         let leads_here = write_target(&self.typed).is_ok_and(|now| now == self.target);
         // Nothing there yet is fine; anything but a plain file would not be replaced by one.
         let replaceable = fs::symlink_metadata(&self.target).map_or(true, |meta| meta.is_file());
-        if leads_here && replaceable && !same_file(&self.target, board) {
+        let is_board = same_file(&self.target, board);
+        if leads_here && replaceable && !is_board && !read_only(&self.target) {
             Ok(())
         } else {
             Err(Refusal::Changed(self.typed.as_os_str().to_owned()))
@@ -265,7 +269,8 @@ pub fn check_existing(out: &Path, board: &Path) -> Result<(), Refusal> {
 
 /// Settles where a write to `out` goes, once, and judges that path against `board`. A link that
 /// cannot be followed: `Unwritable`. The path has a `.board` extension or is named exactly
-/// `.board`, any case: `LinkToBoard`. It is `board`, hard links included: `IsTheBoard`.
+/// `.board`, any case: `LinkToBoard`. It is `board`, hard links included: `IsTheBoard`. It is
+/// read-only, which a rename would not respect: `ReadOnly`.
 pub fn plan_output(out: &Path, board: &Path) -> Result<Output, Refusal> {
     let named = || out.as_os_str().to_owned();
     let target = write_target(out).map_err(|error| {
@@ -284,10 +289,18 @@ pub fn plan_output(out: &Path, board: &Path) -> Result<Output, Refusal> {
     if same_file(&target, board) {
         return Err(Refusal::IsTheBoard(named()));
     }
+    if read_only(&target) {
+        return Err(Refusal::ReadOnly(named()));
+    }
     Ok(Output {
         typed: out.to_path_buf(),
         target,
     })
+}
+
+/// Whether a file is there with no write bit or, on Windows, with the read-only attribute.
+fn read_only(path: &Path) -> bool {
+    fs::metadata(path).is_ok_and(|meta| meta.permissions().readonly())
 }
 
 /// Whether two paths name one file, hard links included; an error on the way is not a match,

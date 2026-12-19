@@ -317,3 +317,43 @@ fn a_link_to_nothing_exits_1() {
         "the link's target was created"
     );
 }
+
+/// Marks `path` read-only: no write bit on Unix, the read-only attribute on Windows.
+pub fn make_read_only(path: &Path) {
+    let mut permissions = std::fs::metadata(path).unwrap().permissions();
+    permissions.set_readonly(true);
+    std::fs::set_permissions(path, permissions).unwrap();
+}
+
+#[test]
+fn a_read_only_image_is_not_replaced() {
+    let dir = files();
+    let d = dir.path();
+    let out = d.join("old.svg");
+    make_read_only(&out);
+    let want = Some((format!("{out:?} is read-only"), 1));
+    assert_eq!(said(check_existing(&out, &d.join("plan.board"))), want);
+    // Being the board is the graver finding, so it is the one named.
+    make_read_only(&d.join("plan.txt"));
+    let board = d.join("plan.txt");
+    assert_eq!(said(check_existing(&board, &board)), itself(&board));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_read_only_output_exits_1_typed_or_through_a_link() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = folder(&[("plan.board", BOX), ("locked.png", "old")]);
+    let d = dir.path();
+    let locked = d.join("locked.png");
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o444)).unwrap();
+    std::os::unix::fs::symlink(&locked, d.join("alias.png")).unwrap();
+    let before = names(d);
+    for name in ["locked.png", "alias.png"] {
+        let out = run(d, &["plan.board", "-o", name]);
+        assert_eq!(out.status.code(), Some(1), "{name}");
+        assert_eq!(stderr(&out), format!("placemat: {name:?} is read-only\n"));
+    }
+    assert_eq!(std::fs::read(&locked).unwrap(), b"old");
+    assert_eq!(names(d), before);
+}

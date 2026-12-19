@@ -24,7 +24,7 @@ You need Rust 1.100 or newer, a C compiler, and on Linux the system libraries li
 
     make
 
-That installs `placemat-app` and the `placemat` command line that starts it in `~/.cargo/bin` (or `PREFIX=<dir>` for `<dir>/bin`) and, on Linux, adds a desktop entry and icons under `~/.local/share`. `make uninstall` removes them.
+That installs `placemat-app` and the `placemat` command line that starts it in `~/.cargo/bin` (or `PREFIX=<dir>` for `<dir>/bin`) and, on Linux, adds a desktop entry and icons under `~/.local/share`. When that `bin` folder is not on your `PATH`, the install ends by telling you the line to add to your shell's startup file. `make uninstall` removes them.
 
 Up to 0.2.0 a source install was one binary named `placemat`. To move over, run `make` from the new checkout: it installs `placemat-app`, replaces the old launcher entry with `placemat-app.desktop`, asks cargo which package owns `placemat`, and replaces the one an earlier Placemat source install left with the command line, saying so. A `placemat` that belongs to another cargo package, or that cargo did not install, is never overwritten: the install stops with a message that says which it is and what to do, and the app and its launcher entry are already in place by then. `make uninstall` removes every Placemat source install cargo has on record, whatever version or checkout it came from.
 

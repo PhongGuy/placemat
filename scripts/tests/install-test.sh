@@ -407,6 +407,101 @@ test_uninstall_removes_what_the_single_binary_install_left() {
   done
 }
 
+# Run install.sh ACTION in DIR with cargo skipped and PATH_VALUE as the whole PATH, a home in
+# DIR/home, a bash login shell and no install root set; further arguments are environment.
+# Standard output goes to DIR/out and standard error to DIR/err.
+hint_run() {
+  local dir=$1 action=$2 path=$3
+  shift 3
+  mkdir -p "$dir"
+  (cd "$dir" && env -u PREFIX -u PLACEMAT_PREFIX -u CARGO_HOME -u CARGO_INSTALL_ROOT \
+    PLACEMAT_INSTALL_SKIP_CARGO=1 XDG_DATA_HOME="$dir/data" HOME="$dir/home" SHELL=/bin/bash \
+    PATH="$path" "$@" bash "$INSTALL_SH" "$action" >"$dir/out" 2>"$dir/err" </dev/null)
+}
+TOOLS=/usr/bin:/bin
+
+# hinted DIR BIN LINE: the output is the install message, then the two lines of the hint with
+# LINE as the second, and nothing else.
+hinted() {
+  local d=$1 want
+  want="Installed placemat in $2, with a desktop entry at $d/data/applications/placemat-app.desktop.
+$2 is not on PATH. To use the placemat command, add this line to your shell's startup file:
+$3"
+  [[ $(cat "$d/out") == "$want" ]] || fail "$d: output: $(cat "$d/out" "$d/err")"
+}
+# The install said where it went and nothing about PATH.
+not_hinted() {
+  [[ $(wc -l <"$1/out") == 1 ]] || fail "$1: more than the install message: $(cat "$1/out")"
+  ! grep -q 'PATH' "$1/out" "$1/err" || fail "$1: a hint was printed: $(cat "$1/out" "$1/err")"
+}
+
+test_path_hint_is_absent_when_the_bin_folder_is_on_path() {
+  local d=$WORK/hint-on
+  hint_run "$d" install "$TOOLS:$d/home/.cargo/bin" || { fail "install failed: $(cat "$d/err")"; return; }
+  not_hinted "$d"
+}
+
+test_path_hint_is_absent_when_the_path_entry_ends_in_a_slash() {
+  local d=$WORK/hint-slash
+  hint_run "$d" install "$d/home/.cargo/bin//:$TOOLS" || { fail "install failed: $(cat "$d/err")"; return; }
+  not_hinted "$d"
+}
+
+test_path_hint_names_the_line_to_add() {
+  local d=$WORK/hint-off
+  # A folder that only starts with the bin folder's name is a different folder.
+  hint_run "$d" install "$TOOLS:$d/home/.cargo/bin2:$d/home/.cargo" || { fail "install failed: $(cat "$d/err")"; return; }
+  hinted "$d" "$d/home/.cargo/bin" "  export PATH=\"$d/home/.cargo/bin:\$PATH\""
+  [[ ! -s $d/err ]] || fail "the hint went to standard error: $(cat "$d/err")"
+}
+
+test_path_hint_follows_a_prefix_install() {
+  local d=$WORK/hint-prefix
+  hint_run "$d" install "$TOOLS:$d/home/.cargo/bin" PLACEMAT_PREFIX=pre || { fail "install failed: $(cat "$d/err")"; return; }
+  hinted "$d" "$d/pre/bin" "  export PATH=\"$d/pre/bin:\$PATH\""
+  hint_run "$d" install "$d/pre/bin:$TOOLS" PLACEMAT_PREFIX=pre || { fail "install failed: $(cat "$d/err")"; return; }
+  not_hinted "$d"
+}
+
+test_path_hint_escapes_the_folder_for_a_double_quoted_string() {
+  local d=$WORK/hint-quoting
+  hint_run "$d" install "$TOOLS" PLACEMAT_PREFIX='my "odd" $dir `x` b\s' || { fail "install failed: $(cat "$d/err")"; return; }
+  hinted "$d" "$d/my \"odd\" \$dir \`x\` b\\s/bin" \
+    "  export PATH=\"$d/my \\\"odd\\\" \\\$dir \\\`x\\\` b\\\\s/bin:\$PATH\""
+}
+
+test_path_hint_speaks_fish_to_a_fish_user() {
+  local d=$WORK/hint-fish
+  hint_run "$d" install "$TOOLS" SHELL=/usr/bin/fish PLACEMAT_PREFIX="it's a b\\s" || { fail "install failed: $(cat "$d/err")"; return; }
+  hinted "$d" "$d/it's a b\\s/bin" "  fish_add_path '$d/it\\'s a b\\\\s/bin'"
+}
+
+test_path_hint_treats_an_empty_path_entry_as_no_match() {
+  local d=$WORK/hint-empty
+  hint_run "$d" install "::$TOOLS:" || { fail "install failed: $(cat "$d/err")"; return; }
+  hinted "$d" "$d/home/.cargo/bin" "  export PATH=\"$d/home/.cargo/bin:\$PATH\""
+  hint_run "$d" install "::$TOOLS::$d/home/.cargo/bin" || { fail "install failed: $(cat "$d/err")"; return; }
+  not_hinted "$d"
+}
+
+test_path_hint_is_printed_on_macos() {
+  local d=$WORK/hint-mac os
+  os=$(fake_os Darwin)
+  hint_run "$d" install "$os:$TOOLS" || { fail "macOS install failed: $(cat "$d/err")"; return; }
+  [[ $(cat "$d/out") == "Installed placemat in $d/home/.cargo/bin; the .app bundle comes with the release milestone.
+$d/home/.cargo/bin is not on PATH. To use the placemat command, add this line to your shell's startup file:
+  export PATH=\"$d/home/.cargo/bin:\$PATH\"" ]] || fail "macOS output: $(cat "$d/out" "$d/err")"
+  hint_run "$d" install "$os:$TOOLS:$d/home/.cargo/bin" || { fail "macOS install failed: $(cat "$d/err")"; return; }
+  not_hinted "$d"
+}
+
+test_uninstall_prints_no_path_hint() {
+  local d=$WORK/hint-uninstall
+  hint_run "$d" uninstall "$TOOLS" || { fail "uninstall failed: $(cat "$d/err")"; return; }
+  [[ $(cat "$d/out") == "Uninstalled placemat." ]] || fail "uninstall output: $(cat "$d/out")"
+  [[ ! -s $d/err ]] || fail "uninstall wrote to standard error: $(cat "$d/err")"
+}
+
 for t in $(declare -F | awk '{print $3}' | grep '^test_'); do "$t"; done
 if ((FAILS > 0)); then echo "$FAILS failure(s)" >&2; exit 1; fi
 echo "install-test: ok"

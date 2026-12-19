@@ -148,6 +148,39 @@ uninstall_packages() {
   return "$failed"
 }
 
+# Whether $bin is an entry of PATH, compared as text once trailing slashes are dropped. An empty
+# entry means the current directory and never matches.
+bin_on_path() {
+  local want=$bin rest=${PATH:-}: entry
+  while [ "${want%/}" != "$want" ]; do want=${want%/}; done
+  while [ -n "$rest" ]; do
+    entry=${rest%%:*}
+    rest=${rest#*:}
+    [ -n "$entry" ] || continue
+    while [ "${entry%/}" != "$entry" ]; do entry=${entry%/}; done
+    [ "$entry" != "$want" ] || return 0
+  done
+  return 1
+}
+
+# Without $bin on PATH the `placemat` command is not found, so say the line that adds it, quoted
+# so it is right when pasted: for fish in single quotes, for the others in double quotes.
+path_hint() {
+  local quoted shell=${SHELL:-}
+  ! bin_on_path || return 0
+  echo "$bin is not on PATH. To use the placemat command, add this line to your shell's startup file:"
+  quoted=${bin//\\/\\\\}
+  if [ "${shell##*/}" = fish ]; then
+    quoted=${quoted//\'/\\\'}
+    echo "  fish_add_path '$quoted'"
+  else
+    quoted=${quoted//\"/\\\"}
+    quoted=${quoted//\$/\\\$}
+    quoted=${quoted//\`/\\\`}
+    echo "  export PATH=\"$quoted:\$PATH\""
+  fi
+}
+
 os=$(uname -s)
 if [ "$os" != Linux ] && [ "$os" != Darwin ]; then
   echo "install.sh: $os is not supported; only Linux and macOS are" >&2
@@ -163,6 +196,7 @@ if [ "$action" = install ]; then
   if [ "$os" = Darwin ]; then
     install_command_line
     echo "Installed placemat in $bin; the .app bundle comes with the release milestone."
+    path_hint || true
     exit 0
   fi
   mkdir -p "$(dirname "$desktop")"
@@ -187,6 +221,7 @@ EOF
   # a launcher item that starts the app just installed.
   install_command_line
   echo "Installed placemat in $bin, with a desktop entry at $desktop."
+  path_hint || true
 else
   # A failed removal is reported after the entries are gone, and nothing claims success.
   cargo_failed=0

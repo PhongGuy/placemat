@@ -33,6 +33,8 @@ pub enum Refusal {
     OutputIsBoard(OsString),
     /// The output's folder does not exist.
     NoFolder(OsString),
+    /// The output ends in a path separator and no folder is there.
+    MissingFolder(OsString),
     /// No `-f`, and the output's extension names no format.
     UnknownFormat(OsString),
     /// `-f` names one format and the output's extension another.
@@ -85,6 +87,7 @@ impl fmt::Display for Refusal {
                 write!(f, "{out:?} is a board; an export never replaces one")
             }
             Self::NoFolder(out) => write!(f, "no folder to write {out:?} in"),
+            Self::MissingFolder(out) => write!(f, "no folder {out:?}; name the file to write"),
             Self::UnknownFormat(out) => write!(
                 f,
                 "cannot tell the format of {out:?}; end it in .svg or .png, or pass -f"
@@ -224,8 +227,8 @@ fn is_board_name(path: &Path) -> bool {
 }
 
 /// A typed or default output name, judged before anything is rendered. In order: empty
-/// (`EmptyOutput`); ends in a path separator or is an existing folder, links followed
-/// (`OutputIsFolder`); is named `.board` or has that extension, any case (`OutputIsBoard`);
+/// (`EmptyOutput`); an existing folder, links followed (`OutputIsFolder`); ends in a path
+/// separator with no folder there (`MissingFolder`); is named `.board` or has that extension, any case (`OutputIsBoard`);
 /// its parent, `.` for a bare name, is not an existing folder (`NoFolder`).
 pub fn check_output(out: &Path) -> Result<(), Refusal> {
     let text = out.as_os_str();
@@ -236,8 +239,10 @@ pub fn check_output(out: &Path) -> Result<(), Refusal> {
         .is_some_and(|byte| std::path::is_separator(char::from(*byte)));
     if text.is_empty() {
         Err(Refusal::EmptyOutput)
-    } else if closing_separator || out.is_dir() {
+    } else if out.is_dir() {
         Err(Refusal::OutputIsFolder(text.to_owned()))
+    } else if closing_separator {
+        Err(Refusal::MissingFolder(text.to_owned()))
     } else if is_board_name(out) {
         Err(Refusal::OutputIsBoard(text.to_owned()))
     } else {

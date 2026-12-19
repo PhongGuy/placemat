@@ -60,13 +60,23 @@ fn an_output_is_refused_in_the_table_s_order() {
     assert_eq!(said(check_output(Path::new(""))), empty);
     let separator = std::path::MAIN_SEPARATOR.to_string();
     let folders = [
-        with_tail(&d.join("new"), "/"),
-        with_tail(&d.join("new"), &separator),
-        with_tail(&d.join("x.board"), "/"),
         d.join("sub"),
+        with_tail(&d.join("sub"), "/"),
+        with_tail(&d.join("sub"), &separator),
     ];
     for out in folders {
         let want = usage(format!("{out:?} is a folder; name the file to write"));
+        assert_eq!(said(check_output(&out)), want, "{out:?}");
+    }
+    // A closing separator names a folder; one that is not there is said to be missing.
+    let missing = [
+        with_tail(&d.join("new"), "/"),
+        with_tail(&d.join("new"), &separator),
+        with_tail(&d.join("x.board"), "/"),
+        with_tail(&d.join("old.svg"), "/"),
+    ];
+    for out in missing {
+        let want = usage(format!("no folder {out:?}; name the file to write"));
         assert_eq!(said(check_output(&out)), want, "{out:?}");
     }
     let boards = [
@@ -224,10 +234,14 @@ fn guarded_outputs_exit_2_and_write_nothing() {
     // The default name of `pic.board` is taken by a folder.
     std::fs::create_dir(dir.path().join("pic.svg")).unwrap();
     let before = names(dir.path());
-    let rows: [(&[&str], &str); 5] = [
+    let rows: [(&[&str], &str); 6] = [
         (
             &["plan.board", "-o", "sub/"],
             r#""sub/" is a folder; name the file to write"#,
+        ),
+        (
+            &["plan.board", "-o", "nd/"],
+            r#"no folder "nd/"; name the file to write"#,
         ),
         (
             &["plan.board", "-o", "x.BOARD"],

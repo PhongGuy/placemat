@@ -4,9 +4,9 @@ use std::ffi::OsString;
 
 use clap::Parser as _;
 use clap::error::ErrorKind;
-use placemat_cli::{Cli, Command};
+use placemat_cli::{Cli, Command, Shell};
 
-const HIDDEN: [&str; 4] = ["completions", "export", "mcp", "update"];
+const HIDDEN: [&str; 3] = ["export", "mcp", "update"];
 
 fn parse(list: &[&str]) -> Result<Cli, clap::Error> {
     Cli::try_parse_from(std::iter::once("placemat").chain(list.iter().copied()))
@@ -92,7 +92,57 @@ fn a_hidden_word_swallows_everything_after_it() {
 }
 
 #[test]
-fn help_lists_open_and_hides_the_rest() {
+fn completions_takes_one_of_three_shells() {
+    let rows = [
+        ("bash", Shell::Bash),
+        ("fish", Shell::Fish),
+        ("zsh", Shell::Zsh),
+    ];
+    for (name, shell) in rows {
+        let cli = parse(&["completions", name]).unwrap();
+        let command = cli.command.unwrap();
+        assert_eq!(command, Command::Completions { shell }, "{name}");
+        assert_eq!(command.unavailable(), None, "{name}");
+        assert_eq!(cli.path, None, "{name}");
+    }
+}
+
+#[test]
+fn completions_without_a_known_shell_is_a_usage_error() {
+    let rows: [(&[&str], ErrorKind); 6] = [
+        (&["completions"], ErrorKind::MissingRequiredArgument),
+        (&["completions", "tcsh"], ErrorKind::InvalidValue),
+        (&["completions", "powershell"], ErrorKind::InvalidValue),
+        (&["completions", "elvish"], ErrorKind::InvalidValue),
+        (&["completions", "Bash"], ErrorKind::InvalidValue),
+        (&["completions", "bash", "zsh"], ErrorKind::UnknownArgument),
+    ];
+    for (row, kind) in rows {
+        let error = parse(row).unwrap_err();
+        assert_eq!(error.kind(), kind, "{row:?}");
+        assert_eq!(error.exit_code(), 2, "{row:?}");
+        assert!(error.use_stderr(), "{row:?}");
+    }
+}
+
+#[test]
+fn help_for_completions_names_the_shells() {
+    for row in [&["help", "completions"][..], &["completions", "--help"]] {
+        let help = parse(row).unwrap_err();
+        assert_eq!(help.kind(), ErrorKind::DisplayHelp, "{row:?}");
+        assert_eq!(help.exit_code(), 0, "{row:?}");
+        let text = help.to_string();
+        assert!(text.contains("Print a shell completion script"), "{text}");
+        assert!(text.contains("<SHELL>"), "{text}");
+        assert!(!text.contains("Not available"), "{text}");
+        for shell in ["bash", "fish", "zsh"] {
+            assert!(text.contains(shell), "{shell} is not named:\n{text}");
+        }
+    }
+}
+
+#[test]
+fn help_lists_open_and_completions_and_hides_the_rest() {
     for row in [&["--help"][..], &["-h"], &["help"]] {
         let help = parse(row).unwrap_err();
         assert_eq!(help.kind(), ErrorKind::DisplayHelp, "{row:?}");
@@ -101,6 +151,11 @@ fn help_lists_open_and_hides_the_rest() {
         assert!(text.contains("Usage: placemat"), "{text}");
         assert!(
             text.lines().any(|l| l.trim_start().starts_with("open ")),
+            "{text}"
+        );
+        assert!(
+            text.lines()
+                .any(|l| l.trim_start().starts_with("completions ")),
             "{text}"
         );
         assert!(

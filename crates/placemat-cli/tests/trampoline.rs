@@ -214,11 +214,14 @@ fn usage_errors_exit_2() {
     let install = Install::new(true);
     install.board("a.board");
     install.board("b.board");
-    let rows: [&[&str]; 4] = [
+    let rows: [&[&str]; 7] = [
         &["--bogus"],
         &["a.board", "b.board"],
         &["open"],
         &["open", "a.board", "b.board"],
+        &["completions"],
+        &["completions", "tcsh"],
+        &["completions", "powershell"],
     ];
     for row in rows {
         let out = install.run(&os(row));
@@ -236,7 +239,7 @@ fn usage_errors_exit_2() {
 
 fn words_kept_for_later_exit_2() {
     let install = Install::new(true);
-    for word in ["completions", "export", "mcp", "update"] {
+    for word in ["export", "mcp", "update"] {
         for rest in [&[][..], &["--help"], &["x", "-y"]] {
             let mut line = vec![word];
             line.extend_from_slice(rest);

@@ -17,9 +17,11 @@ fn main() -> ExitCode {
     let (arg, form) = match (cli.command, cli.path) {
         (Some(placemat_cli::Command::Open { path }), _) => (Some(path), Form::Open),
         (Some(other), _) => {
-            // A word kept for a later version, whatever followed it.
-            if let Some(word) = other.unavailable() {
-                eprintln!("placemat: '{word}' is not available in this version");
+            // A word kept for a later version, whatever followed it. A subcommand with no arm
+            // above is refused aloud too, never in silence.
+            match other.unavailable() {
+                Some(word) => eprintln!("placemat: '{word}' is not available in this version"),
+                None => eprintln!("placemat: that subcommand is not available in this version"),
             }
             return ExitCode::from(2);
         }

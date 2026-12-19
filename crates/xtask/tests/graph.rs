@@ -108,6 +108,8 @@ fn the_notices_root_depends_on_exactly_the_packages_that_ship_a_binary() {
         reached.insert(name.to_owned());
     }
     assert_eq!(reached, owners, "the notices root against what ships");
+    // A feature of the root's own could turn on what no dependency line shows.
+    assert_eq!(root["features"], json!({}), "the notices root has features");
     assert!(
         root_dir.join("src/lib.rs").is_file(),
         "the notices root is a library"

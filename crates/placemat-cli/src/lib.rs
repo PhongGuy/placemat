@@ -7,6 +7,8 @@ use std::ffi::{OsStr, OsString};
 use std::io;
 use std::path::{Path, PathBuf};
 
+use clap::{CommandFactory as _, ValueEnum as _};
+
 /// Open a Placemat board in the app.
 #[derive(Debug, clap::Parser)]
 #[command(
@@ -25,8 +27,8 @@ pub struct Cli {
     pub command: Option<Command>,
 }
 
-/// The subcommands. Only `open` exists yet; the hidden words are kept so a later version can
-/// give them meaning without a line that works today changing what it does.
+/// The subcommands. The hidden words are kept so a later version can give them meaning without
+/// a line that works today changing what it does.
 #[derive(Debug, PartialEq, Eq, clap::Subcommand)]
 #[non_exhaustive]
 pub enum Command {
@@ -36,16 +38,11 @@ pub enum Command {
         #[arg(value_name = "PATH", value_hint = clap::ValueHint::FilePath)]
         path: OsString,
     },
-    /// Kept for a later version.
-    #[command(
-        hide = true,
-        disable_help_flag = true,
-        about = "Not available in this version"
-    )]
+    /// Print a shell completion script.
     Completions {
-        /// Everything after the word, unread.
-        #[arg(hide = true, trailing_var_arg = true, allow_hyphen_values = true)]
-        rest: Vec<OsString>,
+        /// The shell the script is for.
+        #[arg(value_name = "SHELL")]
+        shell: Shell,
     },
     /// Kept for a later version.
     #[command(
@@ -83,16 +80,54 @@ pub enum Command {
 }
 
 impl Command {
-    /// The word of a subcommand this version does not have yet; `None` for `Open`.
+    /// The word of a subcommand this version does not have yet; `None` for one it has.
     pub fn unavailable(&self) -> Option<&'static str> {
         match self {
-            Self::Open { .. } => None,
-            Self::Completions { .. } => Some("completions"),
+            Self::Open { .. } | Self::Completions { .. } => None,
             Self::Export { .. } => Some("export"),
             Self::Mcp { .. } => Some("mcp"),
             Self::Update { .. } => Some("update"),
         }
     }
+}
+
+/// A shell that `placemat completions` has a script for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+#[non_exhaustive]
+pub enum Shell {
+    /// GNU bash.
+    Bash,
+    /// fish.
+    Fish,
+    /// zsh.
+    Zsh,
+}
+
+/// The completion script for `shell`, for a program named `placemat` however this one was
+/// started.
+pub fn completion_script(shell: Shell) -> String {
+    let template = match shell {
+        Shell::Bash => include_str!("../completions/placemat.bash"),
+        Shell::Fish => include_str!("../completions/placemat.fish"),
+        Shell::Zsh => include_str!("../completions/_placemat"),
+    };
+    // The words come from the grammar, so the script offers what the help lists and never a
+    // hidden word. What follows each word is written by hand in the templates.
+    let grammar = Cli::command();
+    let subcommands: Vec<&str> = grammar
+        .get_subcommands()
+        .filter(|sub| !sub.is_hide_set())
+        .map(clap::Command::get_name)
+        .chain(["help"])
+        .collect();
+    let shells: Vec<String> = Shell::value_variants()
+        .iter()
+        .filter_map(Shell::to_possible_value)
+        .map(|value| value.get_name().to_owned())
+        .collect();
+    template
+        .replace("@SUBCOMMANDS@", &subcommands.join(" "))
+        .replace("@SHELLS@", &shells.join(" "))
 }
 
 /// Why a path is not handed to the app. Each case carries the path that was checked: absolute,
@@ -140,7 +175,7 @@ pub fn resolve_target(arg: &Path) -> Result<PathBuf, TargetError> {
 }
 
 /// The subcommands the help lists; only these are offered as a correction.
-const VISIBLE: [&str; 2] = ["open", "help"];
+const VISIBLE: [&str; 3] = ["open", "completions", "help"];
 
 /// The visible subcommand within edit distance 2 of `word`; `None` when `word` holds a path
 /// separator.

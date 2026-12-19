@@ -26,6 +26,8 @@ env:
   LINUX_BUILD_DEPS: pkg-config libfontconfig-dev libfreetype-dev libwayland-dev libx11-xcb-dev libxkbcommon-x11-dev libvulkan1 libegl1
   # The mingw C compiler that ring needs for the gate's Windows cross-check.
   WINDOWS_CROSS_DEPS: gcc-mingw-w64-x86-64
+  # The shells the completion tests drive; bash is already on the runner.
+  SHELL_TEST_DEPS: zsh fish
 
 jobs:
   gate:
@@ -50,7 +52,7 @@ jobs:
         run: |
           sudo apt-get update
           prefix="apt-debs-$ImageOS-$RUNNER_ARCH-"
-          plan=$(apt-get install -s --no-install-recommends $LINUX_BUILD_DEPS $WINDOWS_CROSS_DEPS | { grep '^Inst ' || true; } | sha256sum | cut -c1-16)
+          plan=$(apt-get install -s --no-install-recommends $LINUX_BUILD_DEPS $WINDOWS_CROSS_DEPS $SHELL_TEST_DEPS | { grep '^Inst ' || true; } | sha256sum | cut -c1-16)
           echo "prefix=$prefix" >> "$GITHUB_OUTPUT"
           echo "key=$prefix$plan" >> "$GITHUB_OUTPUT"
       - name: Restore cached build dependencies
@@ -69,12 +71,12 @@ jobs:
           DEBS: ${{ runner.temp }}/apt-debs
         run: |
           mkdir -p "$DEBS/partial"
-          sudo apt-get install -y --no-install-recommends --download-only -o Dir::Cache::Archives="$DEBS" $LINUX_BUILD_DEPS $WINDOWS_CROSS_DEPS
+          sudo apt-get install -y --no-install-recommends --download-only -o Dir::Cache::Archives="$DEBS" $LINUX_BUILD_DEPS $WINDOWS_CROSS_DEPS $SHELL_TEST_DEPS
       - name: Install build dependencies
         timeout-minutes: 10
         env:
           DEBS: ${{ runner.temp }}/apt-debs
-        run: sudo apt-get install -y --no-install-recommends -o Dir::Cache::Archives="$DEBS" $LINUX_BUILD_DEPS $WINDOWS_CROSS_DEPS
+        run: sudo apt-get install -y --no-install-recommends -o Dir::Cache::Archives="$DEBS" $LINUX_BUILD_DEPS $WINDOWS_CROSS_DEPS $SHELL_TEST_DEPS
       # The cache action tars as the runner user, so apt's root-owned lock and half-fetched
       # files go and the rest changes hands.
       - name: Prepare build dependencies for saving
@@ -99,7 +101,10 @@ jobs:
         run: cargo install --locked cargo-about --version 0.9.2 --features cli
       - name: Install cargo-deny
         run: cargo install --locked cargo-deny --version 0.20.2
+      # A completion test for a shell that is missing fails here instead of skipping.
       - name: Gate
+        env:
+          PLACEMAT_REQUIRE_SHELLS: "1"
         run: make LOCKED=--locked workflows-lint script-test check windows-check icons-check notices-check
 
   macos-clippy:

@@ -87,6 +87,8 @@ fn only_a_near_miss_of_a_visible_subcommand_gets_a_hint() {
         ("oepn", Some("open")),
         ("op", Some("open")),
         ("hlp", Some("help")),
+        ("completion", Some("completions")),
+        ("compltions", Some("completions")),
         ("board", None),
         ("a.board", None),
         ("exprt", None),

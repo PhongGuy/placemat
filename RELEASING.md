@@ -136,7 +136,7 @@ Three more checks do not go through the updater, and no CI job covers them:
 Add these lines to that release's notes:
 
 - The released files keep the names they had in 0.2.0.
-- `placemat open board.board` opens a board, the same as `placemat board.board`, and `placemat help` prints the help. The words `completions`, `export`, `mcp` and `update` are kept for later commands and are refused until they exist. Open a file with such a name as `placemat open export` or `placemat ./export`.
+- `placemat open board.board` opens a board, the same as `placemat board.board`, and `placemat help` prints the help. `placemat completions <shell>` prints a completion script for bash, zsh or fish. The words `export`, `mcp` and `update` are kept for later commands and are refused until they exist. Open a file with such a name as `placemat open export` or `placemat ./export`.
 - `placemat board.board` now returns the prompt on every platform and no longer reports the app's exit code. A missing file or a folder is refused before the app starts. Run `placemat-app` directly to see the app's output.
 - Windows: a taskbar pin made before this release opens a console window for a moment before the app. Unpin it and pin the running app again. The same goes for a shortcut that still points at `placemat.exe`, such as the desktop shortcut after running the installer by hand with its desktop shortcut box left unticked: delete it and make a new one to `placemat-app.exe`.
 - Windows: an update puts the desktop shortcut back if you had deleted it.

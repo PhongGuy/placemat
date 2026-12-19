@@ -214,11 +214,14 @@ fn usage_errors_exit_2() {
     let install = Install::new(true);
     install.board("a.board");
     install.board("b.board");
-    let rows: [&[&str]; 4] = [
+    let rows: [&[&str]; 7] = [
         &["--bogus"],
         &["a.board", "b.board"],
         &["open"],
         &["open", "a.board", "b.board"],
+        &["completions"],
+        &["completions", "tcsh"],
+        &["completions", "powershell"],
     ];
     for row in rows {
         let out = install.run(&os(row));
@@ -236,7 +239,7 @@ fn usage_errors_exit_2() {
 
 fn words_kept_for_later_exit_2() {
     let install = Install::new(true);
-    for word in ["completions", "export", "mcp", "update"] {
+    for word in ["export", "mcp", "update"] {
         for rest in [&[][..], &["--help"], &["x", "-y"]] {
             let mut line = vec![word];
             line.extend_from_slice(rest);
@@ -255,6 +258,71 @@ fn words_kept_for_later_exit_2() {
         None,
         "a kept word started the app"
     );
+}
+
+/// `placemat completions <shell>` with no display named, the way a login shell's start-up file
+/// runs it.
+fn completions(install: &Install, shell: &str) -> Command {
+    let mut command = install.command(&install.cli, &os(&["completions", shell]));
+    command.env_remove("DISPLAY").env_remove("WAYLAND_DISPLAY");
+    command
+}
+
+fn completions_prints_a_script_and_starts_nothing() {
+    let install = Install::new(true);
+    let heads = [
+        ("bash", "# bash completion for placemat"),
+        ("fish", "# fish completion for placemat"),
+        ("zsh", "#compdef placemat\n"),
+    ];
+    for (shell, head) in heads {
+        let out = completions(&install, shell).output().unwrap();
+        assert_eq!(out.status.code(), Some(0), "{shell}: {out:?}");
+        assert!(out.stderr.is_empty(), "{shell}: {out:?}");
+        let text = String::from_utf8(out.stdout).unwrap();
+        assert!(text.starts_with(head), "{shell}: {text}");
+        assert!(text.ends_with('\n'), "{shell}: {text}");
+    }
+    assert_eq!(
+        install.recorded(SETTLED),
+        None,
+        "completions started the app"
+    );
+    // The script needs no app beside the command line either.
+    let alone = Install::new(false);
+    let out = completions(&alone, "bash").output().unwrap();
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+}
+
+// `placemat completions bash | head -1`: the reader has gone, which is not an error to report.
+#[cfg(unix)]
+fn completions_into_a_closed_pipe_exits_0_in_silence() {
+    let install = Install::new(false);
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let out = completions(&install, "bash")
+        .stdout(writer)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert!(out.stderr.is_empty(), "{out:?}");
+}
+
+#[cfg(target_os = "linux")]
+fn completions_onto_a_full_device_exits_1() {
+    let install = Install::new(false);
+    let full = std::fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/full")
+        .unwrap();
+    let out = completions(&install, "bash").stdout(full).output().unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{err}");
+    assert!(
+        err.starts_with("placemat: cannot write the completion script: ") && err.ends_with('\n'),
+        "{err}"
+    );
+    assert_eq!(err.lines().count(), 1, "{err}");
 }
 
 fn refused_paths_exit_2_and_start_nothing() {
@@ -494,6 +562,20 @@ fn checks() -> Vec<Check> {
         ("help_and_version_need_no_app", help_and_version_need_no_app),
         ("usage_errors_exit_2", usage_errors_exit_2),
         ("words_kept_for_later_exit_2", words_kept_for_later_exit_2),
+        (
+            "completions_prints_a_script_and_starts_nothing",
+            completions_prints_a_script_and_starts_nothing,
+        ),
+        #[cfg(unix)]
+        (
+            "completions_into_a_closed_pipe_exits_0_in_silence",
+            completions_into_a_closed_pipe_exits_0_in_silence,
+        ),
+        #[cfg(target_os = "linux")]
+        (
+            "completions_onto_a_full_device_exits_1",
+            completions_onto_a_full_device_exits_1,
+        ),
         (
             "refused_paths_exit_2_and_start_nothing",
             refused_paths_exit_2_and_start_nothing,

@@ -88,7 +88,7 @@ Open an issue with one of the templates: bug report, feature request, looks wron
 The pilot crate (`tools/placemat-pilot`) runs the app under [gpui-pilot](https://github.com/PhongGuy/gpui-pilot), at the tag pinned in `tools/placemat-pilot/Cargo.toml`. `make pilot-check` needs the `gpui-pilot` server on your `PATH`, or `GPUI_PILOT_BIN` naming it. Install it with:
 
 ```sh
-cargo install --locked --git https://github.com/PhongGuy/gpui-pilot --tag v0.16.1 gpui-pilot
+cargo install --locked --git https://github.com/PhongGuy/gpui-pilot --tag v0.16.2 gpui-pilot
 ```
 
 `gpui-pilot.toml` tells the pilot how to build and launch Placemat. Headless mode runs `tools/placemat-pilot` against a fresh data directory; session mode runs the optimised `placemat-app` from the `timing` profile in a private KDE KWin session. `.mcp.json` registers the server for an agent working in this repository.

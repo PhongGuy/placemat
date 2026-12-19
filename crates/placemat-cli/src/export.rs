@@ -6,13 +6,15 @@ use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use placemat_core::board::{Access, End, SaveError, Warning};
+use placemat_core::board::{
+    Access, End, SaveError, Saved, Warning, save_bytes_exact, write_target,
+};
 use placemat_core::export::{Format, PNG_SCALE, default_name};
 
 use crate::{Form, TargetError, describe, resolve_target};
 
-/// Why an export is refused before its board is read. Every case is a usage error but
-/// `Unwritable`, which is the answer a save would have given after rendering.
+/// Why an export is refused or its image not written. The cases up to `IsTheBoard` are usage
+/// errors, settled before the board is read; the rest are failed writes.
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum Refusal {
@@ -50,15 +52,23 @@ pub enum Refusal {
     IsTheBoard(OsString),
     /// The output is a link to nothing.
     Unwritable(OsString),
+    /// The output no longer leads where it led before the render, or leads to the board now.
+    Changed(OsString),
+    /// The write itself failed.
+    Save {
+        /// The output as typed.
+        out: OsString,
+        /// What the save said.
+        error: SaveError,
+    },
 }
 
 impl Refusal {
-    /// The process exit status: 1 for `Unwritable`, 2 for every usage error.
+    /// The process exit status: 1 for a failed write, 2 for every usage error.
     pub fn exit_code(&self) -> u8 {
-        if matches!(self, Self::Unwritable(_)) {
-            1
-        } else {
-            2
+        match self {
+            Self::Unwritable(_) | Self::Changed(_) | Self::Save { .. } => 1,
+            _ => 2,
         }
     }
 }
@@ -94,6 +104,11 @@ impl fmt::Display for Refusal {
             }
             Self::IsTheBoard(out) => write!(f, "{out:?} is the board itself; name another file"),
             Self::Unwritable(out) => write!(f, "cannot write {out:?}: {}", SaveError::NotAFile),
+            Self::Changed(out) => write!(
+                f,
+                "{out:?} changed while the image was being made; nothing was written"
+            ),
+            Self::Save { out, error } => write!(f, "cannot write {out:?}: {error}"),
         }
     }
 }
@@ -135,8 +150,54 @@ pub fn scale_for(format: Format, scale: Option<u8>) -> Result<u8, Refusal> {
 pub enum Sink {
     /// Standard output.
     Stdout,
-    /// A file: the name as typed, or the default name.
-    File(PathBuf),
+    /// A file: the typed or default name and the path it led to.
+    File(Output),
+}
+
+/// A file output, settled before the render: the one path the image may be written to.
+#[derive(Debug)]
+#[non_exhaustive]
+pub struct Output {
+    /// The name as typed, or the default name.
+    pub typed: PathBuf,
+    /// Where `typed` led when it was judged: links followed for an existing file, else the new
+    /// name in its resolved folder.
+    pub target: PathBuf,
+}
+
+impl Output {
+    /// Judges the output again, after the render: `Changed` when `typed` no longer leads to
+    /// `target`, or `target` is now a folder, a link, or `board` itself.
+    pub fn recheck(&self, board: &Path) -> Result<(), Refusal> {
+        let leads_here = write_target(&self.typed).is_ok_and(|now| now == self.target);
+        // Nothing there yet is fine; anything but a plain file would not be replaced by one.
+        let replaceable = fs::symlink_metadata(&self.target).map_or(true, |meta| meta.is_file());
+        if leads_here && replaceable && !same_file(&self.target, board) {
+            Ok(())
+        } else {
+            Err(Refusal::Changed(self.typed.as_os_str().to_owned()))
+        }
+    }
+
+    /// Writes the image to `target`, never through `typed`, unless `recheck` refuses.
+    pub fn write(&self, board: &Path, bytes: &[u8]) -> Result<Saved, Refusal> {
+        self.recheck(board)?;
+        // Asked again between the filled temp file and the rename: a swap has only those few
+        // instructions left, and the rename replaces a link there rather than following it.
+        let mut changed = None;
+        let saved = save_bytes_exact(&self.target, bytes, || {
+            changed = self.recheck(board).err();
+            changed.is_none()
+        });
+        match (changed, saved) {
+            (Some(refusal), _) => Err(refusal),
+            (None, Ok(saved)) => Ok(saved),
+            (None, Err(error)) => Err(Refusal::Save {
+                out: self.typed.as_os_str().to_owned(),
+                error,
+            }),
+        }
+    }
 }
 
 /// An export the command line agreed to run.
@@ -192,24 +253,36 @@ pub fn check_output(out: &Path) -> Result<(), Refusal> {
     }
 }
 
-/// The file a write to `out` would replace, judged against `board`. Nothing there: `Ok`. A link
-/// that cannot be followed: `Unwritable`. Its resolved path has a `.board` extension or is a file
-/// named exactly `.board`, any case: `LinkToBoard`. It is `board`: `IsTheBoard`.
+/// The file a write to `out` would replace, judged against `board`; see [`plan_output`].
 pub fn check_existing(out: &Path, board: &Path) -> Result<(), Refusal> {
+    plan_output(out, board).map(drop)
+}
+
+/// Settles where a write to `out` goes, once, and judges that path against `board`. A link that
+/// cannot be followed: `Unwritable`. The path has a `.board` extension or is named exactly
+/// `.board`, any case: `LinkToBoard`. It is `board`, hard links included: `IsTheBoard`.
+pub fn plan_output(out: &Path, board: &Path) -> Result<Output, Refusal> {
     let named = || out.as_os_str().to_owned();
-    if fs::symlink_metadata(out).is_err() {
-        return Ok(());
-    }
-    if fs::metadata(out).is_err() {
-        return Err(Refusal::Unwritable(named()));
-    }
-    if fs::canonicalize(out).is_ok_and(|resolved| is_board_name(&resolved)) {
+    let target = write_target(out).map_err(|error| {
+        if fs::symlink_metadata(out).is_ok() {
+            Refusal::Unwritable(named())
+        } else {
+            Refusal::Save {
+                out: named(),
+                error: error.into(),
+            }
+        }
+    })?;
+    if is_board_name(&target) {
         return Err(Refusal::LinkToBoard(named()));
     }
-    if same_file(out, board) {
+    if same_file(&target, board) {
         return Err(Refusal::IsTheBoard(named()));
     }
-    Ok(())
+    Ok(Output {
+        typed: out.to_path_buf(),
+        target,
+    })
 }
 
 /// Whether two paths name one file, hard links included; an error on the way is not a match,
@@ -232,7 +305,7 @@ fn same_file(a: &Path, b: &Path) -> bool {
 /// `resolve_target(board)`; `check_output` for a typed output other than `-`; `infer`;
 /// `scale_for`; `PngToTerminal` for a PNG to a standard output that is a terminal;
 /// `check_output` for the default name, `default_name(Some(board as typed), format)`; then
-/// `check_existing` for any file.
+/// `plan_output` for any file.
 pub fn decide(
     board: &OsStr,
     format: Option<Format>,
@@ -252,19 +325,15 @@ pub fn decide(
     let scale = scale_for(format, scale)?;
     let sink = match output {
         Some(out) if out == STDOUT => Sink::Stdout,
-        Some(out) => Sink::File(PathBuf::from(out)),
+        Some(out) => Sink::File(plan_output(Path::new(out), &absolute)?),
         None => {
             let name = default_name(Some(typed), format);
             check_output(&name)?;
-            Sink::File(name)
+            Sink::File(plan_output(&name, &absolute)?)
         }
     };
-    match &sink {
-        Sink::Stdout if format == Format::Png && stdout_is_terminal => {
-            return Err(Refusal::PngToTerminal);
-        }
-        Sink::Stdout => {}
-        Sink::File(out) => check_existing(out, &absolute)?,
+    if matches!(sink, Sink::Stdout) && format == Format::Png && stdout_is_terminal {
+        return Err(Refusal::PngToTerminal);
     }
     Ok(Job {
         board: absolute,

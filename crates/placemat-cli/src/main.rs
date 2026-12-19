@@ -139,16 +139,16 @@ fn run_export(
         }
     };
     match job.sink {
-        Sink::File(path) => match board::save_bytes(&path, &bytes) {
+        Sink::File(output) => match output.write(&job.board, &bytes) {
             Ok(saved) => {
                 if saved.unconfirmed.is_some() {
-                    eprintln!("placemat: {}", unconfirmed_warning(&path));
+                    eprintln!("placemat: {}", unconfirmed_warning(&output.typed));
                 }
                 ExitCode::SUCCESS
             }
-            Err(error) => {
-                eprintln!("placemat: cannot write {:?}: {error}", path.as_os_str());
-                ExitCode::FAILURE
+            Err(refusal) => {
+                eprintln!("placemat: {refusal}");
+                ExitCode::from(refusal.exit_code())
             }
         },
         // Unlike the completion script, a closed pipe fails here: a cut image is lost data.

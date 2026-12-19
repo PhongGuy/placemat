@@ -171,7 +171,7 @@ fn a_line_that_passes_says_what_to_write_and_where() {
     );
     assert_eq!((job.format, job.scale), (Format::Svg, PNG_SCALE));
     assert!(
-        matches!(&job.sink, Sink::File(p) if p == Path::new("Cargo.svg")),
+        matches!(&job.sink, Sink::File(out) if out.typed == Path::new("Cargo.svg")),
         "{job:?}"
     );
 
@@ -185,7 +185,7 @@ fn a_line_that_passes_says_what_to_write_and_where() {
     let job = decided(("Cargo.toml", None, Some("no-such-out.PNG"), None, false)).unwrap();
     assert_eq!((job.format, job.scale), (Format::Png, PNG_SCALE));
     assert!(
-        matches!(&job.sink, Sink::File(p) if p == Path::new("no-such-out.PNG")),
+        matches!(&job.sink, Sink::File(out) if out.typed == Path::new("no-such-out.PNG")),
         "{job:?}"
     );
 }

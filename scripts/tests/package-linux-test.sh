@@ -159,6 +159,220 @@ test_prepare_out_dir_clears_both_spellings_of_an_earlier_package() {
   [[ $(find "$out" -type f -printf '%f ') == "keep.txt " ]] || fail "left behind: $(find "$out" -type f -printf '%f ')"
 }
 
+# fake_cargo <path>: a cargo stand-in for package_app. Its packager call records its arguments
+# and environment under $FAKE_DIR and prints $FAKE_PACKAGER_OUTPUT; every other call does nothing.
+fake_cargo() {
+  cat >"$1" <<'SH'
+#!/usr/bin/env bash
+if [[ ${1:-} == packager ]]; then
+  echo "$*" >"$FAKE_DIR/args"
+  env >"$FAKE_DIR/env"
+  [[ -z ${FAKE_PACKAGER_OUTPUT:-} ]] || echo "$FAKE_PACKAGER_OUTPUT" >&2
+  exit "${FAKE_PACKAGER_EXIT:-0}"
+fi
+SH
+  chmod +x "$1"
+}
+
+# seeded_runtime <dir>: seed a stand-in runtime for this machine from a local manifest into
+# <dir>/cache, without the network, and print the sha256 its manifest row pins.
+seeded_runtime() {
+  local d=$1 sum
+  mkdir -p "$d"
+  printf 'pinned runtime bytes' >"$d/upstream-runtime"
+  sum=$(sha256sum "$d/upstream-runtime" | cut -d' ' -f1)
+  echo "$(uname -m) runtime-$(uname -m) $sum file://$d/upstream-runtime" >"$d/manifest"
+  XDG_CACHE_HOME=$d/cache seed_tools "$d/manifest" "$(uname -m)" >&2 || return 1
+  echo "$sum"
+}
+
+test_the_manifest_pins_both_runtimes_by_hash() {
+  local manifest
+  manifest=$(dirname "${BASH_SOURCE[0]}")/../appimage-tools.txt
+  grep -qxF "x86_64 runtime-x86_64 617aa77314d57c8b8e4fae9c3f0b35af7b30d5529cb69e98f64f92510ed98a46 https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-x86_64" "$manifest" ||
+    fail "no pinned x86_64 runtime row"
+  grep -qxF "aarch64 runtime-aarch64 9a72a744d221576c9347ec074243acc5c3c7568896b12714e0e82e9f0bf47900 https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-aarch64" "$manifest" ||
+    fail "no pinned aarch64 runtime row"
+}
+
+test_seed_tools_refuses_a_runtime_that_changed_upstream() {
+  local d=$WORK/seed-moved msg
+  mkdir -p "$d"
+  printf 'moved' >"$d/upstream-runtime"
+  echo "$(uname -m) runtime-$(uname -m) $(printf 'pinned' | sha256sum | cut -d' ' -f1) file://$d/upstream-runtime" >"$d/manifest"
+  if msg=$(XDG_CACHE_HOME=$d/cache seed_tools "$d/manifest" "$(uname -m)" 2>&1); then fail "a changed runtime was seeded"; fi
+  [[ $msg == *"sha256 mismatch for runtime-$(uname -m)"* ]] || fail "moved-runtime message: $msg"
+  [[ ! -e $d/cache/.cargo-packager/AppImage/runtime-$(uname -m) ]] || fail "a changed runtime reached the tools folder"
+}
+
+test_package_app_hands_the_pinned_runtime_to_the_appimage_step() {
+  local d=$WORK/pkg-env sum file
+  sum=$(seeded_runtime "$d") || fail "seeding failed"
+  fake_cargo "$d/cargo"
+  FAKE_DIR=$d PACKAGE_LINUX_CARGO=$d/cargo XDG_CACHE_HOME=$d/cache package_app "$d/out" >/dev/null ||
+    fail "package_app failed with a seeded runtime"
+  file=$(sed -n 's/^LDAI_RUNTIME_FILE=//p' "$d/env")
+  [[ $file == /* ]] || fail "LDAI_RUNTIME_FILE is not absolute: '$file'"
+  [[ -f $file ]] || fail "LDAI_RUNTIME_FILE names no file: '$file'"
+  [[ $(sha256sum "$file" 2>/dev/null | cut -d' ' -f1) == "$sum" ]] || fail "LDAI_RUNTIME_FILE does not hash to its manifest row"
+  grep -qxF 'LDAI_NO_APPSTREAM=1' "$d/env" || fail "LDAI_NO_APPSTREAM=1 not set"
+  grep -qxF 'NO_STRIP=1' "$d/env" || fail "NO_STRIP=1 lost"
+}
+
+test_package_app_stops_before_packaging_without_the_runtime() {
+  local d=$WORK/pkg-missing msg
+  mkdir -p "$d"
+  fake_cargo "$d/cargo"
+  if msg=$(FAKE_DIR=$d PACKAGE_LINUX_CARGO=$d/cargo XDG_CACHE_HOME=$d/cache package_app "$d/out" 2>&1); then
+    fail "packaged without a pinned runtime"
+  fi
+  [[ $msg == *"pinned AppImage runtime is missing: $d/cache/.cargo-packager/AppImage/runtime-$(uname -m)"* ]] ||
+    fail "missing-runtime message: $msg"
+  [[ ! -e $d/args ]] || fail "the packager ran without a pinned runtime"
+}
+
+test_package_app_refuses_a_relative_runtime_path() {
+  local d=$WORK/pkg-relative msg
+  seeded_runtime "$d" >/dev/null || fail "seeding failed"
+  fake_cargo "$d/cargo"
+  if msg=$(cd "$d" && FAKE_DIR=$d PACKAGE_LINUX_CARGO=$d/cargo XDG_CACHE_HOME=cache package_app "$d/out" 2>&1); then
+    fail "packaged with a relative runtime path"
+  fi
+  [[ $msg == *"pinned AppImage runtime path is not absolute: cache/"* ]] || fail "relative-path message: $msg"
+  [[ ! -e $d/args ]] || fail "the packager ran with a relative runtime path"
+}
+
+test_package_app_fails_when_the_log_shows_a_runtime_download() {
+  local d=$WORK/pkg-download msg
+  seeded_runtime "$d" >/dev/null || fail "seeding failed"
+  fake_cargo "$d/cargo"
+  if msg=$(FAKE_DIR=$d PACKAGE_LINUX_CARGO=$d/cargo XDG_CACHE_HOME=$d/cache \
+    FAKE_PACKAGER_OUTPUT='[appimage/stderr] Downloading runtime file from https://example.invalid/runtime' \
+    package_app "$d/out" 2>&1); then
+    fail "a build that downloaded a runtime was accepted"
+  fi
+  [[ $msg == *"[appimage/stderr] Downloading runtime file from"* ]] || fail "the packager's output was hidden: $msg"
+  [[ $msg == *"package-linux: the AppImage step downloaded a runtime"* ]] || fail "download message: $msg"
+}
+
+test_package_app_shows_the_packager_output_and_keeps_its_failure() {
+  local d=$WORK/pkg-output msg
+  seeded_runtime "$d" >/dev/null || fail "seeding failed"
+  fake_cargo "$d/cargo"
+  msg=$(FAKE_DIR=$d PACKAGE_LINUX_CARGO=$d/cargo XDG_CACHE_HOME=$d/cache FAKE_PACKAGER_OUTPUT='a packager line' \
+    package_app "$d/out" 2>&1) || fail "a clean log was refused"
+  [[ $msg == *"a packager line"* ]] || fail "the packager's output was hidden: $msg"
+  # The plugin's own lines are only logged at cargo-packager's debug level.
+  [[ " $(cat "$d/args") " == *" -v "* ]] || fail "the packager ran without -v: $(cat "$d/args")"
+  if FAKE_DIR=$d PACKAGE_LINUX_CARGO=$d/cargo XDG_CACHE_HOME=$d/cache FAKE_PACKAGER_EXIT=3 \
+    package_app "$d/out" >/dev/null 2>&1; then
+    fail "a failed packager run was accepted"
+  fi
+}
+
+test_package_app_leaves_other_formats_without_a_runtime() {
+  local d=$WORK/pkg-other
+  mkdir -p "$d"
+  fake_cargo "$d/cargo"
+  FAKE_DIR=$d PACKAGE_LINUX_CARGO=$d/cargo XDG_CACHE_HOME=$d/cache package_app "$d/out" nsis >/dev/null ||
+    fail "a format without an AppImage needed the runtime"
+  if grep -q '^LDAI_' "$d/env"; then fail "runtime settings leaked into another format"; fi
+  [[ " $(cat "$d/args") " != *" -v "* ]] || fail "another format ran with -v"
+}
+
+# The section table of the pinned x86_64 runtime as `readelf -SW` prints it, cut to the rows
+# around the one the parser must find.
+READELF_SECTIONS='There are 30 section headers, starting at offset 0xe6278:
+
+Section Headers:
+  [Nr] Name              Type            Address          Off    Size   ES Flg Lk Inf Al
+  [ 0]                   NULL            0000000000000000 000000 000000 00      0   0  0
+  [ 1] .appimage         PROGBITS        0000000000000400 000400 000003 00   A  0   0 1024
+  [21] .data             PROGBITS        00000000000e2000 0e2000 001900 00  WA  0   0 32
+  [22] .digest_md5       PROGBITS        00000000000e3900 0e3900 000010 00  WA  0   0  1
+  [23] .upd_info         PROGBITS        00000000000e3910 0e3910 000400 00  WA  0   0  1
+  [29] .shstrtab         STRTAB          0000000000000000 0e6164 000114 00      0   0  1
+Key to Flags:
+  W (write), A (alloc), X (execute), M (merge), S (strings), I (info),'
+
+test_digest_section_range_reads_the_file_offset_and_size() {
+  local msg
+  [[ $(digest_section_range <<<"$READELF_SECTIONS") == "932096 16" ]] ||
+    fail "range: $(digest_section_range <<<"$READELF_SECTIONS" 2>&1)"
+  if msg=$(grep -v digest_md5 <<<"$READELF_SECTIONS" | digest_section_range 2>&1); then
+    fail "a table without .digest_md5 gave a range: $msg"
+  fi
+  [[ $msg == *"no .digest_md5 section"* ]] || fail "no-section message: $msg"
+}
+
+# runtime_fixture <dir>: a 4096-byte stand-in runtime <dir>/pin whose bytes 1000..1015 play the
+# digest section, and <dir>/image, which is the pin with a digest written there plus a payload.
+runtime_fixture() {
+  local d=$1
+  mkdir -p "$d"
+  head -c 4096 /dev/zero | tr '\0' 'r' >"$d/pin"
+  cp "$d/pin" "$d/image"
+  printf '0123456789abcdef' | dd of="$d/image" bs=1 seek=1000 conv=notrunc status=none
+  printf 'hsqs payload' >>"$d/image"
+}
+
+test_runtime_bytes_ok_allows_a_difference_only_inside_the_digest_section() {
+  local d=$WORK/rt-ok
+  runtime_fixture "$d"
+  runtime_bytes_ok "$d/image" "$d/pin" 4096 1000 16 || fail "an image that differs only in its digest was refused"
+}
+
+test_runtime_bytes_ok_names_the_first_differing_byte_outside_the_section() {
+  local d=$WORK/rt-bad msg at
+  # One byte before the section, its last byte's neighbour, and an early byte with equal blocks after it.
+  for at in 999 1016 10; do
+    runtime_fixture "$d"
+    printf 'X' | dd of="$d/image" bs=1 seek="$at" conv=notrunc status=none
+    if msg=$(runtime_bytes_ok "$d/image" "$d/pin" 4096 1000 16 2>&1); then fail "a changed byte at $at was accepted"; fi
+    [[ $msg == *"differs from the pinned runtime at byte $at"* ]] || fail "message for byte $at: $msg"
+  done
+}
+
+test_runtime_bytes_ok_accepts_an_image_equal_to_the_pin() {
+  local d=$WORK/rt-same
+  runtime_fixture "$d"
+  cp "$d/pin" "$d/image"
+  runtime_bytes_ok "$d/image" "$d/pin" 4096 1000 16 || fail "an image equal to the pin was refused"
+}
+
+test_runtime_bytes_ok_sees_an_early_difference_in_a_large_runtime() {
+  local d=$WORK/rt-large msg
+  mkdir -p "$d"
+  head -c 1000000 /dev/zero >"$d/pin"
+  cp "$d/pin" "$d/image"
+  printf 'X' | dd of="$d/image" bs=1 seek=10 conv=notrunc status=none
+  if msg=$(runtime_bytes_ok "$d/image" "$d/pin" 1000000 932096 16 2>&1); then fail "an early changed byte was accepted"; fi
+  [[ $msg == *"at byte 10"* ]] || fail "large-runtime message: $msg"
+}
+
+test_runtime_bytes_ok_refuses_a_wrong_offset() {
+  local d=$WORK/rt-offset msg
+  runtime_fixture "$d"
+  if msg=$(runtime_bytes_ok "$d/image" "$d/pin" 4000 1000 16 2>&1); then fail "an offset short of the pin was accepted"; fi
+  [[ $msg == *"payload starts at 4000, the pinned runtime is 4096 bytes"* ]] || fail "offset message: $msg"
+  if runtime_bytes_ok "$d/image" "$d/pin" 4100 1000 16 2>/dev/null; then fail "an offset past the pin was accepted"; fi
+  if runtime_bytes_ok "$d/image" "$d/pin" "" 1000 16 2>/dev/null; then fail "an empty offset was accepted"; fi
+}
+
+test_runtime_bytes_ok_refuses_an_image_shorter_than_the_runtime() {
+  local d=$WORK/rt-short
+  runtime_fixture "$d"
+  head -c 2000 "$d/pin" >"$d/image"
+  if runtime_bytes_ok "$d/image" "$d/pin" 4096 1000 16 2>/dev/null; then fail "a truncated image was accepted"; fi
+}
+
+test_verify_checks_the_runtime_after_the_image_runs() {
+  local sh
+  sh=$(dirname "${BASH_SOURCE[0]}")/../package-linux.sh
+  grep -qE '^    appimage_runtime_ok "\$appimage" "\$runtime" \|\| exit 1$' "$sh" ||
+    fail "verify_packages does not check the AppImage's runtime"
+}
+
 for t in $(declare -F | awk '{print $3}' | grep '^test_'); do "$t"; done
 if ((FAILS > 0)); then echo "$FAILS failure(s)" >&2; exit 1; fi
 echo "package-linux-test: ok"

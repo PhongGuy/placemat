@@ -77,11 +77,31 @@ rename_outputs() {
   done
 }
 
+# Print where seed_tools puts the pinned AppImage runtime for ARCH. The path goes to the
+# appimage plugin, which runs in another directory, so a relative or missing one fails here.
+pinned_runtime() {
+  local file="${XDG_CACHE_HOME:-$HOME/.cache}/.cargo-packager/AppImage/runtime-$1"
+  if [[ $file != /* ]]; then
+    echo "package-linux: pinned AppImage runtime path is not absolute: $file" >&2
+    return 1
+  fi
+  if [[ ! -f $file ]]; then
+    echo "package-linux: pinned AppImage runtime is missing: $file" >&2
+    return 1
+  fi
+  echo "$file"
+}
+
 # Generate the packager config, which may hold signing values, into a private temporary
 # directory and run cargo-packager on it for FORMATS (default deb,appimage); the directory
-# is removed on every exit path. The notices are expected loose in OUT.
+# is removed on every exit path. The notices are expected loose in OUT. An AppImage embeds
+# the pinned runtime, and a build whose log shows a runtime download fails.
 package_app() {
   local out=$1 formats=${2:-deb,appimage} cargo=${PACKAGE_LINUX_CARGO:-${CARGO:-cargo}} saved_umask
+  local runtime=
+  if [[ ,$formats, == *,appimage,* ]]; then
+    runtime=$(pinned_runtime "$(uname -m)") || return 1
+  fi
   saved_umask=$(umask)
   (
     umask 077
@@ -94,7 +114,20 @@ package_app() {
       --notices "$out/THIRD-PARTY-NOTICES.html" || exit 1
     umask "$saved_umask"
     # linuxdeploy's bundled strip cannot read newer ELF sections, so stripping is left to cargo.
-    NO_STRIP=1 "$cargo" packager --config "$dir/packager-config.json" --formats "$formats" || exit 1
+    if [[ -z $runtime ]]; then
+      NO_STRIP=1 "$cargo" packager --config "$dir/packager-config.json" --formats "$formats" || exit 1
+      exit 0
+    fi
+    # Without a runtime file appimagetool fetches whatever upstream serves that day. The plugin
+    # hands it ours, and -v puts the plugin's lines in the log so a fetch cannot pass unseen.
+    set -o pipefail
+    LDAI_RUNTIME_FILE=$runtime LDAI_NO_APPSTREAM=1 NO_STRIP=1 \
+      "$cargo" packager -v --config "$dir/packager-config.json" --formats "$formats" 2>&1 |
+      tee "$dir/packager.log" || exit 1
+    if grep -q 'Downloading runtime' "$dir/packager.log"; then
+      echo "package-linux: the AppImage step downloaded a runtime instead of using $runtime" >&2
+      exit 1
+    fi
   )
 }
 
@@ -260,9 +293,62 @@ cli_ok() {
   expect_version placemat "$version" "$root/usr/bin/placemat"
 }
 
+# Read `readelf -SW` text on stdin and print the file offset and size, in decimal, of the
+# .digest_md5 section, where appimagetool writes the payload's digest into the runtime.
+digest_section_range() {
+  local range
+  range=$(sed -n 's/^ *\[ *[0-9]*\] *\.digest_md5  *[A-Z_]*  *[0-9a-f]*  *\([0-9a-f]*\)  *\([0-9a-f]*\) .*/0x\1 0x\2/p' | head -n1)
+  if [[ -z $range ]]; then
+    echo "package-linux: verify: no .digest_md5 section in the pinned runtime" >&2
+    return 1
+  fi
+  printf '%d %d\n' "${range% *}" "${range#* }"
+}
+
+# Succeed when IMAGE's payload starts at OFFSET, OFFSET is the size of the runtime PIN, and
+# the bytes before it equal PIN outside the LEN bytes at START; otherwise name the first
+# byte that differs, counted from zero.
+runtime_bytes_ok() {
+  local image=$1 pin=$2 offset=$3 start=$4 len=$5 size diffs rc=0 bad
+  size=$(stat -c %s -- "$pin") || return 1
+  if [[ $offset != "$size" ]]; then
+    echo "package-linux: verify: $image payload starts at ${offset:-nothing}, the pinned runtime is $size bytes" >&2
+    return 1
+  fi
+  if (($(stat -c %s -- "$image") < size)); then
+    echo "package-linux: verify: $image is shorter than the pinned runtime" >&2
+    return 1
+  fi
+  # cmp -l lists every differing byte from 1; its exit status is not used to tell a difference,
+  # since GNU cmp 3.12 reports success when only an early block differs.
+  diffs=$(cmp -l -n "$size" -- "$image" "$pin") || rc=$?
+  if ((rc > 1)); then
+    echo "package-linux: verify: cannot compare $image with the pinned runtime" >&2
+    return 1
+  fi
+  bad=$(awk -v s="$start" -v n="$len" 'NF { o = $1 - 1; if (o < s || o >= s + n) { print o; exit } }' <<<"$diffs")
+  if [[ -n $bad ]]; then
+    echo "package-linux: verify: $image differs from the pinned runtime at byte $bad" >&2
+    return 1
+  fi
+}
+
+# Succeed when the runtime embedded in IMAGE is the pinned runtime file PIN. The offset is
+# asked of the image itself, since that is the value its runtime mounts the payload at.
+appimage_runtime_ok() {
+  local image=$1 pin=$2 offset range start len
+  offset=$(env -u APPIMAGE_EXTRACT_AND_RUN "$image" --appimage-offset) || {
+    echo "package-linux: verify: $image --appimage-offset failed" >&2
+    return 1
+  }
+  range=$(LC_ALL=C readelf -SW "$pin" | digest_section_range) || return 1
+  read -r start len <<<"$range"
+  runtime_bytes_ok "$image" "$pin" "$offset" "$start" "$len"
+}
+
 # Check that the .deb and AppImage in OUT hold a working app and command line of VERSION,
-# start the app from their desktop entries, ship the notices, and that the .deb declares
-# every library the app loads. Any failure is fatal.
+# start the app from their desktop entries, ship the notices, that the AppImage embeds the
+# pinned runtime, and that the .deb declares every library the app loads. Any failure is fatal.
 verify_packages() {
   local out=$1 version=$2
   (
@@ -288,7 +374,10 @@ verify_packages() {
 
     # Both AppImage modes unpack in user space, so no FUSE is needed.
     local appimage=$out/placemat_${version}_$(uname -m).AppImage root=$work/squashfs-root
+    local runtime
+    runtime=$(pinned_runtime "$(uname -m)") || exit 1
     expect_version placemat-app "$version" env APPIMAGE_EXTRACT_AND_RUN=1 "$appimage" || exit 1
+    appimage_runtime_ok "$appimage" "$runtime" || exit 1
     (cd "$work" && "$appimage" --appimage-extract >/dev/null) || die "cannot extract the AppImage"
     desktop_entry_ok "$root/usr/share/applications/placemat-app.desktop" placemat-app ||
       die "AppImage desktop entry is incomplete"

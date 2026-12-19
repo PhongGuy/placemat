@@ -25,6 +25,10 @@ pub enum SaveError {
     /// nothing was touched.
     #[error("not a regular file, or a link that cannot be followed")]
     NotAFile,
+    /// The caller of [`save_bytes_exact`] called the write off just before the rename; the temp
+    /// file is removed and nothing was touched.
+    #[error("the write was called off before the file was replaced")]
+    Withdrawn,
 }
 
 /// What a successful save wrote.
@@ -78,6 +82,18 @@ pub fn save_bytes(path: &Path, bytes: &[u8]) -> Result<Saved, SaveError> {
     save_bytes_with(path, bytes, sync_dir)
 }
 
+/// Writes `bytes` to exactly `target`, an absolute path, as [`save_bytes`] does but following no
+/// link: the rename replaces the entry `target` names, so nothing is written through it. A link
+/// already there is [`SaveError::NotAFile`]. `still_wanted` runs once the temp file is filled,
+/// immediately before the rename; `false` gives [`SaveError::Withdrawn`].
+pub fn save_bytes_exact(
+    target: &Path,
+    bytes: &[u8],
+    still_wanted: impl FnOnce() -> bool,
+) -> Result<Saved, SaveError> {
+    place(target, bytes, sync_dir, still_wanted)
+}
+
 /// [`save_bytes`] with the directory sync passed in, so a test can make it fail.
 fn save_bytes_with(
     path: &Path,
@@ -93,33 +109,51 @@ fn save_bytes_with(
             e.into()
         }
     })?;
+    place(&target, bytes, sync, || true)
+}
+
+/// Fills a temp file beside `target`, asks `still_wanted`, and renames it over `target`, which
+/// is taken as given: a link there is refused, never followed.
+fn place(
+    target: &Path,
+    bytes: &[u8],
+    sync: fn(&Path) -> std::io::Result<()>,
+    still_wanted: impl FnOnce() -> bool,
+) -> Result<Saved, SaveError> {
     // A new file keeps the permissions `create_new` gives it; an existing one passes on its own.
-    let permissions = match fs::metadata(&target) {
+    let permissions = match fs::symlink_metadata(target) {
         Ok(meta) if meta.is_file() => Some(meta.permissions()),
         Ok(_) => return Err(SaveError::NotAFile),
         Err(e) if e.kind() == ErrorKind::NotFound => None,
         Err(e) => return Err(e.into()),
     };
-    let (dir, temp) = temp_path(&target)?;
+    let (dir, temp) = temp_path(target)?;
     let file = OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(&temp)?;
     // The rename keeps the temp's inode and mtime, so its metadata already stamps the target.
-    let placed =
-        fill(file, bytes, permissions).and_then(|meta| rename(&temp, &target).map(|()| meta));
+    let placed = fill(file, bytes, permissions)
+        .map_err(SaveError::from)
+        .and_then(|meta| {
+            if !still_wanted() {
+                return Err(SaveError::Withdrawn);
+            }
+            rename(&temp, target)?;
+            Ok(meta)
+        });
     let meta = match placed {
         Ok(meta) => meta,
         Err(e) => {
             let _ = fs::remove_file(&temp);
-            return Err(e.into());
+            return Err(e);
         }
     };
     // The rename has landed, so a failed sync cannot take the save back; it only leaves it
     // unconfirmed.
     let unconfirmed = sync(&dir).err().map(Arc::new);
     Ok(Saved {
-        disk: DiskStamp::new(target, &meta, bytes),
+        disk: DiskStamp::new(target.to_path_buf(), &meta, bytes),
         bytes: bytes.len(),
         unconfirmed,
     })

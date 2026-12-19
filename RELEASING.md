@@ -74,7 +74,7 @@ Every AppImage starts with the runtime, the small program that mounts or unpacks
 2. Verify both signatures in a throwaway keyring: `gpg --homedir <empty dir> --import signing-pubkey.asc`, then `gpg --homedir <empty dir> --verify runtime-<arch>.sig runtime-<arch>` for each. The key's fingerprint was `570C 77AC EA40 C0F1 B758 902C BF96 CCA5 6490 F695` when the current rows were written; a different one needs an explanation from upstream before going on.
 3. Put the two new `sha256sum` values in the `runtime-x86_64` and `runtime-aarch64` rows, and the same values in the manifest test in `scripts/tests/package-linux-test.sh`.
 4. Run `make package`. It must finish, which includes the check that the image embeds the new file.
-5. On the built image, check again what the app relies on the runtime for: `--version` prints with `APPIMAGE_EXTRACT_AND_RUN=1` and without it, `--appimage-extract` unpacks, `--appimage-offset` prints the size of the pinned file, `--appimage-version` names the commit you expect, and the app opens a board given as an argument. The runtime keeps every argument that starts with `--appimage-` for itself, so check that this has not widened to other arguments.
+5. On the built image, check again what the app relies on the runtime for: `--version` prints with `APPIMAGE_EXTRACT_AND_RUN=1` and without it, `--appimage-extract` unpacks, `--appimage-offset` prints the size of the pinned file, `--appimage-version` names the commit you expect, and the app opens a board given as an argument. The runtime keeps every argument that starts with `--appimage-` for itself, so check that this has not widened to other arguments. Then check what the command line relies on: through a link named `placemat`, `--version` prints `placemat <version>` with and without `APPIMAGE_EXTRACT_AND_RUN=1`; `bash -c 'exec -a placemat-app "$0" --version' ./placemat_<version>_x86_64.AppImage` prints `placemat-app <version>` in both modes; and after an extract-and-run the unpacked tree is still in the temp directory.
 
 ## Rehearsal
 
@@ -114,14 +114,15 @@ The guard fails on a tag that does not match the workspace version, before any b
 
 3. Mount the `.dmg` and run `codesign -v` on the `.app`.
 4. Install the `.deb` on stock Ubuntu 22.04 or 24.04; it installs `/usr/bin/placemat-app` and `/usr/bin/placemat`.
-5. Check that each package holds `THIRD-PARTY-NOTICES.html`, and that the release carries no loose copy.
-6. Edit the notes: replace the intro placeholder with one to three sentences on this release's headline changes. The in-app notes for this release carry no intro, since `notes.json` was signed before this edit; the intro written here appears in the app's notes from the next release on. Check it is gone; this must print `0`:
+5. AppImage on a real desktop, once under Wayland and once under X11: double-click it with no board; use "open with" on a board; make a link named `placemat` to it and run `placemat rel.board` from the board's folder; open the open dialog and note the folder it starts in; check the cursor's shape over the canvas; quit. No automated run has a display, so this list is the only check of the app's start through the new entry point.
+6. Check that each package holds `THIRD-PARTY-NOTICES.html`, and that the release carries no loose copy.
+7. Edit the notes: replace the intro placeholder with one to three sentences on this release's headline changes. The in-app notes for this release carry no intro, since `notes.json` was signed before this edit; the intro written here appears in the app's notes from the next release on. Check it is gone; this must print `0`:
 
    ```sh
    gh release view v<version> --json body -q .body | grep -c '<!-- intro:'
    ```
 
-7. Publish the release in the GitHub UI.
+8. Publish the release in the GitHub UI.
 
 ## First release with the command-line split
 
@@ -154,7 +155,8 @@ Add these lines to that release's notes:
 - Windows: an update that found the old app still running leaves `placemat.exe.old` in the install folder until the next update. Uninstalling before then leaves the folder behind; it is safe to delete by hand.
 - Windows: `placemat.exe` returns as soon as it has started the app. A script that captures its output still waits until the app closes (#348).
 - Linux `.deb`: the launcher entry is now `placemat-app.desktop`, so a favourite of the old entry has to be added again.
-- AppImage: the `placemat` command line cannot be reached from an AppImage. The `.deb` and a source install have it.
+- AppImage: a link named `placemat` that points at the AppImage is the command line: `ln -s "$PWD/placemat_<version>_x86_64.AppImage" ~/.local/bin/placemat`. The link keeps working after updates.
+- AppImage: `Placemat.AppImage rel.board` from a terminal now opens the board in the terminal's folder. It used to look for it inside the image.
 - AppImage: a launcher entry AppImageLauncher made from v0.2.0 does not group with the updated window until it is made again.
 - Source install: run `make` from the new checkout. It replaces the `placemat` an earlier source install left and says so. A `placemat` that belongs to another cargo package, or that cargo did not install, stops the install with a message and is not overwritten.
 

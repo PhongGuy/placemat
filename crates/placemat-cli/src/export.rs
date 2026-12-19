@@ -221,13 +221,29 @@ pub struct Job {
     pub sink: Sink,
 }
 
+/// The file Windows opens for a final path component: the text before the first `:`, which
+/// starts a stream name, without the dots and spaces Windows drops from its end.
+pub fn windows_name(name: &str) -> &str {
+    let file = name.split_once(':').map_or(name, |(file, _stream)| file);
+    file.trim_end_matches(['.', ' '])
+}
+
 /// A file named `.board`, or with that extension, in any case.
 fn is_board_name(path: &Path) -> bool {
-    path.extension()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("board"))
-        || path
-            .file_name()
-            .is_some_and(|name| name.eq_ignore_ascii_case(".board"))
+    let Some(name) = path.file_name() else {
+        return false;
+    };
+    // The test only looks for ASCII, so text that is not Unicode may be read lossily.
+    let name = name.to_string_lossy();
+    let name = if cfg!(windows) {
+        windows_name(&name)
+    } else {
+        &name
+    };
+    name.eq_ignore_ascii_case(".board")
+        || Path::new(name)
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("board"))
 }
 
 /// A typed or default output name, judged before anything is rendered. In order: empty

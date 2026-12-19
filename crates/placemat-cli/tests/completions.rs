@@ -438,7 +438,10 @@ mod driven {
         let text = finish(command, dir.path());
         // The registration names no fallback, so a row with no candidate offers no file.
         let (registration, answers) = text.split_once('\n').unwrap();
-        assert_eq!(registration, "complete -F _placemat placemat");
+        assert_eq!(
+            registration, "complete -F _placemat placemat",
+            "the registration names an option"
+        );
         assert_rows("bash", &rows, answers);
     }
 

@@ -1,14 +1,16 @@
 //! The `placemat` command line: reads the line with clap, checks the board's path itself, and
-//! starts the `placemat-app` beside it with that one absolute path. A console program in every
-//! profile.
+//! starts the `placemat-app` beside it with that one absolute path, or prints a shell completion
+//! script. A console program in every profile.
 
 use std::ffi::OsString;
-use std::io;
+use std::io::{self, Write as _};
 use std::path::Path;
 use std::process::{Command, ExitCode, Stdio};
 
 use clap::Parser as _;
-use placemat_cli::{Cli, Form, app_args, describe, resolve_target, sibling_app};
+use placemat_cli::{
+    Cli, Form, Shell, app_args, completion_script, describe, resolve_target, sibling_app,
+};
 use placemat_core::launch::has_display;
 
 fn main() -> ExitCode {
@@ -16,6 +18,8 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
     let (arg, form) = match (cli.command, cli.path) {
         (Some(placemat_cli::Command::Open { path }), _) => (Some(path), Form::Open),
+        // The script needs neither a display nor the app, so it is answered before both.
+        (Some(placemat_cli::Command::Completions { shell }), _) => return print_script(shell),
         (Some(other), _) => {
             // A word kept for a later version, whatever followed it. A subcommand with no arm
             // above is refused aloud too, never in silence.
@@ -46,6 +50,22 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
     forward(&app_args(target.as_deref()))
+}
+
+/// Writes the completion script for `shell` to standard output. Exit 0 also when the reader
+/// closed the pipe early, exit 1 when the script could not be written.
+fn print_script(shell: Shell) -> ExitCode {
+    let script = completion_script(shell);
+    // Written by hand because `print!` panics on a failed write.
+    let mut out = io::stdout().lock();
+    match out.write_all(script.as_bytes()).and_then(|()| out.flush()) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) if error.kind() == io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("placemat: cannot write the completion script: {error}");
+            ExitCode::FAILURE
+        }
+    }
 }
 
 /// Starts the app beside this executable with `args`. Exit 0 means it was started, exit 1

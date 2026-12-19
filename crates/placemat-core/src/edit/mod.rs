@@ -15,7 +15,7 @@ mod tools;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-pub use bind::{BIND_DISTANCE_PX, bind_target};
+pub use bind::{BIND_DISTANCE_PX, bind_target, facing_anchors};
 pub use handle::{
     EDGE_HANDLE_MIN_PX, Geometry, Handle, LineEnd, OUTLINE_GAP_PX, handle_at, handles,
 };

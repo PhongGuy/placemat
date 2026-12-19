@@ -186,16 +186,7 @@ pub fn png_until(
     options: &Options,
     stop: &dyn Fn() -> bool,
 ) -> Result<Vec<u8>, ExportError> {
-    png::render(
-        board,
-        scale,
-        options,
-        PNG_SVG_BYTES_MAX,
-        PNG_NODES_MAX,
-        png::BATCH_BYTES_MIN,
-        stop,
-    )
-    .map(|(png, _)| png)
+    render(board, Format::Png, scale, options, stop).map(|(png, _)| png)
 }
 
 /// `board` in `format`: the [`svg`] bytes (`scale` and `stop` unused), or the [`png_until`]

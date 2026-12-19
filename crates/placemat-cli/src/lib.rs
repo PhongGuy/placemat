@@ -68,7 +68,7 @@ pub enum Command {
                 .map(|word| if word == "png" { Format::Png } else { Format::Svg })
         )]
         format: Option<Format>,
-        /// Where the image is written; `-` writes it to standard output.
+        /// Where the image is written; - writes it to standard output.
         #[arg(short, long, value_name = "OUT", value_hint = clap::ValueHint::FilePath)]
         output: Option<OsString>,
         /// Pixels per board unit in a PNG: 1 or 2.

@@ -17,12 +17,14 @@ mod tools;
 use std::collections::{BTreeMap, BTreeSet};
 
 pub use bind::{BIND_DISTANCE_PX, bind_target, facing_anchors};
-pub use create::DEFAULT_BOX_SIDE;
+pub use create::{DEFAULT_BOX_SIDE, Style as NewStyle};
 pub use handle::{
     EDGE_HANDLE_MIN_PX, Geometry, Handle, LineEnd, OUTLINE_GAP_PX, handle_at, handles,
 };
 use history::{Change, Entry, History};
-pub use new_element::{BoxShape, LABEL_FIT_PAD, fit_label};
+pub use new_element::{
+    BoxShape, LABEL_FIT_PAD, NewElement, NewElementError, fit_label, new_element,
+};
 pub use style::{FillSet, Mixed, StylePatch, StyleSummary, style_summary};
 pub use text::{TextTarget, editable_text};
 pub use tool::*;

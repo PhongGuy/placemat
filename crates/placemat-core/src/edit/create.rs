@@ -11,8 +11,9 @@ use crate::board::{
 use crate::scene::TextMeasure;
 
 /// What a newly drawn shape looks like.
+#[non_exhaustive]
 #[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct Style {
+pub struct Style {
     /// The outline.
     pub stroke: Stroke,
     /// The interior of a box.

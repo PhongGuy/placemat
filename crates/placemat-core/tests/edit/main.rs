@@ -28,6 +28,7 @@ mod history;
 mod insert;
 mod memory;
 mod mint;
+mod new_element;
 mod pen;
 mod pen_draft;
 mod pen_limits;

@@ -1,0 +1,17 @@
+[package]
+name = "placemat-shipped"
+version.workspace = true
+description = "The one root whose dependency graph reaches every binary Placemat ships"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+# One line per package that builds a shipped binary, with the features a release builds: the
+# third-party notices are rendered over this graph.
+[dependencies]
+placemat-app = { path = "../placemat-app" }
+placemat-cli = { path = "../placemat-cli" }

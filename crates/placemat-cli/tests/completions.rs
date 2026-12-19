@@ -5,11 +5,12 @@ use clap::{CommandFactory as _, ValueEnum as _};
 use placemat_cli::{Cli, Shell, completion_script};
 
 /// The subcommands kept for a later version; no script may offer them.
-const HIDDEN: [&str; 3] = ["export", "mcp", "update"];
+const HIDDEN: [&str; 2] = ["mcp", "update"];
 
 /// What a script offers after a subcommand word.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Slot {
+    Board,
     Path,
     Shell,
     Subcommands,
@@ -21,6 +22,7 @@ fn slot(word: &str) -> Option<Slot> {
     match word {
         "open" => Some(Slot::Path),
         "completions" => Some(Slot::Shell),
+        "export" => Some(Slot::Board),
         "help" => Some(Slot::Subcommands),
         _ => None,
     }
@@ -56,7 +58,7 @@ fn words(text: &str) -> Vec<&str> {
 #[test]
 fn there_is_a_script_for_bash_fish_and_zsh() {
     assert_eq!(shell_names(), ["bash", "fish", "zsh"]);
-    assert_eq!(visible(), ["open", "completions", "help"]);
+    assert_eq!(visible(), ["open", "completions", "export", "help"]);
 }
 
 #[test]
@@ -97,6 +99,7 @@ fn every_visible_subcommand_has_a_slot() {
             panic!("{word} has no slot: decide what completes after it in each script")
         });
         let state = match kind {
+            Slot::Board => "board",
             Slot::Path => "path",
             Slot::Shell => "shell",
             Slot::Subcommands => "topic",
@@ -128,7 +131,7 @@ mod driven {
 
     use placemat_cli::{Shell, completion_script};
 
-    const WORDS: [&str; 3] = ["open", "completions", "help"];
+    const WORDS: [&str; 4] = ["open", "completions", "export", "help"];
     const PATHS: [&str; 6] = [
         "alpha.board",
         "other.board",
@@ -136,6 +139,9 @@ mod driven {
         "-odd.board",
         "sub",
         "old",
+    ];
+    const EXPORT_FLAGS: [&str; 7] = [
+        "-f", "--format", "-o", "--output", "--scale", "-h", "--help",
     ];
 
     /// A line up to the cursor and exactly what must be offered there.
@@ -163,6 +169,22 @@ mod driven {
             ("placemat open my", vec!["my board.board"]),
             ("placemat open n", vec![]),
             ("placemat open sub/", vec!["deep.board"]),
+            ("placemat export ", PATHS.to_vec()),
+            ("placemat export -", EXPORT_FLAGS.to_vec()),
+            ("placemat export alpha.board ", vec![]),
+            ("placemat export alpha.board -", EXPORT_FLAGS.to_vec()),
+            ("placemat export alpha.board -f ", vec!["svg", "png"]),
+            ("placemat export -f png ", PATHS.to_vec()),
+            ("placemat export -f png alpha.board ", vec![]),
+            (
+                "placemat export alpha.board -o ",
+                vec!["shot.svg", "shot.png", "sub", "old"],
+            ),
+            ("placemat export alpha.board --scale ", vec!["1", "2"]),
+            ("placemat export --format=png ", PATHS.to_vec()),
+            ("placemat export -- -", vec!["-odd.board"]),
+            // bash cuts `a=b.board` into three words; it is one board all the same.
+            ("placemat export a=b.board -f ", vec!["svg", "png"]),
         ]
     }
 
@@ -266,6 +288,8 @@ mod driven {
             "omit.txt",
             "sub/deep.board",
             "sub/x.txt",
+            "shot.svg",
+            "shot.png",
         ] {
             std::fs::write(work.join(file), "").unwrap();
         }
@@ -443,6 +467,41 @@ mod driven {
             "the registration names an option"
         );
         assert_rows("bash", &rows, answers);
+    }
+
+    /// The rows prove nothing about a line with `=` in it unless the driver cuts it where bash
+    /// does. The expected words were read from bash 5.3 at a real TAB.
+    #[test]
+    fn the_bash_driver_cuts_a_row_where_bash_does() {
+        let bash = on_path("bash").expect("bash is on PATH on every unix this suite runs on");
+        let dir = fixture();
+        let stub = dir.path().join("words.bash");
+        let function = "_placemat() { local IFS='|'; COMPREPLY=(\"${COMP_WORDS[*]}\"); }\n";
+        std::fs::write(&stub, format!("{function}complete -F _placemat placemat\n")).unwrap();
+        let rows = [
+            (
+                "placemat export --format=png ",
+                "placemat|export|--format|=|png|",
+            ),
+            ("placemat export --format=p", "placemat|export|--format|=|p"),
+            ("placemat export a=b.board ", "placemat|export|a|=|b.board|"),
+            ("placemat export a:b.board ", "placemat|export|a|:|b.board|"),
+            ("placemat export x==y:z ", "placemat|export|x|==|y|:|z|"),
+            ("placemat open sub/", "placemat|open|sub/"),
+        ];
+        let mut command = isolated(&bash, dir.path());
+        command
+            .args(["--norc", "--noprofile"])
+            .arg(support("call.bash"))
+            .arg(&stub);
+        command.args(rows.iter().map(|(line, _)| line));
+        let text = finish(command, dir.path());
+        let mut want = String::from("complete -F _placemat placemat\n");
+        for (_, words) in rows {
+            want.push_str(words);
+            want.push_str("\n==END\n");
+        }
+        assert_eq!(text, want);
     }
 
     #[test]

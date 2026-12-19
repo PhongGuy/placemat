@@ -6,7 +6,7 @@ compinit -u -D
 if [[ -n $SCRIPT ]]; then
   source $SCRIPT || print -r -- "sourcing failed: $?" >> $OUT
   # A sourced script must leave none of its working names behind.
-  for __name in slot literal word ret subcommands shells; do
+  for __name in slot literal want word ret subcommands shells; do
     [[ -v $__name ]] && print -r -- "leaked: $__name" >> $OUT
   done
 fi

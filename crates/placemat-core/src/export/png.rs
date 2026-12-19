@@ -7,7 +7,7 @@ use resvg::tiny_skia::{Pixmap, Transform};
 use resvg::usvg;
 
 use super::svg::{self, Framed, written};
-use super::{ExportError, Options, PNG_PIXELS_MAX, PNG_SIDE_MAX};
+use super::{ExportError, Options, PNG_PIXELS_MAX, PNG_SIDE_MAX, Stats};
 use crate::board::Board;
 
 /// The fewest element bytes in one batch: 0 renders each element on its own.
@@ -15,7 +15,8 @@ use crate::board::Board;
 pub(super) const BATCH_BYTES_MIN: usize = 0;
 
 /// Renders `board` as described in [`super::render_png`], batches closed at `min_bytes`;
-/// `stop` is asked as in [`pixmap`] and once more before encoding.
+/// `stop` is asked as in [`pixmap`] and once more before encoding. The stats are those of the
+/// SVG pass.
 pub(super) fn render(
     board: &Board,
     scale: u8,
@@ -24,18 +25,19 @@ pub(super) fn render(
     nodes: usize,
     min_bytes: usize,
     stop: &dyn Fn() -> bool,
-) -> Result<Vec<u8>, ExportError> {
-    let pixmap = pixmap(board, scale, options, cap, nodes, min_bytes, stop)?;
+) -> Result<(Vec<u8>, Stats), ExportError> {
+    let (pixmap, stats) = pixmap(board, scale, options, cap, nodes, min_bytes, stop)?;
     if stop() {
         return Err(ExportError::Cancelled);
     }
-    pixmap.encode_png().map_err(|_| ExportError::Render)
+    let png = pixmap.encode_png().map_err(|_| ExportError::Render)?;
+    Ok((png, stats))
 }
 
 /// The board's pixels: the whole SVG is first written into a sink only to hold it to `cap`
 /// and `nodes`, then each batch of whole elements is parsed and drawn onto one pixmap in
 /// paint order, so only one batch's tree is alive at a time. `stop` is asked once the caps
-/// hold and before each batch; a yes gives `Cancelled` at once.
+/// hold and before each batch; a yes gives `Cancelled` at once. The stats are the sink pass's.
 pub(super) fn pixmap(
     board: &Board,
     scale: u8,
@@ -44,17 +46,17 @@ pub(super) fn pixmap(
     nodes: usize,
     min_bytes: usize,
     stop: &dyn Fn() -> bool,
-) -> Result<Pixmap, ExportError> {
+) -> Result<(Pixmap, Stats), ExportError> {
     let (framed, w, h) = sized(board, scale, options)?;
     let too_large = || ExportError::TooLarge {
         width: w,
         height: h,
     };
-    match svg::write_framed(&framed, board, options, &mut io::sink(), cap, nodes) {
-        Ok(_) => {}
+    let stats = match svg::write_framed(&framed, board, options, &mut io::sink(), cap, nodes) {
+        Ok(stats) => stats,
         Err(ExportError::TooLarge { .. }) => return Err(too_large()),
         Err(e) => return Err(e),
-    }
+    };
     if stop() {
         return Err(ExportError::Cancelled);
     }
@@ -68,7 +70,7 @@ pub(super) fn pixmap(
         resvg::render(&tree, Transform::from_scale(s, s), &mut pixmap.as_mut());
         Ok(())
     })?;
-    Ok(pixmap)
+    Ok((pixmap, stats))
 }
 
 /// The board's pixels from one parse of the whole SVG, the reference the batches must equal.

@@ -91,7 +91,7 @@ fn only_a_near_miss_of_a_visible_subcommand_gets_a_hint() {
         ("compltions", Some("completions")),
         ("board", None),
         ("a.board", None),
-        ("exprt", None),
+        ("exprt", Some("export")),
         ("updat", None),
         ("./opn", None),
         ("dir/opn", None),

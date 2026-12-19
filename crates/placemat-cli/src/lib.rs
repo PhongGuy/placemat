@@ -7,7 +7,11 @@ use std::ffi::{OsStr, OsString};
 use std::io;
 use std::path::{Path, PathBuf};
 
+use clap::builder::TypedValueParser as _;
 use clap::{CommandFactory as _, ValueEnum as _};
+use placemat_core::export::Format;
+
+pub mod export;
 
 /// Open a Placemat board in the app.
 #[derive(Debug, clap::Parser)]
@@ -44,16 +48,33 @@ pub enum Command {
         #[arg(value_name = "SHELL")]
         shell: Shell,
     },
-    /// Kept for a later version.
+    /// Export a board as an SVG or PNG image.
     #[command(
-        hide = true,
-        disable_help_flag = true,
-        about = "Not available in this version"
+        after_help = "Exit status 0 means the image was written, 1 that the board could not be \
+                      exported or the image could not be written, 2 that the command line was \
+                      refused."
     )]
     Export {
-        /// Everything after the word, unread.
-        #[arg(hide = true, trailing_var_arg = true, allow_hyphen_values = true)]
-        rest: Vec<OsString>,
+        /// The board to export.
+        #[arg(value_name = "BOARD", value_hint = clap::ValueHint::FilePath)]
+        board: OsString,
+        /// The image format. Without it: from OUT's extension, or SVG with no -o or with -o -.
+        // The core's format has no clap trait, so the two words are mapped onto it here.
+        #[arg(
+            short,
+            long,
+            value_name = "FORMAT",
+            value_parser = clap::builder::PossibleValuesParser::new(["svg", "png"])
+                .map(|word| if word == "png" { Format::Png } else { Format::Svg })
+        )]
+        format: Option<Format>,
+        /// Where the image is written; - writes it to standard output. Without it: the board's
+        /// name with the format's extension, in the current folder.
+        #[arg(short, long, value_name = "OUT", value_hint = clap::ValueHint::FilePath)]
+        output: Option<OsString>,
+        /// Pixels per board unit, 1 or 2; PNG only, 2 when not given.
+        #[arg(long, value_name = "N", value_parser = clap::value_parser!(u8).range(1..=2))]
+        scale: Option<u8>,
     },
     /// Kept for a later version.
     #[command(
@@ -83,8 +104,7 @@ impl Command {
     /// The word of a subcommand this version does not have yet; `None` for one it has.
     pub fn unavailable(&self) -> Option<&'static str> {
         match self {
-            Self::Open { .. } | Self::Completions { .. } => None,
-            Self::Export { .. } => Some("export"),
+            Self::Open { .. } | Self::Completions { .. } | Self::Export { .. } => None,
             Self::Mcp { .. } => Some("mcp"),
             Self::Update { .. } => Some("update"),
         }
@@ -153,6 +173,8 @@ pub enum Form {
     Bare,
     /// `placemat open PATH`.
     Open,
+    /// `placemat export BOARD`.
+    Export,
 }
 
 /// Absolute (links unresolved) path of an existing regular file, or why it is refused.
@@ -175,7 +197,7 @@ pub fn resolve_target(arg: &Path) -> Result<PathBuf, TargetError> {
 }
 
 /// The subcommands the help lists; only these are offered as a correction.
-const VISIBLE: [&str; 3] = ["open", "completions", "help"];
+const VISIBLE: [&str; 4] = ["open", "completions", "export", "help"];
 
 /// The visible subcommand within edit distance 2 of `word`; `None` when `word` holds a path
 /// separator.
@@ -212,13 +234,16 @@ fn edit_distance(a: &str, b: &str) -> usize {
 /// The text after `placemat: ` for a refusal; `arg` is quoted as typed, with Debug escaping.
 pub fn describe(error: &TargetError, arg: &OsStr, form: Form) -> String {
     match (error, form) {
-        (TargetError::Missing(_), Form::Open) => format!("no such file {arg:?}"),
+        (TargetError::Missing(_), Form::Open | Form::Export) => format!("no such file {arg:?}"),
         (TargetError::Missing(_), Form::Bare) => {
             // Only the bare form can be a mistyped subcommand.
             let hint = nearest_subcommand(arg)
                 .map(|name| format!("; did you mean '{name}'?"))
                 .unwrap_or_default();
             format!("no such file or command {arg:?}{hint}")
+        }
+        (TargetError::Folder(_), Form::Export) => {
+            format!("{arg:?} is a folder; export takes one .board file")
         }
         (TargetError::Folder(_), _) => {
             format!("{arg:?} is a folder; folders open with pages, name a .board file")

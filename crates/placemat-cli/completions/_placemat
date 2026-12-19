@@ -3,17 +3,28 @@
 # Save it as _placemat in a directory on fpath, or source it once compinit has run.
 
 _placemat() {
-  local slot=top literal= word ret=1
+  local slot=top literal= want= word ret=1
   local -a subcommands shells
   subcommands=(@SUBCOMMANDS@)
   shells=(@SHELLS@)
 
   # Walk the words before the cursor to learn what the word under it is.
   for word in "${(@Q)words[2,CURRENT-1]}"; do
+    # The word after a flag that takes a value is that value, whatever it starts with.
+    if [[ -n $want ]]; then
+      want=
+      continue
+    fi
     if [[ -z $literal && $word == -* ]]; then
       if [[ $word == -- ]]; then
         literal=1
         [[ $slot == top ]] && slot=path
+      elif [[ $slot == (board|exported) ]]; then
+        case $word in
+          -f|--format) want=format ;;
+          -o|--output) want=output ;;
+          --scale) want=scale ;;
+        esac
       else
         slot=none
       fi
@@ -22,23 +33,32 @@ _placemat() {
     case $slot:$word in
       top:open) slot=path ;;
       top:completions) slot=shell ;;
+      top:export) slot=board ;;
       top:help) slot=topic ;;
+      board:*) slot=exported ;;
       *) slot=none ;;
     esac
   done
+
+  case $want in
+    format) compadd -- svg png && ret=0; return ret ;;
+    scale) compadd -- 1 2 && ret=0; return ret ;;
+    output) _path_files -g '*.(svg|png)(-.) *(-/)' && ret=0; return ret ;;
+  esac
 
   # A word that starts with a dash is a flag until `--` has been typed.
   if [[ -z $literal && $PREFIX == -* ]]; then
     case $slot in
       top) compadd -- -h --help -V --version && ret=0 ;;
       path|shell) compadd -- -h --help && ret=0 ;;
+      board|exported) compadd -- -f --format -o --output --scale -h --help && ret=0 ;;
     esac
     return ret
   fi
 
   case $slot in
     top|topic) _describe -t commands command subcommands && ret=0 ;|
-    top|path) _path_files -g '*.board(-.) *(-/)' && ret=0 ;;
+    top|path|board) _path_files -g '*.board(-.) *(-/)' && ret=0 ;;
     shell) _describe -t shells shell shells && ret=0 ;;
   esac
   return ret

@@ -2,7 +2,7 @@
 
 use std::fs;
 
-use placemat_core::board::{SaveError, load, save, save_bytes, write};
+use placemat_core::board::{SaveError, load, save, save_bytes, save_bytes_exact, write};
 
 use crate::util::{newer_board, rect};
 
@@ -303,4 +303,83 @@ fn a_failed_save_speaks_of_the_file_not_a_board() {
     // The same writer saves exports, so its io message must fit any file.
     let e = SaveError::Io(std::io::Error::other("disk full"));
     assert_eq!(e.to_string(), "cannot save the file: disk full");
+}
+
+#[test]
+fn an_exact_write_creates_and_replaces_like_any_save() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("x.svg");
+    let saved = save_bytes_exact(&path, b"<svg/>", || true).unwrap();
+    assert_eq!(
+        (fs::read(&path).unwrap(), saved.bytes),
+        (b"<svg/>".to_vec(), 6)
+    );
+    save_bytes_exact(&path, b"newer", || true).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), b"newer");
+    assert_eq!(names(dir.path()), ["x.svg"]);
+}
+
+#[test]
+fn an_exact_write_called_off_touches_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("x.svg");
+    fs::write(&path, b"old").unwrap();
+    // The question is asked with the temp file already filled, right before the rename.
+    let mut seen = Vec::new();
+    let r = save_bytes_exact(&path, b"new", || {
+        seen = names(dir.path());
+        false
+    });
+    assert!(matches!(r, Err(SaveError::Withdrawn)), "{r:?}");
+    assert_eq!(seen.len(), 2, "{seen:?}");
+    assert_eq!(fs::read(&path).unwrap(), b"old");
+    assert_eq!(names(dir.path()), ["x.svg"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn an_exact_write_refuses_a_link_and_leaves_what_it_points_at() {
+    let dir = tempfile::tempdir().unwrap();
+    let (board, link) = (dir.path().join("x.board"), dir.path().join("x.png"));
+    fs::write(&board, b"board").unwrap();
+    std::os::unix::fs::symlink(&board, &link).unwrap();
+    let r = save_bytes_exact(&link, b"png", || true);
+    assert!(matches!(r, Err(SaveError::NotAFile)), "{r:?}");
+    assert_eq!(fs::read(&board).unwrap(), b"board");
+    assert_eq!(names(dir.path()), ["x.board", "x.png"]);
+}
+
+// The last moment a link can appear: after the caller's final check, before the rename.
+#[cfg(unix)]
+#[test]
+fn a_link_planted_at_the_last_moment_is_replaced_not_followed() {
+    let dir = tempfile::tempdir().unwrap();
+    let (board, out) = (dir.path().join("x.board"), dir.path().join("x.png"));
+    fs::write(&board, b"board").unwrap();
+    save_bytes_exact(&out, b"png", || {
+        std::os::unix::fs::symlink(&board, &out).unwrap();
+        true
+    })
+    .unwrap();
+    assert_eq!(fs::read(&board).unwrap(), b"board");
+    assert!(fs::symlink_metadata(&out).unwrap().is_file());
+    assert_eq!(fs::read(&out).unwrap(), b"png");
+}
+
+// The folder is moved away with the temp file in it; where that file ends up is not promised.
+#[test]
+fn an_exact_write_called_off_after_its_folder_moved_leaves_the_target() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    fs::create_dir(d.join("sub")).unwrap();
+    let target = d.join("sub").join("x.png");
+    fs::write(&target, b"old").unwrap();
+    let r = save_bytes_exact(&target, b"new", || {
+        fs::rename(d.join("sub"), d.join("moved")).unwrap();
+        fs::create_dir(d.join("sub")).unwrap();
+        false
+    });
+    assert!(matches!(r, Err(SaveError::Withdrawn)), "{r:?}");
+    assert_eq!(fs::read(d.join("moved").join("x.png")).unwrap(), b"old");
+    assert!(!target.exists(), "the image reached the swapped-in folder");
 }

@@ -170,3 +170,48 @@ impl ServerHandler for PlacematServer {
         standard(result).map(Into::into)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use rmcp::ServiceExt as _;
+    use rmcp::model::CallToolRequestParams;
+
+    use super::PlacematServer;
+    use crate::McpOptions;
+
+    #[tokio::test]
+    async fn a_tool_that_panics_answers_internal_and_the_server_keeps_answering() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut server = PlacematServer::new(McpOptions::new(dir.path().to_path_buf()));
+        // Neither tool has a known way to panic, so one route's body is swapped for one that does.
+        server.tool_router.map.get_mut("read_board").unwrap().call =
+            Arc::new(|_| Box::pin(async { panic!("payload that may quote a board") }));
+        let (server_io, client_io) = tokio::io::duplex(1 << 16);
+        tokio::spawn(async move {
+            if let Ok(running) = server.serve(server_io).await {
+                let _ = running.waiting().await;
+            }
+        });
+        let client = ().serve(client_io).await.unwrap();
+        let call = async |tool: &'static str| {
+            let answer = client.peer().call_tool(CallToolRequestParams::new(tool));
+            // An unguarded panic leaves the call unanswered for ever; the timeout makes it a failure.
+            let result = tokio::time::timeout(Duration::from_secs(20), answer)
+                .await
+                .unwrap_or_else(|_| panic!("{tool} was never answered"))
+                .unwrap();
+            let text = result.content[0].as_text().unwrap().text.clone();
+            (result.is_error == Some(true), text)
+        };
+        let (failed, text) = call("read_board").await;
+        assert!(failed, "{text}");
+        assert!(text.contains(r#"{"error":{"code":"internal"}}"#), "{text}");
+        assert!(!text.contains("payload"), "{text}");
+        let (failed, text) = call("list_boards").await;
+        assert!(!failed, "{text}");
+        assert!(text.contains(r#""boards":[]"#), "{text}");
+    }
+}

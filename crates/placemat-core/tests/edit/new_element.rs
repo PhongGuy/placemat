@@ -1,12 +1,13 @@
 //! Building new elements headlessly, the way the tools build them.
 
+use placemat_core::board::LIMITS;
 use placemat_core::board::{
     ArrowEnd, Board, Boxed, Colour, Element, Fill, FillStyle, Font, Head, Heads, Kind, Limit, Path,
     Point, Rng, Size, Stroke, ZKey,
 };
 use placemat_core::edit::{
-    BoxShape, DEFAULT_BOX_SIDE, Edit, NewElement, NewElementError, NewStyle, ToolKind, fit_label,
-    new_element,
+    BoxShape, DEFAULT_BOX_SIDE, Edit, EditError, NewElement, NewElementError, NewStyle, ToolKind,
+    fit_label, new_element,
 };
 
 use crate::create::{apply, empty, feed, left, only, tools, up};
@@ -339,4 +340,71 @@ fn a_clicked_box_is_the_element_the_helper_builds() {
         label: None,
     };
     assert_eq!(only(&d), make(&Board::new(), spec).unwrap());
+}
+
+#[test]
+fn a_full_board_still_builds_and_the_insert_is_what_refuses() {
+    let full = board_of(
+        (0..LIMITS.elements)
+            .map(|i| rect(&format!("r{i}"), "a1", 0, 0))
+            .collect(),
+    );
+    let mut rng = Rng::seeded(7);
+    let mut twin = rng.clone();
+    let spec = a_box(BoxShape::Rect, None, None);
+    let e = new_element(&full, &mut rng, spec, &NewStyle::default(), &STUB).unwrap();
+    assert_ne!(rng.seed(), twin.seed(), "the build moved the rng");
+    let mut d = doc(&full);
+    let err = d
+        .apply(Edit::Insert { elements: vec![e] }, &STUB)
+        .unwrap_err();
+    assert!(
+        matches!(&err, EditError::Limit(r) if r.limit == Limit::Elements),
+        "{err:?}"
+    );
+    assert_eq!(d.board().len(), LIMITS.elements, "nothing landed");
+}
+
+#[test]
+fn two_builds_against_the_same_board_share_a_paint_key() {
+    let board = targets();
+    let mut rng = Rng::seeded(7);
+    let style = NewStyle::default();
+    let mut build = || {
+        let spec = a_box(BoxShape::Rect, None, None);
+        new_element(&board, &mut rng, spec, &style, &STUB).unwrap()
+    };
+    let (one, two) = (build(), build());
+    assert_ne!(one.id, two.id);
+    assert_eq!(one.z, two.z, "the first was never applied");
+    assert_eq!(one.z.as_str(), "a4");
+}
+
+#[test]
+fn hidden_characters_and_outer_spaces_are_kept_as_given() {
+    // U+202E, the right-to-left override, flips how the text after it reads.
+    let given = " a\u{202e}b ";
+    let e = make(&Board::new(), a_box(BoxShape::Rect, None, Some(given))).unwrap();
+    assert_eq!(boxed(&e).label.as_deref(), Some(given));
+    let spec = NewElement::Text {
+        at: Point::new(0, 0),
+        content: given.to_owned(),
+    };
+    let t = make(&Board::new(), spec).unwrap();
+    assert!(
+        matches!(&t.kind, Kind::Text(x) if x.content == given),
+        "{:?}",
+        t.kind
+    );
+    let spec = NewElement::Arrow {
+        from: free(0, 0),
+        to: free(5, 5),
+        label: Some(given.to_owned()),
+    };
+    let a = make(&Board::new(), spec).unwrap();
+    assert!(
+        matches!(&a.kind, Kind::Arrow(x) if x.label.as_deref() == Some(given)),
+        "{:?}",
+        a.kind
+    );
 }

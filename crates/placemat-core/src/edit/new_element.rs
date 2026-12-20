@@ -127,7 +127,13 @@ pub enum NewElementError {
 
 /// Builds the element `spec` describes for `board`, ready for `Edit::Insert`: a fresh id and
 /// seed from `rng`, the paint key above the board's top element, `style`'s stroke, and its
-/// fill (boxes) or heads (arrows). Nothing is inserted. A refusal leaves `rng` untouched.
+/// fill (boxes) or heads (arrows). Nothing is inserted, so apply each element before building
+/// the next: two builds against the same board get the same paint key. A refusal here leaves
+/// `rng` untouched, but board totals are not checked here: on a full board this returns `Ok`
+/// and moves `rng`, and the insert is what refuses with the element limit. Labels and content
+/// are stored as given apart from their line breaks: nothing is trimmed and no hidden or
+/// control character is filtered, so text from outside must be checked with [`crate::text`]
+/// first.
 pub fn new_element(
     board: &Board,
     rng: &mut Rng,

@@ -31,9 +31,10 @@ pub enum SaveError {
     #[error("the write was called off before the file was replaced")]
     Withdrawn,
     /// [`save_if_unchanged`] found the file no longer as its stamp describes: `DiskCheck::Changed`
-    /// with the stamp of what is there now, or `DiskCheck::Missing`. Nothing was written.
+    /// with the stamp of what is there now, or `DiskCheck::Missing`. Nothing was written. Boxed
+    /// so this rare refusal does not size every save's error.
     #[error("the file changed on disk since it was read")]
-    Changed(DiskCheck),
+    Changed(Box<DiskCheck>),
 }
 
 /// What a successful save wrote.
@@ -102,7 +103,7 @@ pub fn save_if_unchanged(
         unchanged
     });
     match (placed, found) {
-        (Err(SaveError::Withdrawn), Some(Ok(seen))) => Err(SaveError::Changed(seen)),
+        (Err(SaveError::Withdrawn), Some(Ok(seen))) => Err(SaveError::Changed(Box::new(seen))),
         (Err(SaveError::Withdrawn), Some(Err(e))) => Err(SaveError::Io(e)),
         (placed, _) => placed,
     }

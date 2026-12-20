@@ -32,7 +32,7 @@ fn names(dir: &Path) -> Vec<String> {
 /// What the guard found, for a save it refused.
 fn refused(r: Result<Saved, SaveError>) -> DiskCheck {
     match r {
-        Err(SaveError::Changed(found)) => found,
+        Err(SaveError::Changed(found)) => *found,
         other => panic!("not refused as changed: {other:?}"),
     }
 }

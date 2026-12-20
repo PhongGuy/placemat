@@ -262,3 +262,34 @@ async fn a_newer_board_is_read_only_and_an_empty_one_has_no_bounds() {
         (&Value::Null, &json!(0), &json!([]))
     );
 }
+
+// A folder its owner may search but not read: the path resolves without a listing, yet the
+// board must still fail as an io error and give away none of what it holds.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_board_under_a_folder_that_can_be_entered_but_not_listed_fails_as_io() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let board = labelled(&[("secretid", "secretlabel")]);
+    let h = Harness::start(&[("veiled/b.board", &board)]).await;
+    h.ok("read_board", json!({"path": "veiled/b.board"})).await;
+    let veiled = h.root().join("veiled");
+    std::fs::set_permissions(&veiled, std::fs::Permissions::from_mode(0o111)).unwrap();
+    // Root lists it all the same; then there is nothing to test.
+    let unlistable = std::fs::read_dir(&veiled).is_err();
+    let answer = h
+        .call("read_board", json!({"path": "veiled/b.board"}))
+        .await;
+    std::fs::set_permissions(&veiled, std::fs::Permissions::from_mode(0o755)).unwrap();
+    if unlistable {
+        assert!(answer.is_error, "not an error: {}", answer.text);
+        let error = json!({"error": {"code": "load_failed", "class": "io"}});
+        assert_eq!(answer.body, error, "{}", answer.text);
+        for secret in ["secretid", "secretlabel"] {
+            assert!(
+                !answer.text.contains(secret),
+                "{secret} leaked: {}",
+                answer.text
+            );
+        }
+    }
+}

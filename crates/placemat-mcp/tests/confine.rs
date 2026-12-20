@@ -196,3 +196,11 @@ async fn the_revision_is_the_disk_stamps() {
         read_file_stamped(&path).unwrap().1.revision()
     );
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_socket_named_like_a_board_is_not_found() {
+    let h = fixture().await;
+    let _socket = std::os::unix::net::UnixListener::bind(h.root().join("s.board")).unwrap();
+    assert_eq!(code(&h, "s.board").await, "not_found");
+}

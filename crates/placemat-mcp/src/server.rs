@@ -15,6 +15,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 
 use crate::McpOptions;
+use crate::beneath::Root;
 use crate::error::{answer, standard};
 use crate::fence::{NOTICE, caught};
 use crate::read::Query;
@@ -25,6 +26,7 @@ use crate::read::Query;
 #[non_exhaustive]
 pub struct PlacematServer {
     options: McpOptions,
+    root: Root,
     tool_router: ToolRouter<Self>,
 }
 
@@ -32,6 +34,7 @@ impl PlacematServer {
     /// A server for the folder and settings in `options`.
     pub fn new(options: McpOptions) -> Self {
         PlacematServer {
+            root: Root::new(options.root().to_path_buf()),
             options,
             tool_router: Self::tool_router(),
         }
@@ -112,10 +115,9 @@ impl PlacematServer {
         &self,
         Parameters(args): Parameters<ListArgs>,
     ) -> Result<CallToolResult, ErrorData> {
-        answer(crate::walk::list_boards(
-            self.options.root(),
-            args.under.as_deref(),
-        ))
+        let under = args.under.as_deref();
+        let root = self.root.open();
+        answer(root.and_then(|root| crate::walk::list_boards(&root, under)))
     }
 
     #[tool(
@@ -136,11 +138,8 @@ impl PlacematServer {
             offset: args.offset.unwrap_or(0),
             limit: args.limit,
         };
-        answer(crate::read::read_board(
-            self.options.root(),
-            &args.path,
-            &query,
-        ))
+        let root = self.root.open();
+        answer(root.and_then(|root| crate::read::read_board(&root, &args.path, &query)))
     }
 }
 

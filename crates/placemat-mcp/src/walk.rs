@@ -1,11 +1,11 @@
 //! The bounded breadth-first walk that finds the boards under a folder.
 
 use std::collections::VecDeque;
-use std::path::Path;
 
 use serde_json::{Value, json};
 
-use crate::confine::{component_ok, confine_folder, is_board_name};
+use crate::beneath::{Kept, OpenRoot};
+use crate::confine::confine_folder;
 use crate::error::ToolError;
 use crate::fence::escape;
 use crate::read::PAGE_BYTES;
@@ -45,12 +45,17 @@ pub(crate) struct Listing {
 
 /// Answers `list_boards`: the boards under the root, or under the folder `under` names, as many
 /// as fit in [`PAGE_BYTES`] of escaped JSON; `truncated` when a limit left any out.
-pub(crate) fn list_boards(root: &Path, under: Option<&str>) -> Result<Value, ToolError> {
+pub(crate) fn list_boards(root: &OpenRoot<'_>, under: Option<&str>) -> Result<Value, ToolError> {
     let start = match under {
-        None => root.to_path_buf(),
-        Some(input) => confine_folder(root, input)?.abs,
+        None => String::new(),
+        Some(input) => {
+            let start = confine_folder(root.path(), input)?;
+            // The walk skips a folder it cannot read; the one the caller named is an error.
+            root.folder(&start).map_err(|_| ToolError::NotFound)?;
+            start
+        }
     };
-    let listing = walk(root, &start, &Caps::DEFAULT);
+    let listing = walk(root, start, &Caps::DEFAULT);
     let body =
         |boards: Vec<Value>, truncated: bool| json!({ "boards": boards, "truncated": truncated });
     // Measure each entry as it will be sent, on top of the empty answer. `false` is the longer
@@ -71,99 +76,85 @@ pub(crate) fn list_boards(root: &Path, under: Option<&str>) -> Result<Value, Too
     Ok(body(boards, truncated))
 }
 
-/// An entry kept from one folder: a board with its length, or a folder to queue.
-enum Kept {
-    Board(u64),
-    Folder,
+/// Lists the boards under the folder `start`, a resolved path from the root.
+pub(crate) fn walk(root: &OpenRoot<'_>, start: String, caps: &Caps) -> Listing {
+    let mut walk = Walk::new(root, start, caps);
+    while walk.step() {}
+    walk.listing
 }
 
-/// Lists the boards under `start`, a folder inside `root`, both canonical.
-pub(crate) fn walk(root: &Path, start: &Path, caps: &Caps) -> Listing {
-    let mut listing = Listing {
-        boards: Vec::new(),
-        truncated: false,
-    };
-    let base = rel_of(root, start);
-    // Each queued folder carries its root-relative prefix and its depth below `start`.
-    let mut queue = VecDeque::from([(start.to_path_buf(), base, 0usize)]);
-    let mut spent = 0usize;
-    while let Some((dir, prefix, depth)) = queue.pop_front() {
-        if spent >= caps.entries {
-            listing.truncated = true;
-            break;
+/// A walk between two folders.
+struct Walk<'a> {
+    root: &'a OpenRoot<'a>,
+    caps: &'a Caps,
+    /// Folders to read, each as its path from the root and its depth below the start. Paths and
+    /// not handles, so a wide tree cannot use up the process's open files.
+    queue: VecDeque<(String, usize)>,
+    spent: usize,
+    listing: Listing,
+}
+
+impl<'a> Walk<'a> {
+    fn new(root: &'a OpenRoot<'a>, start: String, caps: &'a Caps) -> Self {
+        Walk {
+            root,
+            caps,
+            queue: VecDeque::from([(start, 0)]),
+            spent: 0,
+            listing: Listing {
+                boards: Vec::new(),
+                truncated: false,
+            },
         }
-        let Ok(reader) = std::fs::read_dir(&dir) else {
-            continue;
+    }
+
+    /// Reads the next queued folder; false once the walk is over.
+    fn step(&mut self) -> bool {
+        let Some((prefix, depth)) = self.queue.pop_front() else {
+            return false;
+        };
+        if self.spent >= self.caps.entries {
+            self.listing.truncated = true;
+            return false;
+        }
+        let Ok(folder) = self.root.folder(&prefix) else {
+            return true;
         };
         // Count each entry before looking at it, and stop pulling once the budget is spent,
         // so a huge folder is never read whole only to be cut.
         let mut kept = Vec::new();
         let mut out_of_budget = false;
-        for entry in reader {
-            if spent >= caps.entries {
+        for entry in folder {
+            if self.spent >= self.caps.entries {
                 out_of_budget = true;
                 break;
             }
-            spent += 1;
-            if let Some(found) = entry.ok().and_then(|e| keep(&e)) {
-                kept.push(found);
-            }
+            self.spent += 1;
+            kept.extend(entry);
         }
         kept.sort_by(|a, b| a.0.cmp(&b.0));
         for (name, kind) in kept {
             let path = if prefix.is_empty() {
-                name.clone()
+                name
             } else {
                 format!("{prefix}/{name}")
             };
             match kind {
                 Kept::Board(bytes) => {
-                    if listing.boards.len() >= caps.results {
-                        listing.truncated = true;
-                        return listing;
+                    if self.listing.boards.len() >= self.caps.results {
+                        self.listing.truncated = true;
+                        return false;
                     }
-                    listing.boards.push(Found { path, bytes });
+                    self.listing.boards.push(Found { path, bytes });
                 }
-                // A board in this subfolder would sit `depth + 2` components below `start`.
-                Kept::Folder if depth + 2 > caps.depth => listing.truncated = true,
-                Kept::Folder => queue.push_back((dir.join(&name), path, depth + 1)),
+                // A board in this subfolder would sit `depth + 2` components below the start.
+                Kept::Folder if depth + 2 > self.caps.depth => self.listing.truncated = true,
+                Kept::Folder => self.queue.push_back((path, depth + 1)),
             }
         }
-        if out_of_budget {
-            listing.truncated = true;
-            break;
-        }
+        self.listing.truncated |= out_of_budget;
+        !out_of_budget
     }
-    listing
-}
-
-/// Keeps a board or a folder whose name passes the form rules; links, other file types and
-/// entries whose name, type or length cannot be read are dropped.
-fn keep(entry: &std::fs::DirEntry) -> Option<(String, Kept)> {
-    let name = entry.file_name().into_string().ok()?;
-    if !component_ok(&name) {
-        return None;
-    }
-    let kind = entry.file_type().ok()?;
-    if kind.is_dir() {
-        return Some((name, Kept::Folder));
-    }
-    if kind.is_file() && is_board_name(&name) {
-        let bytes = entry.metadata().ok()?.len();
-        return Some((name, Kept::Board(bytes)));
-    }
-    None
-}
-
-/// `start` relative to `root` with `/` separators; empty for the root itself.
-fn rel_of(root: &Path, start: &Path) -> String {
-    start
-        .strip_prefix(root)
-        .unwrap_or(Path::new(""))
-        .components()
-        .map(|c| c.as_os_str().to_string_lossy().into_owned())
-        .collect::<Vec<_>>()
-        .join("/")
 }
 
 #[cfg(test)]
@@ -171,6 +162,7 @@ mod tests {
     use std::path::Path;
 
     use super::{Caps, walk};
+    use crate::beneath::Root;
 
     fn tree(files: &[&str]) -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
@@ -183,10 +175,10 @@ mod tests {
     }
 
     fn listed(root: &Path, results: usize, depth: usize, entries: usize) -> (Vec<String>, bool) {
-        let root = std::fs::canonicalize(root).unwrap();
+        let root = Root::new(std::fs::canonicalize(root).unwrap());
         let listing = walk(
-            &root,
-            &root,
+            &root.open().unwrap(),
+            String::new(),
             &Caps {
                 results,
                 depth,
@@ -259,5 +251,23 @@ mod tests {
             listed(nested.path(), 500, 16, 3),
             (owned(&["a.board", "b.board"]), true)
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_queued_folder_swapped_for_a_link_is_not_listed() {
+        let dir = tree(&["a.board", "s/b.board"]);
+        let outside = tree(&["secret.board"]);
+        let path = std::fs::canonicalize(dir.path()).unwrap();
+        let root = Root::new(path.clone());
+        let open = root.open().unwrap();
+        let mut walk = super::Walk::new(&open, String::new(), &Caps::DEFAULT);
+        assert!(walk.step(), "the root is read");
+        assert_eq!(walk.queue, [("s".to_owned(), 1)], "its folder is queued");
+        std::fs::rename(path.join("s"), path.join("gone")).unwrap();
+        std::os::unix::fs::symlink(outside.path(), path.join("s")).unwrap();
+        while walk.step() {}
+        let paths: Vec<_> = walk.listing.boards.iter().map(|b| &b.path).collect();
+        assert_eq!(paths, ["a.board"]);
     }
 }

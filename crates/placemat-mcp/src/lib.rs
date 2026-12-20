@@ -3,6 +3,7 @@
 
 #![deny(missing_docs)]
 
+mod beneath;
 mod confine;
 mod error;
 mod fence;

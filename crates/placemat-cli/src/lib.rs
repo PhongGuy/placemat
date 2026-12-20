@@ -79,7 +79,6 @@ pub enum Command {
     },
     /// Serve the boards under a folder to an AI client over MCP.
     #[command(
-        hide = true,
         after_help = "Exit status 0 means the client disconnected, 1 that the connection \
                       failed, 2 that the folder was refused or the server could not start; \
                       129, 130 or 143 after SIGHUP, SIGINT or SIGTERM."
@@ -204,7 +203,7 @@ pub fn resolve_target(arg: &Path) -> Result<PathBuf, TargetError> {
 }
 
 /// The subcommands the help lists; only these are offered as a correction.
-const VISIBLE: [&str; 4] = ["open", "completions", "export", "help"];
+const VISIBLE: [&str; 5] = ["open", "completions", "export", "mcp", "help"];
 
 /// The visible subcommand within edit distance 2 of `word`; `None` when `word` holds a path
 /// separator.

@@ -5,12 +5,13 @@ use clap::{CommandFactory as _, ValueEnum as _};
 use placemat_cli::{Cli, Shell, completion_script};
 
 /// The subcommands kept for a later version; no script may offer them.
-const HIDDEN: [&str; 2] = ["mcp", "update"];
+const HIDDEN: [&str; 1] = ["update"];
 
 /// What a script offers after a subcommand word.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Slot {
     Board,
+    Folder,
     Path,
     Shell,
     Subcommands,
@@ -23,6 +24,7 @@ fn slot(word: &str) -> Option<Slot> {
         "open" => Some(Slot::Path),
         "completions" => Some(Slot::Shell),
         "export" => Some(Slot::Board),
+        "mcp" => Some(Slot::Folder),
         "help" => Some(Slot::Subcommands),
         _ => None,
     }
@@ -58,7 +60,7 @@ fn words(text: &str) -> Vec<&str> {
 #[test]
 fn there_is_a_script_for_bash_fish_and_zsh() {
     assert_eq!(shell_names(), ["bash", "fish", "zsh"]);
-    assert_eq!(visible(), ["open", "completions", "export", "help"]);
+    assert_eq!(visible(), ["open", "completions", "export", "mcp", "help"]);
 }
 
 #[test]
@@ -100,6 +102,7 @@ fn every_visible_subcommand_has_a_slot() {
         });
         let state = match kind {
             Slot::Board => "board",
+            Slot::Folder => "root",
             Slot::Path => "path",
             Slot::Shell => "shell",
             Slot::Subcommands => "topic",
@@ -131,7 +134,7 @@ mod driven {
 
     use placemat_cli::{Shell, completion_script};
 
-    const WORDS: [&str; 4] = ["open", "completions", "export", "help"];
+    const WORDS: [&str; 5] = ["open", "completions", "export", "mcp", "help"];
     const PATHS: [&str; 6] = [
         "alpha.board",
         "other.board",
@@ -143,6 +146,8 @@ mod driven {
     const EXPORT_FLAGS: [&str; 7] = [
         "-f", "--format", "-o", "--output", "--scale", "-h", "--help",
     ];
+
+    const MCP_FLAGS: [&str; 3] = ["--read-only", "-h", "--help"];
 
     /// A line up to the cursor and exactly what must be offered there.
     type Row = (&'static str, Vec<&'static str>);
@@ -185,6 +190,14 @@ mod driven {
             ("placemat export -- -", vec!["-odd.board"]),
             // bash cuts `a=b.board` into three words; it is one board all the same.
             ("placemat export a=b.board -f ", vec!["svg", "png"]),
+            ("placemat mcp ", vec!["sub", "old"]),
+            ("placemat mcp s", vec!["sub"]),
+            ("placemat mcp -", MCP_FLAGS.to_vec()),
+            ("placemat mcp --read-only ", vec!["sub", "old"]),
+            ("placemat mcp -- ", vec!["sub", "old"]),
+            ("placemat mcp sub ", vec![]),
+            ("placemat mcp sub -", MCP_FLAGS.to_vec()),
+            ("placemat help mcp ", vec![]),
         ]
     }
 

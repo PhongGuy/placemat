@@ -408,3 +408,27 @@ fn mcp_takes_an_optional_root_and_a_read_only_flag() {
         assert_eq!(error.exit_code(), 2, "{row:?}");
     }
 }
+
+#[test]
+fn help_lists_mcp_and_its_own_help_names_the_root_and_the_exit_codes() {
+    let top = parse(&["--help"]).unwrap_err().to_string();
+    assert!(
+        top.lines().any(|l| l.trim_start().starts_with("mcp ")),
+        "{top}"
+    );
+    for row in [&["help", "mcp"][..], &["mcp", "--help"], &["mcp", "-h"]] {
+        let help = parse(row).unwrap_err();
+        assert_eq!(help.kind(), ErrorKind::DisplayHelp, "{row:?}");
+        assert_eq!(help.exit_code(), 0, "{row:?}");
+        let text = help.to_string();
+        for part in [
+            "[ROOT]",
+            "--read-only",
+            "2 that the folder was refused",
+            "129, 130 or 143",
+        ] {
+            assert!(text.contains(part), "{part} is missing:\n{text}");
+        }
+        assert!(!text.contains("Not available"), "{text}");
+    }
+}

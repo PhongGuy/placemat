@@ -25,7 +25,7 @@ _placemat() {
           -o|--output) want=output ;;
           --scale) want=scale ;;
         esac
-      else
+      elif [[ $slot != (root|rooted) ]]; then
         slot=none
       fi
       continue
@@ -34,8 +34,10 @@ _placemat() {
       top:open) slot=path ;;
       top:completions) slot=shell ;;
       top:export) slot=board ;;
+      top:mcp) slot=root ;;
       top:help) slot=topic ;;
       board:*) slot=exported ;;
+      root:*) slot=rooted ;;
       *) slot=none ;;
     esac
   done
@@ -52,6 +54,7 @@ _placemat() {
       top) compadd -- -h --help -V --version && ret=0 ;;
       path|shell) compadd -- -h --help && ret=0 ;;
       board|exported) compadd -- -f --format -o --output --scale -h --help && ret=0 ;;
+      root|rooted) compadd -- --read-only -h --help && ret=0 ;;
     esac
     return ret
   fi
@@ -59,6 +62,7 @@ _placemat() {
   case $slot in
     top|topic) _describe -t commands command subcommands && ret=0 ;|
     top|path|board) _path_files -g '*.board(-.) *(-/)' && ret=0 ;;
+    root) _path_files -/ && ret=0 ;;
     shell) _describe -t shells shell shells && ret=0 ;;
   esac
   return ret

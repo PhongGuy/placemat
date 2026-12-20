@@ -19,8 +19,9 @@ use crate::shape;
 /// Elements a page holds when the caller names no limit, and the most it may ask for.
 const DEFAULT_LIMIT: u32 = 200;
 const MAX_LIMIT: u32 = 500;
-/// The most bytes a page's element array takes as sent, after escaping.
-const PAGE_BYTES: usize = 65_536;
+/// The most bytes a page's element array, or a whole `list_boards` answer, takes as sent, after
+/// escaping.
+pub(crate) const PAGE_BYTES: usize = 65_536;
 
 /// Which elements a `read_board` call answers: those touching `region` (all when `None`),
 /// skipping `offset` of them, at most `limit` (clamped to `1..=500`, default 200).

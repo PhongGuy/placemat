@@ -7,6 +7,8 @@ use serde_json::{Value, json};
 
 use crate::confine::{component_ok, confine_folder, is_board_name};
 use crate::error::ToolError;
+use crate::fence::escape;
+use crate::read::PAGE_BYTES;
 
 /// The limits that end a walk early.
 pub(crate) struct Caps {
@@ -41,19 +43,32 @@ pub(crate) struct Listing {
     pub(crate) truncated: bool,
 }
 
-/// Answers `list_boards`: the boards under the root, or under the folder `under` names.
+/// Answers `list_boards`: the boards under the root, or under the folder `under` names, as many
+/// as fit in [`PAGE_BYTES`] of escaped JSON; `truncated` when a limit left any out.
 pub(crate) fn list_boards(root: &Path, under: Option<&str>) -> Result<Value, ToolError> {
     let start = match under {
         None => root.to_path_buf(),
         Some(input) => confine_folder(root, input)?.abs,
     };
     let listing = walk(root, &start, &Caps::DEFAULT);
-    let boards: Vec<Value> = listing
-        .boards
-        .into_iter()
-        .map(|b| json!({ "path": b.path, "bytes": b.bytes }))
-        .collect();
-    Ok(json!({ "boards": boards, "truncated": listing.truncated }))
+    let body =
+        |boards: Vec<Value>, truncated: bool| json!({ "boards": boards, "truncated": truncated });
+    // Measure each entry as it will be sent, on top of the empty answer. `false` is the longer
+    // flag, so the cap holds whichever one is sent.
+    let mut boards = Vec::new();
+    let mut truncated = listing.truncated;
+    let mut sent = body(Vec::new(), false).to_string().len();
+    for found in listing.boards {
+        let value = json!({ "path": found.path, "bytes": found.bytes });
+        let size = escape(&value.to_string()).len() + usize::from(!boards.is_empty());
+        if sent + size > PAGE_BYTES {
+            truncated = true;
+            break;
+        }
+        sent += size;
+        boards.push(value);
+    }
+    Ok(body(boards, truncated))
 }
 
 /// An entry kept from one folder: a board with its length, or a folder to queue.

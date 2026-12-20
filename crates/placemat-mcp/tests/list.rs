@@ -1,4 +1,5 @@
-//! `list_boards` through the client: order, what is never listed, `under`, and the result cap.
+//! `list_boards` through the client: order, what is never listed, `under`, and the result and
+//! size caps.
 
 use serde_json::{Value, json};
 
@@ -174,6 +175,35 @@ async fn more_than_500_boards_are_truncated() {
         ("b000.board", "b499.board")
     );
     assert!(truncated);
+}
+
+#[tokio::test]
+async fn the_answer_ends_before_the_board_that_would_pass_64_kib_escaped() {
+    const ANSWER_BYTES: usize = 65_536;
+    // Each override is 3 bytes raw and 6 as `\u202e`: the 500 boards fit raw, not escaped.
+    let h = Harness::start(&[]).await;
+    let level = "\u{202e}".repeat(10);
+    let deep = [level.as_str(); 3].join("/");
+    std::fs::create_dir_all(h.root().join(&deep)).unwrap();
+    for i in 0..500 {
+        std::fs::write(h.root().join(format!("{deep}/b{i:03}.board")), "").unwrap();
+    }
+    let answer = h.call("list_boards", json!({})).await;
+    assert!(!answer.is_error, "{}", answer.text);
+    let sent = answer.text.split('\n').nth(2).unwrap().len();
+    assert!(sent <= ANSWER_BYTES, "the answer is {sent} bytes");
+    assert_eq!(answer.body["truncated"], true);
+    let boards = answer.body["boards"].as_array().unwrap();
+    assert!((1..500).contains(&boards.len()), "{}", boards.len());
+    for (i, board) in boards.iter().enumerate() {
+        assert_eq!(board["path"], format!("{deep}/b{i:03}.board"));
+    }
+    // Every entry here is the same size: its raw JSON, 3 more bytes per override, and a comma.
+    let one = boards[0].to_string().len() + 3 * 30 + 1;
+    assert!(
+        sent + one > ANSWER_BYTES,
+        "{sent} bytes left room for one more"
+    );
 }
 
 #[tokio::test]

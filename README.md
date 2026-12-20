@@ -49,7 +49,7 @@ Open a board from a terminal with `placemat board.board` or `placemat open board
 
     { "mcpServers": { "placemat": { "command": "placemat", "args": ["mcp", "/path/to/repo"] } } }
 
-- `list_boards` lists the `.board` files under the folder, or under the folder named in `under`, with each one's path and size. It stops at 500 boards, 16 levels down or 50,000 files and folders looked at, and then says `truncated`: pass `under` to look nearer the boards.
+- `list_boards` lists the `.board` files under the folder, or under the folder named in `under`, with each one's path and size. It stops at 500 boards, 64 KiB of JSON, 16 levels down or 50,000 files and folders looked at, and then says `truncated`: pass `under` to look nearer the boards. One folder that is over a limit by itself cannot be listed whole.
 - `read_board` returns a board's elements in paint order: ids, positions, labels and any style that is not the default. `region` keeps the elements that touch a rectangle, and `offset` and `limit` page through a large board, 200 elements at a time unless you ask for up to 500. `revision` changes when the file does, and `read_only` says the board was written by a newer Placemat.
 
 What a board says reaches the model as data, inside a marked block that tells it not to follow instructions found there. Hidden characters are written as `\uXXXX`, labels that mix lookalike scripts are flagged, and a file that does not load is reported by a short code, never by quoting it. A call with arguments of the wrong type is answered with what was wrong, so the model can correct it. Exit status 0 means the client disconnected, 1 that the connection failed, 2 that the folder was refused.

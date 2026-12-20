@@ -105,7 +105,7 @@ struct Region {
 #[tool_router]
 impl PlacematServer {
     #[tool(
-        description = "List the .board files under the root folder, or under `under`: each board's path relative to the root and its size in bytes, at most 500. `truncated: true` means the walk stopped at a limit before it saw every folder: pass `under` with a folder nearer the boards to see the rest.",
+        description = "List the .board files under the root folder, or under `under`: each board's path relative to the root and its size in bytes, at most 500 boards and 64 KiB of JSON. `truncated: true` means a limit left boards out or folders unread: pass `under` with a folder nearer the boards to see the rest. One folder that is over a limit by itself cannot be listed whole.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn list_boards(

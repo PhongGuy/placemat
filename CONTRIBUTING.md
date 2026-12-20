@@ -37,6 +37,7 @@ From a checkout, plain `make` installs `placemat-app` and the `placemat` command
 | `crates/placemat-core` | The UI-free core. For now it holds the trust anchor for updates: the keys in `assets/update/keys.txt` and the update feed. |
 | `crates/placemat-app` | The `placemat-app` desktop app, built on GPUI and gpui-kit. |
 | `crates/placemat-cli` | The `placemat` command line, which starts the app beside it. |
+| `crates/placemat-mcp` | The MCP server behind `placemat mcp`: it lists and reads the boards under one folder. |
 | `crates/placemat-shipped` | No code: it depends on every package that builds a shipped binary, so the third-party notices cover all of them. |
 | `crates/xtask` | Repository automation, run as `cargo xtask`: the third-party notices and the packager config. |
 | `tools/placemat-pilot` | The gpui-pilot driver for the app, a separate workspace with its own lock. |
@@ -52,7 +53,7 @@ From a checkout, plain `make` installs `placemat-app` and the `placemat` command
 | `make pilot-check` | Builds and runs the gpui-pilot scenarios in `tools/placemat-pilot`, which drive the real app. |
 | `make script-test` | The bash suites under `scripts/tests`. |
 | `make workflows-lint` | actionlint over `.github/workflows`. |
-| `make windows-check` | Clippy on `placemat-core` and `placemat-cli` for `x86_64-pc-windows-gnu`, so Windows-only code is linted from Linux. Needs that rustup target and the mingw-w64 C compiler. |
+| `make windows-check` | Clippy on `placemat-core`, `placemat-cli` and `placemat-mcp` for `x86_64-pc-windows-gnu`, so Windows-only code is linted from Linux. Needs that rustup target and the mingw-w64 C compiler. |
 | `make icons-check` | Renders the PNG, ICO and ICNS icons from the SVG sources and fails on any stale file in `assets/icon/generated`. |
 | `make notices-check` | Renders the third-party notices with `cargo-about` 0.9.2 and fails on a licence `about.toml` does not accept. |
 | `make package` | The Linux `.deb` and AppImage, verified, in `target/dist/linux`. Needs `cargo-packager` 0.11.8. |

@@ -54,17 +54,20 @@ Open a board from a terminal with `placemat board.board` or `placemat open board
 
 Files and folders whose names start with a dot, `.git` among them, are not listed or read, and neither are names that Windows does not allow, such as `con.board`. `read_board` and `under` follow a link, relative or absolute, when what it names is inside the folder; a link that leads out answers `not_found`. `list_boards` leaves links out of its list.
 
-On Linux and macOS, a path is resolved and checked, then opened from the served folder one step at a time without following links. A file or folder swapped for a link after the check therefore answers `not_found`. If the served folder itself is deleted or replaced while the server runs, both tools answer `root_unavailable`.
+On Linux and macOS, a path is resolved and checked, then opened from the served folder one step at a time without following links. This is tested on Linux; on macOS the same code is built but has not been run yet. A file or folder swapped for a link after the check therefore answers `not_found`. If the served folder itself is deleted or replaced while the server runs, both tools answer `root_unavailable`.
 
 Limits of that protection:
 
-- A program that moves files around in the folder while the server runs can still make it read a hidden (dot) folder inside the served folder. On Linux and macOS it cannot make it read anything outside.
+- A program that moves files around in the folder while the server runs can still make it read a hidden (dot) folder inside the served folder. On Linux it cannot make it read anything outside.
 - On Windows, a program that can change files in this folder while the server runs can make it read `.board` files outside it.
 - On Windows, a served folder that is replaced while the server runs is not noticed. One that is deleted still answers `root_unavailable`.
+- A board inside a folder the server can enter but not list answers `load_failed` with class `io`.
 
 What a board says reaches the model as data, inside a marked block under a notice not to follow instructions found there. Invisible characters and those that reorder text, such as the zero-width space and the right-to-left override, are written as `\uXXXX`; joiners, direction marks (U+200E, U+200F and U+061C), variation selectors and flag tags can pass as they are, because some scripts and emoji need them. Labels that mix lookalike scripts are flagged. A file that does not load is reported by a short code, with the line and column of a syntax error or an invalid value, and never by quoting it. A call with arguments of the wrong type is answered with what was wrong, so the model can correct it. A line that is not valid JSON gets no reply.
 
-Exit status 0 means the client disconnected by closing standard input, even if it had stopped reading the answers. 1 means the connection failed before the session began, for example because standard input closed before `initialize`. 2 means the folder or the command line was refused, or the server could not start. On Linux and macOS, 129, 130 and 143 mean that SIGHUP, SIGINT or SIGTERM stopped it.
+Closing standard input ends the session; calls not yet answered are dropped.
+
+Exit status 1 means the connection failed before the `initialize` reply was sent: standard input closed before `initialize`, or standard output closed before the reply. 0 means the client closed standard input at any point after the reply, including before `initialized`, even if it had stopped reading the answers. 2 means the folder or the command line was refused, or the server could not start. On Linux and macOS, 129, 130 and 143 mean that SIGHUP, SIGINT or SIGTERM stopped it.
 
 ## Updates
 

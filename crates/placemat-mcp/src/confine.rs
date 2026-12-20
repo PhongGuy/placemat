@@ -43,12 +43,12 @@ fn board_form_ok(components: &[&str]) -> bool {
     components.last().is_some_and(|last| is_board_name(last)) && folder_form_ok(components)
 }
 
-/// Steps 1 and 2 of the spec's "Paths and confinement" for a board path.
+/// Checks the form of a board path, then resolves it under the root.
 pub(crate) fn confine_board(root: &Path, input: &str) -> Result<Confined, ToolError> {
     resolve(root, input, board_form_ok)
 }
 
-/// Steps 1 and 2 for a folder: the form rules without the `.board` one, and the resolved path
+/// The same for a folder: the form rules without the `.board` one, and the resolved path
 /// must be a folder this process can read, else `NotFound`.
 pub(crate) fn confine_folder(root: &Path, input: &str) -> Result<Confined, ToolError> {
     let confined = resolve(root, input, folder_form_ok)?;

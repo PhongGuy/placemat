@@ -19,7 +19,7 @@ pub(crate) struct Caps {
 }
 
 impl Caps {
-    /// The spec's limits.
+    /// The limits the server runs with.
     pub(crate) const DEFAULT: Caps = Caps {
         results: 500,
         depth: 16,

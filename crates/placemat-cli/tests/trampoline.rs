@@ -240,7 +240,7 @@ fn usage_errors_exit_2() {
 
 fn words_kept_for_later_exit_2() {
     let install = Install::new(true);
-    for word in ["mcp", "update"] {
+    for word in ["update"] {
         for rest in [&[][..], &["--help"], &["x", "-y"]] {
             let mut line = vec![word];
             line.extend_from_slice(rest);

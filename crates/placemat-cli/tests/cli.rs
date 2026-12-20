@@ -7,7 +7,7 @@ use clap::error::ErrorKind;
 use placemat_cli::{Cli, Command, Shell};
 use placemat_core::export::Format;
 
-const HIDDEN: [&str; 2] = ["mcp", "update"];
+const HIDDEN: [&str; 1] = ["update"];
 
 fn parse(list: &[&str]) -> Result<Cli, clap::Error> {
     Cli::try_parse_from(std::iter::once("placemat").chain(list.iter().copied()))
@@ -370,4 +370,41 @@ fn help_lists_export() {
         text.lines().any(|l| l.trim_start().starts_with("export ")),
         "{text}"
     );
+}
+
+fn mcp(root: Option<&str>, read_only: bool) -> Option<Command> {
+    Some(Command::Mcp {
+        root: root.map(OsString::from),
+        read_only,
+    })
+}
+
+#[test]
+fn mcp_takes_an_optional_root_and_a_read_only_flag() {
+    let rows: [(&[&str], Option<Command>); 6] = [
+        (&["mcp"], mcp(None, false)),
+        (&["mcp", "repo"], mcp(Some("repo"), false)),
+        (&["mcp", "--read-only"], mcp(None, true)),
+        (&["mcp", "repo", "--read-only"], mcp(Some("repo"), true)),
+        (
+            &["mcp", "--read-only", "--", "-odd"],
+            mcp(Some("-odd"), true),
+        ),
+        (&["mcp", "mcp"], mcp(Some("mcp"), false)),
+    ];
+    for (row, want) in rows {
+        let cli = parse(row).unwrap_or_else(|e| panic!("{row:?}: {e}"));
+        assert_eq!(cli.command, want, "{row:?}");
+        assert_eq!(cli.path, None, "{row:?}");
+        assert_eq!(
+            cli.command.as_ref().and_then(Command::unavailable),
+            None,
+            "{row:?}"
+        );
+    }
+    for row in [&["mcp", "a", "b"][..], &["mcp", "--bogus"]] {
+        let error = parse(row).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::UnknownArgument, "{row:?}");
+        assert_eq!(error.exit_code(), 2, "{row:?}");
+    }
 }

@@ -80,8 +80,9 @@ pub enum Command {
     /// Serve the boards under a folder to an AI client over MCP.
     #[command(
         after_help = "Exit status 0 means the client disconnected, 1 that the connection \
-                      failed, 2 that the folder was refused or the server could not start; \
-                      129, 130 or 143 after SIGHUP, SIGINT or SIGTERM."
+                      failed before the session began, 2 that the folder or the command line \
+                      was refused or the server could not start. On Unix, 129, 130 or 143 means \
+                      that SIGHUP, SIGINT or SIGTERM stopped it."
     )]
     Mcp {
         /// The folder whose boards are served; the current folder when not given.

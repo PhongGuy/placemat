@@ -424,8 +424,9 @@ fn help_lists_mcp_and_its_own_help_names_the_root_and_the_exit_codes() {
         for part in [
             "[ROOT]",
             "--read-only",
-            "2 that the folder was refused",
-            "129, 130 or 143",
+            "1 that the connection failed before the session began",
+            "2 that the folder or the command line was refused",
+            "On Unix, 129, 130 or 143",
         ] {
             assert!(text.contains(part), "{part} is missing:\n{text}");
         }

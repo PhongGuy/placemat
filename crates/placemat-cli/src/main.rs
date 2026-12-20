@@ -179,8 +179,9 @@ fn run_export(
 }
 
 /// Serves the boards under `root` on standard input and output. Exit 0 means the client
-/// disconnected, 1 that the connection failed, 2 that the root was refused or the runtime
-/// could not start, and on Unix 129, 130 or 143 that SIGHUP, SIGINT or SIGTERM stopped it.
+/// disconnected, 1 that the connection failed before the session began, 2 that the root was
+/// refused or the runtime could not start, and on Unix 129, 130 or 143 that SIGHUP, SIGINT or
+/// SIGTERM stopped it.
 fn run_mcp(root: Option<&OsStr>, read_only: bool) -> ExitCode {
     let arg = root.unwrap_or(OsStr::new("."));
     let root = match resolve_root(arg, std::env::home_dir().as_deref()) {

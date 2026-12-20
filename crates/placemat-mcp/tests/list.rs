@@ -1,0 +1,194 @@
+//! `list_boards` through the client: order, what is never listed, `under`, and the result cap.
+
+use serde_json::{Value, json};
+
+use crate::common::{BOX, Harness};
+
+async fn listed(h: &Harness, args: Value) -> (Vec<String>, bool) {
+    let body = h.ok("list_boards", args).await;
+    let paths = body["boards"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|b| b["path"].as_str().unwrap().to_owned())
+        .collect();
+    (paths, body["truncated"].as_bool().unwrap())
+}
+
+#[tokio::test]
+async fn boards_come_breadth_first_in_byte_order_with_their_sizes() {
+    let h = Harness::start(&[
+        ("b.board", BOX),
+        ("a.board", "x"),
+        ("B.board", ""),
+        ("x.BOARD", BOX),
+        ("readme.md", "x"),
+        ("z/a.board", BOX),
+        ("m/k.board", BOX),
+        ("m/notes.txt", "x"),
+        ("m/n/deep.board", BOX),
+    ])
+    .await;
+    let size = BOX.len();
+    let want = json!({
+        "boards": [
+            {"path": "B.board", "bytes": 0},
+            {"path": "a.board", "bytes": 1},
+            {"path": "b.board", "bytes": size},
+            {"path": "x.BOARD", "bytes": size},
+            {"path": "m/k.board", "bytes": size},
+            {"path": "z/a.board", "bytes": size},
+            {"path": "m/n/deep.board", "bytes": size},
+        ],
+        "truncated": false,
+    });
+    assert_eq!(h.ok("list_boards", json!({})).await, want);
+    assert_eq!(
+        h.ok("list_boards", json!({})).await,
+        want,
+        "an untruncated answer repeats"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn hidden_malformed_and_linked_entries_are_never_listed() {
+    use std::os::unix::ffi::OsStrExt as _;
+    use std::os::unix::fs::symlink;
+    let h = Harness::start(&[
+        ("ok.board", BOX),
+        (".git/x.board", BOX),
+        (".hidden.board", BOX),
+        ("sub/.h/x.board", BOX),
+        ("con.board", BOX),
+        ("NUL/x.board", BOX),
+        ("a:b.board", BOX),
+        ("dot.board.", BOX),
+        ("sp.board ", BOX),
+        ("dir./x.board", BOX),
+        ("sub2/in.board", BOX),
+        ("dir.board/in.board", BOX),
+    ])
+    .await;
+    let root = h.root().to_path_buf();
+    symlink(root.join("ok.board"), root.join("link.board")).unwrap();
+    symlink(root.join("sub2"), root.join("linkdir")).unwrap();
+    let made = std::process::Command::new("mkfifo")
+        .arg(root.join("pipe.board"))
+        .status()
+        .unwrap();
+    assert!(made.success(), "mkfifo failed");
+    // Not every file system takes a name that is not UTF-8; where it does, it is skipped.
+    let _ = std::fs::write(
+        root.join(std::ffi::OsStr::from_bytes(b"caf\xff.board")),
+        BOX,
+    );
+    let (paths, truncated) = listed(&h, json!({})).await;
+    assert_eq!(paths, ["ok.board", "dir.board/in.board", "sub2/in.board"]);
+    assert!(!truncated);
+}
+
+#[tokio::test]
+async fn under_lists_one_folder_with_paths_from_the_root() {
+    let h = Harness::start(&[
+        ("a.board", BOX),
+        ("notes.txt", "x"),
+        ("sub/deep.board", BOX),
+        ("sub/more/x.board", BOX),
+        (".git/x.board", BOX),
+    ])
+    .await;
+    let (paths, _) = listed(&h, json!({"under": "sub"})).await;
+    assert_eq!(paths, ["sub/deep.board", "sub/more/x.board"]);
+    let (paths, _) = listed(&h, json!({"under": "sub/more"})).await;
+    assert_eq!(paths, ["sub/more/x.board"]);
+    for under in ["", ".git", "../x", "/tmp", "sub/", "sub\\more", "con"] {
+        assert_eq!(
+            h.code("list_boards", json!({"under": under})).await,
+            "invalid_path",
+            "{under:?}"
+        );
+    }
+    for under in ["nope", "a.board", "notes.txt", "sub/nope"] {
+        assert_eq!(
+            h.code("list_boards", json!({"under": under})).await,
+            "not_found",
+            "{under:?}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn under_follows_a_link_only_inside_the_root() {
+    use std::os::unix::fs::symlink;
+    let outside = tempfile::tempdir().unwrap();
+    std::fs::write(outside.path().join("b.board"), BOX).unwrap();
+    let h = Harness::start(&[("sub/deep.board", BOX)]).await;
+    symlink(outside.path(), h.root().join("outdir")).unwrap();
+    symlink(h.root().join("sub"), h.root().join("subalias")).unwrap();
+    assert_eq!(
+        h.code("list_boards", json!({"under": "outdir"})).await,
+        "not_found"
+    );
+    let (paths, _) = listed(&h, json!({"under": "subalias"})).await;
+    assert_eq!(paths, ["sub/deep.board"]);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_folder_that_cannot_be_read_is_skipped() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let h = Harness::start(&[
+        ("a.board", BOX),
+        ("locked/in.board", BOX),
+        ("z/b.board", BOX),
+    ])
+    .await;
+    let locked = h.root().join("locked");
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+    // Root reads it all the same; then there is nothing to test.
+    let skipped = std::fs::read_dir(&locked).is_err();
+    let answer = listed(&h, json!({})).await;
+    let under = h.code("list_boards", json!({"under": "locked"})).await;
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+    if skipped {
+        assert_eq!(
+            answer,
+            (vec!["a.board".to_owned(), "z/b.board".to_owned()], false)
+        );
+        assert_eq!(under, "not_found");
+    }
+}
+
+#[tokio::test]
+async fn more_than_500_boards_are_truncated() {
+    let h = Harness::start(&[]).await;
+    for i in 0..501 {
+        std::fs::write(h.root().join(format!("b{i:03}.board")), "").unwrap();
+    }
+    let (paths, truncated) = listed(&h, json!({})).await;
+    assert_eq!(paths.len(), 500);
+    assert_eq!(
+        (paths[0].as_str(), paths[499].as_str()),
+        ("b000.board", "b499.board")
+    );
+    assert!(truncated);
+}
+
+#[tokio::test]
+async fn every_listed_path_is_one_read_board_accepts() {
+    let h = Harness::start(&[
+        ("a.board", BOX),
+        ("x.BOARD", BOX),
+        ("dir.board/in.board", BOX),
+        ("s/t/u.board", BOX),
+    ])
+    .await;
+    let (paths, _) = listed(&h, json!({})).await;
+    assert_eq!(paths.len(), 4, "{paths:?}");
+    for path in paths {
+        let body = h.ok("read_board", json!({"path": path})).await;
+        assert_eq!(body["path"], path.as_str());
+    }
+}

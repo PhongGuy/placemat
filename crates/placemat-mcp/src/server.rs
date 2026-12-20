@@ -14,7 +14,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 
 use crate::McpOptions;
-use crate::error::{ToolError, answer, standard};
+use crate::error::{answer, standard};
 use crate::fence::{NOTICE, caught};
 
 /// Serves the boards under one root. It holds no state beyond its options: every call reads
@@ -59,7 +59,6 @@ fn no_null_defaults(schema: &mut schemars::Schema) {
 /// The arguments of `list_boards`.
 #[derive(Deserialize, JsonSchema)]
 #[schemars(transform = no_null_defaults)]
-#[expect(dead_code, reason = "read by list_boards")]
 struct ListArgs {
     /// Folder under the root to list, relative with `/` separators; the root when omitted.
     #[serde(default)]
@@ -111,9 +110,12 @@ impl PlacematServer {
     )]
     async fn list_boards(
         &self,
-        Parameters(_args): Parameters<ListArgs>,
+        Parameters(args): Parameters<ListArgs>,
     ) -> Result<CallToolResult, ErrorData> {
-        answer(Err(ToolError::NotFound))
+        answer(crate::walk::list_boards(
+            self.options.root(),
+            args.under.as_deref(),
+        ))
     }
 
     #[tool(

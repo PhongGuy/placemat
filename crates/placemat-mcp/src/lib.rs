@@ -8,6 +8,7 @@ mod error;
 mod fence;
 mod read;
 mod server;
+mod walk;
 
 use std::path::{Path, PathBuf};
 

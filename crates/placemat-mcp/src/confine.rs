@@ -25,23 +25,43 @@ pub(crate) fn component_ok(name: &str) -> bool {
         && !is_windows_reserved(name)
 }
 
-/// Whether `components` are a well-formed board path: each passes [`component_ok`] and the last
-/// ends in `.board`, ASCII case ignored.
-fn board_form_ok(components: &[&str]) -> bool {
+/// Whether `name` ends in `.board`, ASCII case ignored.
+pub(crate) fn is_board_name(name: &str) -> bool {
     let suffix = b".board";
-    let board = components.last().is_some_and(|last| {
-        let bytes = last.as_bytes();
-        bytes.len() >= suffix.len()
-            && bytes[bytes.len() - suffix.len()..].eq_ignore_ascii_case(suffix)
-    });
-    board && components.iter().all(|c| component_ok(c))
+    let bytes = name.as_bytes();
+    bytes.len() >= suffix.len() && bytes[bytes.len() - suffix.len()..].eq_ignore_ascii_case(suffix)
+}
+
+/// Whether `components` are a well-formed folder path: each passes [`component_ok`].
+fn folder_form_ok(components: &[&str]) -> bool {
+    components.iter().all(|c| component_ok(c))
+}
+
+/// Whether `components` are a well-formed board path: a folder path whose last component is a
+/// board name.
+fn board_form_ok(components: &[&str]) -> bool {
+    components.last().is_some_and(|last| is_board_name(last)) && folder_form_ok(components)
 }
 
 /// Steps 1 and 2 of the spec's "Paths and confinement" for a board path.
 pub(crate) fn confine_board(root: &Path, input: &str) -> Result<Confined, ToolError> {
+    resolve(root, input, board_form_ok)
+}
+
+/// Steps 1 and 2 for a folder: the form rules without the `.board` one, and the resolved path
+/// must be a folder this process can read, else `NotFound`.
+pub(crate) fn confine_folder(root: &Path, input: &str) -> Result<Confined, ToolError> {
+    let confined = resolve(root, input, folder_form_ok)?;
+    std::fs::read_dir(&confined.abs).map_err(|_| ToolError::NotFound)?;
+    Ok(confined)
+}
+
+/// Checks the form of `input`, resolves it under `root` and checks the form again on the
+/// resolved path, with `form_ok` as the rule both times.
+fn resolve(root: &Path, input: &str, form_ok: fn(&[&str]) -> bool) -> Result<Confined, ToolError> {
     // Splitting a leading `/` yields an empty first component, so the form check refuses it.
     let components: Vec<&str> = input.split('/').collect();
-    if !board_form_ok(&components) {
+    if !form_ok(&components) {
         return Err(ToolError::InvalidPath);
     }
     let joined: PathBuf = components.iter().fold(root.to_path_buf(), |p, c| p.join(c));
@@ -59,7 +79,7 @@ pub(crate) fn confine_board(root: &Path, input: &str) -> Result<Confined, ToolEr
         })
         .collect::<Option<Vec<&str>>>()
         .ok_or(ToolError::NotFound)?;
-    if !board_form_ok(&resolved) {
+    if !form_ok(&resolved) {
         return Err(ToolError::NotFound);
     }
     let rel = resolved.join("/");

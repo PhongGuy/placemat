@@ -1,6 +1,7 @@
 //! The handshake, the tool list and the wrapper, before any tool reads a file.
 
 use std::path::Path;
+use std::sync::Arc;
 
 use serde_json::{Value, json};
 
@@ -93,7 +94,15 @@ async fn both_tools_are_listed_read_only_with_flat_schemas() {
 #[tokio::test]
 async fn the_tool_list_matches_the_golden() {
     let h = Harness::start(&[]).await;
-    let now = serde_json::to_string_pretty(&h.tools().await).unwrap() + "\n";
+    // Schemas are JSON maps, and whether a map keeps insertion order depends on what else
+    // is in the build. Sorting their keys gives a workspace and a single-crate run one text.
+    let mut tools = h.tools().await;
+    for tool in &mut tools {
+        let mut schema = Value::Object(tool.input_schema.as_ref().clone());
+        schema.sort_all_objects();
+        tool.input_schema = Arc::new(schema.as_object().unwrap().clone());
+    }
+    let now = serde_json::to_string_pretty(&tools).unwrap() + "\n";
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/tools.json");
     let bless = std::env::var("PLACEMAT_BLESS").is_ok_and(|v| v == "1");
     assert!(

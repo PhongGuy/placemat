@@ -204,3 +204,43 @@ async fn a_socket_named_like_a_board_is_not_found() {
     let _socket = std::os::unix::net::UnixListener::bind(h.root().join("s.board")).unwrap();
     assert_eq!(code(&h, "s.board").await, "not_found");
 }
+
+/// What both tools answer, `list_boards` with and without a folder.
+#[cfg(unix)]
+async fn all_codes(h: &Harness) -> [String; 3] {
+    [
+        code(h, "a.board").await,
+        h.code("list_boards", json!({})).await,
+        h.code("list_boards", json!({"under": "sub"})).await,
+    ]
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_deleted_root_is_unavailable_to_both_tools() {
+    let h = fixture().await;
+    std::fs::remove_dir_all(h.root()).unwrap();
+    assert_eq!(all_codes(&h).await, ["root_unavailable"; 3]);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_root_replaced_by_a_link_or_another_folder_is_unavailable_until_it_is_back() {
+    let h = fixture().await;
+    let away = tempfile::tempdir().unwrap();
+    let kept = away.path().join("kept");
+    let other = away.path().join("other");
+    std::fs::create_dir_all(other.join("sub")).unwrap();
+    std::fs::write(other.join("a.board"), BOX).unwrap();
+    std::fs::rename(h.root(), &kept).unwrap();
+    std::os::unix::fs::symlink(&other, h.root()).unwrap();
+    assert_eq!(all_codes(&h).await, ["root_unavailable"; 3], "a link");
+    std::fs::remove_file(h.root()).unwrap();
+    std::fs::rename(&other, h.root()).unwrap();
+    assert_eq!(all_codes(&h).await, ["root_unavailable"; 3], "a folder");
+    // The root is opened on every call, so the served folder is found again once it returns.
+    std::fs::rename(h.root(), &other).unwrap();
+    std::fs::rename(&kept, h.root()).unwrap();
+    let body = h.ok("read_board", json!({"path": "a.board"})).await;
+    assert_eq!(body["path"], "a.board");
+}

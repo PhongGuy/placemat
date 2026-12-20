@@ -18,6 +18,8 @@ const DECODE_PREFIX: &str = "failed to deserialize parameters:";
 pub(crate) enum ToolError {
     /// The board or folder is not there, or not one the root serves.
     NotFound,
+    /// The served folder is gone, or on Unix another folder or a link has taken its place.
+    RootUnavailable,
     /// The tool failed in a way the caller cannot fix.
     Internal,
     /// The arguments did not decode; `reason` is the decoder's message about them.
@@ -40,6 +42,7 @@ impl ToolError {
     pub(crate) fn body(&self) -> Value {
         match self {
             ToolError::NotFound => json!({"error": {"code": "not_found"}}),
+            ToolError::RootUnavailable => json!({"error": {"code": "root_unavailable"}}),
             ToolError::Internal => json!({"error": {"code": "internal"}}),
             ToolError::InvalidArguments { reason } => {
                 json!({"error": {"code": "invalid_arguments", "reason": reason}})

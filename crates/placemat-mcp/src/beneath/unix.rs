@@ -4,6 +4,7 @@
 use std::fs::File;
 use std::io;
 use std::os::fd::{BorrowedFd, OwnedFd};
+use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 
 use placemat_core::board::OpenError;
@@ -27,24 +28,35 @@ const FILE: OFlags = OFlags::RDONLY
     .union(OFlags::NOFOLLOW)
     .union(OFlags::CLOEXEC);
 
-/// The folder being served.
+/// The folder being served, and which folder that was when the server was built.
 #[derive(Clone, Debug)]
 pub(crate) struct Root {
     path: PathBuf,
+    /// Device and inode; `None` when there was no folder to look at.
+    identity: Option<(u64, u64)>,
 }
 
 impl Root {
-    /// The root at `path`, which is canonical.
+    /// The root at `path`, which is canonical; the folder there now is the one served.
     pub(crate) fn new(path: PathBuf) -> Self {
-        Root { path }
+        let meta = std::fs::symlink_metadata(&path).ok();
+        let identity = meta.map(|m| (m.dev(), m.ino()));
+        Root { path, identity }
     }
 
-    /// Opens the root for one call; `NotFound` when it cannot be opened as a folder.
+    /// Opens the root for one call; `RootUnavailable` when it cannot be opened as a folder or
+    /// is no longer the folder the server was built on.
     pub(crate) fn open(&self) -> Result<OpenRoot<'_>, ToolError> {
-        let handle = openat(CWD, &self.path, FOLDER, Mode::empty());
+        let opened = openat(CWD, &self.path, FOLDER, Mode::empty())
+            .map_err(|_| ToolError::RootUnavailable)?;
+        let handle = File::from(opened);
+        let meta = handle.metadata().map_err(|_| ToolError::RootUnavailable)?;
+        if self.identity != Some((meta.dev(), meta.ino())) {
+            return Err(ToolError::RootUnavailable);
+        }
         Ok(OpenRoot {
             path: &self.path,
-            handle: handle.map_err(|_| ToolError::NotFound)?,
+            handle: handle.into(),
         })
     }
 }

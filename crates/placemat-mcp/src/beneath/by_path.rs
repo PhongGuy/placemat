@@ -23,10 +23,10 @@ impl Root {
         Root { path }
     }
 
-    /// The root for one call; `NotFound` when no folder is there.
+    /// The root for one call; `RootUnavailable` when no folder is there.
     pub(crate) fn open(&self) -> Result<OpenRoot<'_>, ToolError> {
         if !self.path.is_dir() {
-            return Err(ToolError::NotFound);
+            return Err(ToolError::RootUnavailable);
         }
         Ok(OpenRoot { path: &self.path })
     }

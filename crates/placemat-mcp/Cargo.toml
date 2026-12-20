@@ -12,9 +12,13 @@ autotests = false
 workspace = true
 
 [dependencies]
+futures-util.workspace = true
+getrandom.workspace = true
+placemat-core = { path = "../placemat-core" }
 rmcp.workspace = true
 schemars.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
 
 [[test]]
@@ -23,6 +27,5 @@ path = "tests/main.rs"
 
 [dev-dependencies]
 rmcp = { workspace = true, features = ["client"] }
-serde_json.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "io-util", "time"] }

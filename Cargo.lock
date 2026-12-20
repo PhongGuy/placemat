@@ -5879,6 +5879,9 @@ dependencies = [
 name = "placemat-mcp"
 version = "0.2.0"
 dependencies = [
+ "futures-util",
+ "getrandom 0.4.3",
+ "placemat-core",
  "rmcp",
  "schemars",
  "serde",

@@ -2,14 +2,20 @@
 //! the two read-only tools with their arguments.
 
 use rmcp::handler::server::router::tool::ToolRouter;
+use rmcp::handler::server::tool::ToolCallContext;
 use rmcp::handler::server::wrapper::Parameters;
-use rmcp::model::{CallToolResult, Implementation, ServerCapabilities, ServerConfig};
-use rmcp::{ErrorData, ServerHandler, tool, tool_handler, tool_router};
+use rmcp::model::{
+    CallToolRequestParams, CallToolResponse, CallToolResult, Implementation, ServerCapabilities,
+    ServerConfig,
+};
+use rmcp::service::RequestContext;
+use rmcp::{ErrorData, RoleServer, ServerHandler, tool, tool_handler, tool_router};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
 use crate::McpOptions;
-use crate::fence::NOTICE;
+use crate::error::{ToolError, answer, standard};
+use crate::fence::{NOTICE, caught};
 
 /// Serves the boards under one root. It holds no state beyond its options: every call reads
 /// the disk afresh.
@@ -107,7 +113,7 @@ impl PlacematServer {
         &self,
         Parameters(_args): Parameters<ListArgs>,
     ) -> Result<CallToolResult, ErrorData> {
-        Err(ErrorData::internal_error("no answer yet", None))
+        answer(Err(ToolError::NotFound))
     }
 
     #[tool(
@@ -118,7 +124,7 @@ impl PlacematServer {
         &self,
         Parameters(_args): Parameters<ReadArgs>,
     ) -> Result<CallToolResult, ErrorData> {
-        Err(ErrorData::internal_error("no answer yet", None))
+        answer(Err(ToolError::NotFound))
     }
 }
 
@@ -128,5 +134,23 @@ impl ServerHandler for PlacematServer {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new("placemat", env!("CARGO_PKG_VERSION")))
             .with_instructions(NOTICE)
+    }
+
+    // Every call runs under the panic guard, and a completed result the tools did not make
+    // (arguments that did not decode) is rewritten into the standard wrapped error.
+    async fn call_tool(
+        &self,
+        request: CallToolRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, ErrorData> {
+        let response = caught(
+            self.tool_router
+                .call(ToolCallContext::new(self, request, context)),
+        )
+        .await?;
+        let CallToolResponse::Complete(result) = response else {
+            return Ok(response);
+        };
+        standard(result).map(Into::into)
     }
 }

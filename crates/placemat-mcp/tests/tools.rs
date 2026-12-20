@@ -115,3 +115,61 @@ async fn the_tool_list_matches_the_golden() {
         "tools/list drifted from tests/golden/tools.json"
     );
 }
+
+#[tokio::test]
+async fn a_failed_call_is_a_wrapped_tool_error_with_a_fresh_nonce() {
+    let h = Harness::start(&[]).await;
+    let first = h.call("read_board", json!({"path": "nope.board"})).await;
+    let second = h.call("read_board", json!({"path": "nope.board"})).await;
+    assert!(first.is_error && second.is_error);
+    assert_eq!(first.body, json!({"error": {"code": "not_found"}}));
+    assert_ne!(first.nonce, second.nonce);
+}
+
+#[tokio::test]
+async fn a_wrongly_typed_argument_is_an_invalid_arguments_tool_error() {
+    let h = Harness::start(&[]).await;
+    let rows = [
+        json!({}),
+        json!({"path": 7}),
+        json!({"path": "a.board", "limit": "many"}),
+        json!({"path": "a.board", "limit": -1}),
+        json!({"path": "a.board", "offset": -1}),
+        json!({"path": "a.board", "region": {"x": 0, "y": 0, "w": -1, "h": 1}}),
+        json!({"path": "a.board", "region": {"x": 0.5, "y": 0, "w": 1, "h": 1}}),
+        json!({"path": "a.board", "region": {"x": 0, "y": 0}}),
+    ];
+    for args in rows {
+        // `error` has already checked the wrapper, the one `error` object and the reason's length.
+        let error = h.error("read_board", args.clone()).await;
+        assert_eq!(error["code"], "invalid_arguments", "{args}");
+        assert_eq!(error.as_object().unwrap().len(), 2, "{args}: {error}");
+        assert!(!error["reason"].as_str().unwrap().is_empty(), "{args}");
+    }
+    assert_eq!(
+        h.code("list_boards", json!({"under": 7})).await,
+        "invalid_arguments"
+    );
+    // Pins rmcp's "failed to deserialize parameters: " prefix: were a library bump to change it,
+    // the reason would start with the new prefix and not with the decoder's own words.
+    let typed = h.error("read_board", json!({"path": 7})).await;
+    let reason = typed["reason"].as_str().unwrap();
+    assert!(reason.starts_with("invalid type"), "{reason}");
+    // A reason is cut, however long the decoder's message.
+    let long = h
+        .error(
+            "read_board",
+            json!({"path": "a.board", "limit": "x".repeat(2000)}),
+        )
+        .await;
+    assert!(
+        long["reason"].as_str().unwrap().chars().count() <= 200,
+        "{long}"
+    );
+    // An unknown tool is still a protocol error, and the server is still there afterwards.
+    assert!(h.try_call("no_such_tool", json!({})).await.is_err());
+    assert_eq!(
+        h.code("read_board", json!({"path": "nope.board"})).await,
+        "not_found"
+    );
+}

@@ -20,8 +20,8 @@ use crate::error::{answer, standard};
 use crate::fence::{NOTICE, caught};
 use crate::read::Query;
 
-/// Serves the boards under one root, the folder found there when the server was built. It keeps
-/// nothing else between calls: every call reads the disk afresh.
+/// Serves the boards under one root. On Unix that is the folder found there when the server was
+/// built, and no other that takes its place. Every call reads the disk afresh.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct PlacematServer {

@@ -56,7 +56,8 @@ impl McpOptions {
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum McpError {
-    /// The stdio transport failed to start or broke while serving.
+    /// The session could not be set up over stdio, or the task serving it failed. A client that
+    /// goes away later is a disconnect, not an error.
     #[error("the connection failed: {0}")]
     Transport(String),
 }

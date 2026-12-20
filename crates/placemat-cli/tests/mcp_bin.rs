@@ -163,6 +163,43 @@ fn a_connection_that_closes_before_the_handshake_exits_1() {
     assert_eq!(err.lines().count(), 1, "{err}");
 }
 
+// Standard output is closed before the server writes a byte, so the `initialize` reply cannot
+// be sent; standard input stays open so that the reply is the only thing that fails.
+#[test]
+fn standard_output_closed_before_the_initialize_reply_exits_1() {
+    let (dir, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let mut child = server(dir.path(), home.path(), &[]).spawn().unwrap();
+    drop(child.stdout.take());
+    let mut stdin = child.stdin.take().unwrap();
+    writeln!(stdin, "{INIT}").unwrap();
+    let code = exit_code(&mut child, Duration::from_secs(20));
+    drop(stdin);
+    let mut stderr = String::new();
+    child
+        .stderr
+        .take()
+        .unwrap()
+        .read_to_string(&mut stderr)
+        .unwrap();
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(
+        stderr.starts_with("placemat: the connection failed: "),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn standard_input_closed_after_the_initialize_reply_but_before_initialized_exits_0() {
+    let (dir, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let mut child = server(dir.path(), home.path(), &[]).spawn().unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let rx = lines(&mut child);
+    writeln!(stdin, "{INIT}").unwrap();
+    assert_eq!(answer(&rx)["id"], 1);
+    drop(stdin);
+    assert_eq!(exit_code(&mut child, Duration::from_secs(20)), Some(0));
+}
+
 #[cfg(unix)]
 #[test]
 fn a_signal_ends_an_idle_server_with_128_plus_its_number() {

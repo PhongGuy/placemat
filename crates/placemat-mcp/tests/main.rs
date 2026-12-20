@@ -11,5 +11,6 @@
 mod common;
 mod confine;
 mod list;
+mod pages;
 mod read;
 mod tools;

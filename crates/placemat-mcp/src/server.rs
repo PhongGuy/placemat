@@ -1,6 +1,7 @@
 //! The MCP server: the handshake that names it and warns the client about board content, and
 //! the two read-only tools with their arguments.
 
+use placemat_core::scene::Rect;
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::tool::ToolCallContext;
 use rmcp::handler::server::wrapper::Parameters;
@@ -16,6 +17,7 @@ use serde::Deserialize;
 use crate::McpOptions;
 use crate::error::{answer, standard};
 use crate::fence::{NOTICE, caught};
+use crate::read::Query;
 
 /// Serves the boards under one root. It holds no state beyond its options: every call reads
 /// the disk afresh.
@@ -69,7 +71,6 @@ struct ListArgs {
 /// The arguments of `read_board`.
 #[derive(Deserialize, JsonSchema)]
 #[schemars(transform = no_null_defaults)]
-#[expect(dead_code, reason = "region, offset and limit are read by read_board")]
 struct ReadArgs {
     /// The board, relative to the root with `/` separators.
     path: String,
@@ -90,7 +91,6 @@ struct ReadArgs {
 /// A rectangle in board units, written inline so the schema holds no reference.
 #[derive(Deserialize, JsonSchema)]
 #[schemars(inline)]
-#[expect(dead_code, reason = "read by read_board")]
 struct Region {
     /// Left edge.
     x: i32,
@@ -126,7 +126,21 @@ impl PlacematServer {
         &self,
         Parameters(args): Parameters<ReadArgs>,
     ) -> Result<CallToolResult, ErrorData> {
-        answer(crate::read::read_board(self.options.root(), &args.path))
+        // The sums are taken in f64, so a region at the edge of i32 with a u32::MAX size holds.
+        let region = args.region.map(|r| {
+            let (x, y) = (f64::from(r.x), f64::from(r.y));
+            Rect::new(x, y, x + f64::from(r.w), y + f64::from(r.h))
+        });
+        let query = Query {
+            region,
+            offset: args.offset.unwrap_or(0),
+            limit: args.limit,
+        };
+        answer(crate::read::read_board(
+            self.options.root(),
+            &args.path,
+            &query,
+        ))
     }
 }
 

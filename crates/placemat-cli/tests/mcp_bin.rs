@@ -1,5 +1,5 @@
 //! The built `placemat mcp`: only protocol on standard output, the refused roots, and the exit
-//! codes for a disconnect and for a signal.
+//! codes for a disconnect, a failed connection and a signal.
 
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::path::Path;
@@ -144,6 +144,23 @@ fn a_refused_root_exits_2_before_any_protocol_byte() {
         );
         assert_eq!(err.lines().count(), 1, "{root:?}: {err}");
     }
+}
+
+#[test]
+fn a_connection_that_closes_before_the_handshake_exits_1() {
+    let (dir, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let out = server(dir.path(), home.path(), &[])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{err}");
+    assert!(out.stdout.is_empty(), "{out:?}");
+    assert!(
+        err.starts_with("placemat: the connection failed: "),
+        "{err}"
+    );
+    assert_eq!(err.lines().count(), 1, "{err}");
 }
 
 #[cfg(unix)]

@@ -11,6 +11,7 @@ mod export_names;
 mod export_race;
 mod export_rules;
 mod export_warnings;
+mod mcp_bin;
 mod mcp_root;
 mod start;
 mod stderr;

@@ -1,6 +1,7 @@
 //! The `placemat` command line: reads the line with clap, checks the board's path itself, and
 //! starts the `placemat-app` beside it with that one absolute path, prints a shell completion
-//! script, or exports a board as an image. A console program in every profile.
+//! script, exports a board as an image, or serves a folder of boards over MCP. A console program
+//! in every profile.
 
 use std::ffi::{OsStr, OsString};
 use std::io::{self, IsTerminal as _, Write as _};
@@ -9,12 +10,14 @@ use std::process::{Command, ExitCode, Stdio};
 
 use clap::Parser as _;
 use placemat_cli::export::{Sink, decide, glyph_warning, load_warnings, unconfirmed_warning};
+use placemat_cli::mcp::resolve_root;
 use placemat_cli::{
     Cli, Form, Shell, app_args, completion_script, describe, resolve_target, sibling_app,
 };
 use placemat_core::export::{self, ExportError, Format, Options};
 use placemat_core::launch::has_display;
 use placemat_core::{board, text};
+use placemat_mcp::{McpOptions, PlacematServer};
 
 /// How much of a loader's message is printed, in characters.
 const LOAD_ERROR_CHARS: usize = 240;
@@ -36,6 +39,10 @@ fn main() -> ExitCode {
             }),
             _,
         ) => return run_export(&board, format, output.as_deref(), scale),
+        // The server talks to its client over the standard streams, so it needs no app either.
+        (Some(placemat_cli::Command::Mcp { root, read_only }), _) => {
+            return run_mcp(root.as_deref(), read_only);
+        }
         (Some(other), _) => {
             // A word kept for a later version, whatever followed it. A subcommand with no arm
             // above is refused aloud too, never in silence.
@@ -169,6 +176,43 @@ fn run_export(
             }
         }
     }
+}
+
+/// Serves the boards under `root`, or under the current folder, over standard input and output.
+/// Exit 0 means the client disconnected, 1 that the connection failed, 2 that the folder was
+/// refused or the server could not start.
+fn run_mcp(root: Option<&OsStr>, read_only: bool) -> ExitCode {
+    // Standard output belongs to the protocol, so every refusal goes to standard error.
+    let arg = root.unwrap_or(OsStr::new("."));
+    let root = match resolve_root(arg, std::env::home_dir().as_deref()) {
+        Ok(root) => root,
+        Err(refusal) => {
+            say(refusal.describe(arg));
+            return ExitCode::from(2);
+        }
+    };
+    // Built on this arm only, so no other subcommand pays for a runtime.
+    let runtime = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            say(format_args!("cannot start the server: {error}"));
+            return ExitCode::from(2);
+        }
+    };
+    let server = PlacematServer::new(McpOptions::new(root).read_only(read_only));
+    let code = match runtime.block_on(placemat_mcp::serve_stdio(server)) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            say(error);
+            ExitCode::FAILURE
+        }
+    };
+    // Dropping the runtime would wait for a read of standard input that may never return.
+    runtime.shutdown_background();
+    code
 }
 
 /// Starts the app beside this executable with `args`. Exit 0 means it was started, exit 1

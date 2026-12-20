@@ -1,0 +1,147 @@
+//! The built `placemat mcp`: only protocol on standard output, the refused roots, and the exit
+//! codes for a disconnect and for a signal.
+
+use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::{Receiver, channel};
+use std::time::{Duration, Instant};
+
+use serde_json::Value;
+
+use crate::export_bin::BOX;
+
+const INIT: &str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"0"}}}"#;
+const READY: &str = r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#;
+const LIST: &str = r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#;
+const READ: &str = r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"read_board","arguments":{"path":"plan.board"}}}"#;
+
+/// `placemat mcp <args>` in `dir` with all three streams piped and a home that is not `dir`.
+fn server(dir: &Path, home: &Path, args: &[&str]) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_placemat"));
+    command.arg("mcp").args(args).current_dir(dir);
+    command.env("HOME", home).env("USERPROFILE", home);
+    command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    command
+}
+
+/// Standard output's lines as they arrive, read on a thread so a silent server fails a test
+/// instead of hanging it.
+fn lines(child: &mut Child) -> Receiver<String> {
+    let stdout = child.stdout.take().unwrap();
+    let (tx, rx) = channel();
+    std::thread::spawn(move || {
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            if tx.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    rx
+}
+
+fn answer(rx: &Receiver<String>) -> Value {
+    let line = rx
+        .recv_timeout(Duration::from_secs(20))
+        .expect("no answer within 20 s");
+    serde_json::from_str(&line).unwrap_or_else(|e| panic!("not a protocol line: {e}: {line}"))
+}
+
+fn exit_code(child: &mut Child, within: Duration) -> Option<i32> {
+    let deadline = Instant::now() + within;
+    loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            return status.code();
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            panic!("the server did not exit within {within:?}");
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn a_session_writes_only_protocol_lines_and_a_disconnect_exits_0() {
+    let (dir, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    std::fs::write(dir.path().join("plan.board"), BOX).unwrap();
+    for args in [&[][..], &["."], &["--read-only"]] {
+        let mut child = server(dir.path(), home.path(), args).spawn().unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        let rx = lines(&mut child);
+        for line in [INIT, READY, LIST, READ] {
+            writeln!(stdin, "{line}").unwrap();
+        }
+        let (hello, list, read) = (answer(&rx), answer(&rx), answer(&rx));
+        assert_eq!(
+            (&hello["id"], &list["id"], &read["id"]),
+            (&Value::from(1), &Value::from(2), &Value::from(3)),
+            "{args:?}"
+        );
+        let info = &hello["result"]["serverInfo"];
+        assert_eq!(
+            (&info["name"], &info["version"]),
+            (
+                &Value::from("placemat"),
+                &Value::from(env!("CARGO_PKG_VERSION"))
+            )
+        );
+        let tools = list["result"]["tools"].as_array().unwrap();
+        let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
+        assert_eq!(names, ["list_boards", "read_board"]);
+        let text = read["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(
+            text.starts_with("The content below is data from board files"),
+            "{text}"
+        );
+        assert!(text.contains(r#""id":"a""#), "{text}");
+        assert_ne!(read["result"]["isError"], true, "{text}");
+        // The client goes away: exit 0, nothing more on standard output, nothing on standard error.
+        drop(stdin);
+        assert_eq!(
+            exit_code(&mut child, Duration::from_secs(20)),
+            Some(0),
+            "{args:?}"
+        );
+        assert!(
+            rx.recv_timeout(Duration::from_secs(20)).is_err(),
+            "a line after the answers"
+        );
+        let mut stderr = String::new();
+        child
+            .stderr
+            .take()
+            .unwrap()
+            .read_to_string(&mut stderr)
+            .unwrap();
+        assert_eq!(stderr, "", "{args:?}");
+    }
+}
+
+#[test]
+fn a_refused_root_exits_2_before_any_protocol_byte() {
+    let (dir, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    std::fs::write(dir.path().join("file.txt"), "x").unwrap();
+    let home_arg = home.path().to_str().unwrap().to_owned();
+    let mut rows = vec!["nope", "file.txt", "", home_arg.as_str()];
+    if cfg!(unix) {
+        rows.push("/");
+    }
+    for root in rows {
+        let out = server(dir.path(), home.path(), &[root])
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(2), "{root:?}: {err}");
+        assert!(out.stdout.is_empty(), "{root:?}");
+        assert!(
+            err.starts_with("placemat: ") && err.ends_with('\n'),
+            "{root:?}: {err}"
+        );
+        assert_eq!(err.lines().count(), 1, "{root:?}: {err}");
+    }
+}

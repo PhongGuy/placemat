@@ -110,7 +110,12 @@ mod unwritable {
     // The lines of the other forms: a missing board to open, and a word kept for later.
     #[test]
     fn the_other_forms_keep_their_exit_codes() {
-        for args in [&["open", "nope.board"][..], &["nope.board"], &["mcp"]] {
+        for args in [
+            &["open", "nope.board"][..],
+            &["nope.board"],
+            &["update"],
+            &["mcp", "no-such-folder"],
+        ] {
             for (name, sink) in sinks() {
                 let out = std::process::Command::new(env!("CARGO_BIN_EXE_placemat"))
                     .args(args)

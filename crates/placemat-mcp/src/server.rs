@@ -1,7 +1,12 @@
-//! The MCP server: the handshake that names it and warns the client about board content.
+//! The MCP server: the handshake that names it and warns the client about board content, and
+//! the two read-only tools with their arguments.
 
-use rmcp::ServerHandler;
-use rmcp::model::{Implementation, ServerCapabilities, ServerConfig};
+use rmcp::handler::server::router::tool::ToolRouter;
+use rmcp::handler::server::wrapper::Parameters;
+use rmcp::model::{CallToolResult, Implementation, ServerCapabilities, ServerConfig};
+use rmcp::{ErrorData, ServerHandler, tool, tool_handler, tool_router};
+use schemars::JsonSchema;
+use serde::Deserialize;
 
 use crate::McpOptions;
 use crate::fence::NOTICE;
@@ -12,12 +17,16 @@ use crate::fence::NOTICE;
 #[non_exhaustive]
 pub struct PlacematServer {
     options: McpOptions,
+    tool_router: ToolRouter<Self>,
 }
 
 impl PlacematServer {
     /// A server for the folder and settings in `options`.
     pub fn new(options: McpOptions) -> Self {
-        PlacematServer { options }
+        PlacematServer {
+            options,
+            tool_router: Self::tool_router(),
+        }
     }
 
     /// The options it was started with.
@@ -26,9 +35,97 @@ impl PlacematServer {
     }
 }
 
+/// Optional fields keep `#[serde(default)]` so they stay out of `required`, which makes
+/// schemars write `"default": null`; strict clients reject that word, so it is removed here.
+fn no_null_defaults(schema: &mut schemars::Schema) {
+    let Some(properties) = schema.get_mut("properties").and_then(|p| p.as_object_mut()) else {
+        return;
+    };
+    for property in properties.values_mut() {
+        if let Some(map) = property.as_object_mut()
+            && map.get("default").is_some_and(|d| d.is_null())
+        {
+            map.remove("default");
+        }
+    }
+}
+
+/// The arguments of `list_boards`.
+#[derive(Deserialize, JsonSchema)]
+#[schemars(transform = no_null_defaults)]
+#[expect(dead_code, reason = "read by list_boards")]
+struct ListArgs {
+    /// Folder under the root to list, relative with `/` separators; the root when omitted.
+    #[serde(default)]
+    #[schemars(with = "String")]
+    under: Option<String>,
+}
+
+/// The arguments of `read_board`.
+#[derive(Deserialize, JsonSchema)]
+#[schemars(transform = no_null_defaults)]
+#[expect(dead_code, reason = "read by read_board")]
+struct ReadArgs {
+    /// The board, relative to the root with `/` separators.
+    path: String,
+    /// Only elements whose bounds touch this rectangle.
+    #[serde(default)]
+    #[schemars(with = "Region")]
+    region: Option<Region>,
+    /// Elements to skip, in paint order.
+    #[serde(default)]
+    #[schemars(with = "u32")]
+    offset: Option<u32>,
+    /// Most elements to return, default 200, at most 500.
+    #[serde(default)]
+    #[schemars(with = "u32", range(min = 1, max = 500))]
+    limit: Option<u32>,
+}
+
+/// A rectangle in board units, written inline so the schema holds no reference.
+#[derive(Deserialize, JsonSchema)]
+#[schemars(inline)]
+#[expect(dead_code, reason = "read by read_board")]
+struct Region {
+    /// Left edge.
+    x: i32,
+    /// Top edge.
+    y: i32,
+    /// Width.
+    w: u32,
+    /// Height.
+    h: u32,
+}
+
+#[tool_router]
+impl PlacematServer {
+    #[tool(
+        description = "List the .board files under the root folder, or under `under`: each board's path relative to the root and its size in bytes, at most 500. `truncated: true` means the walk stopped at a limit before it saw every folder: pass `under` with a folder nearer the boards to see the rest.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn list_boards(
+        &self,
+        Parameters(_args): Parameters<ListArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        Err(ErrorData::internal_error("no answer yet", None))
+    }
+
+    #[tool(
+        description = "Read one board: its elements in paint order (rect, ellipse, diamond, text, arrow, line, freedraw) with ids, positions in whole board units, labels and the style fields that are not the default. `revision` names the bytes that were read: when it differs between two pages the file changed, so start again at offset 0. `read_only: true` means the board was written by a newer Placemat. `count` is the number of elements on the board, or in `region` when given. When `next_offset` is present, call again with it as `offset`. `cut: true` marks a text that was shortened; `lookalike` names the scripts a text mixes in one word.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn read_board(
+        &self,
+        Parameters(_args): Parameters<ReadArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        Err(ErrorData::internal_error("no answer yet", None))
+    }
+}
+
+#[tool_handler(router = self.tool_router)]
 impl ServerHandler for PlacematServer {
     fn get_info(&self) -> ServerConfig {
-        ServerConfig::new(ServerCapabilities::builder().build())
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new("placemat", env!("CARGO_PKG_VERSION")))
             .with_instructions(NOTICE)
     }

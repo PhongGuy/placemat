@@ -13,6 +13,8 @@ workspace = true
 
 [dependencies]
 rmcp.workspace = true
+schemars.workspace = true
+serde.workspace = true
 thiserror.workspace = true
 
 [[test]]

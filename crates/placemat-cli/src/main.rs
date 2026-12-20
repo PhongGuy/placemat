@@ -178,11 +178,10 @@ fn run_export(
     }
 }
 
-/// Serves the boards under `root`, or under the current folder, over standard input and output.
-/// Exit 0 means the client disconnected, 1 that the connection failed, 2 that the folder was
-/// refused or the server could not start.
+/// Serves the boards under `root` on standard input and output. Exit 0 means the client
+/// disconnected, 1 that the connection failed, 2 that the root was refused or the runtime
+/// could not start, and on Unix 129, 130 or 143 that SIGHUP, SIGINT or SIGTERM stopped it.
 fn run_mcp(root: Option<&OsStr>, read_only: bool) -> ExitCode {
-    // Standard output belongs to the protocol, so every refusal goes to standard error.
     let arg = root.unwrap_or(OsStr::new("."));
     let root = match resolve_root(arg, std::env::home_dir().as_deref()) {
         Ok(root) => root,
@@ -203,16 +202,58 @@ fn run_mcp(root: Option<&OsStr>, read_only: bool) -> ExitCode {
         }
     };
     let server = PlacematServer::new(McpOptions::new(root).read_only(read_only));
-    let code = match runtime.block_on(placemat_mcp::serve_stdio(server)) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(error) => {
-            say(error);
-            ExitCode::FAILURE
+    let code = runtime.block_on(async {
+        // Watched before serving, so a signal during the handshake is not lost.
+        let signalled = signalled();
+        tokio::select! {
+            served = placemat_mcp::serve_stdio(server) => match served {
+                Ok(()) => 0,
+                Err(error) => {
+                    say(error);
+                    1
+                }
+            },
+            code = signalled => code,
         }
-    };
-    // Dropping the runtime would wait for a read of standard input that may never return.
+    });
+    // Tokio reads stdin on a blocking thread that cannot be cancelled; dropping the runtime
+    // would wait for that read after a signal.
     runtime.shutdown_background();
-    code
+    ExitCode::from(code)
+}
+
+/// The exit code for the first SIGTERM, SIGHUP or SIGINT; pending if they cannot be watched.
+#[cfg(unix)]
+fn signalled() -> impl Future<Output = u8> {
+    use tokio::signal::unix::{Signal, SignalKind, signal};
+    fn watched() -> io::Result<(Signal, Signal, Signal)> {
+        Ok((
+            signal(SignalKind::terminate())?,
+            signal(SignalKind::hangup())?,
+            signal(SignalKind::interrupt())?,
+        ))
+    }
+    let registered = watched();
+    async move {
+        let (mut term, mut hup, mut int) = match registered {
+            Ok(signals) => signals,
+            Err(error) => {
+                say(format_args!("cannot watch for signals: {error}"));
+                return std::future::pending().await;
+            }
+        };
+        tokio::select! {
+            _ = term.recv() => 143,
+            _ = hup.recv() => 129,
+            _ = int.recv() => 130,
+        }
+    }
+}
+
+/// Off Unix nothing is watched: the client's disconnect is the only way out.
+#[cfg(not(unix))]
+fn signalled() -> impl Future<Output = u8> {
+    std::future::pending()
 }
 
 /// Starts the app beside this executable with `args`. Exit 0 means it was started, exit 1

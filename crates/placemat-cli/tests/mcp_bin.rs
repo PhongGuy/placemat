@@ -145,3 +145,29 @@ fn a_refused_root_exits_2_before_any_protocol_byte() {
         assert_eq!(err.lines().count(), 1, "{root:?}: {err}");
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn a_signal_ends_an_idle_server_with_128_plus_its_number() {
+    let (dir, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    for (signal, code) in [("TERM", 143), ("INT", 130), ("HUP", 129)] {
+        let mut child = server(dir.path(), home.path(), &[]).spawn().unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        let rx = lines(&mut child);
+        // An answer proves the server is up and watching; stdin stays open, so it then idles.
+        writeln!(stdin, "{INIT}").unwrap();
+        assert_eq!(answer(&rx)["id"], 1, "{signal}");
+        let pid = child.id().to_string();
+        let sent = Command::new("kill")
+            .args([format!("-{signal}"), pid])
+            .status()
+            .unwrap();
+        assert!(sent.success(), "kill -{signal}");
+        assert_eq!(
+            exit_code(&mut child, Duration::from_secs(10)),
+            Some(code),
+            "{signal}"
+        );
+        drop(stdin);
+    }
+}

@@ -70,7 +70,7 @@ struct ListArgs {
 /// The arguments of `read_board`.
 #[derive(Deserialize, JsonSchema)]
 #[schemars(transform = no_null_defaults)]
-#[expect(dead_code, reason = "read by read_board")]
+#[expect(dead_code, reason = "region, offset and limit are read by read_board")]
 struct ReadArgs {
     /// The board, relative to the root with `/` separators.
     path: String,
@@ -122,9 +122,9 @@ impl PlacematServer {
     )]
     async fn read_board(
         &self,
-        Parameters(_args): Parameters<ReadArgs>,
+        Parameters(args): Parameters<ReadArgs>,
     ) -> Result<CallToolResult, ErrorData> {
-        answer(Err(ToolError::NotFound))
+        answer(crate::read::read_board(self.options.root(), &args.path))
     }
 }
 

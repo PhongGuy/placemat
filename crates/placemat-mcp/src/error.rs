@@ -1,5 +1,6 @@
 //! Tool errors and their wire form: fixed codes a model can read and act on, never board text.
 
+use placemat_core::board::{LoadError, OpenError};
 use rmcp::ErrorData;
 use rmcp::model::{CallToolResult, ContentBlock};
 use serde_json::{Value, json};
@@ -21,10 +22,21 @@ pub(crate) enum ToolError {
     Internal,
     /// The arguments did not decode; `reason` is the decoder's message about them.
     InvalidArguments { reason: String },
+    /// The path broke a form rule.
+    InvalidPath,
+    /// The board is over the 16 MiB cap.
+    TooLarge,
+    /// The board holds more than a loader limit allows; `limit` is the loader's fixed name.
+    Limit { limit: &'static str },
+    /// The board did not load; `at` is the line and column, for `syntax` and `invalid` only.
+    LoadFailed {
+        class: &'static str,
+        at: Option<(u32, u32)>,
+    },
 }
 
 impl ToolError {
-    /// The answer body: `{"error":{"code":..}}`, plus `reason` for `invalid_arguments`.
+    /// The answer body: `{"error":{"code":..}}`, plus the fields its code carries.
     pub(crate) fn body(&self) -> Value {
         match self {
             ToolError::NotFound => json!({"error": {"code": "not_found"}}),
@@ -32,9 +44,71 @@ impl ToolError {
             ToolError::InvalidArguments { reason } => {
                 json!({"error": {"code": "invalid_arguments", "reason": reason}})
             }
+            ToolError::InvalidPath => json!({"error": {"code": "invalid_path"}}),
+            ToolError::TooLarge => json!({"error": {"code": "too_large"}}),
+            ToolError::Limit { limit } => json!({"error": {"code": "limit", "limit": limit}}),
+            ToolError::LoadFailed { class, at: None } => {
+                json!({"error": {"code": "load_failed", "class": class}})
+            }
+            ToolError::LoadFailed {
+                class,
+                at: Some((line, col)),
+            } => {
+                json!({"error": {"code": "load_failed", "class": class, "line": line, "col": col}})
+            }
         }
     }
 }
+
+// Only fixed words and numbers cross over: no path, I/O text or loader message, since a loader
+// message can quote the board.
+impl From<OpenError> for ToolError {
+    fn from(error: OpenError) -> Self {
+        match error {
+            OpenError::NotAFile => ToolError::NotFound,
+            OpenError::Io(io) if io.kind() == std::io::ErrorKind::NotFound => ToolError::NotFound,
+            OpenError::Io(_) => ToolError::LoadFailed {
+                class: "io",
+                at: None,
+            },
+            OpenError::TooLarge => ToolError::TooLarge,
+            OpenError::Load(load) => load.into(),
+            _ => LATER,
+        }
+    }
+}
+
+impl From<LoadError> for ToolError {
+    fn from(error: LoadError) -> Self {
+        let class = match error {
+            LoadError::TooLarge => return ToolError::TooLarge,
+            LoadError::OverLimit { limit, .. } => return ToolError::Limit { limit },
+            LoadError::NotUtf8 => "not_utf8",
+            LoadError::NotABoard => "not_a_board",
+            LoadError::Newer { .. } => "newer",
+            LoadError::Syntax { line, col, .. } => {
+                return ToolError::LoadFailed {
+                    class: "syntax",
+                    at: Some((line, col)),
+                };
+            }
+            LoadError::Invalid { line, col, .. } => {
+                return ToolError::LoadFailed {
+                    class: "invalid",
+                    at: Some((line, col)),
+                };
+            }
+            _ => return LATER,
+        };
+        ToolError::LoadFailed { class, at: None }
+    }
+}
+
+/// What a failure the core adds after this server was written answers.
+const LATER: ToolError = ToolError::LoadFailed {
+    class: "invalid",
+    at: None,
+};
 
 /// Rewrites a result the tools did not make (the library's answer to arguments that do not
 /// decode) as `InvalidArguments`; a result of ours passes through.

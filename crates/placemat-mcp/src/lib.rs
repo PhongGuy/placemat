@@ -3,8 +3,10 @@
 
 #![deny(missing_docs)]
 
+mod confine;
 mod error;
 mod fence;
+mod read;
 mod server;
 
 use std::path::{Path, PathBuf};

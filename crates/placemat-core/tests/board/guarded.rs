@@ -6,7 +6,7 @@ use std::path::Path;
 use std::time::{Duration, Instant, SystemTime};
 
 use placemat_core::board::{
-    Board, DiskCheck, LIMITS, SaveError, Saved, check, load, read_file_stamped, save,
+    Board, DiskCheck, LIMITS, SaveError, Saved, check, load, read_file_stamped, save, save_bytes,
     save_if_unchanged, write,
 };
 use sha2::{Digest as _, Sha256};
@@ -214,4 +214,140 @@ fn a_retargeted_link_is_refused_and_neither_file_is_written() {
         fs::read_to_string(&two).unwrap(),
         write(&board(700)).unwrap()
     );
+}
+
+/// A stamp of a real board saved as `real.board` in `dir`, for a path that never held one.
+fn stamp_of_another(dir: &Path) -> placemat_core::board::DiskStamp {
+    save(&dir.join("real.board"), &board(0)).unwrap().disk
+}
+
+#[test]
+fn a_directory_at_the_path_is_not_a_file_and_nothing_is_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let stamp = stamp_of_another(dir.path());
+    let path = dir.path().join("x.board");
+    fs::create_dir(&path).unwrap();
+    let got = save_if_unchanged(&path, &board(50), &stamp);
+    assert!(matches!(got, Err(SaveError::NotAFile)), "{got:?}");
+    assert!(names(&path).is_empty(), "nothing went into the directory");
+    assert_eq!(names(dir.path()), ["real.board", "x.board"]);
+}
+
+#[test]
+fn a_missing_parent_folder_is_an_io_error_and_nothing_is_created() {
+    let dir = tempfile::tempdir().unwrap();
+    let stamp = stamp_of_another(dir.path());
+    let got = save_if_unchanged(&dir.path().join("gone/x.board"), &board(50), &stamp);
+    let Err(SaveError::Io(e)) = &got else {
+        panic!("not an I/O error: {got:?}");
+    };
+    assert_eq!(e.kind(), std::io::ErrorKind::NotFound);
+    assert_eq!(names(dir.path()), ["real.board"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_dangling_link_is_not_a_file_and_its_target_is_not_created() {
+    let dir = tempfile::tempdir().unwrap();
+    let stamp = stamp_of_another(dir.path());
+    let link = dir.path().join("link.board");
+    std::os::unix::fs::symlink(dir.path().join("nowhere.board"), &link).unwrap();
+    let got = save_if_unchanged(&link, &board(50), &stamp);
+    assert!(matches!(got, Err(SaveError::NotAFile)), "{got:?}");
+    assert_eq!(names(dir.path()), ["link.board", "real.board"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_fifo_at_the_path_is_not_a_file_and_the_save_does_not_block() {
+    let dir = tempfile::tempdir().unwrap();
+    let stamp = stamp_of_another(dir.path());
+    let fifo = dir.path().join("pipe.board");
+    let made = std::process::Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .unwrap();
+    assert!(made.success(), "mkfifo failed");
+    let got = save_if_unchanged(&fifo, &board(50), &stamp);
+    assert!(matches!(got, Err(SaveError::NotAFile)), "{got:?}");
+    assert_eq!(names(dir.path()), ["pipe.board", "real.board"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn an_unreadable_file_is_an_io_error_and_its_bytes_stay() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("x.board");
+    save(&path, &board(0)).unwrap();
+    let (_, stamp) = read_file_stamped(&path).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
+    let got = save_if_unchanged(&path, &board(50), &stamp);
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    let Err(SaveError::Io(e)) = &got else {
+        panic!("not an I/O error: {got:?}");
+    };
+    assert_eq!(e.kind(), std::io::ErrorKind::PermissionDenied);
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        write(&board(0)).unwrap()
+    );
+    assert_eq!(names(dir.path()), ["x.board"], "no temp file is left");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_save_through_a_link_replaces_its_target_and_keeps_the_link() {
+    let dir = tempfile::tempdir().unwrap();
+    let (real, link) = (dir.path().join("real.board"), dir.path().join("link.board"));
+    save(&real, &board(0)).unwrap();
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let (_, stamp) = read_file_stamped(&link).unwrap();
+    save_if_unchanged(&link, &board(50), &stamp).unwrap();
+    assert!(
+        fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert!(fs::symlink_metadata(&real).unwrap().file_type().is_file());
+    assert_eq!(
+        fs::read_to_string(&real).unwrap(),
+        write(&board(50)).unwrap()
+    );
+    assert_eq!(names(dir.path()), ["link.board", "real.board"]);
+}
+
+#[test]
+fn a_file_grown_past_the_size_cap_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("x.board");
+    // One byte past the cap is as far as the check reads, so one more byte leaves the bytes it
+    // hashes the same and only the length tells the two files apart.
+    let stamp = save_bytes(&path, &vec![b'a'; LIMITS.hard_bytes + 1])
+        .unwrap()
+        .disk;
+    let mut f = fs::File::options().append(true).open(&path).unwrap();
+    f.write_all(b"a").unwrap();
+    drop(f);
+    let found = refused(save_if_unchanged(&path, &board(50), &stamp));
+    assert!(matches!(found, DiskCheck::Changed(_)), "{found:?}");
+    let len = fs::metadata(&path).unwrap().len();
+    assert_eq!(len, u64::try_from(LIMITS.hard_bytes).unwrap() + 2);
+    assert_eq!(names(dir.path()), ["x.board"], "no temp file is left");
+}
+
+#[test]
+fn a_file_exactly_at_the_size_cap_saves() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("x.board");
+    let stamp = save_bytes(&path, &vec![b'a'; LIMITS.hard_bytes])
+        .unwrap()
+        .disk;
+    save_if_unchanged(&path, &board(50), &stamp).unwrap();
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        write(&board(50)).unwrap()
+    );
+    assert_eq!(names(dir.path()), ["x.board"]);
 }

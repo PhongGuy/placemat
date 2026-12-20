@@ -30,9 +30,10 @@ pub enum SaveError {
     /// file is removed and nothing was touched.
     #[error("the write was called off before the file was replaced")]
     Withdrawn,
-    /// [`save_if_unchanged`] found the file no longer as its stamp describes: `DiskCheck::Changed`
-    /// with the stamp of what is there now, or `DiskCheck::Missing`. Nothing was written. Boxed
-    /// so this rare refusal does not size every save's error.
+    /// [`save_if_unchanged`] read the file beside the rename and it no longer holds what its
+    /// stamp describes: `DiskCheck::Changed` with the stamp of what is there now, or
+    /// `DiskCheck::Missing` for a file deleted since. Nothing was written. Boxed so this rare
+    /// refusal does not size every save's error.
     #[error("the file changed on disk since it was read")]
     Changed(Box<DiskCheck>),
 }
@@ -83,8 +84,11 @@ pub fn save(path: &Path, board: &Board) -> Result<Saved, SaveError> {
 
 /// Writes `board` to `path` as [`save`] does, but only while the file still holds the bytes
 /// `known` was taken of: immediately before the rename the file is read again and its hash and
-/// resolved target compared with the stamp. A file that differs, or is gone, is
-/// `SaveError::Changed`, with the bytes on disk untouched and no temp file left.
+/// resolved target compared with the stamp. A file that differs is `SaveError::Changed` with
+/// `DiskCheck::Changed`, a deleted one with `DiskCheck::Missing`. A dangling link, a directory
+/// or a FIFO at the path is `SaveError::NotAFile`; a missing parent folder or a file that
+/// cannot be read is `SaveError::Io`. In every refusal nothing is written and no temp file is
+/// left.
 pub fn save_if_unchanged(
     path: &Path,
     board: &Board,
@@ -251,7 +255,7 @@ mod tests {
     use std::fs;
     use std::path::Path;
 
-    use super::{SaveError, save_bytes_with};
+    use super::{SaveError, save, save_bytes_with, save_if_unchanged};
     use crate::board::{
         Board, Boxed, DiskCheck, Element, ElementId, Kind, Point, Seed, Size, ZKey, check, write,
     };
@@ -315,6 +319,43 @@ mod tests {
             ["x.board"],
             "{step:?}: no temp file is left"
         );
+    }
+
+    /// A guarded save over a file with `step` failing; `rewritten` first changes the file
+    /// behind the stamp's back.
+    fn guarded_with_fault(step: Step, rewritten: bool) -> Result<super::Saved, SaveError> {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("x.board");
+        let stamp = save(&path, &Board::new()).unwrap().disk;
+        if rewritten {
+            fs::write(&path, "placemat-board version=1\n// outside\n").unwrap();
+        }
+        FAIL_AT.set(Some(step));
+        let r = save_if_unchanged(&path, &one_box(), &stamp);
+        FAIL_AT.set(None);
+        assert_eq!(
+            names(dir.path()),
+            ["x.board"],
+            "{step:?}: no temp file is left"
+        );
+        r
+    }
+
+    #[test]
+    fn the_content_check_runs_after_the_temp_file_is_filled() {
+        // The fill fails first, so the changed file is never looked at.
+        let r = guarded_with_fault(Step::Write, true);
+        assert!(matches!(r, Err(SaveError::Io(_))), "{r:?}");
+    }
+
+    #[test]
+    fn the_content_check_runs_before_the_rename_is_tried() {
+        // A changed file is refused without reaching the failing rename; an unchanged one
+        // passes the check and then meets it.
+        let r = guarded_with_fault(Step::Rename, true);
+        assert!(matches!(r, Err(SaveError::Changed(_))), "{r:?}");
+        let r = guarded_with_fault(Step::Rename, false);
+        assert!(matches!(r, Err(SaveError::Io(_))), "{r:?}");
     }
 
     #[test]

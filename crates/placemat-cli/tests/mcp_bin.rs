@@ -188,3 +188,64 @@ fn a_signal_ends_an_idle_server_with_128_plus_its_number() {
         drop(stdin);
     }
 }
+
+/// A server in `dir` past its handshake and just sent `calls` in one write, with the moment of
+/// that write. Standard input stays open in the child.
+#[cfg(unix)]
+fn busy(dir: &Path, home: &Path, calls: &str) -> (Child, Receiver<String>, Instant) {
+    let mut child = server(dir, home, &[]).spawn().unwrap();
+    let rx = lines(&mut child);
+    let stdin = child.stdin.as_mut().unwrap();
+    writeln!(stdin, "{INIT}").unwrap();
+    assert_eq!(answer(&rx)["id"], 1, "the handshake");
+    let written = Instant::now();
+    stdin.write_all(calls.as_bytes()).unwrap();
+    (child, rx, written)
+}
+
+#[cfg(unix)]
+#[test]
+fn a_signal_ends_a_busy_server_ahead_of_its_queued_calls() {
+    const CALLS: usize = 60;
+    // Only guards against a hang.
+    const HANG: Duration = Duration::from_secs(120);
+    let (dir, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    // Large enough that one read takes real time.
+    let mut board = String::from("placemat-board version=1\n");
+    let element = BOX.split_once('\n').unwrap().1;
+    for i in 0..1000 {
+        board.push_str(&element.replace(r#""a""#, &format!(r#""a{i}""#)));
+    }
+    std::fs::write(dir.path().join("plan.board"), board).unwrap();
+    let mut calls = format!("{READY}\n");
+    for id in 0..CALLS {
+        calls.push_str(&READ.replace(r#""id":3"#, &format!(r#""id":{}"#, 100 + id)));
+        calls.push('\n');
+    }
+
+    let (mut child, rx, written) = busy(dir.path(), home.path(), &calls);
+    let first = rx.recv_timeout(HANG).expect("no answer");
+    let baseline = written.elapsed();
+    assert!(first.contains("untrusted-data-"), "{first}");
+    drop(child.stdin.take());
+    assert_eq!(exit_code(&mut child, HANG), Some(0));
+
+    let (mut child, rx, _) = busy(dir.path(), home.path(), &calls);
+    let signalled = Instant::now();
+    let sent = Command::new("kill")
+        .args(["-TERM", &child.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(sent.success(), "kill -TERM");
+    assert_eq!(exit_code(&mut child, HANG), Some(143));
+    let exit = signalled.elapsed();
+    let answered = rx.iter().count();
+    println!("first answer after {baseline:?}, exit after {exit:?}, {answered} answered");
+    // A signal that waits for the queue shows only as elapsed time, since no answer is written
+    // until every call has run; the bound is relative so a slow machine moves both sides.
+    assert!(
+        exit < baseline / 4,
+        "the exit took {exit:?}; unsignalled, the first answer took {baseline:?}"
+    );
+    assert!(answered < CALLS / 2, "{answered} of {CALLS} were answered");
+}

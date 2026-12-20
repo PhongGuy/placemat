@@ -190,9 +190,11 @@ fn run_mcp(root: Option<&OsStr>, read_only: bool) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    // Built on this arm only, so no other subcommand pays for a runtime.
+    // Built on this arm only, so no other subcommand pays for a runtime. Signals are looked for
+    // after every task, since one call can run long and many can be queued.
     let runtime = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
+        .event_interval(1)
         .build()
     {
         Ok(runtime) => runtime,

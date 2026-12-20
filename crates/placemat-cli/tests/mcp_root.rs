@@ -65,6 +65,25 @@ fn the_home_folder_is_refused_but_not_a_folder_inside_it() {
     );
 }
 
+#[test]
+fn a_folder_that_contains_the_home_folder_is_refused() {
+    let top = tempfile::tempdir().unwrap();
+    let (users, home) = (top.path().join("users"), top.path().join("users/me"));
+    // Shares the home folder's name as a prefix, so only whole path components may match.
+    let sibling = top.path().join("users/me2");
+    std::fs::create_dir_all(home.join("repo")).unwrap();
+    std::fs::create_dir(&sibling).unwrap();
+    for (root, refusal) in [
+        (users.as_path(), Some(RootRefusal::ContainsHome)),
+        (top.path(), Some(RootRefusal::ContainsHome)),
+        (&home, Some(RootRefusal::Home)),
+        (&sibling, None),
+        (&home.join("repo"), None),
+    ] {
+        assert_eq!(resolve(root, Some(&home)).err(), refusal, "{root:?}");
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn links_are_resolved_before_the_rules() {
@@ -108,5 +127,9 @@ fn each_refusal_reads_as_the_table_says() {
     assert_eq!(
         RootRefusal::Home.describe(arg),
         r#""x" is your home folder; name a folder inside it"#
+    );
+    assert_eq!(
+        RootRefusal::ContainsHome.describe(arg),
+        r#""x" contains your home folder; name a folder inside it"#
     );
 }

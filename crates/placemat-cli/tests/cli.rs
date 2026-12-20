@@ -409,6 +409,17 @@ fn mcp_takes_an_optional_root_and_a_read_only_flag() {
     }
 }
 
+/// One line per exit status, then the signals.
+const MCP_EXIT_CODES: &str = "Exit status 1 means the connection failed before the initialize reply \
+                              was sent (standard input closed before initialize, or standard \
+                              output closed before the reply).\n\
+                              Exit status 0 means the client closed standard input at any point \
+                              after the reply, including before initialized.\n\
+                              Exit status 2 means the folder or the command line was refused, or \
+                              the server could not start.\n\
+                              On Unix, 129, 130 or 143 means that SIGHUP, SIGINT or SIGTERM \
+                              stopped it.";
+
 #[test]
 fn help_lists_mcp_and_its_own_help_names_the_root_and_the_exit_codes() {
     let top = parse(&["--help"]).unwrap_err().to_string();
@@ -421,13 +432,7 @@ fn help_lists_mcp_and_its_own_help_names_the_root_and_the_exit_codes() {
         assert_eq!(help.kind(), ErrorKind::DisplayHelp, "{row:?}");
         assert_eq!(help.exit_code(), 0, "{row:?}");
         let text = help.to_string();
-        for part in [
-            "[ROOT]",
-            "--read-only",
-            "1 that the connection failed before the session began",
-            "2 that the folder or the command line was refused",
-            "On Unix, 129, 130 or 143",
-        ] {
+        for part in ["[ROOT]", "--read-only", MCP_EXIT_CODES] {
             assert!(text.contains(part), "{part} is missing:\n{text}");
         }
         assert!(!text.contains("Not available"), "{text}");

@@ -79,10 +79,14 @@ pub enum Command {
     },
     /// Serve the boards under a folder to an AI client over MCP.
     #[command(
-        after_help = "Exit status 0 means the client disconnected, 1 that the connection \
-                      failed before the session began, 2 that the folder or the command line \
-                      was refused or the server could not start. On Unix, 129, 130 or 143 means \
-                      that SIGHUP, SIGINT or SIGTERM stopped it."
+        after_help = "Exit status 1 means the connection failed before the initialize reply was \
+                      sent (standard input closed before initialize, or standard output closed \
+                      before the reply).\n\
+                      Exit status 0 means the client closed standard input at any point after \
+                      the reply, including before initialized.\n\
+                      Exit status 2 means the folder or the command line was refused, or the \
+                      server could not start.\n\
+                      On Unix, 129, 130 or 143 means that SIGHUP, SIGINT or SIGTERM stopped it."
     )]
     Mcp {
         /// The folder whose boards are served; the current folder when not given.

@@ -1,9 +1,10 @@
 //! `read_board`: confine the path, open the file once, name the bytes read by a revision, and
 //! answer one page of the board's elements in paint order, optionally only those in a region.
 
+use std::fs::File;
 use std::path::Path;
 
-use placemat_core::board::{self, Access};
+use placemat_core::board::{self, Access, OpenError};
 use placemat_core::font::BundledMeasure;
 use placemat_core::scene::{Rect, Scene};
 use serde_json::{Value, json};
@@ -40,7 +41,7 @@ pub(crate) fn read_board(root: &Path, path: &str, query: &Query) -> Result<Value
     // between the check and the open is not read. Windows has no stable identity in std.
     #[cfg(unix)]
     let before = std::fs::metadata(&confined.abs).map_err(|_| ToolError::NotFound)?;
-    let (bytes, opened) = board::read_bytes(&confined.abs)?;
+    let (bytes, opened) = board::read_bytes(open_file(&confined.abs)?)?;
     #[cfg(unix)]
     if !same_file(&before, &opened) {
         return Err(ToolError::NotFound);
@@ -85,6 +86,23 @@ pub(crate) fn read_board(root: &Path, path: &str, query: &Query) -> Result<Value
         body["next_offset"] = json!(end);
     }
     Ok(body)
+}
+
+/// Opens `path` for reading, a regular file before the open and never waited for: a FIFO swapped
+/// in is refused once its handle is looked at.
+fn open_file(path: &Path) -> Result<File, OpenError> {
+    if !std::fs::metadata(path)?.is_file() {
+        return Err(OpenError::NotAFile);
+    }
+    #[cfg(unix)]
+    {
+        use rustix::fs::{Mode, OFlags};
+        let flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOCTTY | OFlags::CLOEXEC;
+        let opened = rustix::fs::open(path, flags, Mode::empty());
+        Ok(opened.map_err(std::io::Error::from)?.into())
+    }
+    #[cfg(not(unix))]
+    Ok(File::open(path)?)
 }
 
 /// The first 16 hex digits of the SHA-256 of `bytes`, as the core's disk stamp names them.

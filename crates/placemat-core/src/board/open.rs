@@ -1,5 +1,6 @@
 //! Opening a board file from disk within [`LIMITS`], refusing anything but a regular file.
 
+use std::fs::{File, Metadata};
 use std::io::Read;
 use std::path::Path;
 
@@ -36,20 +37,24 @@ pub fn read_file(path: &Path) -> Result<Loaded, OpenError> {
 /// handle's metadata and the hash of the bytes loaded. A file over the cap whose header names a
 /// newer version is `OpenError::Load(LoadError::Newer)`.
 pub fn read_file_stamped(path: &Path) -> Result<(Loaded, DiskStamp), OpenError> {
-    let (bytes, meta) = read_bytes(path)?;
+    // The open never blocks, so a FIFO swapped in after its stat is still refused.
+    let (file, _) = crate::fsx::open_regular(path)?.ok_or(OpenError::NotAFile)?;
+    let (bytes, meta) = read_bytes(file)?;
     let stamp = DiskStamp::new(std::fs::canonicalize(path)?, &meta, &bytes);
     Ok((load(&bytes)?, stamp))
 }
 
-/// Reads the file at `path`, following symlinks, as [`read_file_stamped`] opens it: only a
-/// regular file, opened without blocking, at most [`LIMITS`]`.hard_bytes`. Returns the bytes and
-/// the opened handle's own metadata; nothing is loaded. Errors are `NotAFile`, `TooLarge`, `Io`,
-/// and `Load(LoadError::Newer)` for a file over the cap whose header names a newer version.
-pub fn read_bytes(path: &Path) -> Result<(Vec<u8>, std::fs::Metadata), OpenError> {
+/// Reads `file`, which must be a regular file of at most [`LIMITS`]`.hard_bytes`. Returns the
+/// bytes and the handle's own metadata; nothing is loaded. The caller opens it, without blocking
+/// (`O_NONBLOCK`) where the path may name a FIFO. Errors are `NotAFile`, `TooLarge`, `Io`, and
+/// `Load(LoadError::Newer)` for a file over the cap whose header names a newer version.
+pub fn read_bytes(file: File) -> Result<(Vec<u8>, Metadata), OpenError> {
     let max = u64::try_from(LIMITS.hard_bytes).unwrap_or(u64::MAX);
-    // The open never blocks, so a FIFO swapped in after the stat is caught by the fstat; the
-    // capped read then catches a file that grew past the limit after both checks.
-    let (file, meta) = crate::fsx::open_regular(path)?.ok_or(OpenError::NotAFile)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        return Err(OpenError::NotAFile);
+    }
+    // The capped read below catches a file that grew past the limit after this check.
     if meta.len() > max {
         // Only the header is read, so a too-big newer board can still say it is newer.
         let mut prefix = Vec::with_capacity(SNIFF_BYTES);

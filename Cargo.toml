@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/placemat-core", "crates/placemat-app", "crates/placemat-cli", "crates/placemat-rules", "crates/placemat-shipped", "crates/xtask"]
+members = ["crates/placemat-core", "crates/placemat-app", "crates/placemat-cli", "crates/placemat-mcp", "crates/placemat-rules", "crates/placemat-shipped", "crates/xtask"]
 # The pilot crate pins its own gpui-pilot host and keeps its own lock.
 exclude = ["tools/placemat-pilot"]
 resolver = "3"
@@ -32,6 +32,8 @@ base64 = "0.23.1"
 clap = { version = "4.6.7", features = ["derive"] }
 fastrand = "=2.5.0"
 flate2 = "1.1.11"
+futures-util = "0.3.34"
+getrandom = "0.4.3"
 gpui-kit = { version = "=1.0.0", features = ["tree-sitter", "tree-sitter-bash", "tree-sitter-javascript", "tree-sitter-sql"] }
 hex = "0.4.3"
 kdl = { version = "=6.7.1", default-features = false }
@@ -40,7 +42,9 @@ lyon_path = "=1.0.19"
 minisign = "=0.10.0"
 minisign-verify = "=0.3.0"
 resvg = { version = "=0.49.0", default-features = false }
+rmcp = { version = "=3.16.0", default-features = false, features = ["server", "macros", "transport-io"] }
 roughr = "=0.14.0"
+schemars = "1.2.2"
 semver = "1.0.28"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.152"
@@ -49,6 +53,7 @@ tar = { version = "=0.4.46", default-features = false }
 tempfile = "3.27.0"
 thiserror = "2.0.21"
 tiny-skia-path = "=0.12.0"
+tokio = { version = "1.53.2", default-features = false }
 ttf-parser = { version = "=0.25.1", default-features = false, features = ["std", "opentype-layout"] }
 unicode-script = "0.5.9"
 unicode-security = "=0.1.3"

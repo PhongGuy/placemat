@@ -20,7 +20,7 @@ use self::coord::{Coord, Precision, local_extent};
 use super::freehand::{self, SIZE_FACTOR, StrokeOptions};
 use super::label::layout;
 use super::style::drawn_tenths;
-use super::{Geometry, Label, Op, OpSet, Rect, SetKind, TextMeasure};
+use super::{Geometry, Label, LabelLine, Op, OpSet, Rect, SetKind, TextMeasure};
 use crate::board::{
     Arrow, ArrowEnd, Board, Boxed, Dash, Element, ElementId, Fill, FillStyle, Head, Kind,
     LABEL_FONT, Path, Text,
@@ -262,6 +262,19 @@ fn text(t: &Text, measure: &dyn TextMeasure) -> Built {
     }
 }
 
+/// The one layout rule for a box or arrow label: its lines and block size in [`LABEL_FONT`].
+fn label_layout(text: &str, measure: &dyn TextMeasure) -> (Vec<LabelLine>, f32, f32) {
+    let world_size = f32::from(LABEL_FONT.size) / 10.0;
+    layout(text, world_size, LABEL_FONT.family, measure)
+}
+
+/// The width and height of the block a box or arrow label lays out to, in world units: the
+/// size the scene centres on the box.
+pub fn label_size(text: &str, m: &dyn TextMeasure) -> (f32, f32) {
+    let (_, w, h) = label_layout(text, m);
+    (w, h)
+}
+
 /// A box or arrow label laid out in [`LABEL_FONT`] and centred on `centre`, its corner held at
 /// precision `p`, with its block size; an absent or empty label is no label.
 fn centred(
@@ -272,7 +285,7 @@ fn centred(
 ) -> Option<(Label, (f32, f32))> {
     let text = text.filter(|t| !t.is_empty())?;
     let world_size = f32::from(LABEL_FONT.size) / 10.0;
-    let (lines, w, h) = layout(text, world_size, LABEL_FONT.family, measure);
+    let (lines, w, h) = label_layout(text, measure);
     let at = (
         p.round(centre.0 - f64::from(w) / 2.0),
         p.round(centre.1 - f64::from(h) / 2.0),

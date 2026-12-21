@@ -4,6 +4,7 @@ use placemat_core::edit::{Button, Document, Edit, Effect, Pointer, SelectTool};
 use placemat_core::scene::Rect;
 
 use placemat_core::board::write;
+use placemat_core::board::{Colour, Fill, FillStyle, Kind};
 
 use crate::board_util::newer_board;
 use crate::util::{STUB, board_of, doc, doc_from_text, filled, id, rect, sel};
@@ -434,4 +435,39 @@ fn a_move_with_no_button_ends_a_middle_pan_and_later_moves_do_not_pan() {
     assert!(t.is_idle());
     assert_eq!(feed(&mut t, &mut d, mv(20.0, 0.0), 1.0), Effect::None);
     assert!(t.is_idle());
+}
+
+/// A hachure box `h` and its unfilled twin `n` 300 below, same seed, size and stroke: `n`'s
+/// bound moved up is `h`'s outline bound, so `h` needs the marquee to reach its margin past it.
+#[test]
+fn a_marquee_must_reach_a_line_filled_box_by_its_fill_margin() {
+    let mut hatched = rect("h", "a1", 0, 0);
+    if let Kind::Rect(b) = &mut hatched.kind {
+        b.fill = Fill::Colour {
+            colour: Colour::rgb(0xa5, 0xd8, 0xff),
+            style: FillStyle::Hachure,
+        };
+    }
+    let mut d = doc(&board_of(vec![hatched, rect("n", "a2", 0, 300)]));
+    let n = d.scene().bounds_of(&id("n")).unwrap();
+    // Roughness 1 doubled, plus 200 x 2^-13.
+    let margin = 2.0 + 200.0 / 8192.0;
+    let around = |g: f64| Rect::new(n.x0 - g, n.y0 - 300.0 - g, n.x1 + g, n.y1 - 300.0 + g);
+    let mut t = SelectTool::default();
+    // Zoomed in, so a press this close to the outline starts a marquee instead of a hit.
+    let zoom = 100.0;
+    for (g, want) in [
+        (margin - 0.01, Effect::Redraw),
+        (margin + 0.01, Effect::Select(sel(&["h"]))),
+    ] {
+        let area = around(g);
+        feed(&mut t, &mut d, down(area.x0, area.y0, false), zoom);
+        feed(&mut t, &mut d, mv(area.x1, area.y1), zoom);
+        assert_eq!(t.marquee(), Some(area), "grown by {g}");
+        assert_eq!(
+            feed(&mut t, &mut d, up(area.x1, area.y1), zoom),
+            want,
+            "grown by {g}"
+        );
+    }
 }

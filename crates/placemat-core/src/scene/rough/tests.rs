@@ -1073,7 +1073,7 @@ fn bounds_place_each_set_at_its_own_origin() {
         ..Geometry::default()
     };
     assert_eq!(
-        super::ops_bounds((1.0, 1.0), &g, 2.0),
+        super::ops_bounds((1.0, 1.0), &g, 2.0, 0.0),
         Some(Rect::new(1000.0, 2000.0, 1012.0, 2007.0)),
         "origin + at + op, padded by half the stroke width"
     );
@@ -1095,7 +1095,7 @@ fn bounds_place_a_cubic_set_at_its_own_origin() {
         ..Geometry::default()
     };
     assert_eq!(
-        super::ops_bounds((1.0, 1.0), &g, 2.0),
+        super::ops_bounds((1.0, 1.0), &g, 2.0, 0.0),
         Some(Rect::new(500.0, -300.0, 522.0, -288.0))
     );
 }
@@ -1112,7 +1112,7 @@ fn bounds_place_an_outline_set_at_its_own_origin() {
         ..Geometry::default()
     };
     assert_eq!(
-        super::ops_bounds((1.0, 1.0), &g, 2.0),
+        super::ops_bounds((1.0, 1.0), &g, 2.0, 0.0),
         Some(Rect::new(-40.0, 70.0, -28.0, 77.0))
     );
 }

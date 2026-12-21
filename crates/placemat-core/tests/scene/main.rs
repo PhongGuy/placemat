@@ -18,6 +18,7 @@ mod golden;
 mod hit;
 mod layout;
 mod many;
+mod margin;
 mod perf;
 mod preview;
 mod settle;

@@ -190,12 +190,37 @@ pub(crate) fn build(e: &Element, board: &dyn Lookup, measure: &dyn TextMeasure) 
         | Kind::Arrow(_)
         | Kind::Text(_) => style.drawn,
     };
-    let bounds = bounds(origin, &geometry, pad, block);
+    let bounds = bounds(origin, &geometry, pad, fill_margin(e), block);
     Built {
         origin,
         bounds,
         geometry,
     }
+}
+
+/// The f32 share of the fill-line margin, per unit of the box's larger side: the most roughr's
+/// f32 fill arithmetic was measured to stray, with headroom.
+const FILL_F32_SLACK: f64 = 1.0 / 8192.0;
+
+/// How far a line-filled box's fill lines may reach past its outline's op bound, beyond the
+/// half-width every outline pads by: their jitter plus the f32 term. 0 for anything else.
+fn fill_margin(e: &Element) -> f64 {
+    let (Kind::Rect(b) | Kind::Ellipse(b) | Kind::Diamond(b)) = &e.kind else {
+        return 0.0;
+    };
+    let Fill::Colour {
+        style: FillStyle::Hachure | FillStyle::CrossHatch | FillStyle::Zigzag,
+        ..
+    } = b.fill
+    else {
+        return 0.0;
+    };
+    let (w, h) = (f64::from(b.size.w).abs(), f64::from(b.size.h).abs());
+    if w == 0.0 || h == 0.0 {
+        return 0.0;
+    }
+    let r = adjusted_roughness(f32::from(e.stroke.roughness) / 10.0, w, h, false);
+    f64::from(MAX_RANDOMNESS_OFFSET) * f64::from(r) + w.max(h) * FILL_F32_SLACK
 }
 
 /// `generate` under `catch_unwind`, so a roughr bug costs one element its jitter rather than
@@ -908,14 +933,20 @@ fn shifted(mut g: Geometry, dx: f64, dy: f64, p: Precision) -> Geometry {
     g
 }
 
-/// The world AABB of every op coordinate, padded by half the stroke width, unioned with the
-/// label's `block`.
-fn bounds(origin: (f64, f64), g: &Geometry, stroke_width: f32, block: (f32, f32)) -> Rect {
+/// The world AABB of every op coordinate outside the fill sketch, padded by half the stroke
+/// width plus `widen`, unioned with the label's `block`.
+fn bounds(
+    origin: (f64, f64),
+    g: &Geometry,
+    stroke_width: f32,
+    widen: f64,
+    block: (f32, f32),
+) -> Rect {
     let label = g.label.as_ref().map(|l| {
         let (x, y) = (origin.0 + l.at.0, origin.1 + l.at.1);
         Rect::new(x, y, x + f64::from(block.0), y + f64::from(block.1))
     });
-    let ops = ops_bounds(origin, g, stroke_width);
+    let ops = ops_bounds(origin, g, stroke_width, widen);
     match (ops, label) {
         (Some(a), Some(b)) => a.union(&b),
         (Some(r), None) | (None, Some(r)) => r,
@@ -923,9 +954,11 @@ fn bounds(origin: (f64, f64), g: &Geometry, stroke_width: f32, block: (f32, f32)
     }
 }
 
-fn ops_bounds(origin: (f64, f64), g: &Geometry, stroke_width: f32) -> Option<Rect> {
+fn ops_bounds(origin: (f64, f64), g: &Geometry, stroke_width: f32, widen: f64) -> Option<Rect> {
     // Each set's points are local to its own origin, so place them in world space before folding.
-    let all = g.rough.iter().chain(&g.outline).flat_map(|s| {
+    // Fill lines are left out: `widen` stands in for them, so a build without them bounds the same.
+    let sets = g.rough.iter().chain(&g.outline);
+    let all = sets.filter(|s| s.kind != SetKind::Sketch).flat_map(|s| {
         let o = s.origin_in(origin);
         s.ops()
             .flat_map(points)
@@ -943,7 +976,7 @@ fn ops_bounds(origin: (f64, f64), g: &Geometry, stroke_width: f32) -> Option<Rec
     if x0 > x1 {
         return None;
     }
-    let pad = f64::from(stroke_width) / 2.0;
+    let pad = f64::from(stroke_width) / 2.0 + widen;
     Some(Rect::new(x0 - pad, y0 - pad, x1 + pad, y1 + pad))
 }
 

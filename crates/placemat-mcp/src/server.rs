@@ -338,7 +338,7 @@ mod tests {
         // This test runs on one thread: the list answers only because neither read is on it.
         let tools = tokio::time::timeout(HANG, client.peer().list_all_tools())
             .await
-            .unwrap()
+            .expect("the tool list was never answered")
             .unwrap();
         assert_eq!(tools.len(), 3);
         release.send(()).unwrap();
@@ -346,7 +346,7 @@ mod tests {
         for call in calls {
             let result = tokio::time::timeout(HANG, call)
                 .await
-                .unwrap()
+                .expect("a read was never answered")
                 .unwrap()
                 .unwrap();
             let text = result.content[0].as_text().unwrap().text.clone();

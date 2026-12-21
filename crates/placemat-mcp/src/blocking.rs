@@ -60,7 +60,7 @@ pub(crate) async fn run(
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use std::sync::mpsc::{Sender, channel};
+    use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
@@ -75,7 +75,8 @@ pub(crate) mod tests {
     pub(crate) const HANG: Duration = Duration::from_secs(20);
 
     /// A hook that reports every stage on the receiver and holds each running read until the
-    /// sender sends once for it.
+    /// sender sends once for it. A read held past the hang guard panics by name, so a read run
+    /// inline on the test's runtime cannot hang it.
     pub(crate) fn gate() -> (Hook, Sender<()>, UnboundedReceiver<Stage>) {
         let (release, held) = channel::<()>();
         let held = Mutex::new(held);
@@ -83,7 +84,10 @@ pub(crate) mod tests {
         let hook = Hook(Arc::new(move |stage: Stage| {
             let _ = tell.send(stage);
             if stage == Stage::Running {
-                let _ = held.lock().map(|h| h.recv());
+                let waited = held.lock().map(|h| h.recv_timeout(HANG));
+                if matches!(waited, Ok(Err(RecvTimeoutError::Timeout))) {
+                    panic!("a running read was never released");
+                }
             }
         }));
         (hook, release, heard)
@@ -129,7 +133,7 @@ pub(crate) mod tests {
         for call in calls {
             let result = tokio::time::timeout(HANG, call)
                 .await
-                .unwrap()
+                .expect("a read did not end in time")
                 .unwrap()
                 .unwrap();
             assert_ne!(result.is_error, Some(true));

@@ -264,7 +264,8 @@ rect "a" {
     }
 
     /// Limits whose hook reports each stop check on the receiver, then holds it until the
-    /// sender is dropped (which a failing test does as it unwinds).
+    /// sender is dropped (which a failing test does as it unwinds). A gate left shut past the
+    /// hang guard panics by name, so a hook run inline on the test's runtime cannot hang it.
     fn gated(
         deadline: Duration,
         queue_wait: Duration,
@@ -278,7 +279,10 @@ rect "a" {
         let (tell, heard) = tokio::sync::mpsc::unbounded_channel();
         let hook = move || {
             let _ = tell.send(());
-            let _ = held.lock().unwrap().recv();
+            let waited = held.lock().unwrap().recv_timeout(HANG);
+            if waited == Err(mpsc::RecvTimeoutError::Timeout) {
+                panic!("the stop gate was never opened");
+            }
         };
         let limits = Limits {
             deadline,
@@ -294,6 +298,14 @@ rect "a" {
         tokio::time::timeout(HANG, call)
             .await
             .expect("run did not end in time")
+    }
+
+    /// The spawned call's answer, or a panic naming what never ended.
+    async fn ended_in_time(call: tokio::task::JoinHandle<Ended>) -> Ended {
+        tokio::time::timeout(HANG, call)
+            .await
+            .expect("the spawned run did not end in time")
+            .expect("the spawned run panicked")
     }
 
     /// The permit comes back before the hang guard.
@@ -317,10 +329,7 @@ rect "a" {
         let permits = Arc::new(Semaphore::new(1));
         let ended = finish(&limits, &permits, &CancellationToken::new()).await;
         assert!(matches!(ended, Ended::Answer(Err(ToolError::TimedOut))));
-        assert!(
-            heard.recv().await.is_some(),
-            "the worker never reached a stop check"
-        );
+        first_check(&mut heard).await;
         assert_eq!(
             permits.available_permits(),
             0,
@@ -351,9 +360,9 @@ rect "a" {
             let (permits, ct) = (Arc::clone(&permits), ct.clone());
             async move { run(|| Ok(job()), &limits, permits, ct).await }
         });
-        heard.recv().await.unwrap();
+        first_check(&mut heard).await;
         ct.cancel();
-        let ended = tokio::time::timeout(HANG, call).await.unwrap().unwrap();
+        let ended = ended_in_time(call).await;
         assert!(matches!(ended, Ended::Cancelled));
         drop(release);
         freed(&permits).await;
@@ -380,7 +389,7 @@ rect "a" {
             async move { run(|| Ok(job()), &long, permits, ct).await }
         });
         ct.cancel();
-        let ended = tokio::time::timeout(HANG, call).await.unwrap().unwrap();
+        let ended = ended_in_time(call).await;
         assert!(matches!(ended, Ended::Cancelled));
     }
 
@@ -533,7 +542,7 @@ rect "a" {
         });
         first_check(&mut heard).await;
         ct.cancel();
-        let ended = tokio::time::timeout(HANG, call).await.unwrap().unwrap();
+        let ended = ended_in_time(call).await;
         assert!(matches!(ended, Ended::Cancelled));
         drop(open);
         freed(&permits).await;
@@ -562,7 +571,9 @@ rect "a" {
             Arc::clone(&permits),
             CancellationToken::new(),
         );
-        let ended = tokio::time::timeout(HANG, call).await.unwrap();
+        let ended = tokio::time::timeout(HANG, call)
+            .await
+            .expect("run did not end in time");
         assert!(matches!(ended, Ended::Answer(Err(ToolError::Busy))));
         assert_eq!(
             prepared.load(Ordering::SeqCst),
@@ -574,8 +585,8 @@ rect "a" {
     #[tokio::test]
     async fn a_board_of_heavy_boxes_read_from_disk_stops_soon_after_its_deadline() {
         const HEAVY: usize = 3000;
-        // The worker stops only between boxes, so a plain stroke at the smallest image side
-        // keeps each box short enough for an unoptimised build.
+        // The worker stops only between boxes. A 2-unit stroke spaces the fill lines 8 units
+        // apart, a quarter of a hairline's count, so each box stays short at the smallest side.
         let dir = tempfile::tempdir().unwrap();
         let text = placemat_core::board::write(&boxes(HEAVY, 4000, true, 20)).unwrap();
         std::fs::write(dir.path().join("h.board"), text).unwrap();
@@ -603,7 +614,9 @@ rect "a" {
             Arc::clone(&permits),
             CancellationToken::new(),
         );
-        let ended = tokio::time::timeout(HANG, call).await.unwrap();
+        let ended = tokio::time::timeout(HANG, call)
+            .await
+            .expect("run did not end in time");
         assert!(matches!(ended, Ended::Answer(Err(ToolError::TimedOut))));
         freed(&permits).await;
         let (spent, checks) = (started.elapsed(), count.load(Ordering::SeqCst));

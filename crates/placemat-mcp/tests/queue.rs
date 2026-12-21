@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use crate::common::{BOX, Harness, Picture, gate};
+use crate::common::{BOX, Harness, Picture, first_check, gate};
 
 /// Calls until the permit is back: each `busy` waited the full queue wait, so 40 of them mean
 /// the stopped worker never gave the permit up.
@@ -30,7 +30,7 @@ async fn a_render_past_its_deadline_times_out_and_holds_the_queue_until_its_work
     .await;
     let args = json!({"path": "a.board", "max_side": 256});
     assert_eq!(h.code("render_board", args.clone()).await, "timed_out");
-    heard.recv().await.unwrap();
+    first_check(&mut heard).await;
     assert_eq!(h.code("render_board", args.clone()).await, "busy");
     drop(release);
     assert_eq!(when_free(&h, &args).await.body["drawn"], 1);
@@ -46,7 +46,7 @@ async fn a_cancelled_render_holds_the_queue_only_until_its_worker_stops() {
     .await;
     let args = json!({"path": "a.board", "max_side": 256});
     let handle = h.start_call("render_board", args.clone()).await;
-    heard.recv().await.unwrap();
+    first_check(&mut heard).await;
     handle.cancel(None).await.unwrap();
     assert_eq!(h.code("render_board", args.clone()).await, "busy");
     drop(release);
@@ -64,7 +64,7 @@ async fn a_queued_call_has_not_read_its_board_when_it_answers_busy() {
     let _held = h
         .start_call("render_board", json!({"path": "a.board", "max_side": 256}))
         .await;
-    heard.recv().await.unwrap();
+    first_check(&mut heard).await;
     // A board that is not there answers not_found once read; busy shows it never was.
     assert_eq!(
         h.code("render_board", json!({"path": "nope.board"})).await,

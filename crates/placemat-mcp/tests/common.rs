@@ -212,8 +212,12 @@ impl Harness {
     }
 }
 
+/// Only guards against a hang.
+pub const HANG: std::time::Duration = std::time::Duration::from_secs(20);
+
 /// A stop hook that reports each check on the receiver, then holds it until the sender is
-/// dropped; a failing test drops it as it unwinds, so no worker is left held.
+/// dropped; a failing test drops it as it unwinds, so no worker is left held. A gate left shut
+/// past [`HANG`] panics by name, so a render run inline on the test's runtime cannot hang it.
 pub fn gate() -> (
     impl Fn() + Send + Sync + 'static,
     std::sync::mpsc::Sender<()>,
@@ -224,9 +228,21 @@ pub fn gate() -> (
     let (tell, heard) = tokio::sync::mpsc::unbounded_channel();
     let hook = move || {
         let _ = tell.send(());
-        let _ = held.lock().unwrap().recv();
+        let waited = held.lock().unwrap().recv_timeout(HANG);
+        if waited == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+            panic!("the stop gate was never opened");
+        }
     };
     (hook, release, heard)
+}
+
+/// Waits for the gate's first stop check, or panics naming it within [`HANG`].
+pub async fn first_check(heard: &mut tokio::sync::mpsc::UnboundedReceiver<()>) {
+    let reached = tokio::time::timeout(HANG, heard.recv()).await;
+    assert!(
+        matches!(reached, Ok(Some(()))),
+        "the worker never reached a stop check"
+    );
 }
 
 /// The `error` object of a failed answer, checked to hold fixed words and numbers only;

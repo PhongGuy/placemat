@@ -221,6 +221,19 @@ async fn a_region_without_area_is_refused_by_render_board_only() {
 }
 
 #[tokio::test]
+async fn a_region_without_area_is_refused_before_the_board_is_read() {
+    let h = Harness::start(&[("a.board", BOX)]).await;
+    let region = json!({"x": 0, "y": 0, "w": 0, "h": 5});
+    let error = h
+        .error(
+            "render_board",
+            json!({"path": "nope.board", "region": region}),
+        )
+        .await;
+    assert_eq!(error["code"], "invalid_arguments", "{error}");
+}
+
+#[tokio::test]
 async fn a_region_at_the_edge_of_the_range_renders_blank() {
     let h = Harness::start(&[("a.board", BOX)]).await;
     let region = json!({"x": i32::MAX, "y": i32::MIN, "w": u32::MAX, "h": 1});

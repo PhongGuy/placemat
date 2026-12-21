@@ -15,11 +15,13 @@ use rmcp::service::RequestContext;
 use rmcp::{ErrorData, RoleServer, ServerHandler, tool, tool_handler, tool_router};
 use schemars::JsonSchema;
 use serde::Deserialize;
+use serde_json::Value;
 use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 
 use crate::McpOptions;
 use crate::beneath::Root;
+use crate::blocking::{Hook, READS_MAX, run};
 use crate::error::{ToolError, answer, standard};
 use crate::fence::{IMAGES, NOTICE, caught};
 use crate::read::Query;
@@ -35,6 +37,10 @@ pub struct PlacematServer {
     /// The one render slot, shared by every clone of the server.
     renders: Arc<Semaphore>,
     tool_router: ToolRouter<Self>,
+    /// Shared by every clone, so the cap holds across the whole session.
+    reads: Arc<Semaphore>,
+    /// Set only by unit tests, to hold a read at a stage they can watch.
+    hook: Option<Hook>,
 }
 
 impl PlacematServer {
@@ -45,12 +51,22 @@ impl PlacematServer {
             options,
             renders: Arc::new(Semaphore::new(1)),
             tool_router: Self::tool_router(),
+            reads: Arc::new(Semaphore::new(READS_MAX)),
+            hook: None,
         }
     }
 
     /// The options it was started with.
     pub fn options(&self) -> &McpOptions {
         &self.options
+    }
+
+    /// Answers `work` from a blocking thread under one of the session's read permits.
+    async fn run(
+        &self,
+        work: impl FnOnce() -> Result<Value, ToolError> + Send + 'static,
+    ) -> Result<CallToolResult, ErrorData> {
+        run(Arc::clone(&self.reads), self.hook.clone(), work).await
     }
 }
 
@@ -146,9 +162,14 @@ impl PlacematServer {
         &self,
         Parameters(args): Parameters<ListArgs>,
     ) -> Result<CallToolResult, ErrorData> {
-        let under = args.under.as_deref();
-        let root = self.root.open();
-        answer(root.and_then(|root| crate::walk::list_boards(&root, under)))
+        // The open root borrows the root, so a clone moves to the blocking thread and opens there.
+        let root = self.root.clone();
+        self.run(move || {
+            let under = args.under.as_deref();
+            root.open()
+                .and_then(|root| crate::walk::list_boards(&root, under))
+        })
+        .await
     }
 
     #[tool(
@@ -164,8 +185,12 @@ impl PlacematServer {
             offset: args.offset.unwrap_or(0),
             limit: args.limit,
         };
-        let root = self.root.open();
-        answer(root.and_then(|root| crate::read::read_board(&root, &args.path, &query)))
+        let root = self.root.clone();
+        self.run(move || {
+            root.open()
+                .and_then(|root| crate::read::read_board(&root, &args.path, &query))
+        })
+        .await
     }
 
     #[tool(
@@ -237,6 +262,8 @@ mod tests {
 
     use super::PlacematServer;
     use crate::McpOptions;
+    use crate::blocking::tests::{HANG, gate, next};
+    use crate::blocking::{READS_MAX, Stage};
 
     #[tokio::test]
     async fn a_tool_that_panics_answers_internal_and_the_server_keeps_answering() {
@@ -269,5 +296,56 @@ mod tests {
         let (failed, text) = call("list_boards").await;
         assert!(!failed, "{text}");
         assert!(text.contains(r#""boards":[]"#), "{text}");
+    }
+
+    #[tokio::test]
+    async fn reads_hold_both_permits_off_the_runtime_thread_while_the_server_still_answers() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut server = PlacematServer::new(McpOptions::new(dir.path().to_path_buf()));
+        let (hook, release, mut heard) = gate();
+        server.hook = Some(hook);
+        let reads = Arc::clone(&server.reads);
+        let (server_io, client_io) = tokio::io::duplex(1 << 16);
+        tokio::spawn(async move {
+            if let Ok(running) = server.serve(server_io).await {
+                let _ = running.waiting().await;
+            }
+        });
+        let client = ().serve(client_io).await.unwrap();
+        let calls: Vec<_> = (0..2)
+            .map(|_| {
+                let peer = client.peer().clone();
+                tokio::spawn(async move {
+                    peer.call_tool(CallToolRequestParams::new("list_boards"))
+                        .await
+                })
+            })
+            .collect();
+        let mut running = 0;
+        while running < 2 {
+            if next(&mut heard).await == Stage::Running {
+                running += 1;
+            }
+        }
+        assert_eq!(reads.available_permits(), 0);
+        // This test runs on one thread: the list answers only because neither read is on it.
+        let tools = tokio::time::timeout(HANG, client.peer().list_all_tools())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(tools.len(), 3);
+        release.send(()).unwrap();
+        release.send(()).unwrap();
+        for call in calls {
+            let result = tokio::time::timeout(HANG, call)
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            let text = result.content[0].as_text().unwrap().text.clone();
+            assert_ne!(result.is_error, Some(true), "{text}");
+            assert!(text.contains(r#""boards":[]"#), "{text}");
+        }
+        assert_eq!(reads.available_permits(), READS_MAX);
     }
 }

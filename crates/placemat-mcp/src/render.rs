@@ -233,6 +233,7 @@ mod tests {
     use tokio_util::sync::CancellationToken;
 
     use super::{Ended, Failed, Hook, Job, Limits, PNG_BYTES_MAX, refused, run};
+    use crate::blocking::tests::HANG;
     use crate::error::ToolError;
 
     const BOX: &str = r##"placemat-board version=1
@@ -284,14 +285,14 @@ rect "a" {
 
     async fn finish(limits: &Limits, permits: &Arc<Semaphore>, ct: &CancellationToken) -> Ended {
         let call = run(job(), limits, Arc::clone(permits), ct.clone());
-        tokio::time::timeout(Duration::from_secs(20), call)
+        tokio::time::timeout(HANG, call)
             .await
-            .expect("run did not end within 20 s")
+            .expect("run did not end in time")
     }
 
-    /// The permit comes back within 20 s.
+    /// The permit comes back before the hang guard.
     async fn freed(permits: &Arc<Semaphore>) {
-        let back = tokio::time::timeout(Duration::from_secs(20), permits.acquire()).await;
+        let back = tokio::time::timeout(HANG, permits.acquire()).await;
         assert!(back.is_ok_and(|p| p.is_ok()), "the worker kept the permit");
     }
 
@@ -346,10 +347,7 @@ rect "a" {
         });
         heard.recv().await.unwrap();
         ct.cancel();
-        let ended = tokio::time::timeout(Duration::from_secs(20), call)
-            .await
-            .unwrap()
-            .unwrap();
+        let ended = tokio::time::timeout(HANG, call).await.unwrap().unwrap();
         assert!(matches!(ended, Ended::Cancelled));
         drop(release);
         freed(&permits).await;
@@ -365,7 +363,7 @@ rect "a" {
         };
         let ended = finish(&short, &permits, &CancellationToken::new()).await;
         assert!(matches!(ended, Ended::Answer(Err(ToolError::Busy))));
-        // A 60 s wait that a cancel ends inside the 20 s bound.
+        // A 60 s wait that a cancel ends inside the hang guard.
         let long = Limits {
             queue_wait: Duration::from_secs(60),
             ..Limits::default()
@@ -376,10 +374,7 @@ rect "a" {
             async move { run(job(), &long, permits, ct).await }
         });
         ct.cancel();
-        let ended = tokio::time::timeout(Duration::from_secs(20), call)
-            .await
-            .unwrap()
-            .unwrap();
+        let ended = tokio::time::timeout(HANG, call).await.unwrap().unwrap();
         assert!(matches!(ended, Ended::Cancelled));
     }
 

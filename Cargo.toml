@@ -34,7 +34,7 @@ fastrand = "=2.5.0"
 flate2 = "1.1.11"
 futures-util = "0.3.34"
 getrandom = "0.4.3"
-gpui-kit = { version = "=1.0.0", features = ["tree-sitter", "tree-sitter-bash", "tree-sitter-javascript", "tree-sitter-sql"] }
+gpui-kit = { version = "=1.1.0", features = ["tree-sitter", "tree-sitter-bash", "tree-sitter-javascript", "tree-sitter-sql"] }
 hex = "0.4.3"
 kdl = { version = "=6.7.1", default-features = false }
 libc = "0.2.191"

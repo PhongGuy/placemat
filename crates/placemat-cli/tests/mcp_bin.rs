@@ -250,7 +250,7 @@ fn a_signal_ends_a_busy_server_ahead_of_its_queued_calls() {
     // Large enough that one read takes real time.
     let mut board = String::from("placemat-board version=1\n");
     let element = BOX.split_once('\n').unwrap().1;
-    for i in 0..1000 {
+    for i in 0..5000 {
         board.push_str(&element.replace(r#""a""#, &format!(r#""a{i}""#)));
     }
     std::fs::write(dir.path().join("plan.board"), board).unwrap();
@@ -261,9 +261,13 @@ fn a_signal_ends_a_busy_server_ahead_of_its_queued_calls() {
     }
 
     let (mut child, rx, written) = busy(dir.path(), home.path(), &calls);
-    let first = rx.recv_timeout(HANG).expect("no answer");
-    let baseline = written.elapsed();
-    assert!(first.contains("untrusted-data-"), "{first}");
+    for n in 0..CALLS {
+        let line = rx
+            .recv_timeout(HANG)
+            .unwrap_or_else(|_| panic!("answer {n} never came"));
+        assert!(line.contains("untrusted-data-"), "{line}");
+    }
+    let drained = written.elapsed();
     drop(child.stdin.take());
     assert_eq!(exit_code(&mut child, HANG), Some(0));
 
@@ -277,12 +281,12 @@ fn a_signal_ends_a_busy_server_ahead_of_its_queued_calls() {
     assert_eq!(exit_code(&mut child, HANG), Some(143));
     let exit = signalled.elapsed();
     let answered = rx.iter().count();
-    println!("first answer after {baseline:?}, exit after {exit:?}, {answered} answered");
-    // A signal that waits for the queue shows only as elapsed time, since no answer is written
-    // until every call has run; the bound is relative so a slow machine moves both sides.
+    println!("all {CALLS} answered after {drained:?}, exit after {exit:?}, {answered} answered");
+    // Reads run two at a time off the runtime thread, which sees the signal at once; the bound
+    // is relative so a slow machine moves both sides.
     assert!(
-        exit < baseline / 4,
-        "the exit took {exit:?}; unsignalled, the first answer took {baseline:?}"
+        exit < drained / 4,
+        "the exit took {exit:?}; unsignalled, the queue drained in {drained:?}"
     );
     assert!(answered < CALLS / 2, "{answered} of {CALLS} were answered");
 }

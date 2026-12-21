@@ -9,6 +9,7 @@ mod board_util;
 #[allow(dead_code)]
 #[path = "../board/boardgen.rs"]
 mod boardgen;
+mod bounds;
 mod cull;
 mod dependents;
 mod draft;
@@ -18,9 +19,14 @@ mod golden;
 mod hit;
 mod layout;
 mod many;
+mod margin;
+mod outline;
 mod perf;
 mod preview;
 mod settle;
 mod style;
 mod util;
 mod view;
+#[allow(dead_code)]
+#[path = "../export/worst.rs"]
+mod worst;

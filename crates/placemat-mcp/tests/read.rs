@@ -293,3 +293,72 @@ async fn a_board_under_a_folder_that_can_be_entered_but_not_listed_fails_as_io()
         }
     }
 }
+
+/// A cross-hatched rect and a zigzag ellipse at roughness 10: their fill lines reach about 20
+/// units past their outlines, so an outline bound without the margin would answer differently.
+const ROUGH: &str = r##"placemat-board version=1
+
+rect "s" {
+    at 0 0
+    seed 7919
+    size 200 120
+    fill "#a5d8ff" style=cross-hatch
+    stroke "#1e1e1e" width=0.1 roughness=10 dash=dashed
+    z "a1"
+}
+
+ellipse "e" {
+    at 400 -200
+    seed 7919
+    size 1000 1000
+    fill "#a5d8ff" style=zigzag
+    stroke "#1e1e1e" width=1 roughness=10 dash=dashed
+    z "a2"
+}
+"##;
+
+#[tokio::test]
+async fn a_rough_board_reads_as_its_full_build_bounds_it() {
+    let h = Harness::start(&[("rough.board", ROUGH)]).await;
+    let scene = Scene::build(&load(ROUGH.as_bytes()).unwrap().board, &BundledMeasure);
+    let b = scene.bounds().unwrap();
+    let body = h.ok("read_board", json!({"path": "rough.board"})).await;
+    assert_eq!(body["bounds"], outward(b));
+    assert_eq!(body["count"], 2);
+    // Two-unit strips on and just past each edge of the board's bound and each element's.
+    let mut bounds = vec![b];
+    bounds.extend(["s", "e"].map(|i| scene.bounds_of(&ElementId::new(i).unwrap()).unwrap()));
+    for r in bounds {
+        let (x0, y0) = (r.x0.floor() as i64, r.y0.floor() as i64);
+        let (x1, y1) = (r.x1.ceil() as i64, r.y1.ceil() as i64);
+        let (w, hh) = (x1 - x0, y1 - y0);
+        for (x, y, rw, rh) in [
+            (x0 - 2, y0, 2, hh),
+            (x0 - 1, y0, 2, hh),
+            (x1 - 1, y0, 2, hh),
+            (x1, y0, 2, hh),
+            (x0, y0 - 2, w, 2),
+            (x0, y0 - 1, w, 2),
+            (x0, y1 - 1, w, 2),
+            (x0, y1, w, 2),
+        ] {
+            let view = Rect::new(x as f64, y as f64, (x + rw) as f64, (y + rh) as f64);
+            let want: Vec<String> = scene.visible(view).map(|v| v.id.to_string()).collect();
+            let region = json!({"x": x, "y": y, "w": rw, "h": rh});
+            let body = h
+                .ok(
+                    "read_board",
+                    json!({"path": "rough.board", "region": region}),
+                )
+                .await;
+            let got: Vec<&str> = body["elements"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|e| e["id"].as_str().unwrap())
+                .collect();
+            assert_eq!(got, want, "region {region}");
+            assert_eq!(body["bounds"], outward(b), "region {region}");
+        }
+    }
+}

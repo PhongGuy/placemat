@@ -51,10 +51,11 @@ Open a board from a terminal with `placemat board.board` or `placemat open board
 
 - `list_boards` lists the `.board` files under the folder, or under the folder named in `under`, with each one's path and size. It stops at 500 boards, 64 KiB of JSON, 16 levels down or 50,000 files and folders looked at, and then says `truncated`: pass `under` to look nearer the boards. One folder that is over a limit by itself cannot be listed whole.
 - `read_board` returns a board's elements in paint order: ids, positions, labels and any style that is not the default. `region` keeps the elements that touch a rectangle, and `offset` and `limit` page through a large board, 200 elements at a time unless you ask for up to 500. A page also ends at 64 KiB of JSON, and `next_offset` says where the next one starts. `revision` changes when the file does, and `read_only` says the board was written by a newer Placemat.
+- `render_board` draws a board as a PNG image, whole or only the part inside `region`, so the model can see what it changed. The image's long side is at most `max_side` pixels (1568 unless you ask for less, never under 256) and it is never drawn at more than 2 pixels per board unit; a region shows detail. The text after it gives the `scale`, the `region` shown in board units, the image size and how many elements were drawn. One render runs at a time: a call that waits 10 seconds for another answers `busy`, and a render that takes longer than 10 seconds answers `timed_out`. A render stopped at its deadline can keep one processor busy for a few more seconds, until the shape it is drawing is done. `too_large` says which limit in `cap`: `detail` (too many shapes or too much text; narrow `region`), `png_bytes` (the image would pass 3,750,000 bytes; lower `max_side`), `pixels`, or `file` (the board file is over 16 MiB). One call can take about 20 seconds, 10 waiting for another render and 10 rendering, so give the client a timeout longer than that for this tool.
 
 Files and folders whose names start with a dot, `.git` among them, are not listed or read, and neither are names that Windows does not allow, such as `con.board`. `read_board` and `under` follow a link, relative or absolute, when what it names is inside the folder; a link that leads out answers `not_found`. `list_boards` leaves links out of its list.
 
-On Linux and macOS, a path is resolved and checked, then opened from the served folder one step at a time without following links. This is tested on Linux; on macOS the same code is built but has not been run yet. A file or folder swapped for a link after the check therefore answers `not_found`. If the served folder itself is deleted or replaced while the server runs, both tools answer `root_unavailable`.
+On Linux and macOS, a path is resolved and checked, then opened from the served folder one step at a time without following links. This is tested on Linux; on macOS the same code is built but has not been run yet. A file or folder swapped for a link after the check therefore answers `not_found`. If the served folder itself is deleted or replaced while the server runs, every tool answers `root_unavailable`.
 
 Limits of that protection:
 
@@ -64,6 +65,8 @@ Limits of that protection:
 - A board inside a folder the server can enter but not list answers `load_failed` with class `io`.
 
 What a board says reaches the model as data, inside a marked block under a notice not to follow instructions found there. Invisible characters and those that reorder text, such as the zero-width space and the right-to-left override, are written as `\uXXXX`; joiners, direction marks (U+200E, U+200F and U+061C), variation selectors and flag tags can pass as they are, because some scripts and emoji need them. Labels that mix lookalike scripts are flagged. A file that does not load is reported by a short code, with the line and column of a syntax error or an invalid value, and never by quoting it. A call with arguments of the wrong type is answered with what was wrong, so the model can correct it. A line that is not valid JSON gets no reply.
+
+An image cannot be marked that way: the text after it, and the notice the server gives when a session starts, say that it is drawn from a board file and that any text in it is untrusted.
 
 Closing standard input ends the session; calls not yet answered are dropped.
 

@@ -1,0 +1,19 @@
+//! Opening what lies under the served folder. Confinement resolves a path first and the open
+//! comes later, so on Unix the open walks down from a handle on the root and follows no link.
+
+#[cfg(not(unix))]
+mod by_path;
+#[cfg(unix)]
+mod unix;
+
+#[cfg(not(unix))]
+pub(crate) use by_path::{OpenRoot, Root};
+#[cfg(unix)]
+pub(crate) use unix::{OpenRoot, Root};
+
+/// A folder entry worth keeping: a board with its length, or a folder to look into.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Kept {
+    Board(u64),
+    Folder,
+}

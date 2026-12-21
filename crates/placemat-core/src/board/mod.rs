@@ -25,7 +25,7 @@ pub use model::{
     FillStyle, Font, FontFamily, Head, Heads, Kind, LABEL_FONT, Path, Point, Seed, Size, Stroke,
     Text,
 };
-pub use open::{OpenError, read_file, read_file_stamped};
+pub use open::{OpenError, is_windows_reserved, read_bytes, read_file, read_file_stamped};
 pub use rng::Rng;
 pub use save::{
     SaveError, Saved, save, save_bytes, save_bytes_exact, save_if_unchanged, write_target,

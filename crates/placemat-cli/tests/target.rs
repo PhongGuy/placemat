@@ -95,6 +95,8 @@ fn only_a_near_miss_of_a_visible_subcommand_gets_a_hint() {
         ("updat", None),
         ("./opn", None),
         ("dir/opn", None),
+        ("mpc", Some("mcp")),
+        ("mc", Some("mcp")),
         ("", None),
     ];
     for (word, want) in rows {

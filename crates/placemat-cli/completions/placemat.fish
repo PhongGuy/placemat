@@ -28,7 +28,7 @@ function __placemat_slot
                     case --scale
                         set want scale
                 end
-            else
+            else if not contains -- $slot root rooted
                 set slot none
             end
             continue
@@ -40,10 +40,14 @@ function __placemat_slot
                 set slot shell
             case top:export
                 set slot board
+            case top:mcp
+                set slot root
             case top:help
                 set slot topic
             case 'board:*'
                 set slot exported
+            case 'root:*'
+                set slot rooted
             case '*'
                 set slot none
         end
@@ -76,6 +80,12 @@ function __placemat_paths
     complete -C "__fish_command_without_completions $token" | string match -r -- '.*(?:\.board|/)$'
 end
 
+# The same, kept to directories, for the folder `mcp` serves.
+function __placemat_folders
+    set -l token (commandline -ct)
+    complete -C "__fish_command_without_completions $token" | string match -r -- '.*/$'
+end
+
 # The same, kept to images and directories, for the output of an export.
 function __placemat_images
     set -l token (commandline -ct)
@@ -84,13 +94,15 @@ end
 
 complete -c placemat -f
 complete -c placemat -n '__placemat_at flag:top' -s V -l version -d 'Print version'
-complete -c placemat -n '__placemat_at flag:top flag:path flag:shell flag:board flag:exported' -s h -l help -d 'Print help'
+complete -c placemat -n '__placemat_at flag:top flag:path flag:shell flag:board flag:exported flag:root flag:rooted' -s h -l help -d 'Print help'
 complete -c placemat -n '__placemat_at flag:board flag:exported' -s f -l format -d 'Image format'
 complete -c placemat -n '__placemat_at flag:board flag:exported' -s o -l output -d 'Output file'
 complete -c placemat -n '__placemat_at flag:board flag:exported' -l scale -d 'PNG scale'
+complete -c placemat -n '__placemat_at flag:root flag:rooted' -l read-only -d 'Only read the boards'
 complete -c placemat -n '__placemat_at word:top word:topic' -a '@SUBCOMMANDS@'
 complete -c placemat -n '__placemat_at word:shell' -a '@SHELLS@'
 complete -c placemat -n '__placemat_at word:top word:path word:board' -a '(__placemat_paths)'
+complete -c placemat -n '__placemat_at word:root' -a '(__placemat_folders)'
 complete -c placemat -n '__placemat_at value:format' -a 'svg png'
 complete -c placemat -n '__placemat_at value:scale' -a '1 2'
 complete -c placemat -n '__placemat_at value:output' -a '(__placemat_images)'

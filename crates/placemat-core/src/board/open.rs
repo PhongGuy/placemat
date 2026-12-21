@@ -1,5 +1,6 @@
 //! Opening a board file from disk within [`LIMITS`], refusing anything but a regular file.
 
+use std::fs::{File, Metadata};
 use std::io::Read;
 use std::path::Path;
 
@@ -36,10 +37,24 @@ pub fn read_file(path: &Path) -> Result<Loaded, OpenError> {
 /// handle's metadata and the hash of the bytes loaded. A file over the cap whose header names a
 /// newer version is `OpenError::Load(LoadError::Newer)`.
 pub fn read_file_stamped(path: &Path) -> Result<(Loaded, DiskStamp), OpenError> {
+    // The open never blocks, so a FIFO swapped in after its stat is still refused.
+    let (file, _) = crate::fsx::open_regular(path)?.ok_or(OpenError::NotAFile)?;
+    let (bytes, meta) = read_bytes(file)?;
+    let stamp = DiskStamp::new(std::fs::canonicalize(path)?, &meta, &bytes);
+    Ok((load(&bytes)?, stamp))
+}
+
+/// Reads `file`, which must be a regular file of at most [`LIMITS`]`.hard_bytes`. Returns the
+/// bytes and the handle's own metadata; nothing is loaded. The caller opens it, without blocking
+/// (`O_NONBLOCK`) where the path may name a FIFO. Errors are `NotAFile`, `TooLarge`, `Io`, and
+/// `Load(LoadError::Newer)` for a file over the cap whose header names a newer version.
+pub fn read_bytes(file: File) -> Result<(Vec<u8>, Metadata), OpenError> {
     let max = u64::try_from(LIMITS.hard_bytes).unwrap_or(u64::MAX);
-    // The open never blocks, so a FIFO swapped in after the stat is caught by the fstat; the
-    // capped read then catches a file that grew past the limit after both checks.
-    let (file, meta) = crate::fsx::open_regular(path)?.ok_or(OpenError::NotAFile)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        return Err(OpenError::NotAFile);
+    }
+    // The capped read below catches a file that grew past the limit after this check.
     if meta.len() > max {
         // Only the header is read, so a too-big newer board can still say it is newer.
         let mut prefix = Vec::with_capacity(SNIFF_BYTES);
@@ -48,9 +63,32 @@ pub fn read_file_stamped(path: &Path) -> Result<(Loaded, DiskStamp), OpenError> 
             .read_to_end(&mut prefix)?;
         return Err(too_large(&prefix));
     }
-    let bytes = read_capped(file, max)?;
-    let stamp = DiskStamp::new(std::fs::canonicalize(path)?, &meta, &bytes);
-    Ok((load(&bytes)?, stamp))
+    Ok((read_capped(file, max)?, meta))
+}
+
+/// Whether Windows would open a device for `component`: the text before its first `.`, with
+/// trailing spaces dropped, is CON, PRN, AUX, NUL, COM1 to COM9, LPT1 to LPT9, or COM or LPT
+/// followed by a superscript 1, 2 or 3, in any ASCII case.
+pub fn is_windows_reserved(component: &str) -> bool {
+    let stem = component
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .trim_end_matches(' ');
+    // Every device name starts with a three-letter ASCII word; a port takes exactly one digit or
+    // superscript after it. A stem whose byte 3 is not a character boundary matches no word.
+    let Some((prefix, rest)) = stem.split_at_checked(3) else {
+        return false;
+    };
+    let prefix = prefix.to_ascii_uppercase();
+    match prefix.as_str() {
+        "CON" | "PRN" | "AUX" | "NUL" => rest.is_empty(),
+        "COM" | "LPT" => matches!(
+            rest,
+            "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+        ),
+        _ => false,
+    }
 }
 
 /// Reads all of `r`, refusing it through [`too_large`] once more than `max` bytes come back.

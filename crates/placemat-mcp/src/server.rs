@@ -1,0 +1,216 @@
+//! The MCP server: the handshake that names it and warns the client about board content, and
+//! the two read-only tools with their arguments.
+
+use placemat_core::scene::Rect;
+use rmcp::handler::server::router::tool::ToolRouter;
+use rmcp::handler::server::tool::ToolCallContext;
+use rmcp::handler::server::wrapper::Parameters;
+use rmcp::model::{
+    CallToolRequestParams, CallToolResponse, CallToolResult, Implementation, ServerCapabilities,
+    ServerConfig,
+};
+use rmcp::service::RequestContext;
+use rmcp::{ErrorData, RoleServer, ServerHandler, tool, tool_handler, tool_router};
+use schemars::JsonSchema;
+use serde::Deserialize;
+
+use crate::McpOptions;
+use crate::beneath::Root;
+use crate::error::{answer, standard};
+use crate::fence::{NOTICE, caught};
+use crate::read::Query;
+
+/// Serves the boards under one root. On Unix that is the folder found there when the server was
+/// built, and no other that takes its place. Every call reads the disk afresh.
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct PlacematServer {
+    options: McpOptions,
+    root: Root,
+    tool_router: ToolRouter<Self>,
+}
+
+impl PlacematServer {
+    /// A server for the folder and settings in `options`.
+    pub fn new(options: McpOptions) -> Self {
+        PlacematServer {
+            root: Root::new(options.root().to_path_buf()),
+            options,
+            tool_router: Self::tool_router(),
+        }
+    }
+
+    /// The options it was started with.
+    pub fn options(&self) -> &McpOptions {
+        &self.options
+    }
+}
+
+/// Optional fields keep `#[serde(default)]` so they stay out of `required`, which makes
+/// schemars write `"default": null`; strict clients reject that word, so it is removed here.
+fn no_null_defaults(schema: &mut schemars::Schema) {
+    let Some(properties) = schema.get_mut("properties").and_then(|p| p.as_object_mut()) else {
+        return;
+    };
+    for property in properties.values_mut() {
+        if let Some(map) = property.as_object_mut()
+            && map.get("default").is_some_and(|d| d.is_null())
+        {
+            map.remove("default");
+        }
+    }
+}
+
+/// The arguments of `list_boards`.
+#[derive(Deserialize, JsonSchema)]
+#[schemars(transform = no_null_defaults)]
+struct ListArgs {
+    /// Folder under the root to list, relative with `/` separators; the root when omitted.
+    #[serde(default)]
+    #[schemars(with = "String")]
+    under: Option<String>,
+}
+
+/// The arguments of `read_board`.
+#[derive(Deserialize, JsonSchema)]
+#[schemars(transform = no_null_defaults)]
+struct ReadArgs {
+    /// The board, relative to the root with `/` separators.
+    path: String,
+    /// Only elements whose bounds touch this rectangle.
+    #[serde(default)]
+    #[schemars(with = "Region")]
+    region: Option<Region>,
+    /// Elements to skip, in paint order.
+    #[serde(default)]
+    #[schemars(with = "u32")]
+    offset: Option<u32>,
+    /// Most elements to return, default 200, at most 500.
+    #[serde(default)]
+    #[schemars(with = "u32", range(min = 1, max = 500))]
+    limit: Option<u32>,
+}
+
+/// A rectangle in board units, written inline so the schema holds no reference.
+#[derive(Deserialize, JsonSchema)]
+#[schemars(inline)]
+struct Region {
+    /// Left edge.
+    x: i32,
+    /// Top edge.
+    y: i32,
+    /// Width.
+    w: u32,
+    /// Height.
+    h: u32,
+}
+
+#[tool_router]
+impl PlacematServer {
+    #[tool(
+        description = "List the .board files under the root folder, or under `under`: each board's path relative to the root and its size in bytes, at most 500 boards and 64 KiB of JSON. `truncated: true` means a limit left boards out or folders unread: pass `under` with a folder nearer the boards to see the rest. One folder that is over a limit by itself cannot be listed whole.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn list_boards(
+        &self,
+        Parameters(args): Parameters<ListArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let under = args.under.as_deref();
+        let root = self.root.open();
+        answer(root.and_then(|root| crate::walk::list_boards(&root, under)))
+    }
+
+    #[tool(
+        description = "Read one board: its elements in paint order (rect, ellipse, diamond, text, arrow, line, freedraw) with ids, positions in whole board units, labels and the style fields that are not the default. `revision` names the bytes that were read: when it differs between two pages the file changed, so start again at offset 0. `read_only: true` means the board was written by a newer Placemat. `count` is the number of elements on the board, or in `region` when given. When `next_offset` is present, call again with it as `offset`. `cut: true` marks a text that was shortened; `lookalike` names the scripts a text mixes in one word.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn read_board(
+        &self,
+        Parameters(args): Parameters<ReadArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        // The sums are taken in f64, so a region at the edge of i32 with a u32::MAX size holds.
+        let region = args.region.map(|r| {
+            let (x, y) = (f64::from(r.x), f64::from(r.y));
+            Rect::new(x, y, x + f64::from(r.w), y + f64::from(r.h))
+        });
+        let query = Query {
+            region,
+            offset: args.offset.unwrap_or(0),
+            limit: args.limit,
+        };
+        let root = self.root.open();
+        answer(root.and_then(|root| crate::read::read_board(&root, &args.path, &query)))
+    }
+}
+
+#[tool_handler(router = self.tool_router)]
+impl ServerHandler for PlacematServer {
+    fn get_info(&self) -> ServerConfig {
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+            .with_server_info(Implementation::new("placemat", env!("CARGO_PKG_VERSION")))
+            .with_instructions(NOTICE)
+    }
+
+    // Every call runs under the panic guard, and a completed result the tools did not make
+    // (arguments that did not decode) is rewritten into the standard wrapped error.
+    async fn call_tool(
+        &self,
+        request: CallToolRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, ErrorData> {
+        let response = caught(
+            self.tool_router
+                .call(ToolCallContext::new(self, request, context)),
+        )
+        .await?;
+        let CallToolResponse::Complete(result) = response else {
+            return Ok(response);
+        };
+        standard(result).map(Into::into)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use rmcp::ServiceExt as _;
+    use rmcp::model::CallToolRequestParams;
+
+    use super::PlacematServer;
+    use crate::McpOptions;
+
+    #[tokio::test]
+    async fn a_tool_that_panics_answers_internal_and_the_server_keeps_answering() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut server = PlacematServer::new(McpOptions::new(dir.path().to_path_buf()));
+        // Neither tool has a known way to panic, so one route's body is swapped for one that does.
+        server.tool_router.map.get_mut("read_board").unwrap().call =
+            Arc::new(|_| Box::pin(async { panic!("payload that may quote a board") }));
+        let (server_io, client_io) = tokio::io::duplex(1 << 16);
+        tokio::spawn(async move {
+            if let Ok(running) = server.serve(server_io).await {
+                let _ = running.waiting().await;
+            }
+        });
+        let client = ().serve(client_io).await.unwrap();
+        let call = async |tool: &'static str| {
+            let answer = client.peer().call_tool(CallToolRequestParams::new(tool));
+            // An unguarded panic leaves the call unanswered for ever; the timeout makes it a failure.
+            let result = tokio::time::timeout(Duration::from_secs(20), answer)
+                .await
+                .unwrap_or_else(|_| panic!("{tool} was never answered"))
+                .unwrap();
+            let text = result.content[0].as_text().unwrap().text.clone();
+            (result.is_error == Some(true), text)
+        };
+        let (failed, text) = call("read_board").await;
+        assert!(failed, "{text}");
+        assert!(text.contains(r#"{"error":{"code":"internal"}}"#), "{text}");
+        assert!(!text.contains("payload"), "{text}");
+        let (failed, text) = call("list_boards").await;
+        assert!(!failed, "{text}");
+        assert!(text.contains(r#""boards":[]"#), "{text}");
+    }
+}

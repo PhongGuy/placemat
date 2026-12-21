@@ -1,0 +1,88 @@
+[
+  {
+    "name": "list_boards",
+    "description": "List the .board files under the root folder, or under `under`: each board's path relative to the root and its size in bytes, at most 500 boards and 64 KiB of JSON. `truncated: true` means a limit left boards out or folders unread: pass `under` with a folder nearer the boards to see the rest. One folder that is over a limit by itself cannot be listed whole.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "under": {
+          "description": "Folder under the root to list, relative with `/` separators; the root when omitted.",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "read_board",
+    "description": "Read one board: its elements in paint order (rect, ellipse, diamond, text, arrow, line, freedraw) with ids, positions in whole board units, labels and the style fields that are not the default. `revision` names the bytes that were read: when it differs between two pages the file changed, so start again at offset 0. `read_only: true` means the board was written by a newer Placemat. `count` is the number of elements on the board, or in `region` when given. When `next_offset` is present, call again with it as `offset`. `cut: true` marks a text that was shortened; `lookalike` names the scripts a text mixes in one word.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "limit": {
+          "description": "Most elements to return, default 200, at most 500.",
+          "format": "uint32",
+          "maximum": 500,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "offset": {
+          "description": "Elements to skip, in paint order.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "path": {
+          "description": "The board, relative to the root with `/` separators.",
+          "type": "string"
+        },
+        "region": {
+          "description": "Only elements whose bounds touch this rectangle.",
+          "properties": {
+            "h": {
+              "description": "Height.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "w": {
+              "description": "Width.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "x": {
+              "description": "Left edge.",
+              "format": "int32",
+              "type": "integer"
+            },
+            "y": {
+              "description": "Top edge.",
+              "format": "int32",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "x",
+            "y",
+            "w",
+            "h"
+          ],
+          "type": "object"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": false
+    }
+  }
+]

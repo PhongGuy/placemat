@@ -14,6 +14,8 @@ workspace = true
 [dependencies]
 clap.workspace = true
 placemat-core = { path = "../placemat-core" }
+placemat-mcp = { path = "../placemat-mcp" }
+tokio = { workspace = true, features = ["rt", "macros", "signal"] }
 
 [[bin]]
 name = "placemat"
@@ -29,4 +31,5 @@ path = "tests/trampoline.rs"
 harness = false
 
 [dev-dependencies]
+serde_json.workspace = true
 tempfile.workspace = true

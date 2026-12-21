@@ -34,7 +34,7 @@ Open a board from a terminal with `placemat board.board` or `placemat open board
 
 `placemat export board.board` writes a board as an image. It opens no window, needs no display and makes no network request, so it also runs in scripts. `-f svg` or `-f png` picks the format, `-o <file>` names the output and `-o -` writes to standard output, and `--scale 1` or `--scale 2` sets the pixels per board unit of a PNG (2 when not given). Without `-f`, the format comes from the output's extension, and `-o -` gives an SVG. Without `-o`, the image is an SVG, or a PNG with `-f png`, named after the board in the current folder, such as `board.svg`. An existing image is replaced, unless it is read-only. A board is never replaced, by name or through a link: the output is checked before rendering and again just before the image is written, and if another program moved the output's folder or pointed a link at the output in between, the export stops and replaces nothing. A hidden `.<name>.<8 characters>.tmp` file holding the image can then be left in that folder; it is safe to delete. An output that is a folder or has no folder to be written in is refused, and so is a PNG to a terminal. Exit status 0 means the image was written, 1 that the board could not be exported or the image could not be written, 2 that the command line was refused. Repairs made while loading, a board written by a newer Placemat, and characters with no glyph in the bundled fonts are warned about on standard error; a warning does not fail the export, which still exits 0. A PNG of a very large board can take about an hour, or longer on a slow machine, so a script should wrap the command in `timeout`. Ctrl-C during an export can leave a `.<name>.<8 characters>.tmp` file beside the output, which is safe to delete.
 
-`placemat completions <shell>` prints a completion script for bash, zsh or fish. With it, Tab offers the subcommands, `.board` files and folders where a board goes, and `export`'s flags and their values. Load it once per shell:
+`placemat completions <shell>` prints a completion script for bash, zsh or fish. With it, Tab offers the subcommands, `.board` files and folders where a board goes, `export`'s flags and their values, and folders after `mcp`. Load it once per shell:
 
 - bash (4 or newer): `mkdir -p ~/.local/share/bash-completion/completions && placemat completions bash > ~/.local/share/bash-completion/completions/placemat`. That needs the bash-completion package; without it, add `source <(placemat completions bash)` to `~/.bashrc`. On macOS the stock bash is 3.2, where the script loads nothing: use zsh or a newer bash.
 - zsh: add `source <(placemat completions zsh)` to `~/.zshrc`, after the line that runs `compinit`. A fresh account has no such line; these two do it:
@@ -44,6 +44,30 @@ Open a board from a terminal with `placemat board.board` or `placemat open board
 
   Or save it where zsh loads completions from on demand: `mkdir -p ~/.zfunc && placemat completions zsh > ~/.zfunc/_placemat`, with `fpath=(~/.zfunc $fpath)` in `~/.zshrc` before the line that runs `compinit`.
 - fish: `mkdir -p ~/.config/fish/completions && placemat completions fish > ~/.config/fish/completions/placemat.fish`
+
+`placemat mcp [ROOT]` serves the boards under one folder to an AI client over the Model Context Protocol, on standard input and output. It only reads: it writes no file and opens no network connection. `ROOT` is the folder whose boards are served, the current folder when not given, and it is never widened to the git repository around it. Your home folder, a folder that contains it, a whole file system such as `/` or a drive, and anything that is not a folder are refused. `--read-only` is accepted and changes nothing yet; it is there for the version that edits. To set it up, give your client the command and its arguments. Most take them as JSON:
+
+    { "mcpServers": { "placemat": { "command": "placemat", "args": ["mcp", "/path/to/repo"] } } }
+
+- `list_boards` lists the `.board` files under the folder, or under the folder named in `under`, with each one's path and size. It stops at 500 boards, 64 KiB of JSON, 16 levels down or 50,000 files and folders looked at, and then says `truncated`: pass `under` to look nearer the boards. One folder that is over a limit by itself cannot be listed whole.
+- `read_board` returns a board's elements in paint order: ids, positions, labels and any style that is not the default. `region` keeps the elements that touch a rectangle, and `offset` and `limit` page through a large board, 200 elements at a time unless you ask for up to 500. A page also ends at 64 KiB of JSON, and `next_offset` says where the next one starts. `revision` changes when the file does, and `read_only` says the board was written by a newer Placemat.
+
+Files and folders whose names start with a dot, `.git` among them, are not listed or read, and neither are names that Windows does not allow, such as `con.board`. `read_board` and `under` follow a link, relative or absolute, when what it names is inside the folder; a link that leads out answers `not_found`. `list_boards` leaves links out of its list.
+
+On Linux and macOS, a path is resolved and checked, then opened from the served folder one step at a time without following links. This is tested on Linux; on macOS the same code is built but has not been run yet. A file or folder swapped for a link after the check therefore answers `not_found`. If the served folder itself is deleted or replaced while the server runs, both tools answer `root_unavailable`.
+
+Limits of that protection:
+
+- A program that moves files around in the folder while the server runs can still make it read a hidden (dot) folder inside the served folder. On Linux it cannot make it read anything outside.
+- On Windows, a program that can change files in this folder while the server runs can make it read `.board` files outside it.
+- On Windows, a served folder that is replaced while the server runs is not noticed. One that is deleted still answers `root_unavailable`.
+- A board inside a folder the server can enter but not list answers `load_failed` with class `io`.
+
+What a board says reaches the model as data, inside a marked block under a notice not to follow instructions found there. Invisible characters and those that reorder text, such as the zero-width space and the right-to-left override, are written as `\uXXXX`; joiners, direction marks (U+200E, U+200F and U+061C), variation selectors and flag tags can pass as they are, because some scripts and emoji need them. Labels that mix lookalike scripts are flagged. A file that does not load is reported by a short code, with the line and column of a syntax error or an invalid value, and never by quoting it. A call with arguments of the wrong type is answered with what was wrong, so the model can correct it. A line that is not valid JSON gets no reply.
+
+Closing standard input ends the session; calls not yet answered are dropped.
+
+Exit status 1 means the connection failed before the `initialize` reply was sent: standard input closed before `initialize`, or standard output closed before the reply. 0 means the client closed standard input at any point after the reply, including before `initialized`, even if it had stopped reading the answers. 2 means the folder or the command line was refused, or the server could not start. On Linux and macOS, 129, 130 and 143 mean that SIGHUP, SIGINT or SIGTERM stopped it.
 
 ## Updates
 

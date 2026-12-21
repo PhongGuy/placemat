@@ -12,6 +12,7 @@ use clap::{CommandFactory as _, ValueEnum as _};
 use placemat_core::export::Format;
 
 pub mod export;
+pub mod mcp;
 
 /// Open a Placemat board in the app.
 #[derive(Debug, clap::Parser)]
@@ -31,8 +32,8 @@ pub struct Cli {
     pub command: Option<Command>,
 }
 
-/// The subcommands. The hidden words are kept so a later version can give them meaning without
-/// a line that works today changing what it does.
+/// The subcommands. `update` is kept unread, so a later version can give it meaning without a
+/// line that works today changing what it does.
 #[derive(Debug, PartialEq, Eq, clap::Subcommand)]
 #[non_exhaustive]
 pub enum Command {
@@ -76,16 +77,24 @@ pub enum Command {
         #[arg(long, value_name = "N", value_parser = clap::value_parser!(u8).range(1..=2))]
         scale: Option<u8>,
     },
-    /// Kept for a later version.
+    /// Serve the boards under a folder to an AI client over MCP.
     #[command(
-        hide = true,
-        disable_help_flag = true,
-        about = "Not available in this version"
+        after_help = "Exit status 1 means the connection failed before the initialize reply was \
+                      sent (standard input closed before initialize, or standard output closed \
+                      before the reply).\n\
+                      Exit status 0 means the client closed standard input at any point after \
+                      the reply, including before initialized.\n\
+                      Exit status 2 means the folder or the command line was refused, or the \
+                      server could not start.\n\
+                      On Unix, 129, 130 or 143 means that SIGHUP, SIGINT or SIGTERM stopped it."
     )]
     Mcp {
-        /// Everything after the word, unread.
-        #[arg(hide = true, trailing_var_arg = true, allow_hyphen_values = true)]
-        rest: Vec<OsString>,
+        /// The folder whose boards are served; the current folder when not given.
+        #[arg(value_name = "ROOT", value_hint = clap::ValueHint::DirPath)]
+        root: Option<OsString>,
+        /// Accepted for the version that edits; this one only reads.
+        #[arg(long)]
+        read_only: bool,
     },
     /// Kept for a later version.
     #[command(
@@ -104,8 +113,10 @@ impl Command {
     /// The word of a subcommand this version does not have yet; `None` for one it has.
     pub fn unavailable(&self) -> Option<&'static str> {
         match self {
-            Self::Open { .. } | Self::Completions { .. } | Self::Export { .. } => None,
-            Self::Mcp { .. } => Some("mcp"),
+            Self::Open { .. }
+            | Self::Completions { .. }
+            | Self::Export { .. }
+            | Self::Mcp { .. } => None,
             Self::Update { .. } => Some("update"),
         }
     }
@@ -197,7 +208,7 @@ pub fn resolve_target(arg: &Path) -> Result<PathBuf, TargetError> {
 }
 
 /// The subcommands the help lists; only these are offered as a correction.
-const VISIBLE: [&str; 4] = ["open", "completions", "export", "help"];
+const VISIBLE: [&str; 5] = ["open", "completions", "export", "mcp", "help"];
 
 /// The visible subcommand within edit distance 2 of `word`; `None` when `word` holds a path
 /// separator.

@@ -33,7 +33,7 @@ _placemat() {
                     -o | --output) want=output ;;
                     --scale) want=scale ;;
                 esac
-            else
+            elif [[ $slot != root && $slot != rooted ]]; then
                 slot=none
             fi
             continue
@@ -42,8 +42,10 @@ _placemat() {
             top:open) slot=path ;;
             top:completions) slot=shell ;;
             top:export) slot=board ;;
+            top:mcp) slot=root ;;
             top:help) slot=topic ;;
             board:*) slot=exported ;;
+            root:*) slot=rooted ;;
             *) slot=none ;;
         esac
     done
@@ -70,6 +72,7 @@ _placemat() {
             top) words='-h --help -V --version' ;;
             path | shell) words='-h --help' ;;
             board | exported) words='-f --format -o --output --scale -h --help' ;;
+            root | rooted) words='--read-only -h --help' ;;
         esac
         mapfile -t COMPREPLY < <(compgen -W "$words" -- "$cur")
         return
@@ -86,6 +89,9 @@ _placemat() {
             compgen -f -X '!*.board' -- "$cur"
             compgen -d -X '*.board' -- "$cur"
         )
+    elif [[ $slot == root ]]; then
+        compopt -o filenames 2>/dev/null
+        mapfile -t COMPREPLY < <(compgen -d -- "$cur")
     fi
 }
 

@@ -12,6 +12,7 @@ mod common;
 mod confine;
 mod list;
 mod pages;
+mod queue;
 mod read;
 mod render;
 mod tools;

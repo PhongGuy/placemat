@@ -35,6 +35,10 @@ pub(crate) enum ToolError {
         class: &'static str,
         at: Option<(u32, u32)>,
     },
+    /// A render ran past its deadline.
+    TimedOut,
+    /// Another render held the one render slot for the whole queue wait.
+    Busy,
 }
 
 impl ToolError {
@@ -48,6 +52,8 @@ impl ToolError {
                 json!({"error": {"code": "invalid_arguments", "reason": reason}})
             }
             ToolError::InvalidPath => json!({"error": {"code": "invalid_path"}}),
+            ToolError::TimedOut => json!({"error": {"code": "timed_out"}}),
+            ToolError::Busy => json!({"error": {"code": "busy"}}),
             ToolError::TooLarge => json!({"error": {"code": "too_large"}}),
             ToolError::Limit { limit } => json!({"error": {"code": "limit", "limit": limit}}),
             ToolError::LoadFailed { class, at: None } => {

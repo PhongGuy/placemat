@@ -1,6 +1,8 @@
 //! The MCP server: the handshake that names it and warns the client about board content, and
 //! the three read-only tools with their arguments.
 
+use std::sync::Arc;
+
 use placemat_core::scene::Rect;
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::tool::ToolCallContext;
@@ -13,6 +15,7 @@ use rmcp::service::RequestContext;
 use rmcp::{ErrorData, RoleServer, ServerHandler, tool, tool_handler, tool_router};
 use schemars::JsonSchema;
 use serde::Deserialize;
+use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 
 use crate::McpOptions;
@@ -29,6 +32,8 @@ use crate::render;
 pub struct PlacematServer {
     options: McpOptions,
     root: Root,
+    /// The one render slot, shared by every clone of the server.
+    renders: Arc<Semaphore>,
     tool_router: ToolRouter<Self>,
 }
 
@@ -38,6 +43,7 @@ impl PlacematServer {
         PlacematServer {
             root: Root::new(options.root().to_path_buf()),
             options,
+            renders: Arc::new(Semaphore::new(1)),
             tool_router: Self::tool_router(),
         }
     }
@@ -179,7 +185,11 @@ impl PlacematServer {
             .open()
             .and_then(|root| render::prepare(&root, &args.path, region, args.max_side));
         match job {
-            Ok(job) => render::answer(render::run(job, ct).await),
+            Ok(job) => {
+                let ended =
+                    render::run(job, &self.options.render, Arc::clone(&self.renders), ct).await;
+                render::answer(ended)
+            }
             Err(error) => answer(Err(error)),
         }
     }

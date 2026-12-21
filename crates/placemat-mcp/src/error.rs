@@ -203,7 +203,7 @@ mod tests {
 
     #[test]
     fn every_other_shape_is_rewritten() {
-        let rows: [(&str, Vec<ContentBlock>); 8] = [
+        let rows: [(&str, Vec<ContentBlock>); 10] = [
             ("nothing", vec![]),
             ("an image alone", vec![image("image/png")]),
             (
@@ -220,6 +220,20 @@ mod tests {
             (
                 "a third block",
                 vec![image("image/png"), pictured(), plain()],
+            ),
+            (
+                "the image notice without the data notice",
+                vec![
+                    image("image/png"),
+                    ContentBlock::text(format!("{IMAGE_NOTICE}\n{{}}")),
+                ],
+            ),
+            (
+                "the image notice with no newline",
+                vec![
+                    image("image/png"),
+                    ContentBlock::text(format!("{IMAGE_NOTICE}{}", fence("{}"))),
+                ],
             ),
         ];
         for (name, content) in rows {

@@ -9,6 +9,7 @@ mod board_util;
 #[allow(dead_code)]
 #[path = "../board/boardgen.rs"]
 mod boardgen;
+mod bounds;
 mod cull;
 mod dependents;
 mod draft;

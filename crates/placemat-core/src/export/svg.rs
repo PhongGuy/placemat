@@ -135,6 +135,28 @@ pub(super) fn frame(board: &Board, options: &Options) -> Result<Framed, ExportEr
     })
 }
 
+/// The scene of `board` framed by `region` exactly, culled to it, or by [`frame`] without one.
+/// A region frames even an empty board, so only a whole view can be `Empty`.
+pub(super) fn frame_view(
+    board: &Board,
+    options: &Options,
+    region: Option<Rect>,
+) -> Result<Framed, ExportError> {
+    let Some(r) = region else {
+        return frame(board, options);
+    };
+    Ok(Framed {
+        scene: Scene::build(board, &BundledMeasure),
+        bounds: r,
+        frame: [r.x0, r.y0, r.width(), r.height()],
+    })
+}
+
+/// How many elements the framed view meets, drawn or not.
+pub(super) fn drawn(framed: &Framed) -> usize {
+    framed.scene.visible(framed.bounds).count()
+}
+
 /// `v` as the writer writes it, rounded to hundredths.
 pub(super) fn written(v: f64) -> f64 {
     (v * 100.0).round() / 100.0

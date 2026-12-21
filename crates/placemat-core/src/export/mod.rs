@@ -12,6 +12,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use crate::board::{Board, Colour};
+use crate::scene::Rect;
 
 /// The file format an export writes.
 #[non_exhaustive]
@@ -86,6 +87,64 @@ impl Default for Options {
             margin: 16.0,
         }
     }
+}
+
+/// The part of a board a view shows and the longest side, in pixels, it is fitted to.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct View {
+    /// The world region shown; `None` frames the whole board as the export does.
+    pub region: Option<Rect>,
+    /// The longest pixel side; 0 counts as 1.
+    pub max_side: u32,
+}
+
+impl View {
+    /// A view of `region`, or of the whole board for `None`, fitted to `max_side` pixels.
+    pub fn new(region: Option<Rect>, max_side: u32) -> Self {
+        Self { region, max_side }
+    }
+}
+
+/// What a rendered view shows.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Shown {
+    /// Pixels per world unit, at most 2.
+    pub scale: f64,
+    /// The world region in the image, as the SVG's viewBox writes it.
+    pub region: Rect,
+    /// The image width in pixels.
+    pub width: u32,
+    /// The image height in pixels.
+    pub height: u32,
+    /// The elements that meet the region.
+    pub drawn: usize,
+}
+
+/// `board` seen through `view` as a PNG: the region (or the whole board framed as [`png`]
+/// frames it) at a scale of at most 2 that fits its longest side to `view.max_side`, culled to
+/// the region and held to the PNG caps. `stop` is asked as in [`png_until`].
+///
+/// # Errors
+/// `Empty` for a whole board with nothing to draw, `TooLarge` past a pixel limit or past
+/// [`PNG_SVG_BYTES_MAX`] or [`PNG_NODES_MAX`], `Render` when rasterising fails, `Cancelled`
+/// once `stop` says yes.
+pub fn render_view(
+    board: &Board,
+    view: &View,
+    options: &Options,
+    stop: &dyn Fn() -> bool,
+) -> Result<(Vec<u8>, Shown), ExportError> {
+    png::view(
+        board,
+        view,
+        options,
+        PNG_SVG_BYTES_MAX,
+        PNG_NODES_MAX,
+        png::BATCH_BYTES_MIN,
+        stop,
+    )
 }
 
 /// What a finished export reports.

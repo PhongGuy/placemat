@@ -2,13 +2,13 @@
 //! lies inside its bounds, a fill line's grown by its painted half-width.
 
 use placemat_core::board::{Board, Dash, Element, FillStyle};
-use placemat_core::scene::{Geometry, Op, Rect, Scene, SetKind};
+use placemat_core::scene::{Draft, Geometry, Op, Rect, Scene, SetKind};
 use proptest::prelude::{
     Just, ProptestConfig, Strategy, prop_assert, prop_assert_eq, prop_oneof, proptest,
 };
 use proptest::test_runner::TestCaseError;
 
-use crate::util::{STUB, shaped};
+use crate::util::{STUB, everything, shaped};
 
 const LINE_FILLS: [FillStyle; 3] = [FillStyle::Hachure, FillStyle::CrossHatch, FillStyle::Zigzag];
 
@@ -61,6 +61,29 @@ fn check(e: &Element) -> Result<(), TestCaseError> {
     let d = Scene::draft(e, &board, &STUB);
     inside(&d.geometry, d.origin, d.bounds, e.stroke.width)?;
     prop_assert_eq!(Scene::build(&board, &STUB).bounds_of(&e.id), Some(d.bounds));
+    check_outline(e, &board, &d)?;
+    Ok(())
+}
+
+/// The outline build of a board holding `e` keeps every set of the full draft but its fill
+/// lines, draws inside its bounds, and reports the full draft's bounds.
+fn check_outline(e: &Element, board: &Board, d: &Draft) -> Result<(), TestCaseError> {
+    let outline = Scene::outline(board, &STUB);
+    let Some(v) = outline.visible(everything()).next() else {
+        return Err(TestCaseError::fail("the outline scene is empty"));
+    };
+    let kept: Vec<_> = d
+        .geometry
+        .rough
+        .iter()
+        .filter(|s| s.kind != SetKind::Sketch)
+        .cloned()
+        .collect();
+    prop_assert_eq!(&v.geometry.rough, &kept);
+    prop_assert_eq!(&v.geometry.outline, &d.geometry.outline);
+    inside(v.geometry, v.origin, v.bounds, e.stroke.width)?;
+    prop_assert_eq!(v.bounds, d.bounds);
+    prop_assert_eq!(outline.bounds_of(&e.id), Some(d.bounds));
     Ok(())
 }
 

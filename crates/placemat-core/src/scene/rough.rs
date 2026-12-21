@@ -151,14 +151,29 @@ impl Style {
     }
 }
 
-/// Builds the element's geometry; `board` resolves an arrow's bound ends and `measure` lays
-/// out text and labels.
-pub(crate) fn build(e: &Element, board: &dyn Lookup, measure: &dyn TextMeasure) -> Built {
+/// How much of an element a build generates. Bounds never depend on it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Depth {
+    /// Everything the element paints.
+    #[default]
+    Full,
+    /// Everything but a line-filled box's fill lines.
+    Outline,
+}
+
+/// Builds the element's geometry at `depth`; `board` resolves an arrow's bound ends and
+/// `measure` lays out text and labels.
+pub(crate) fn build(
+    e: &Element,
+    board: &dyn Lookup,
+    measure: &dyn TextMeasure,
+    depth: Depth,
+) -> Built {
     let style = Style::of(e);
     let (origin, geometry, block) = match &e.kind {
-        Kind::Rect(b) => boxed(b, Shape::Rect, &style, measure),
-        Kind::Ellipse(b) => boxed(b, Shape::Ellipse, &style, measure),
-        Kind::Diamond(b) => boxed(b, Shape::Diamond, &style, measure),
+        Kind::Rect(b) => boxed(b, Shape::Rect, &style, measure, depth),
+        Kind::Ellipse(b) => boxed(b, Shape::Ellipse, &style, measure, depth),
+        Kind::Diamond(b) => boxed(b, Shape::Diamond, &style, measure, depth),
         Kind::Line(p) => with_no_label(path(p, &style, |v, p| {
             // A line jitters by the span of its drawn vertices, the same at either precision.
             let (x0, y0, x1, y1) = vertex_box(v);
@@ -331,7 +346,13 @@ fn labelled(mut g: Geometry, label: Option<(Label, (f32, f32))>) -> (Geometry, (
 
 /// A box drawn from its normalised corner: the full shape when both sides are positive, a
 /// single unfilled line when one side is zero, and a dot when both are. A label is centred.
-fn boxed(b: &Boxed, shape: Shape, style: &Style, measure: &dyn TextMeasure) -> Shaped {
+fn boxed(
+    b: &Boxed,
+    shape: Shape,
+    style: &Style,
+    measure: &dyn TextMeasure,
+    depth: Depth,
+) -> Shaped {
     let (x, y) = (f64::from(b.at.x), f64::from(b.at.y));
     let (sw, sh) = (f64::from(b.size.w), f64::from(b.size.h));
     let origin = (x.min(x + sw), y.min(y + sh));
@@ -344,8 +365,8 @@ fn boxed(b: &Boxed, shape: Shape, style: &Style, measure: &dyn TextMeasure) -> S
     };
     let p = Precision::of(local_extent([(w, h)], f64::from(style.width)));
     let geometry = match p {
-        Precision::Single => box_geometry(shape, w as f32, h as f32, fill, style),
-        Precision::Double => box_geometry(shape, w, h, fill, style),
+        Precision::Single => box_geometry(shape, w as f32, h as f32, fill, style, depth),
+        Precision::Double => box_geometry(shape, w, h, fill, style, depth),
     };
     let label = centred(b.label.as_deref(), (w / 2.0, h / 2.0), p, measure);
     let (geometry, block) = labelled(geometry, label);
@@ -359,12 +380,13 @@ fn box_geometry<F: Coord>(
     h: F,
     fill: Option<FillStyle>,
     style: &Style,
+    depth: Depth,
 ) -> Geometry {
     let zero = F::zero();
     let (wide, high): (f64, f64) = (w.into(), h.into());
     if w > zero && h > zero {
         let options = options(style, fill, wide.max(high) as f32);
-        guarded(|| full_box(shape, w, h, options), wide, high)
+        guarded(|| full_box(shape, w, h, options, depth), wide, high)
     } else if w > zero || h > zero {
         let options = options(style, None, 0.0);
         guarded(
@@ -605,8 +627,8 @@ pub(crate) fn nominal(kind: &Kind, measure: &dyn TextMeasure) -> Option<(f64, f6
 }
 
 /// A full `w` x `h` box generated in `F`: roughr's shape, or its outline around the ported
-/// hachure fill, and the plain outline.
-fn full_box<F: Coord>(shape: Shape, w: F, h: F, options: Options) -> Geometry {
+/// hachure fill (left out at [`Depth::Outline`]), and the plain outline.
+fn full_box<F: Coord>(shape: Shape, w: F, h: F, options: Options, depth: Depth) -> Geometry {
     let (zero, two) = (F::zero(), F::of(2.0));
     let corners = [(w / two, zero), (w, h / two), (w / two, h), (zero, h / two)];
     let diamond: Vec<Point2D<F>> = corners.iter().map(|&(x, y)| Point2D::new(x, y)).collect();
@@ -615,7 +637,7 @@ fn full_box<F: Coord>(shape: Shape, w: F, h: F, options: Options) -> Geometry {
         Some(RoughFill::Hachure | RoughFill::CrossHatch | RoughFill::ZigZag)
     );
     let rough = if line_fill && options.fill.is_some() {
-        line_filled(shape, w, h, &diamond, options)
+        line_filled(shape, w, h, &diamond, options, depth)
     } else {
         let generator = Generator::default();
         let options = Some(options);
@@ -650,13 +672,14 @@ fn full_box<F: Coord>(shape: Shape, w: F, h: F, options: Options) -> Geometry {
 
 /// A line-filled box in the generator's set order, fill then outline. The outline is drawn first
 /// on the one random stream, as the generator does, so it matches the generator's exactly and
-/// only the fill, cut by [`hachure::fill`], differs.
+/// only the fill, cut by [`hachure::fill`], differs. At [`Depth::Outline`] the fill is skipped.
 fn line_filled<F: Coord>(
     shape: Shape,
     w: F,
     h: F,
     diamond: &[Point2D<F>],
     mut o: Options,
+    depth: Depth,
 ) -> Vec<OpSet> {
     let (zero, two) = (F::zero(), F::of(2.0));
     let (outline, polygon) = match shape {
@@ -672,8 +695,11 @@ fn line_filled<F: Coord>(
         }
         Shape::Diamond => (renderer::polygon(diamond, &mut o), diamond.to_vec()),
     };
-    let fill = hachure::fill(&polygon, &mut o);
     let stroked = o.stroke.is_some().then_some(outline);
+    if depth == Depth::Outline {
+        return op_sets(stroked);
+    }
+    let fill = hachure::fill(&polygon, &mut o);
     op_sets(std::iter::once(fill).chain(stroked))
 }
 

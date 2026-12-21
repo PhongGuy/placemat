@@ -4,7 +4,8 @@ use roughr::generator::Generator;
 
 use super::coord::{PRECISE_EXTENT, Precision, local_extent};
 use super::{
-    Built, Style, arrow, build, checked, guarded, hachure_gap, options, path, points, resolve, tips,
+    Built, Depth, Style, arrow, build, checked, guarded, hachure_gap, options, path, points,
+    resolve, tips,
 };
 use crate::board::{
     Anchor, Arrow, ArrowEnd, Board, Boxed, COORD_MAX, Colour, Dash, Element, ElementId, Fill,
@@ -43,7 +44,7 @@ fn boxed(at: (i32, i32), size: (i32, i32), style: Option<FillStyle>) -> Boxed {
 }
 
 fn built(e: &Element) -> Built {
-    build(e, &Board::new(), &STUB)
+    build(e, &Board::new(), &STUB, Depth::Full)
 }
 
 fn values(g: &Geometry) -> Vec<f64> {
@@ -506,6 +507,7 @@ fn bound_ends_sit_on_their_targets_at_the_anchor() {
         &straight(bound("a", 10_000, 5_000), bound("b", 0, 5_000)),
         &board,
         &STUB,
+        Depth::Full,
     );
     assert_eq!(
         (ab.origin, ab.geometry.outline),
@@ -526,7 +528,7 @@ fn a_bound_end_stops_a_gap_short_unless_the_shaft_is_short() {
         board.insert(named(id, body)).unwrap();
     }
     let at = |e: &Element| {
-        let b = build(e, &board, &STUB);
+        let b = build(e, &board, &STUB, Depth::Full);
         (b.origin, b.geometry.outline)
     };
     // Width 2 gives a gap of 4 + 20 / 20 = 5 at each bound end.
@@ -548,7 +550,7 @@ fn a_missing_target_resolves_to_the_board_origin() {
         ArrowEnd::Free(Point::new(100, 100)),
         bound("gone", 5_000, 5_000),
     );
-    let b = build(&e, &Board::new(), &STUB);
+    let b = build(&e, &Board::new(), &STUB, Depth::Full);
     assert_eq!(
         (b.origin, b.geometry.outline),
         ((100.0, 100.0), shaft(-100.0, -100.0))
@@ -915,7 +917,7 @@ fn the_widest_arrow_a_board_holds_spans_both_extreme_corners() {
     board.insert(far("lo", -1)).unwrap();
     board.insert(far("hi", 1)).unwrap();
     let e = straight(bound("lo", 10_000, 10_000), bound("hi", 10_000, 10_000));
-    let b = build(&e, &board, &STUB);
+    let b = build(&e, &board, &STUB, Depth::Full);
     let widest = f64::from(extreme_spans()[3]);
     let inset = 5.0 / 2f64.sqrt();
     let o = -widest / 2.0 + inset;
@@ -1184,6 +1186,7 @@ fn a_box_wider_than_f32_holds_keeps_its_corners_exact() {
         s,
         s,
         super::options(&flat(0.0), None, 0.0),
+        Depth::Full,
     );
     let ends: Vec<(f64, f64)> = g
         .rough
@@ -1205,7 +1208,7 @@ fn a_box_wider_than_f32_holds_keeps_its_corners_exact() {
 fn a_far_box_corner_matches_the_box_drawn_around_it() {
     let s = 16_777_216.0_f64;
     let o = super::options(&flat(1.0), None, 0.0);
-    let g = super::full_box::<f64>(super::Shape::Rect, s, s, o.clone());
+    let g = super::full_box::<f64>(super::Shape::Rect, s, s, o.clone(), Depth::Full);
     let reference = Generator::default().rectangle(-s, -s, s, s, &Some(o));
     let ours: Vec<(f64, f64)> = g
         .rough
@@ -1255,8 +1258,8 @@ fn every_box_draws_the_same_ops_in_f32_and_f64_to_within_a_hair() {
     for (name, shape) in shapes {
         for fill in fills {
             let o = super::options(&flat(1.0), fill, 200.0);
-            let narrow = super::full_box::<f32>(shape, 200.0, 100.0, o.clone());
-            let broad = super::full_box::<f64>(shape, 200.0, 100.0, o);
+            let narrow = super::full_box::<f32>(shape, 200.0, 100.0, o.clone(), Depth::Full);
+            let broad = super::full_box::<f64>(shape, 200.0, 100.0, o, Depth::Full);
             let case = format!("{name} {fill:?}");
             assert_eq!(
                 kinds(&narrow.rough),
@@ -1310,7 +1313,7 @@ fn a_far_bound_arrow_ends_exactly_where_its_tip_resolves() {
         panic!("not an arrow")
     };
     let (start, end) = tips(a, e.stroke.width, &board, &STUB);
-    let b = build(&e, &board, &STUB);
+    let b = build(&e, &board, &STUB, Depth::Full);
     assert_eq!(b.origin, start, "an arrow's origin is its start");
     let shaft_sets = b
         .geometry
@@ -1833,7 +1836,7 @@ fn an_arrow_draws_at_the_roughness_of_its_painted_span() {
     // The anchors are 54 apart, but each bound end stops 5 short, so the shaft paints 44.
     let mut e = straight(bound("a", 10_000, 5_000), bound("c", 0, 5_000));
     e.stroke.roughness = 10;
-    let b = build(&e, &board, &STUB);
+    let b = build(&e, &board, &STUB, Depth::Full);
     assert_eq!(
         (b.origin, b.geometry.outline.clone()),
         ((205.0, 50.0), shaft(44.0, 0.0))

@@ -410,6 +410,8 @@ pub struct Scene {
     index: BTreeMap<ElementId, usize>,
     arrows: BTreeMap<ElementId, BTreeSet<ElementId>>,
     generation: u64,
+    /// How much every entry, fresh or rebuilt, is generated with.
+    depth: rough::Depth,
 }
 
 /// Hands out scene generations; process-wide so a reloaded document never repeats one.
@@ -443,7 +445,7 @@ pub struct Draft {
     pub bounds: Rect,
     /// The world point the geometry's ops are local to.
     pub origin: (f64, f64),
-    /// The draft's geometry, identical to what the element gets once committed.
+    /// The draft's geometry, identical to what the element gets once committed to a full scene.
     pub geometry: Geometry,
 }
 
@@ -461,7 +463,7 @@ impl Scene {
     /// Builds `e`'s geometry without adding it to any scene, resolving bound arrow ends against
     /// `board` and laying out text with `m`.
     pub fn draft(e: &Element, board: &Board, m: &dyn TextMeasure) -> Draft {
-        Draft::from(rough::build(e, board, m))
+        Draft::from(rough::build(e, board, m, rough::Depth::Full))
     }
 
     /// Drafts, in paint order, of each arrow not among `overrides` that is bound to one of
@@ -502,13 +504,13 @@ impl Scene {
             .filter_map(|id| {
                 let stored = board.get(id)?;
                 let built = if flips.is_empty() {
-                    rough::build(stored, &overlay, measure)
+                    rough::build(stored, &overlay, measure, self.depth)
                 } else {
                     let mut arrow = stored.clone();
                     for &(target, axes) in &flips {
                         arrow = anchor::flipped(&arrow, target, axes);
                     }
-                    rough::build(&arrow, &overlay, measure)
+                    rough::build(&arrow, &overlay, measure, self.depth)
                 };
                 Some((id.clone(), Draft::from(built)))
             })
@@ -528,9 +530,23 @@ impl Scene {
 
     /// Generates every element of `board` in paint order, laying out text with `m`.
     pub fn build(board: &Board, m: &dyn TextMeasure) -> Scene {
+        Scene::at_depth(board, m, rough::Depth::Full)
+    }
+
+    /// Generates every element of `board` like [`Scene::build`], without fill lines. Bounds,
+    /// order and arrows are the full scene's, and every later edit keeps the fill lines out.
+    pub fn outline(board: &Board, m: &dyn TextMeasure) -> Scene {
+        Scene::at_depth(board, m, rough::Depth::Outline)
+    }
+
+    fn at_depth(board: &Board, m: &dyn TextMeasure, depth: rough::Depth) -> Scene {
         let mut scene = Scene {
-            entries: board.paint_order().map(|e| entry(e, board, m)).collect(),
+            entries: board
+                .paint_order()
+                .map(|e| entry(e, board, m, depth))
+                .collect(),
             generation: next_generation(),
+            depth,
             ..Scene::default()
         };
         for e in &scene.entries {
@@ -568,7 +584,7 @@ impl Scene {
         let mut fresh: Vec<Entry> = ids
             .iter()
             .filter_map(|id| board.get(id))
-            .map(|e| entry(e, board, m))
+            .map(|e| entry(e, board, m, self.depth))
             .collect();
         fresh.sort_by(|a, b| (&a.z, &a.id).cmp(&(&b.z, &b.id)));
         for e in &fresh {
@@ -601,7 +617,7 @@ impl Scene {
                 continue;
             };
             if let Some(slot) = self.entries.get_mut(i) {
-                slot.built = rough::build(e, board, m);
+                slot.built = rough::build(e, board, m, self.depth);
             }
         }
     }
@@ -745,8 +761,9 @@ impl Scene {
     }
 }
 
-/// Generates one element and records the ids its arrow ends follow, if it is an arrow.
-fn entry(e: &Element, board: &Board, m: &dyn TextMeasure) -> Entry {
+/// Generates one element at `depth` and records the ids its arrow ends follow, if it is an
+/// arrow.
+fn entry(e: &Element, board: &Board, m: &dyn TextMeasure, depth: rough::Depth) -> Entry {
     let targets = if let Kind::Arrow(a) = &e.kind {
         [&a.from, &a.to]
             .into_iter()
@@ -768,7 +785,7 @@ fn entry(e: &Element, board: &Board, m: &dyn TextMeasure) -> Entry {
         id: e.id.clone(),
         z: e.z.clone(),
         targets,
-        built: rough::build(e, board, m),
+        built: rough::build(e, board, m, depth),
         hidden: source.is_some_and(label::shows_hidden),
         lookalike: source.is_some_and(|s| crate::text::lookalike_words(s).next().is_some()),
     }

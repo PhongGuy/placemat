@@ -186,7 +186,8 @@ fn the_worst_research_rows_stay_inside_the_bound() {
     }
 }
 
-/// Small, flat and zero-sized boxes, where roughness moves points furthest from the box.
+/// Small, flat and zero-sized boxes, where roughness moves points furthest from the box
+/// relative to its size.
 const SMALL_AND_FLAT: &[(i32, i32)] = &[(1, 1), (2, 200), (200, 2), (200, 0), (0, 200), (0, 0)];
 
 #[test]

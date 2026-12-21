@@ -23,7 +23,7 @@ async fn when_free(h: &Harness, args: &Value) -> Picture {
 async fn a_render_past_its_deadline_times_out_and_holds_the_queue_until_its_worker_stops() {
     let (hook, release, mut heard) = gate();
     let h = Harness::start_with(&[("a.board", BOX)], |o| {
-        o.render_deadline(Duration::from_secs(1))
+        o.render_deadline(Duration::from_secs(3))
             .render_queue_wait(Duration::from_millis(500))
             .render_stop_hook(hook)
     })

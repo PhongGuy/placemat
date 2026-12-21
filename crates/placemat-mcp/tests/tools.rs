@@ -37,7 +37,7 @@ fn assert_flat(schema: &Value, tool: &str) {
 }
 
 #[tokio::test]
-async fn both_tools_are_listed_read_only_with_flat_schemas() {
+async fn every_tool_is_listed_read_only_with_flat_schemas() {
     let h = Harness::start(&[]).await;
     let tools: Vec<Value> = h
         .tools()
@@ -46,7 +46,7 @@ async fn both_tools_are_listed_read_only_with_flat_schemas() {
         .map(|t| serde_json::to_value(t).unwrap())
         .collect();
     let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
-    assert_eq!(names, ["list_boards", "read_board"]);
+    assert_eq!(names, ["list_boards", "read_board", "render_board"]);
     for tool in &tools {
         let name = tool["name"].as_str().unwrap();
         assert_eq!(
@@ -89,6 +89,14 @@ async fn both_tools_are_listed_read_only_with_flat_schemas() {
             "{word}"
         );
     }
+    let render = &tools[2]["inputSchema"];
+    assert_eq!(render["required"], json!(["path"]));
+    assert_eq!(
+        render["properties"]["region"]["required"],
+        json!(["x", "y", "w", "h"])
+    );
+    assert_eq!(render["properties"]["max_side"]["minimum"], 256);
+    assert_eq!(render["properties"]["max_side"]["maximum"], 1568);
 }
 
 #[tokio::test]

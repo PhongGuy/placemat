@@ -8,6 +8,7 @@ mod confine;
 mod error;
 mod fence;
 mod read;
+mod render;
 mod server;
 mod shape;
 mod walk;

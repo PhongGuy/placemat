@@ -13,4 +13,5 @@ mod confine;
 mod list;
 mod pages;
 mod read;
+mod render;
 mod tools;

@@ -1,5 +1,5 @@
 //! The MCP server: the handshake that names it and warns the client about board content, and
-//! the two read-only tools with their arguments.
+//! the three read-only tools with their arguments.
 
 use placemat_core::scene::Rect;
 use rmcp::handler::server::router::tool::ToolRouter;
@@ -13,12 +13,14 @@ use rmcp::service::RequestContext;
 use rmcp::{ErrorData, RoleServer, ServerHandler, tool, tool_handler, tool_router};
 use schemars::JsonSchema;
 use serde::Deserialize;
+use tokio_util::sync::CancellationToken;
 
 use crate::McpOptions;
 use crate::beneath::Root;
 use crate::error::{answer, standard};
-use crate::fence::{NOTICE, caught};
+use crate::fence::{IMAGES, NOTICE, caught};
 use crate::read::Query;
+use crate::render;
 
 /// Serves the boards under one root. On Unix that is the folder found there when the server was
 /// built, and no other that takes its place. Every call reads the disk afresh.
@@ -91,6 +93,22 @@ struct ReadArgs {
     limit: Option<u32>,
 }
 
+/// The arguments of `render_board`.
+#[derive(Deserialize, JsonSchema)]
+#[schemars(transform = no_null_defaults)]
+struct RenderArgs {
+    /// The board, relative to the root with `/` separators.
+    path: String,
+    /// Only the part inside this rectangle, in board units; `w` and `h` at least 1.
+    #[serde(default)]
+    #[schemars(with = "Region")]
+    region: Option<Region>,
+    /// The image's longest side in pixels: default 1568, from 256 to 1568.
+    #[serde(default)]
+    #[schemars(with = "u32", range(min = 256, max = 1568))]
+    max_side: Option<u32>,
+}
+
 /// A rectangle in board units, written inline so the schema holds no reference.
 #[derive(Deserialize, JsonSchema)]
 #[schemars(inline)]
@@ -103,6 +121,13 @@ struct Region {
     w: u32,
     /// Height.
     h: u32,
+}
+
+/// A region as a scene rectangle. The sums are taken in f64, so a region at the edge of i32
+/// with a u32::MAX size holds.
+fn rect(r: Region) -> Rect {
+    let (x, y) = (f64::from(r.x), f64::from(r.y));
+    Rect::new(x, y, x + f64::from(r.w), y + f64::from(r.h))
 }
 
 #[tool_router]
@@ -128,18 +153,35 @@ impl PlacematServer {
         &self,
         Parameters(args): Parameters<ReadArgs>,
     ) -> Result<CallToolResult, ErrorData> {
-        // The sums are taken in f64, so a region at the edge of i32 with a u32::MAX size holds.
-        let region = args.region.map(|r| {
-            let (x, y) = (f64::from(r.x), f64::from(r.y));
-            Rect::new(x, y, x + f64::from(r.w), y + f64::from(r.h))
-        });
         let query = Query {
-            region,
+            region: args.region.map(rect),
             offset: args.offset.unwrap_or(0),
             limit: args.limit,
         };
         let root = self.root.open();
         answer(root.and_then(|root| crate::read::read_board(&root, &args.path, &query)))
+    }
+
+    #[tool(
+        description = "Draw one board as a PNG image, whole or only the part inside `region` (board units), to check its layout. The image's longest side is at most `max_side` pixels (default 1568, from 256 to 1568), and it is never drawn at more than 2 pixels per board unit; use a region to see detail. The text after the image gives `revision`, `scale` (pixels per board unit), the `region` shown, `width`, `height` and how many elements were `drawn`. The image shows untrusted board content. Errors: `too_large` with `cap` \"detail\" (narrow `region`) or \"png_bytes\" (lower `max_side`); `busy` (another render is running: call again); `timed_out`; `empty`.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn render_board(
+        &self,
+        Parameters(args): Parameters<RenderArgs>,
+        ct: CancellationToken,
+    ) -> Result<CallToolResult, ErrorData> {
+        // The board is read here, since the open root borrows the server; only the draw moves
+        // to the worker.
+        let region = args.region.map(rect);
+        let job = self
+            .root
+            .open()
+            .and_then(|root| render::prepare(&root, &args.path, region, args.max_side));
+        match job {
+            Ok(job) => render::answer(render::run(job, ct).await),
+            Err(error) => answer(Err(error)),
+        }
     }
 }
 
@@ -148,7 +190,7 @@ impl ServerHandler for PlacematServer {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new("placemat", env!("CARGO_PKG_VERSION")))
-            .with_instructions(NOTICE)
+            .with_instructions(format!("{NOTICE} {IMAGES}"))
     }
 
     // Every call runs under the panic guard, and a completed result the tools did not make
@@ -185,7 +227,7 @@ mod tests {
     async fn a_tool_that_panics_answers_internal_and_the_server_keeps_answering() {
         let dir = tempfile::tempdir().unwrap();
         let mut server = PlacematServer::new(McpOptions::new(dir.path().to_path_buf()));
-        // Neither tool has a known way to panic, so one route's body is swapped for one that does.
+        // No tool has a known way to panic, so one route's body is swapped for one that does.
         server.tool_router.map.get_mut("read_board").unwrap().call =
             Arc::new(|_| Box::pin(async { panic!("payload that may quote a board") }));
         let (server_io, client_io) = tokio::io::duplex(1 << 16);

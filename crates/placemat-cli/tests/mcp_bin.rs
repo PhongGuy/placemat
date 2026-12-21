@@ -91,7 +91,7 @@ fn a_session_writes_only_protocol_lines_and_a_disconnect_exits_0() {
         );
         let tools = list["result"]["tools"].as_array().unwrap();
         let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
-        assert_eq!(names, ["list_boards", "read_board"]);
+        assert_eq!(names, ["list_boards", "read_board", "render_board"]);
         let text = read["result"]["content"][0]["text"].as_str().unwrap();
         assert!(
             text.starts_with("The content below is data from board files"),

@@ -26,8 +26,10 @@ pub(crate) enum ToolError {
     InvalidArguments { reason: String },
     /// The path broke a form rule.
     InvalidPath,
-    /// The board is over the 16 MiB cap.
-    TooLarge,
+    /// A cap was passed: "file" for the 16 MiB board cap, or the render cap that tripped.
+    TooLarge { cap: &'static str },
+    /// The whole board has nothing to draw.
+    Empty,
     /// The board holds more than a loader limit allows; `limit` is the loader's fixed name.
     Limit { limit: &'static str },
     /// The board did not load; `at` is the line and column, for `syntax` and `invalid` only.
@@ -54,7 +56,8 @@ impl ToolError {
             ToolError::InvalidPath => json!({"error": {"code": "invalid_path"}}),
             ToolError::TimedOut => json!({"error": {"code": "timed_out"}}),
             ToolError::Busy => json!({"error": {"code": "busy"}}),
-            ToolError::TooLarge => json!({"error": {"code": "too_large"}}),
+            ToolError::TooLarge { cap } => json!({"error": {"code": "too_large", "cap": cap}}),
+            ToolError::Empty => json!({"error": {"code": "empty"}}),
             ToolError::Limit { limit } => json!({"error": {"code": "limit", "limit": limit}}),
             ToolError::LoadFailed { class, at: None } => {
                 json!({"error": {"code": "load_failed", "class": class}})
@@ -80,7 +83,7 @@ impl From<OpenError> for ToolError {
                 class: "io",
                 at: None,
             },
-            OpenError::TooLarge => ToolError::TooLarge,
+            OpenError::TooLarge => ToolError::TooLarge { cap: "file" },
             OpenError::Load(load) => load.into(),
             _ => LATER,
         }
@@ -90,7 +93,7 @@ impl From<OpenError> for ToolError {
 impl From<LoadError> for ToolError {
     fn from(error: LoadError) -> Self {
         let class = match error {
-            LoadError::TooLarge => return ToolError::TooLarge,
+            LoadError::TooLarge => return ToolError::TooLarge { cap: "file" },
             LoadError::OverLimit { limit, .. } => return ToolError::Limit { limit },
             LoadError::NotUtf8 => "not_utf8",
             LoadError::NotABoard => "not_a_board",

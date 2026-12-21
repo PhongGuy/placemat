@@ -60,6 +60,13 @@ impl McpOptions {
         self
     }
 
+    /// Sets the most bytes a rendered PNG may have before it answers `too_large`. For tests.
+    #[doc(hidden)]
+    pub fn render_png_bytes_max(mut self, bytes: usize) -> Self {
+        self.render.png_bytes_max = bytes;
+        self
+    }
+
     /// Runs `hook` at every stop check of a render, before the deadline and cancel are read.
     /// For tests.
     #[doc(hidden)]

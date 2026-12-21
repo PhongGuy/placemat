@@ -1,7 +1,8 @@
 //! `render_board` through an in-process client: the image and what the text after it says.
 
+use placemat_core::board::LIMITS;
 use resvg::tiny_skia::Pixmap;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::common::{BOX, Harness, IMAGE_NOTICE, NOTICE};
 
@@ -135,5 +136,152 @@ async fn the_answer_the_tool_and_the_server_say_the_image_is_untrusted() {
         "timed_out",
     ] {
         assert!(description.contains(word), "{word}");
+    }
+}
+
+/// 128 texts of 16 lines of 256 letters: two usvg nodes a glyph puts it past the PNG node cap.
+fn wordy() -> String {
+    use placemat_core::board::{Board, Element, ElementId, Kind, Point, Seed, Text, write};
+    let content = vec!["x".repeat(256); 16].join("\n");
+    let mut b = Board::new();
+    for i in 0..128u32 {
+        let text = Text::new(Point::new(0, 0), content.clone());
+        let e = Element::new(
+            ElementId::new(&format!("t{i}")).unwrap(),
+            Seed::new(i + 1).unwrap(),
+            b.next_z().unwrap(),
+            Kind::Text(text),
+        );
+        b.insert(e).unwrap();
+    }
+    write(&b).unwrap()
+}
+
+#[tokio::test]
+async fn an_empty_board_is_empty_whole_and_blank_in_a_region() {
+    let h = Harness::start(&[("empty.board", "placemat-board version=1\n")]).await;
+    assert_eq!(
+        h.error("render_board", json!({"path": "empty.board"}))
+            .await,
+        json!({"code": "empty"})
+    );
+    let picture = h
+        .render(json!({"path": "empty.board", "region": {"x": 0, "y": 0, "w": 10, "h": 10}}))
+        .await;
+    assert_eq!(
+        (&picture.body["drawn"], &picture.body["width"]),
+        (&json!(0), &json!(20))
+    );
+}
+
+#[tokio::test]
+async fn too_much_detail_is_too_large_for_detail() {
+    let h = Harness::start(&[("wordy.board", &wordy())]).await;
+    assert_eq!(
+        h.error("render_board", json!({"path": "wordy.board"}))
+            .await,
+        json!({"code": "too_large", "cap": "detail"})
+    );
+}
+
+#[tokio::test]
+async fn a_png_past_the_byte_cap_is_too_large_for_png_bytes_and_one_at_it_passes() {
+    let h = Harness::start(&[("a.board", BOX)]).await;
+    let size = h.render(json!({"path": "a.board"})).await.png.len();
+    for (cap, passes) in [(size, true), (size - 1, false)] {
+        let h = Harness::start_with(&[("a.board", BOX)], |o| o.render_png_bytes_max(cap)).await;
+        let answer = h.render_or_error(json!({"path": "a.board"})).await;
+        match (answer, passes) {
+            (Ok(_), true) => {}
+            (Err(error), false) => {
+                assert_eq!(error, json!({"code": "too_large", "cap": "png_bytes"}))
+            }
+            (Ok(_), false) => panic!("a PNG one byte over the cap passed"),
+            (Err(error), true) => panic!("a PNG at the cap failed: {error}"),
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_region_without_area_is_refused_by_render_board_only() {
+    let h = Harness::start(&[("a.board", BOX)]).await;
+    for region in [
+        json!({"x": 0, "y": 0, "w": 0, "h": 5}),
+        json!({"x": 0, "y": 0, "w": 5, "h": 0}),
+    ] {
+        let error = h
+            .error("render_board", json!({"path": "a.board", "region": region}))
+            .await;
+        assert_eq!(error["code"], "invalid_arguments", "{region}");
+        let read = h
+            .ok("read_board", json!({"path": "a.board", "region": region}))
+            .await;
+        assert_eq!(read["path"], "a.board", "{region}");
+    }
+}
+
+#[tokio::test]
+async fn a_region_at_the_edge_of_the_range_renders_blank() {
+    let h = Harness::start(&[("a.board", BOX)]).await;
+    let region = json!({"x": i32::MAX, "y": i32::MIN, "w": u32::MAX, "h": 1});
+    let picture = h.render(json!({"path": "a.board", "region": region})).await;
+    let b = &picture.body;
+    assert_eq!(
+        (&b["drawn"], &b["width"], &b["height"]),
+        (&json!(0), &json!(1568), &json!(1))
+    );
+    let image = decoded(&picture.png);
+    assert!(
+        image
+            .pixels()
+            .iter()
+            .all(|p| (p.red(), p.green(), p.blue(), p.alpha()) == (255, 255, 255, 255)),
+        "the edge region is not the white background"
+    );
+}
+
+#[tokio::test]
+async fn render_board_answers_read_board_s_codes_for_every_path() {
+    let h = Harness::start(&[
+        ("a.board", BOX),
+        ("sub/deep.board", BOX),
+        ("notes.txt", "x"),
+        (".hidden.board", BOX),
+        ("bad.board", "placemat-board version=1\nrect {"),
+    ])
+    .await;
+    std::fs::write(
+        h.root().join("big.board"),
+        vec![b'\n'; LIMITS.hard_bytes + 1],
+    )
+    .unwrap();
+    for path in [
+        "",
+        "/a.board",
+        "../a.board",
+        "sub//deep.board",
+        ".hidden.board",
+        "notes.txt",
+        "CON.board",
+        "nope.board",
+        "sub/nope.board",
+        "big.board",
+        "bad.board",
+    ] {
+        let read: Value = h.error("read_board", json!({"path": path})).await;
+        let render = h.error("render_board", json!({"path": path})).await;
+        assert_eq!(render, read, "{path:?}");
+    }
+    assert_eq!(
+        h.error("render_board", json!({"path": "big.board"})).await,
+        json!({"code": "too_large", "cap": "file"})
+    );
+    #[cfg(unix)]
+    {
+        std::fs::remove_dir_all(h.root()).unwrap();
+        assert_eq!(
+            h.code("render_board", json!({"path": "a.board"})).await,
+            "root_unavailable"
+        );
     }
 }

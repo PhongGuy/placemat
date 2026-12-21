@@ -20,7 +20,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::McpOptions;
 use crate::beneath::Root;
-use crate::error::{answer, standard};
+use crate::error::{ToolError, answer, standard};
 use crate::fence::{IMAGES, NOTICE, caught};
 use crate::read::Query;
 use crate::render;
@@ -177,6 +177,11 @@ impl PlacematServer {
         Parameters(args): Parameters<RenderArgs>,
         ct: CancellationToken,
     ) -> Result<CallToolResult, ErrorData> {
+        // A region without area draws nothing, so it is refused before the board is read.
+        if args.region.as_ref().is_some_and(|r| r.w == 0 || r.h == 0) {
+            let reason = "region w and h must be at least 1".to_owned();
+            return answer(Err(ToolError::InvalidArguments { reason }));
+        }
         // The board is read here, since the open root borrows the server; only the draw moves
         // to the worker.
         let region = args.region.map(rect);

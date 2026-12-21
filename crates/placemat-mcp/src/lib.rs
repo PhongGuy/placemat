@@ -4,6 +4,7 @@
 #![deny(missing_docs)]
 
 mod beneath;
+mod blocking;
 mod confine;
 mod error;
 mod fence;

@@ -124,12 +124,15 @@ pub struct Shown {
 
 /// `board` seen through `view` as a PNG: the region (or the whole board framed as [`png`]
 /// frames it) at a scale of at most 2 that fits its longest side to `view.max_side`, culled to
-/// the region and held to the PNG caps. `stop` is asked as in [`png_until`].
+/// the region and held to the PNG caps. Elements are drawn one at a time, each built in full
+/// only while it is drawn. `stop` is asked once the pixel caps hold, before each element the
+/// view meets and before encoding: `drawn + 2` times in all.
 ///
 /// # Errors
-/// `Empty` for a whole board with nothing to draw, `TooLarge` past a pixel limit or past
-/// [`PNG_SVG_BYTES_MAX`] or [`PNG_NODES_MAX`], `Render` when rasterising fails, `Cancelled`
-/// once `stop` says yes.
+/// `Empty` for a whole board with nothing to draw, `TooLarge` past a pixel limit (decided
+/// before `stop` is first asked) or past [`PNG_SVG_BYTES_MAX`] or [`PNG_NODES_MAX`] (counted
+/// while drawing, so it can come after some elements are drawn; the image is discarded),
+/// `Render` when rasterising fails, `Cancelled` once `stop` says yes.
 pub fn render_view(
     board: &Board,
     view: &View,

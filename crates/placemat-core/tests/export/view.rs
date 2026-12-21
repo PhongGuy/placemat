@@ -56,3 +56,21 @@ fn a_view_past_the_pixel_limits_is_too_large() {
         "{r:?}"
     );
 }
+
+#[test]
+fn a_stop_at_once_cancels_before_any_element_is_built() {
+    // Thousands of cross-hatched boxes the size of the worst board: building every one's fill
+    // lines takes seconds and gigabytes, so only a stop asked before any of them is this quick.
+    let b = super::worst::hatched(3000);
+    let asked = std::cell::Cell::new(0);
+    let stop = || {
+        asked.set(asked.get() + 1);
+        true
+    };
+    let start = std::time::Instant::now();
+    let r = export::render_view(&b, &View::new(None, 1568), &Options::default(), &stop);
+    let took = start.elapsed();
+    assert!(matches!(r, Err(ExportError::Cancelled)), "{r:?}");
+    assert_eq!(asked.get(), 1, "the first ask cancels");
+    assert!(took.as_secs_f64() < 2.0, "took {took:?}");
+}

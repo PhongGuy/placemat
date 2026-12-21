@@ -2,7 +2,7 @@
 //! as uses of shared glyph outlines, all streamed through a writer that refuses to pass the
 //! byte and node caps.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io::{self, BufWriter, Write};
 
@@ -112,9 +112,16 @@ impl Framed {
     }
 }
 
+/// How a frame builds its scene: [`Scene::build`] in full, or [`Scene::outline`] to cull by.
+pub(super) type Build = fn(&Board, &dyn TextMeasure) -> Scene;
+
 /// The scene of `board` framed by the content bounds plus the margin; `Empty` when nothing draws.
 pub(super) fn frame(board: &Board, options: &Options) -> Result<Framed, ExportError> {
-    let scene = Scene::build(board, &BundledMeasure);
+    around(Scene::build(board, &M), options)
+}
+
+/// `scene` framed by its bounds plus the margin; `Empty` when nothing draws.
+fn around(scene: Scene, options: &Options) -> Result<Framed, ExportError> {
     let bounds = scene.bounds().ok_or(ExportError::Empty)?;
     let margin = f64::from(options.margin);
     let margin = if margin.is_finite() {
@@ -135,18 +142,31 @@ pub(super) fn frame(board: &Board, options: &Options) -> Result<Framed, ExportEr
     })
 }
 
-/// The scene of `board` framed by `region` exactly, culled to it, or by [`frame`] without one.
-/// A region frames even an empty board, so only a whole view can be `Empty`.
+/// [`frame_built`] with the full scene.
+#[cfg(test)]
 pub(super) fn frame_view(
     board: &Board,
     options: &Options,
     region: Option<Rect>,
 ) -> Result<Framed, ExportError> {
+    frame_built(board, options, region, Scene::build)
+}
+
+/// The scene `build` makes of `board`, framed by `region` exactly and culled to it, or as
+/// [`frame`] frames it without one. A region frames even an empty board, so only a whole view
+/// can be `Empty`.
+pub(super) fn frame_built(
+    board: &Board,
+    options: &Options,
+    region: Option<Rect>,
+    build: Build,
+) -> Result<Framed, ExportError> {
+    let scene = build(board, &M);
     let Some(r) = region else {
-        return frame(board, options);
+        return around(scene, options);
     };
     Ok(Framed {
-        scene: Scene::build(board, &BundledMeasure),
+        scene,
         bounds: r,
         frame: [r.x0, r.y0, r.width(), r.height()],
     })
@@ -250,38 +270,218 @@ pub(super) fn batches(
         bounds,
         frame,
     } = framed;
-    // One linear cull, then one walk: each element's group goes into the body and its glyphs
-    // into the batch's set, and a full body is wrapped in its own header and defs.
-    let visible: Vec<Visible<'_>> = scene.visible(*bounds).collect();
-    let mut body = uncapped(Vec::new());
-    let mut glyphs = Glyphs::new();
-    let mut background = options.background;
-    let mut emitted = false;
-    let mut emit = |body: &mut Capped<Vec<u8>>, glyphs: &mut Glyphs| -> io::Result<Vec<u8>> {
-        let mut doc = uncapped(Vec::new());
-        header(&mut doc, background.take(), *frame)?;
-        glyph_defs(&mut doc, glyphs)?;
-        doc.write_all(&body.inner)?;
-        writeln!(doc, "</svg>")?;
-        body.inner.clear();
-        glyphs.clear();
-        Ok(doc.inner)
-    };
-    for (i, v) in visible.iter().enumerate() {
-        add_glyphs(&mut glyphs, v);
-        element(&mut body, board, v, &glyphs).map_err(ExportError::Io)?;
-        let last = i + 1 == visible.len();
-        // A skipped element writes nothing, so an empty body never makes a document of its own.
-        if !body.inner.is_empty() && (body.inner.len() >= min_bytes || last) {
-            each(&emit(&mut body, &mut glyphs).map_err(ExportError::Io)?)?;
-            emitted = true;
+    let mut batch = Batch::new(options.background, *frame, uncapped(Vec::new()));
+    for v in scene.visible(*bounds) {
+        batch.add(board, &v)?;
+        batch.close_at(min_bytes, each)?;
+    }
+    batch.finish(each)
+}
+
+/// Draws the framed view as [`batches`] does, but culls on the frame's scene alone: each
+/// element's full geometry is built just before it is written and dropped right after, so
+/// memory holds one batch. `stop` is asked once before any element and once before each, and
+/// the bytes and nodes the one whole SVG would hold are counted as elements are written,
+/// `TooLarge` the moment either passes `cap` or `nodes`.
+pub(super) fn drafted(
+    framed: &Framed,
+    board: &Board,
+    options: &Options,
+    limits: &Limits,
+    stop: &dyn Fn() -> bool,
+    each: &mut dyn FnMut(&[u8]) -> Result<(), ExportError>,
+) -> Result<(), ExportError> {
+    let Framed {
+        scene,
+        bounds,
+        frame,
+    } = framed;
+    let Limits {
+        cap,
+        nodes,
+        min_bytes,
+    } = *limits;
+    let mut batch = Batch::new(
+        options.background,
+        *frame,
+        Capped {
+            inner: Vec::new(),
+            bytes: 0,
+            bytes_max: cap,
+            nodes: 1,
+            nodes_max: nodes,
+            over: false,
+        },
+    );
+    // The whole SVG's header and close are charged up front, its glyph defs as each glyph
+    // first appears, so the count ends where one document's would.
+    batch.charge(|w| {
+        header(w, options.background, *frame)?;
+        writeln!(w, "</svg>")
+    })?;
+    let mut defined = BTreeSet::new();
+    if stop() {
+        return Err(ExportError::Cancelled);
+    }
+    for v in scene.visible(*bounds) {
+        if stop() {
+            return Err(ExportError::Cancelled);
+        }
+        let Some(e) = board.get(v.id) else {
+            continue;
+        };
+        let draft = Scene::draft(e, board, &M);
+        let full = Visible {
+            bounds: draft.bounds,
+            origin: draft.origin,
+            geometry: &draft.geometry,
+            ..v
+        };
+        batch.add(board, &full)?;
+        batch.charge_defs(&mut defined)?;
+        batch.close_at(min_bytes, each)?;
+    }
+    batch.finish(each)
+}
+
+/// The SVG's byte and node caps and the fewest element bytes in one batch.
+#[derive(Clone, Copy)]
+pub(super) struct Limits {
+    pub(super) cap: usize,
+    pub(super) nodes: usize,
+    pub(super) min_bytes: usize,
+}
+
+/// One document in the making: the element groups written so far and the glyphs they use,
+/// wrapped in the export's header and defs when it closes. The background goes in the first.
+struct Batch {
+    body: Capped<Vec<u8>>,
+    glyphs: Glyphs,
+    background: Option<Colour>,
+    frame: [f64; 4],
+    emitted: bool,
+}
+
+impl Batch {
+    fn new(background: Option<Colour>, frame: [f64; 4], body: Capped<Vec<u8>>) -> Self {
+        Batch {
+            body,
+            glyphs: Glyphs::new(),
+            background,
+            frame,
+            emitted: false,
         }
     }
-    // With no element written, one document still paints the background.
-    if !emitted {
-        each(&emit(&mut body, &mut glyphs).map_err(ExportError::Io)?)?;
+
+    /// `e` as `body` failed it: `TooLarge` in world units when the cap refused, else `Io`.
+    fn failed(&self, e: io::Error) -> ExportError {
+        if self.body.over {
+            ExportError::TooLarge {
+                width: self.frame[2].ceil() as u32,
+                height: self.frame[3].ceil() as u32,
+                cap: Cap::Detail,
+            }
+        } else {
+            ExportError::Io(e)
+        }
     }
-    Ok(())
+
+    /// Writes `v`'s group into the body and its glyphs into the set.
+    fn add(&mut self, board: &Board, v: &Visible<'_>) -> Result<(), ExportError> {
+        add_glyphs(&mut self.glyphs, v);
+        match element(&mut self.body, board, v, &self.glyphs) {
+            Ok(_) => Ok(()),
+            Err(e) => Err(self.failed(e)),
+        }
+    }
+
+    /// Counts what `write` writes against the body's caps without keeping it.
+    fn charge(
+        &mut self,
+        write: impl FnOnce(&mut Capped<io::Sink>) -> io::Result<()>,
+    ) -> Result<(), ExportError> {
+        tally(&mut self.body, write).map_err(|e| self.failed(e))
+    }
+
+    /// Charges the def of every outlined glyph in the set that `defined` lacks, and the defs
+    /// block itself with the first.
+    fn charge_defs(&mut self, defined: &mut BTreeSet<(Face, u16)>) -> Result<(), ExportError> {
+        let glyphs = &self.glyphs;
+        tally(&mut self.body, |w| {
+            for (&(face, g), ops) in glyphs {
+                let Some(ops) = ops else {
+                    continue;
+                };
+                if defined.is_empty() {
+                    defs_open(w)?;
+                    defs_close(w)?;
+                }
+                if defined.insert((face, g)) {
+                    glyph_def(w, face.prefix(), g, ops)?;
+                }
+            }
+            Ok(())
+        })
+        .map_err(|e| self.failed(e))
+    }
+
+    /// Hands the batch to `each` once its body holds at least `min_bytes` (0: every element).
+    fn close_at(
+        &mut self,
+        min_bytes: usize,
+        each: &mut dyn FnMut(&[u8]) -> Result<(), ExportError>,
+    ) -> Result<(), ExportError> {
+        // A skipped element writes nothing, so an empty body never makes a document of its own.
+        if self.body.inner.is_empty() || self.body.inner.len() < min_bytes {
+            return Ok(());
+        }
+        let doc = self.emit().map_err(ExportError::Io)?;
+        each(&doc)
+    }
+
+    /// Hands any open batch to `each`; with no element written, one document still paints
+    /// the background.
+    fn finish(
+        mut self,
+        each: &mut dyn FnMut(&[u8]) -> Result<(), ExportError>,
+    ) -> Result<(), ExportError> {
+        if self.body.inner.is_empty() && self.emitted {
+            return Ok(());
+        }
+        let doc = self.emit().map_err(ExportError::Io)?;
+        each(&doc)
+    }
+
+    fn emit(&mut self) -> io::Result<Vec<u8>> {
+        let mut doc = uncapped(Vec::new());
+        header(&mut doc, self.background.take(), self.frame)?;
+        glyph_defs(&mut doc, &self.glyphs)?;
+        doc.write_all(&self.body.inner)?;
+        writeln!(doc, "</svg>")?;
+        self.body.inner.clear();
+        self.glyphs.clear();
+        self.emitted = true;
+        Ok(doc.inner)
+    }
+}
+
+/// Runs `write` on a sink that carries `body`'s counts and caps, then keeps the counts.
+fn tally(
+    body: &mut Capped<Vec<u8>>,
+    write: impl FnOnce(&mut Capped<io::Sink>) -> io::Result<()>,
+) -> io::Result<()> {
+    let mut sink = Capped {
+        inner: io::sink(),
+        bytes: body.bytes,
+        bytes_max: body.bytes_max,
+        nodes: body.nodes,
+        nodes_max: body.nodes_max,
+        over: false,
+    };
+    let done = write(&mut sink);
+    (body.bytes, body.nodes) = (sink.bytes, sink.nodes);
+    body.over |= sink.over;
+    done
 }
 
 /// A writer that counts but never refuses, for documents whose whole the cap pass accepted.
@@ -452,15 +652,28 @@ fn glyph_defs<W: Write>(w: &mut Capped<W>, glyphs: &Glyphs) -> io::Result<()> {
     if outlined.peek().is_none() {
         return Ok(());
     }
-    w.node()?;
-    writeln!(w, "<defs>")?;
+    defs_open(w)?;
     for (prefix, g, ops) in outlined {
-        w.node()?;
-        write!(w, r#"<path id="{prefix}{g}" d=""#)?;
-        glyph_data(w, ops)?;
-        writeln!(w, "\"/>")?;
+        glyph_def(w, prefix, g, ops)?;
     }
+    defs_close(w)
+}
+
+fn defs_open<W: Write>(w: &mut Capped<W>) -> io::Result<()> {
+    w.node()?;
+    writeln!(w, "<defs>")
+}
+
+fn defs_close<W: Write>(w: &mut Capped<W>) -> io::Result<()> {
     writeln!(w, "</defs>")
+}
+
+/// One glyph's def: its outline in font units under the id its uses point at.
+fn glyph_def<W: Write>(w: &mut Capped<W>, prefix: char, g: u16, ops: &[GlyphOp]) -> io::Result<()> {
+    w.node()?;
+    write!(w, r#"<path id="{prefix}{g}" d=""#)?;
+    glyph_data(w, ops)?;
+    writeln!(w, "\"/>")
 }
 
 /// Writes a label's lines aligned within its widest line: per line the tag bands, then a use

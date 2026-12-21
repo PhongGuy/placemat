@@ -726,6 +726,115 @@ fn a_view_in_batches_equals_one_render_of_the_same_view() {
 }
 
 #[test]
+fn a_view_equals_one_render_on_every_golden_board() {
+    // The goldens mix every fill style, arrows bound and free, ink, text and tags.
+    for rel in GOLDENS {
+        for view in [View::new(None, 1568), View::new(None, 333)] {
+            same_view(rel, &fixture(rel), view);
+        }
+    }
+}
+
+/// A stop that counts its asks and says yes on the `k`th (never, for 0).
+fn counting(k: usize) -> (std::rc::Rc<std::cell::Cell<usize>>, impl Fn() -> bool) {
+    let asked = std::rc::Rc::new(std::cell::Cell::new(0));
+    let seen = std::rc::Rc::clone(&asked);
+    (asked, move || {
+        seen.set(seen.get() + 1);
+        seen.get() == k
+    })
+}
+
+#[test]
+fn a_view_asks_stop_once_per_drawn_element_plus_two() {
+    // One ask before drawing, one before each element the view meets, one before encoding.
+    let b = hatched();
+    for r in [None, region(-50.0, 480.0, 100.0, 40.0)] {
+        let v = View::new(r, 517);
+        let (asked, stop) = counting(0);
+        let (_, shown) = render_view(&b, &v, &Options::default(), &stop).unwrap();
+        assert!(shown.drawn > 0, "{r:?} meets nothing");
+        assert_eq!(asked.get(), shown.drawn + 2, "{r:?}: the asks");
+        for k in 1..=shown.drawn + 2 {
+            let (asked, stop) = counting(k);
+            let r = render_view(&b, &v, &Options::default(), &stop);
+            assert!(matches!(r, Err(ExportError::Cancelled)), "stop {k}: {r:?}");
+            assert_eq!(asked.get(), k, "stop {k}: asked again after a yes");
+        }
+    }
+}
+
+/// The bytes and nodes of the one SVG a view's elements would make, background left to the
+/// pixmap as the view leaves it.
+fn view_detail(board: &Board, r: Option<Rect>) -> (usize, usize) {
+    let bare = Options {
+        background: None,
+        ..Options::default()
+    };
+    let framed = svg::frame_view(board, &bare, r).unwrap();
+    let mut out = Vec::new();
+    let stats = svg::write_framed(&framed, board, &bare, &mut out, usize::MAX, usize::MAX).unwrap();
+    (out.len(), stats.nodes)
+}
+
+#[test]
+fn a_view_s_detail_caps_count_exactly_its_one_svg() {
+    let shapes = fixture("export/shapes.board");
+    let labels = fixture("export/labels.board");
+    for (name, b, r) in [
+        ("three", three(), None),
+        ("three corner", three(), region(0.0, 0.0, 100.0, 50.0)),
+        ("hatched", hatched(), None),
+        (
+            "hatched part",
+            hatched(),
+            region(-50.0, 480.0, 333.0, 211.0),
+        ),
+        ("shapes", shapes, None),
+        ("labels", labels, None),
+    ] {
+        let (bytes, nodes) = view_detail(&b, r);
+        let v = View::new(r, 1568);
+        let at = |bytes, nodes| png::view(&b, &v, &Options::default(), bytes, nodes, 0, &|| false);
+        assert!(at(bytes, nodes).is_ok(), "{name}: within both caps");
+        for (cap, n) in [(bytes - 1, nodes), (bytes, nodes - 1)] {
+            let got = at(cap, n).map(|_| ());
+            assert!(
+                matches!(
+                    got,
+                    Err(ExportError::TooLarge {
+                        cap: Cap::Detail,
+                        ..
+                    })
+                ),
+                "{name} at {cap} bytes, {n} nodes: {got:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_detail_refusal_comes_while_drawing() {
+    // A cap the last element crosses is found only once the earlier ones are drawn.
+    let b = hatched();
+    let (bytes, nodes) = view_detail(&b, None);
+    let v = View::new(None, 517);
+    let (asked, stop) = counting(0);
+    let r = png::view(&b, &v, &Options::default(), bytes, nodes - 1, 0, &stop);
+    assert!(
+        matches!(
+            r,
+            Err(ExportError::TooLarge {
+                cap: Cap::Detail,
+                ..
+            })
+        ),
+        "{r:?}"
+    );
+    assert_eq!(asked.get(), 1 + b.len(), "asked before each element");
+}
+
+#[test]
 fn a_region_shows_its_own_part_of_the_board() {
     // Dark pixels and the drawn count for a region of the 200 x 100 outlined box.
     let look = |r| {
@@ -815,8 +924,8 @@ fn only_a_whole_empty_board_is_empty() {
 }
 
 #[test]
-fn a_view_stops_at_each_stop_point_and_decides_its_caps_first() {
-    // The region meets only the plain box: one batch.
+fn a_view_stops_at_each_stop_point_and_decides_its_pixel_caps_first() {
+    // The region meets only the plain box: one element.
     let v = View::new(region(0.0, 0.0, 100.0, 50.0), 1568);
     let at = |k: usize| {
         let asked = std::cell::Cell::new(0);
@@ -831,16 +940,17 @@ fn a_view_stops_at_each_stop_point_and_decides_its_caps_first() {
     assert!(r.is_ok(), "{r:?}");
     assert_eq!(
         asked, 3,
-        "after the caps, before the one batch, before encoding"
+        "after the pixel caps, before the one element, before encoding"
     );
     for k in 1..=3 {
         let (r, asked) = at(k);
         assert!(matches!(r, Err(ExportError::Cancelled)), "stop {k}: {r:?}");
         assert_eq!(asked, k, "stop {k}: asked again after a yes");
     }
+    let wide = View::new(region(0.0, 0.0, 20_000.0, 10.0), 100_000);
     let r = png::view(
         &one_box(),
-        &v,
+        &wide,
         &Options::default(),
         100,
         1 << 20,
@@ -848,8 +958,29 @@ fn a_view_stops_at_each_stop_point_and_decides_its_caps_first() {
         &|| true,
     );
     assert!(
-        matches!(r, Err(ExportError::TooLarge { .. })),
-        "byte cap: {r:?}"
+        matches!(
+            r,
+            Err(ExportError::TooLarge {
+                cap: Cap::Pixels,
+                ..
+            })
+        ),
+        "pixel cap: {r:?}"
+    );
+    // The detail caps are counted while drawing, but a cap the SVG header alone passes is
+    // still refused before the first ask.
+    let r = png::view(&one_box(), &v, &Options::default(), 50, 1 << 20, 0, &|| {
+        true
+    });
+    assert!(
+        matches!(
+            r,
+            Err(ExportError::TooLarge {
+                cap: Cap::Detail,
+                ..
+            })
+        ),
+        "header past the byte cap: {r:?}"
     );
 }
 

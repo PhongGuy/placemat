@@ -709,11 +709,17 @@ fn same_view(name: &str, board: &Board, view: View) {
 
 #[test]
 fn a_view_in_batches_equals_one_render_of_the_same_view() {
-    // hatched() spans about x -123..336, y 457..980; ink() about x -1234..-234, y 567..1567.
+    // hatched() spans about x -123..336, y 457..980; ink() about x -1234..-234, y 567..1567;
+    // three()'s text starts at (0, 300), so its region cuts through the glyphs.
     for (name, board, r) in [
         ("hatched", hatched(), region(-50.0, 480.0, 333.0, 211.0)),
         ("ink", ink(), region(-1000.0, 800.0, 300.0, 200.0)),
+        ("text", three(), region(-10.0, 290.0, 30.0, 20.0)),
     ] {
+        assert!(
+            viewed(&board, r, 517).1.drawn > 0,
+            "{name}: the region meets nothing"
+        );
         for view in [
             View::new(None, 300),
             View::new(None, 1568),

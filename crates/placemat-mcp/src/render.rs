@@ -156,8 +156,9 @@ impl Default for Limits {
 
 /// Once the server's one permit is free, runs `prepare` and renders its job on a blocking
 /// worker, both within the deadline, unless the client cancels. A queued call holds only
-/// `prepare`. The worker stops between elements, so a render abandoned at its deadline or on a
-/// cancel keeps the permit for up to one element's draw.
+/// `prepare`. The worker stops only between elements, so a render abandoned at its deadline or
+/// on a cancel keeps the permit through `prepare` and the outline build, then up to one
+/// element's draw.
 pub(crate) async fn run(
     prepare: impl FnOnce() -> Result<Job, ToolError> + Send + 'static,
     limits: &Limits,

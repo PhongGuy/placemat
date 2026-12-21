@@ -1,7 +1,8 @@
 //! Builders shared by the scene tests.
 
 use placemat_core::board::{
-    Anchor, Arrow, ArrowEnd, Board, Boxed, Element, ElementId, Kind, Point, Seed, Size, Text, ZKey,
+    Anchor, Arrow, ArrowEnd, Board, Boxed, Colour, Dash, Element, ElementId, Fill, FillStyle, Kind,
+    Point, Seed, Size, Text, ZKey,
 };
 use placemat_core::scene::{FixedAdvance, Geometry, Rect, Scene};
 use std::path::Path;
@@ -25,6 +26,33 @@ pub fn z(s: &str) -> ZKey {
 pub fn rect(i: &str, z_key: &str, x: i32, y: i32) -> Element {
     let body = Boxed::new(Point::new(x, y), Size::new(200, 100));
     Element::new(id(i), Seed::new(1).unwrap(), z(z_key), Kind::Rect(body))
+}
+
+/// A box of `shape` (0 rect, 1 ellipse, 2 diamond) at `at` sized `size`, filled light blue in
+/// `fill` when given, with stroke `(width tenths, roughness tenths, dash)`; id `s`, z `a1`.
+pub fn shaped(
+    shape: u8,
+    at: (i32, i32),
+    size: (i32, i32),
+    fill: Option<FillStyle>,
+    stroke: (u16, u16, Dash),
+    seed: u32,
+) -> Element {
+    let mut body = Boxed::new(Point::new(at.0, at.1), Size::new(size.0, size.1));
+    if let Some(style) = fill {
+        body.fill = Fill::Colour {
+            colour: Colour::rgb(0xa5, 0xd8, 0xff),
+            style,
+        };
+    }
+    let kind = match shape {
+        0 => Kind::Rect(body),
+        1 => Kind::Ellipse(body),
+        _ => Kind::Diamond(body),
+    };
+    let mut e = Element::new(id("s"), Seed::new(seed).unwrap(), z("a1"), kind);
+    (e.stroke.width, e.stroke.roughness, e.stroke.dash) = stroke;
+    e
 }
 
 pub fn arrow(i: &str, z_key: &str, from: &str, to: &str) -> Element {

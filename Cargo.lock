@@ -5863,6 +5863,7 @@ dependencies = [
  "minisign-verify",
  "placemat-rules",
  "potluck-kind",
+ "proptest",
  "resvg 0.49.0",
  "roughr",
  "semver",

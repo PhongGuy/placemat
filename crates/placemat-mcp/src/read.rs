@@ -39,7 +39,7 @@ pub(crate) fn read_board(
     let rel = confine_board(root.path(), path)?;
     let (bytes, _) = board::read_bytes(root.file(&rel)?)?;
     let loaded = board::load(&bytes)?;
-    let scene = Scene::build(&loaded.board, &BundledMeasure);
+    let scene = Scene::outline(&loaded.board, &BundledMeasure);
     let board = &loaded.board;
     let matched: Vec<_> = match query.region {
         Some(view) => scene

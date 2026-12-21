@@ -239,7 +239,9 @@ mod tests {
     use tokio::sync::Semaphore;
     use tokio_util::sync::CancellationToken;
 
-    use super::{Ended, Failed, Hook, Job, Limits, PNG_BYTES_MAX, prepare, refused, run};
+    use super::{
+        Ended, Failed, Hook, Job, Limits, PNG_BYTES_MAX, QUEUE_WAIT, prepare, refused, run,
+    };
     use crate::beneath::Root;
     use crate::blocking::tests::HANG;
     use crate::error::ToolError;
@@ -265,25 +267,32 @@ rect "a" {
         }
     }
 
-    /// Limits whose hook reports each stop check on the receiver, then holds it until the
-    /// sender is dropped (which a failing test does as it unwinds). A gate left shut past the
-    /// hang guard panics by name, so a hook run inline on the test's runtime cannot hang it.
+    /// Limits whose hook counts each stop check, reports it on the receiver, then holds it
+    /// until the sender is dropped (which a failing test does as it unwinds). A gate left shut
+    /// past the hang guard panics by name, so a hook run inline on the test's runtime cannot
+    /// hang it.
     fn gated(
         deadline: Duration,
         queue_wait: Duration,
     ) -> (
         Limits,
+        Arc<AtomicUsize>,
         mpsc::Sender<()>,
         tokio::sync::mpsc::UnboundedReceiver<()>,
     ) {
         let (release, held) = mpsc::channel::<()>();
         let held = Mutex::new(held);
         let (tell, heard) = tokio::sync::mpsc::unbounded_channel();
-        let hook = move || {
-            let _ = tell.send(());
-            let waited = held.lock().unwrap().recv_timeout(HANG);
-            if waited == Err(mpsc::RecvTimeoutError::Timeout) {
-                panic!("the stop gate was never opened");
+        let count = Arc::new(AtomicUsize::new(0));
+        let hook = {
+            let count = Arc::clone(&count);
+            move || {
+                count.fetch_add(1, Ordering::SeqCst);
+                let _ = tell.send(());
+                let waited = held.lock().unwrap().recv_timeout(HANG);
+                if waited == Err(mpsc::RecvTimeoutError::Timeout) {
+                    panic!("the stop gate was never opened");
+                }
             }
         };
         let limits = Limits {
@@ -292,7 +301,7 @@ rect "a" {
             hook: Some(Hook(Arc::new(hook))),
             png_bytes_max: PNG_BYTES_MAX,
         };
-        (limits, release, heard)
+        (limits, count, release, heard)
     }
 
     async fn finish(limits: &Limits, permits: &Arc<Semaphore>, ct: &CancellationToken) -> Ended {
@@ -326,7 +335,7 @@ rect "a" {
 
     #[tokio::test]
     async fn the_deadline_answers_timed_out_while_the_worker_keeps_the_permit() {
-        let (limits, release, mut heard) =
+        let (limits, _, release, mut heard) =
             gated(Duration::from_millis(200), Duration::from_secs(60));
         let permits = Arc::new(Semaphore::new(1));
         let ended = finish(&limits, &permits, &CancellationToken::new()).await;
@@ -355,7 +364,8 @@ rect "a" {
 
     #[tokio::test]
     async fn a_cancel_ends_the_call_without_timed_out_and_the_worker_then_stops() {
-        let (limits, release, mut heard) = gated(Duration::from_secs(60), Duration::from_secs(60));
+        let (limits, _, release, mut heard) =
+            gated(Duration::from_secs(60), Duration::from_secs(60));
         let permits = Arc::new(Semaphore::new(1));
         let ct = CancellationToken::new();
         let call = tokio::spawn({
@@ -471,39 +481,6 @@ rect "a" {
         }
     }
 
-    /// Limits whose hook counts every stop check, reports it on the receiver and holds it
-    /// until the sender is dropped. A gate left shut past the hang guard panics by name.
-    fn counted(
-        deadline: Duration,
-    ) -> (
-        Limits,
-        Arc<AtomicUsize>,
-        mpsc::Sender<()>,
-        tokio::sync::mpsc::UnboundedReceiver<()>,
-    ) {
-        let (open, held) = mpsc::channel::<()>();
-        let held = Mutex::new(held);
-        let (tell, heard) = tokio::sync::mpsc::unbounded_channel();
-        let count = Arc::new(AtomicUsize::new(0));
-        let hook = {
-            let count = Arc::clone(&count);
-            move || {
-                count.fetch_add(1, Ordering::SeqCst);
-                let _ = tell.send(());
-                let waited = held.lock().unwrap().recv_timeout(HANG);
-                if waited == Err(mpsc::RecvTimeoutError::Timeout) {
-                    panic!("the stop gate was never opened");
-                }
-            }
-        };
-        let limits = Limits {
-            deadline,
-            hook: Some(Hook(Arc::new(hook))),
-            ..Limits::default()
-        };
-        (limits, count, open, heard)
-    }
-
     async fn first_check(heard: &mut tokio::sync::mpsc::UnboundedReceiver<()>) {
         let reached = tokio::time::timeout(HANG, heard.recv()).await;
         assert!(
@@ -514,7 +491,7 @@ rect "a" {
 
     #[tokio::test]
     async fn a_deadline_stops_the_worker_before_it_draws_every_element() {
-        let (limits, count, open, mut heard) = counted(Duration::from_millis(200));
+        let (limits, count, open, mut heard) = gated(Duration::from_millis(200), QUEUE_WAIT);
         let permits = Arc::new(Semaphore::new(1));
         let call = run(
             || Ok(many()),
@@ -535,7 +512,7 @@ rect "a" {
 
     #[tokio::test]
     async fn a_cancel_stops_the_worker_before_it_draws_every_element() {
-        let (limits, count, open, mut heard) = counted(Duration::from_secs(60));
+        let (limits, count, open, mut heard) = gated(Duration::from_secs(60), QUEUE_WAIT);
         let permits = Arc::new(Semaphore::new(1));
         let ct = CancellationToken::new();
         let call = tokio::spawn({

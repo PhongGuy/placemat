@@ -88,7 +88,8 @@ pub(crate) fn hachure_gap(stroke_width: f32, extent: f32) -> f32 {
 
 /// How far a rough line bows from its chord, as a multiple of its offset: rough.js's default.
 const BOWING: f32 = 1.0;
-/// The most a rough line's ends and bow stray, in world units: rough.js's default.
+/// The most a rough line's points are displaced per unit of roughness, in world units: rough.js's
+/// default. The bow of its control points also scales with the line's length.
 const MAX_RANDOMNESS_OFFSET: f32 = 2.0;
 
 /// Stored roughness below this keeps every vertex exact, as Excalidraw does.
@@ -218,7 +219,8 @@ pub(crate) fn build(
 const FILL_F32_SLACK: f64 = 1.0 / 8192.0;
 
 /// How far a line-filled box's fill lines may reach past its outline's op bound, beyond the
-/// half-width every outline pads by: their jitter plus the f32 term. 0 for anything else.
+/// half-width every outline pads by: their points' displacement plus the f32 term. 0 for
+/// anything else. A fill line's bow scales with its chord, so the box's own room holds it.
 fn fill_margin(e: &Element) -> f64 {
     let (Kind::Rect(b) | Kind::Ellipse(b) | Kind::Diamond(b)) = &e.kind else {
         return 0.0;

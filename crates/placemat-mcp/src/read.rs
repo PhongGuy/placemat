@@ -1,7 +1,7 @@
 //! `read_board`: confine the path, open the file once beneath the root, name the bytes read by a revision, and
 //! answer one page of the board's elements in paint order, optionally only those in a region.
 
-use placemat_core::board::{self, Access};
+use placemat_core::board::{self, Access, Loaded};
 use placemat_core::font::BundledMeasure;
 use placemat_core::scene::{Rect, Scene};
 use serde_json::{Value, json};
@@ -36,9 +36,7 @@ pub(crate) fn read_board(
     path: &str,
     query: &Query,
 ) -> Result<Value, ToolError> {
-    let rel = confine_board(root.path(), path)?;
-    let (bytes, _) = board::read_bytes(root.file(&rel)?)?;
-    let loaded = board::load(&bytes)?;
+    let (rel, bytes, loaded) = open_board(root, path)?;
     let scene = Scene::outline(&loaded.board, &BundledMeasure);
     let board = &loaded.board;
     let matched: Vec<_> = match query.region {
@@ -78,7 +76,19 @@ pub(crate) fn read_board(
     Ok(body)
 }
 
+/// Confines `path` under `root`, reads the file once beneath it and loads it: the
+/// root-relative path, the bytes read and the loaded board.
+pub(crate) fn open_board(
+    root: &OpenRoot<'_>,
+    path: &str,
+) -> Result<(String, Vec<u8>, Loaded), ToolError> {
+    let rel = confine_board(root.path(), path)?;
+    let (bytes, _) = board::read_bytes(root.file(&rel)?)?;
+    let loaded = board::load(&bytes)?;
+    Ok((rel, bytes, loaded))
+}
+
 /// The first 16 hex digits of the SHA-256 of `bytes`, as the core's disk stamp names them.
-fn revision(bytes: &[u8]) -> String {
+pub(crate) fn revision(bytes: &[u8]) -> String {
     hex::encode(&Sha256::digest(bytes)[..8])
 }

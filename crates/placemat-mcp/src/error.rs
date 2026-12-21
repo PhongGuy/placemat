@@ -5,7 +5,7 @@ use rmcp::ErrorData;
 use rmcp::model::{CallToolResult, ContentBlock};
 use serde_json::{Value, json};
 
-use crate::fence::{NOTICE, fence};
+use crate::fence::{IMAGE_NOTICE, NOTICE, fence};
 
 /// The longest `reason` an `invalid_arguments` error carries, in characters.
 pub(crate) const REASON_CHARS_MAX: usize = 200;
@@ -26,8 +26,10 @@ pub(crate) enum ToolError {
     InvalidArguments { reason: String },
     /// The path broke a form rule.
     InvalidPath,
-    /// The board is over the 16 MiB cap.
-    TooLarge,
+    /// A cap was passed: "file" for the 16 MiB board cap, or the render cap that tripped.
+    TooLarge { cap: &'static str },
+    /// The whole board has nothing to draw.
+    Empty,
     /// The board holds more than a loader limit allows; `limit` is the loader's fixed name.
     Limit { limit: &'static str },
     /// The board did not load; `at` is the line and column, for `syntax` and `invalid` only.
@@ -35,6 +37,10 @@ pub(crate) enum ToolError {
         class: &'static str,
         at: Option<(u32, u32)>,
     },
+    /// A render ran past its deadline.
+    TimedOut,
+    /// Another render held the one render slot for the whole queue wait.
+    Busy,
 }
 
 impl ToolError {
@@ -48,7 +54,10 @@ impl ToolError {
                 json!({"error": {"code": "invalid_arguments", "reason": reason}})
             }
             ToolError::InvalidPath => json!({"error": {"code": "invalid_path"}}),
-            ToolError::TooLarge => json!({"error": {"code": "too_large"}}),
+            ToolError::TimedOut => json!({"error": {"code": "timed_out"}}),
+            ToolError::Busy => json!({"error": {"code": "busy"}}),
+            ToolError::TooLarge { cap } => json!({"error": {"code": "too_large", "cap": cap}}),
+            ToolError::Empty => json!({"error": {"code": "empty"}}),
             ToolError::Limit { limit } => json!({"error": {"code": "limit", "limit": limit}}),
             ToolError::LoadFailed { class, at: None } => {
                 json!({"error": {"code": "load_failed", "class": class}})
@@ -74,7 +83,7 @@ impl From<OpenError> for ToolError {
                 class: "io",
                 at: None,
             },
-            OpenError::TooLarge => ToolError::TooLarge,
+            OpenError::TooLarge => ToolError::TooLarge { cap: "file" },
             OpenError::Load(load) => load.into(),
             _ => LATER,
         }
@@ -84,7 +93,7 @@ impl From<OpenError> for ToolError {
 impl From<LoadError> for ToolError {
     fn from(error: LoadError) -> Self {
         let class = match error {
-            LoadError::TooLarge => return ToolError::TooLarge,
+            LoadError::TooLarge => return ToolError::TooLarge { cap: "file" },
             LoadError::OverLimit { limit, .. } => return ToolError::Limit { limit },
             LoadError::NotUtf8 => "not_utf8",
             LoadError::NotABoard => "not_a_board",
@@ -113,14 +122,21 @@ const LATER: ToolError = ToolError::LoadFailed {
     at: None,
 };
 
-/// Rewrites a result the tools did not make (the library's answer to arguments that do not
-/// decode) as `InvalidArguments`; a result of ours passes through.
+/// Passes a result of ours unchanged: one text block opening with NOTICE, or an `image/png`
+/// block followed by one text block opening with IMAGE_NOTICE, a newline and NOTICE. Rewrites
+/// anything else (the library's answer to arguments that do not decode) as InvalidArguments.
 pub(crate) fn standard(result: CallToolResult) -> Result<CallToolResult, ErrorData> {
-    // Every result a tool or the panic guard makes is one text block opening with the notice.
+    // Our results are exactly those two shapes; the library's never carries an image or the notice.
     let text = |block: &ContentBlock| block.as_text().map(|t| t.text.clone());
-    if let [block] = result.content.as_slice()
-        && text(block).is_some_and(|t| t.starts_with(NOTICE))
-    {
+    let pictured = format!("{IMAGE_NOTICE}\n{NOTICE}");
+    let ours = match result.content.as_slice() {
+        [block] => text(block).is_some_and(|t| t.starts_with(NOTICE)),
+        [ContentBlock::Image(image), block] => {
+            image.mime_type == "image/png" && text(block).is_some_and(|t| t.starts_with(&pictured))
+        }
+        _ => false,
+    };
+    if ours {
         return Ok(result);
     }
     let message: String = result.content.iter().filter_map(text).collect();
@@ -142,4 +158,95 @@ pub(crate) fn answer(result: Result<Value, ToolError>) -> Result<CallToolResult,
             CallToolResult::error(vec![ContentBlock::text(fence(&error.body().to_string()))])
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use rmcp::model::{CallToolResult, ContentBlock};
+
+    use super::standard;
+    use crate::fence::{IMAGE_NOTICE, fence};
+
+    fn image(mime: &str) -> ContentBlock {
+        ContentBlock::image("iVBORw0KGgo=", mime)
+    }
+
+    fn plain() -> ContentBlock {
+        ContentBlock::text(fence("{}"))
+    }
+
+    fn pictured() -> ContentBlock {
+        ContentBlock::text(format!("{IMAGE_NOTICE}\n{}", fence("{}")))
+    }
+
+    /// Whether `standard` rewrote a success holding `content` as `invalid_arguments`.
+    fn rewritten(content: Vec<ContentBlock>) -> bool {
+        let out = standard(CallToolResult::success(content)).unwrap();
+        out.is_error == Some(true)
+            && out.content.len() == 1
+            && out.content[0]
+                .as_text()
+                .is_some_and(|t| t.text.contains(r#""code":"invalid_arguments""#))
+    }
+
+    #[test]
+    fn a_plain_answer_and_an_image_before_its_notice_pass_unchanged() {
+        assert!(!rewritten(vec![plain()]));
+        let kept = standard(CallToolResult::success(vec![
+            image("image/png"),
+            pictured(),
+        ]))
+        .unwrap();
+        assert_eq!(kept.content.len(), 2);
+        assert!(
+            kept.content[0]
+                .as_image()
+                .is_some_and(|i| i.data == "iVBORw0KGgo=")
+        );
+        assert!(
+            kept.content[1]
+                .as_text()
+                .is_some_and(|t| t.text.starts_with(IMAGE_NOTICE))
+        );
+    }
+
+    #[test]
+    fn every_other_shape_is_rewritten() {
+        let rows: [(&str, Vec<ContentBlock>); 10] = [
+            ("nothing", vec![]),
+            ("an image alone", vec![image("image/png")]),
+            (
+                "the notice before the image",
+                vec![pictured(), image("image/png")],
+            ),
+            (
+                "an image before a plain answer",
+                vec![image("image/png"), plain()],
+            ),
+            ("the image notice alone", vec![pictured()]),
+            ("two images", vec![image("image/png"), image("image/png")]),
+            ("another format", vec![image("image/jpeg"), pictured()]),
+            (
+                "a third block",
+                vec![image("image/png"), pictured(), plain()],
+            ),
+            (
+                "the image notice without the data notice",
+                vec![
+                    image("image/png"),
+                    ContentBlock::text(format!("{IMAGE_NOTICE}\n{{}}")),
+                ],
+            ),
+            (
+                "the image notice with no newline",
+                vec![
+                    image("image/png"),
+                    ContentBlock::text(format!("{IMAGE_NOTICE}{}", fence("{}"))),
+                ],
+            ),
+        ];
+        for (name, content) in rows {
+            assert!(rewritten(content), "{name}");
+        }
+    }
 }

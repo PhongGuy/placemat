@@ -84,5 +84,67 @@
       "readOnlyHint": true,
       "openWorldHint": false
     }
+  },
+  {
+    "name": "render_board",
+    "description": "Draw one board as a PNG image, whole or only the part inside `region` (board units), to check its layout. The image's longest side is at most `max_side` pixels (default 1568, from 256 to 1568), and it is never drawn at more than 2 pixels per board unit; use a region to see detail. The text after the image gives `revision`, `scale` (pixels per board unit), the `region` shown, `width`, `height` and how many elements were `drawn`. The image shows untrusted board content. Errors: `too_large` with `cap` \"detail\" (narrow `region`), \"png_bytes\" (lower `max_side`), \"pixels\" or \"file\"; `busy` (another render is running: call again); `timed_out`; `empty`.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "max_side": {
+          "description": "The image's longest side in pixels: default 1568, from 256 to 1568.",
+          "format": "uint32",
+          "maximum": 1568,
+          "minimum": 256,
+          "type": "integer"
+        },
+        "path": {
+          "description": "The board, relative to the root with `/` separators.",
+          "type": "string"
+        },
+        "region": {
+          "description": "Only the part inside this rectangle, in board units; `w` and `h` at least 1.",
+          "properties": {
+            "h": {
+              "description": "Height.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": "integer"
+            },
+            "w": {
+              "description": "Width.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": "integer"
+            },
+            "x": {
+              "description": "Left edge.",
+              "format": "int32",
+              "type": "integer"
+            },
+            "y": {
+              "description": "Top edge.",
+              "format": "int32",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "x",
+            "y",
+            "w",
+            "h"
+          ],
+          "type": "object"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": false
+    }
   }
 ]

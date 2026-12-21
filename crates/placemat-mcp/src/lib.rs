@@ -9,11 +9,14 @@ mod confine;
 mod error;
 mod fence;
 mod read;
+mod render;
 mod server;
 mod shape;
 mod walk;
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
 
 use rmcp::ServiceExt as _;
 
@@ -25,6 +28,7 @@ pub use server::PlacematServer;
 pub struct McpOptions {
     root: PathBuf,
     read_only: bool,
+    render: render::Limits,
 }
 
 impl McpOptions {
@@ -33,12 +37,42 @@ impl McpOptions {
         McpOptions {
             root,
             read_only: false,
+            render: render::Limits::default(),
         }
     }
 
     /// Ask for read-only serving. Every tool so far only reads, so this changes nothing yet.
     pub fn read_only(mut self, on: bool) -> Self {
         self.read_only = on;
+        self
+    }
+
+    /// Sets how long a render may run before it answers `timed_out`. For tests.
+    #[doc(hidden)]
+    pub fn render_deadline(mut self, deadline: Duration) -> Self {
+        self.render.deadline = deadline;
+        self
+    }
+
+    /// Sets how long a call waits for the render slot before it answers `busy`. For tests.
+    #[doc(hidden)]
+    pub fn render_queue_wait(mut self, wait: Duration) -> Self {
+        self.render.queue_wait = wait;
+        self
+    }
+
+    /// Sets the most bytes a rendered PNG may have before it answers `too_large`. For tests.
+    #[doc(hidden)]
+    pub fn render_png_bytes_max(mut self, bytes: usize) -> Self {
+        self.render.png_bytes_max = bytes;
+        self
+    }
+
+    /// Runs `hook` at every stop check of a render, before the deadline and cancel are read.
+    /// For tests.
+    #[doc(hidden)]
+    pub fn render_stop_hook(mut self, hook: impl Fn() + Send + Sync + 'static) -> Self {
+        self.render.hook = Some(render::Hook(Arc::new(hook)));
         self
     }
 

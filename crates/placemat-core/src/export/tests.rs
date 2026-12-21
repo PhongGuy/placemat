@@ -4,11 +4,15 @@ use resvg::tiny_skia::Pixmap;
 
 use super::png;
 use super::svg::{self, num, sig8};
-use super::{ExportError, Options, PNG_NODES_MAX, PNG_SVG_BYTES_MAX, Stats, render_png, write_svg};
+use super::{
+    Cap, ExportError, Options, PNG_NODES_MAX, PNG_SVG_BYTES_MAX, Stats, View, render_png,
+    render_view, write_svg,
+};
 use crate::board::{
     Board, Boxed, Colour, Element, ElementId, Fill, FillStyle, Kind, Path, Point, Seed, Size, Text,
     ZKey,
 };
+use crate::scene::Rect;
 
 #[test]
 fn numbers_round_to_hundredths_and_trim() {
@@ -51,7 +55,10 @@ fn a_write_past_the_cap_is_too_large() {
         (s.height() + 32.0).ceil() as u32,
     );
     assert!(
-        matches!(r, Err(ExportError::TooLarge { width, height }) if (width, height) == (w, h)),
+        matches!(
+            r,
+            Err(ExportError::TooLarge { width, height, cap: Cap::Detail }) if (width, height) == (w, h)
+        ),
         "{r:?}"
     );
     assert!(
@@ -190,7 +197,10 @@ fn a_png_past_its_svg_cap_is_too_large_in_pixels() {
     let px = |side: f64| (num(side + 32.0).parse::<f64>().unwrap() * 2.0).ceil() as u32;
     let (w, h) = (px(s.width()), px(s.height()));
     assert!(
-        matches!(r, Err(ExportError::TooLarge { width, height }) if (width, height) == (w, h)),
+        matches!(
+            r,
+            Err(ExportError::TooLarge { width, height, cap: Cap::Detail }) if (width, height) == (w, h)
+        ),
         "{r:?}"
     );
 }
@@ -589,4 +599,472 @@ fn every_cap_is_decided_before_the_first_stop() {
     assert!(matches!(r, Err(ExportError::Empty)), "empty: {r:?}");
     let r = crate::export::png_until(&one_box(), 1, &o, &yes);
     assert!(matches!(r, Err(ExportError::Cancelled)), "png_until: {r:?}");
+}
+
+fn region(x: f64, y: f64, w: f64, h: f64) -> Option<Rect> {
+    Some(Rect::new(x, y, x + w, y + h))
+}
+
+fn viewed(board: &Board, region: Option<Rect>, max_side: u32) -> (Pixmap, super::Shown) {
+    png::view_pixmap(
+        board,
+        &View::new(region, max_side),
+        &Options::default(),
+        PNG_SVG_BYTES_MAX,
+        PNG_NODES_MAX,
+        0,
+        &|| false,
+    )
+    .unwrap()
+}
+
+#[test]
+fn a_region_is_fitted_to_the_longest_side_at_most_two_pixels_a_unit() {
+    let b = one_box();
+    for (r, max_side, scale, w, h) in [
+        (region(0.0, 0.0, 784.0, 392.0), 1568, 2.0, 1568, 784),
+        (region(0.0, 0.0, 3136.0, 1568.0), 1568, 0.5, 1568, 784),
+        (region(-5.0, 7.0, 1.0, 1.0), 1568, 2.0, 2, 2),
+        (region(0.0, 0.0, 10.0, 5.0), 4, 0.4, 4, 2),
+        (region(0.0, 0.0, 2.0, 2.0), 1, 0.5, 1, 1),
+        (region(0.0, 0.0, 1000.0, 1.0), 256, 0.256, 256, 1),
+        (region(0.0, 0.0, 1.0, 3000.0), 1500, 0.5, 1, 1500),
+    ] {
+        let (p, s) = viewed(&b, r, max_side);
+        assert_eq!(
+            (s.scale, s.width, s.height),
+            (scale, w, h),
+            "{r:?} at {max_side}"
+        );
+        assert_eq!((p.width(), p.height()), (w, h), "{r:?} at {max_side}");
+        assert_eq!(Some(s.region), r);
+    }
+}
+
+#[test]
+fn the_whole_board_is_framed_like_the_export_and_fitted() {
+    let b = one_box();
+    let [x, y, w, h] = svg::frame(&b, &Options::default())
+        .unwrap()
+        .frame
+        .map(svg::written);
+    for max_side in [1568, 116, 3] {
+        let (_, s) = viewed(&b, None, max_side);
+        let scale = (f64::from(max_side) / w.max(h)).min(2.0);
+        let px = |side: f64| ((side * scale).ceil() as u32).clamp(1, max_side);
+        assert_eq!(s.scale, scale, "{max_side}");
+        assert_eq!((s.width, s.height), (px(w), px(h)), "{max_side}");
+        assert_eq!(s.region, Rect::new(x, y, x + w, y + h));
+        assert_eq!(s.drawn, 1);
+    }
+    // Without a background, the whole view at scale 2 is the 2x export, pixel for pixel.
+    let bare = Options {
+        background: None,
+        ..Options::default()
+    };
+    let (p, _) = png::view_pixmap(
+        &b,
+        &View::new(None, 1568),
+        &bare,
+        PNG_SVG_BYTES_MAX,
+        PNG_NODES_MAX,
+        0,
+        &|| false,
+    )
+    .unwrap();
+    let want = png::single(&b, 2, &bare).unwrap();
+    assert!(
+        p.data() == want.data(),
+        "the 2x view differs from the 2x export"
+    );
+}
+
+/// Asserts the one-element batches of `view` give one render of the same view's whole SVG.
+fn same_view(name: &str, board: &Board, view: View) {
+    let o = Options::default();
+    let want = png::view_single(board, &view, &o).unwrap();
+    let (got, _) = png::view_pixmap(
+        board,
+        &view,
+        &o,
+        PNG_SVG_BYTES_MAX,
+        PNG_NODES_MAX,
+        0,
+        &|| false,
+    )
+    .unwrap();
+    assert_eq!(
+        (got.width(), got.height()),
+        (want.width(), want.height()),
+        "{name} {view:?}"
+    );
+    let differ = got
+        .data()
+        .iter()
+        .zip(want.data())
+        .filter(|(a, b)| a != b)
+        .count();
+    assert_eq!(differ, 0, "{name} {view:?}: {differ} bytes differ");
+}
+
+#[test]
+fn a_view_in_batches_equals_one_render_of_the_same_view() {
+    // hatched() spans about x -123..336, y 457..980; ink() about x -1234..-234, y 567..1567;
+    // three()'s text starts at (0, 300), so its region cuts through the glyphs.
+    for (name, board, r) in [
+        ("hatched", hatched(), region(-50.0, 480.0, 333.0, 211.0)),
+        ("ink", ink(), region(-1000.0, 800.0, 300.0, 200.0)),
+        ("text", three(), region(-10.0, 290.0, 30.0, 20.0)),
+    ] {
+        assert!(
+            viewed(&board, r, 517).1.drawn > 0,
+            "{name}: the region meets nothing"
+        );
+        for view in [
+            View::new(None, 300),
+            View::new(None, 1568),
+            View::new(r, 517),
+            View::new(r, 1568),
+        ] {
+            same_view(name, &board, view);
+        }
+    }
+}
+
+#[test]
+fn a_view_equals_one_render_on_every_golden_board() {
+    // The goldens mix every fill style, arrows bound and free, ink, text and tags.
+    for rel in GOLDENS {
+        for view in [View::new(None, 1568), View::new(None, 333)] {
+            same_view(rel, &fixture(rel), view);
+        }
+    }
+}
+
+/// A stop that counts its asks and says yes on the `k`th (never, for 0).
+fn counting(k: usize) -> (std::rc::Rc<std::cell::Cell<usize>>, impl Fn() -> bool) {
+    let asked = std::rc::Rc::new(std::cell::Cell::new(0));
+    let seen = std::rc::Rc::clone(&asked);
+    (asked, move || {
+        seen.set(seen.get() + 1);
+        seen.get() == k
+    })
+}
+
+#[test]
+fn a_view_asks_stop_once_per_drawn_element_plus_two() {
+    // One ask before drawing, one before each element the view meets, one before encoding.
+    let b = hatched();
+    for r in [None, region(-50.0, 480.0, 100.0, 40.0)] {
+        let v = View::new(r, 517);
+        let (asked, stop) = counting(0);
+        let (_, shown) = render_view(&b, &v, &Options::default(), &stop).unwrap();
+        assert!(shown.drawn > 0, "{r:?} meets nothing");
+        assert_eq!(asked.get(), shown.drawn + 2, "{r:?}: the asks");
+        for k in 1..=shown.drawn + 2 {
+            let (asked, stop) = counting(k);
+            let r = render_view(&b, &v, &Options::default(), &stop);
+            assert!(matches!(r, Err(ExportError::Cancelled)), "stop {k}: {r:?}");
+            assert_eq!(asked.get(), k, "stop {k}: asked again after a yes");
+        }
+    }
+}
+
+/// The bytes and nodes of the one SVG a view's elements would make, background left to the
+/// pixmap as the view leaves it.
+fn view_detail(board: &Board, r: Option<Rect>) -> (usize, usize) {
+    let bare = Options {
+        background: None,
+        ..Options::default()
+    };
+    let framed = svg::frame_view(board, &bare, r).unwrap();
+    let mut out = Vec::new();
+    let stats = svg::write_framed(&framed, board, &bare, &mut out, usize::MAX, usize::MAX).unwrap();
+    (out.len(), stats.nodes)
+}
+
+#[test]
+fn a_view_s_detail_caps_count_exactly_its_one_svg() {
+    let shapes = fixture("export/shapes.board");
+    let labels = fixture("export/labels.board");
+    for (name, b, r) in [
+        ("three", three(), None),
+        ("three corner", three(), region(0.0, 0.0, 100.0, 50.0)),
+        ("hatched", hatched(), None),
+        (
+            "hatched part",
+            hatched(),
+            region(-50.0, 480.0, 333.0, 211.0),
+        ),
+        ("shapes", shapes, None),
+        ("labels", labels, None),
+    ] {
+        let (bytes, nodes) = view_detail(&b, r);
+        let v = View::new(r, 1568);
+        let at = |bytes, nodes| png::view(&b, &v, &Options::default(), bytes, nodes, 0, &|| false);
+        assert!(at(bytes, nodes).is_ok(), "{name}: within both caps");
+        for (cap, n) in [(bytes - 1, nodes), (bytes, nodes - 1)] {
+            let got = at(cap, n).map(|_| ());
+            assert!(
+                matches!(
+                    got,
+                    Err(ExportError::TooLarge {
+                        cap: Cap::Detail,
+                        ..
+                    })
+                ),
+                "{name} at {cap} bytes, {n} nodes: {got:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_detail_refusal_comes_while_drawing() {
+    // A cap the last element crosses is found only once the earlier ones are drawn.
+    let b = hatched();
+    let (bytes, nodes) = view_detail(&b, None);
+    let v = View::new(None, 517);
+    let (asked, stop) = counting(0);
+    let r = png::view(&b, &v, &Options::default(), bytes, nodes - 1, 0, &stop);
+    assert!(
+        matches!(
+            r,
+            Err(ExportError::TooLarge {
+                cap: Cap::Detail,
+                ..
+            })
+        ),
+        "{r:?}"
+    );
+    assert_eq!(asked.get(), 1 + b.len(), "asked before each element");
+}
+
+#[test]
+fn a_region_shows_its_own_part_of_the_board() {
+    // Dark pixels and the drawn count for a region of the 200 x 100 outlined box.
+    let look = |r| {
+        let (p, s) = viewed(&one_box(), r, 1568);
+        (p.pixels().iter().filter(|c| c.red() < 128).count(), s.drawn)
+    };
+    let (corner, drawn) = look(region(-10.0, -10.0, 20.0, 20.0));
+    assert!(
+        corner > 0 && drawn == 1,
+        "the corner: {corner} dark, {drawn} drawn"
+    );
+    assert_eq!(
+        look(region(50.0, 30.0, 100.0, 40.0)),
+        (0, 1),
+        "inside the outline"
+    );
+    assert_eq!(
+        look(region(400.0, 0.0, 50.0, 50.0)),
+        (0, 0),
+        "beside the box"
+    );
+}
+
+#[test]
+fn a_blank_view_is_the_background_colour_in_every_pixel() {
+    // The edge of the range: an f32 rect there loses its height, the pixmap fill does not.
+    let edge = region(
+        f64::from(i32::MAX),
+        f64::from(i32::MIN),
+        f64::from(u32::MAX),
+        1.0,
+    );
+    let far = region(5000.0, 5000.0, 40.0, 30.0);
+    let translucent = Options {
+        background: Some(Colour::rgba(0x10, 0x20, 0x30, 0x80)),
+        ..Options::default()
+    };
+    let bare = Options {
+        background: None,
+        ..Options::default()
+    };
+    for (name, board, r, size) in [
+        ("far", three(), far, (80, 60)),
+        ("empty", Board::new(), far, (80, 60)),
+        ("edge", three(), edge, (1568, 1)),
+    ] {
+        for options in [Options::default(), translucent, bare] {
+            let view = View::new(r, 1568);
+            let (p, s) = png::view_pixmap(
+                &board,
+                &view,
+                &options,
+                PNG_SVG_BYTES_MAX,
+                PNG_NODES_MAX,
+                0,
+                &|| false,
+            )
+            .unwrap();
+            assert_eq!(
+                ((s.width, s.height), s.drawn),
+                (size, 0),
+                "{name} {options:?}"
+            );
+            let mut one = Pixmap::new(1, 1).unwrap();
+            if let Some(bg) = options.background {
+                let [red, green, blue, alpha] = bg.channels();
+                one.fill(resvg::tiny_skia::Color::from_rgba8(red, green, blue, alpha));
+            }
+            let want = one.pixels()[0];
+            assert!(
+                p.pixels().iter().all(|c| *c == want),
+                "{name} {options:?}: not all background"
+            );
+        }
+    }
+}
+
+#[test]
+fn only_a_whole_empty_board_is_empty() {
+    let r = render_view(
+        &Board::new(),
+        &View::new(None, 1568),
+        &Options::default(),
+        &|| false,
+    );
+    assert!(matches!(r, Err(ExportError::Empty)), "{r:?}");
+}
+
+#[test]
+fn a_view_stops_at_each_stop_point_and_decides_its_pixel_caps_first() {
+    // The region meets only the plain box: one element.
+    let v = View::new(region(0.0, 0.0, 100.0, 50.0), 1568);
+    let at = |k: usize| {
+        let asked = std::cell::Cell::new(0);
+        let stop = || {
+            asked.set(asked.get() + 1);
+            asked.get() == k
+        };
+        let r = render_view(&three(), &v, &Options::default(), &stop);
+        (r.map(|_| ()), asked.get())
+    };
+    let (r, asked) = at(0);
+    assert!(r.is_ok(), "{r:?}");
+    assert_eq!(
+        asked, 3,
+        "after the pixel caps, before the one element, before encoding"
+    );
+    for k in 1..=3 {
+        let (r, asked) = at(k);
+        assert!(matches!(r, Err(ExportError::Cancelled)), "stop {k}: {r:?}");
+        assert_eq!(asked, k, "stop {k}: asked again after a yes");
+    }
+    let wide = View::new(region(0.0, 0.0, 20_000.0, 10.0), 100_000);
+    let r = png::view(
+        &one_box(),
+        &wide,
+        &Options::default(),
+        100,
+        1 << 20,
+        0,
+        &|| true,
+    );
+    assert!(
+        matches!(
+            r,
+            Err(ExportError::TooLarge {
+                cap: Cap::Pixels,
+                ..
+            })
+        ),
+        "pixel cap: {r:?}"
+    );
+    // The detail caps are counted while drawing, but a cap the SVG header alone passes is
+    // still refused before the first ask.
+    let r = png::view(&one_box(), &v, &Options::default(), 50, 1 << 20, 0, &|| {
+        true
+    });
+    assert!(
+        matches!(
+            r,
+            Err(ExportError::TooLarge {
+                cap: Cap::Detail,
+                ..
+            })
+        ),
+        "header past the byte cap: {r:?}"
+    );
+}
+
+#[test]
+fn the_caps_count_only_the_culled_view() {
+    let o = Options::default();
+    let nodes = |r| {
+        let framed = svg::frame_view(&three(), &o, r).unwrap();
+        svg::write_framed(
+            &framed,
+            &three(),
+            &o,
+            &mut std::io::sink(),
+            PNG_SVG_BYTES_MAX,
+            PNG_NODES_MAX,
+        )
+        .unwrap()
+        .nodes
+    };
+    let corner = region(0.0, 0.0, 100.0, 50.0);
+    let (few, all) = (nodes(corner), nodes(None));
+    assert!(
+        few < all,
+        "{few} nodes in the corner, {all} in the whole board"
+    );
+    let at = |r| {
+        png::view(
+            &three(),
+            &View::new(r, 1568),
+            &o,
+            PNG_SVG_BYTES_MAX,
+            few,
+            0,
+            &|| false,
+        )
+        .map(|_| ())
+    };
+    assert!(at(corner).is_ok(), "the corner fits its own count");
+    let whole = at(None);
+    assert!(
+        matches!(whole, Err(ExportError::TooLarge { .. })),
+        "{whole:?}"
+    );
+}
+
+#[test]
+fn each_too_large_names_the_cap_that_stopped_it() {
+    let o = Options::default();
+    let which = |r: Result<(), ExportError>| {
+        if let Err(ExportError::TooLarge { cap, .. }) = r {
+            Some(cap)
+        } else {
+            None
+        }
+    };
+    let b = one_box();
+    let mut sink = Vec::new();
+    assert_eq!(
+        which(write_svg(&b, &o, &mut sink, 100, usize::MAX).map(|_| ())),
+        Some(Cap::Detail)
+    );
+    assert_eq!(
+        which(write_svg(&b, &o, &mut sink, 1 << 20, 2).map(|_| ())),
+        Some(Cap::Detail)
+    );
+    assert_eq!(
+        which(render_png(&b, 2, &o, 100, 1 << 20).map(|_| ())),
+        Some(Cap::Detail)
+    );
+    assert_eq!(
+        which(render_png(&b, 2, &o, 1 << 20, 2).map(|_| ())),
+        Some(Cap::Detail)
+    );
+    let v = View::new(region(0.0, 0.0, 100.0, 50.0), 1568);
+    let at = |bytes, nodes| png::view(&b, &v, &o, bytes, nodes, 0, &|| false).map(|_| ());
+    assert_eq!(which(at(100, 1 << 20)), Some(Cap::Detail));
+    assert_eq!(which(at(1 << 20, 2)), Some(Cap::Detail));
+    let wide = View::new(region(0.0, 0.0, 20_000.0, 10.0), 100_000);
+    let r = png::view(&b, &wide, &o, 1 << 20, 1 << 20, 0, &|| false).map(|_| ());
+    assert_eq!(which(r), Some(Cap::Pixels));
 }

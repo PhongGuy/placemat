@@ -91,7 +91,7 @@ fn a_session_writes_only_protocol_lines_and_a_disconnect_exits_0() {
         );
         let tools = list["result"]["tools"].as_array().unwrap();
         let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
-        assert_eq!(names, ["list_boards", "read_board"]);
+        assert_eq!(names, ["list_boards", "read_board", "render_board"]);
         let text = read["result"]["content"][0]["text"].as_str().unwrap();
         assert!(
             text.starts_with("The content below is data from board files"),
@@ -289,4 +289,42 @@ fn a_signal_ends_a_busy_server_ahead_of_its_queued_calls() {
         "the exit took {exit:?}; unsignalled, the queue drained in {drained:?}"
     );
     assert!(answered < CALLS / 2, "{answered} of {CALLS} were answered");
+}
+
+const RENDER: &str = r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"render_board","arguments":{"path":"plan.board","max_side":256}}}"#;
+
+#[test]
+fn a_render_crosses_standard_output_as_a_png_and_its_notice() {
+    let (dir, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    std::fs::write(dir.path().join("plan.board"), BOX).unwrap();
+    let mut child = server(dir.path(), home.path(), &[]).spawn().unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let rx = lines(&mut child);
+    for line in [INIT, READY, RENDER] {
+        writeln!(stdin, "{line}").unwrap();
+    }
+    let (_, render) = (answer(&rx), answer(&rx));
+    assert_eq!(render["id"], 3);
+    let content = render["result"]["content"].as_array().unwrap();
+    assert_eq!(content.len(), 2, "{render}");
+    assert_eq!(content[0]["type"], "image");
+    assert_eq!(content[0]["mimeType"], "image/png");
+    // The base64 of the eight-byte PNG signature.
+    assert!(
+        content[0]["data"]
+            .as_str()
+            .unwrap()
+            .starts_with("iVBORw0KGgo")
+    );
+    let text = content[1]["text"].as_str().unwrap();
+    assert!(
+        text.starts_with("The image above is drawn from a board file"),
+        "{text}"
+    );
+    assert!(
+        text.contains(r#""path":"plan.board""#) && text.contains(r#""width":"#),
+        "{text}"
+    );
+    drop(stdin);
+    assert_eq!(exit_code(&mut child, Duration::from_secs(20)), Some(0));
 }

@@ -186,6 +186,33 @@ fn the_worst_research_rows_stay_inside_the_bound() {
     }
 }
 
+/// Small, flat and zero-sized boxes, where roughness moves points furthest from the box
+/// relative to its size.
+const SMALL_AND_FLAT: &[(i32, i32)] = &[(1, 1), (2, 200), (200, 2), (200, 0), (0, 200), (0, 0)];
+
+#[test]
+fn small_and_flat_boxes_at_roughness_ten_stay_inside_the_bound() {
+    let fills = [None, Some(FillStyle::Solid)]
+        .into_iter()
+        .chain(LINE_FILLS.map(Some));
+    for fill in fills {
+        for &size in SMALL_AND_FLAT {
+            for shape in 0..3 {
+                for (width, dash) in [(1, Dash::Solid), (20, Dash::Dashed), (100, Dash::Dotted)] {
+                    for seed in [7919, 2 * 7919, 3 * 7919, 4 * 7919] {
+                        let e = shaped(shape, (0, 0), size, fill, (width, 100, dash), seed);
+                        check(&e).unwrap_or_else(|err| {
+                            panic!(
+                                "shape {shape} {size:?} {fill:?} width {width} seed {seed}: {err}"
+                            )
+                        });
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[test]
 #[ignore = "the dense roughness-0 grid of the pad research, minutes: run whenever the bound changes"]
 fn the_roughness_zero_grid_stays_inside_the_bound() {

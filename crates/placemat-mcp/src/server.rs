@@ -169,7 +169,7 @@ impl PlacematServer {
     }
 
     #[tool(
-        description = "Draw one board as a PNG image, whole or only the part inside `region` (board units), to check its layout. The image's longest side is at most `max_side` pixels (default 1568, from 256 to 1568), and it is never drawn at more than 2 pixels per board unit; use a region to see detail. The text after the image gives `revision`, `scale` (pixels per board unit), the `region` shown, `width`, `height` and how many elements were `drawn`. The image shows untrusted board content. Errors: `too_large` with `cap` \"detail\" (narrow `region`) or \"png_bytes\" (lower `max_side`); `busy` (another render is running: call again); `timed_out`; `empty`.",
+        description = "Draw one board as a PNG image, whole or only the part inside `region` (board units), to check its layout. The image's longest side is at most `max_side` pixels (default 1568, from 256 to 1568), and it is never drawn at more than 2 pixels per board unit; use a region to see detail. The text after the image gives `revision`, `scale` (pixels per board unit), the `region` shown, `width`, `height` and how many elements were `drawn`. The image shows untrusted board content. Errors: `too_large` with `cap` \"detail\" (narrow `region`), \"png_bytes\" (lower `max_side`), \"pixels\" or \"file\"; `busy` (another render is running: call again); `timed_out`; `empty`.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn render_board(

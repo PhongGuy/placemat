@@ -50,6 +50,8 @@ jobs:
         id: apt-plan
         timeout-minutes: 5
         run: |
+          # The runner's Microsoft source has failed with 403; nothing here needs it.
+          { grep -rlZ 'packages.microsoft.com' /etc/apt/sources.list.d || true; } | xargs -0r sudo rm -f
           sudo apt-get update
           prefix="apt-debs-$ImageOS-$RUNNER_ARCH-"
           plan=$(apt-get install -s --no-install-recommends $LINUX_BUILD_DEPS $WINDOWS_CROSS_DEPS $SHELL_TEST_DEPS | { grep '^Inst ' || true; } | sha256sum | cut -c1-16)
@@ -172,6 +174,8 @@ jobs:
         id: apt-plan
         timeout-minutes: 5
         run: |
+          # The runner's Microsoft source has failed with 403; nothing here needs it.
+          { grep -rlZ 'packages.microsoft.com' /etc/apt/sources.list.d || true; } | xargs -0r sudo rm -f
           sudo apt-get update
           prefix="apt-debs-$ImageOS-$RUNNER_ARCH-"
           plan=$(apt-get install -s --no-install-recommends $LINUX_BUILD_DEPS mesa-vulkan-drivers | { grep '^Inst ' || true; } | sha256sum | cut -c1-16)

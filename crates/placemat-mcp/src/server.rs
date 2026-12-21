@@ -85,6 +85,18 @@ fn no_null_defaults(schema: &mut schemars::Schema) {
     }
 }
 
+/// `render_board` refuses a region without area, so its schema gives `w` and `h` a minimum of 1;
+/// `read_board` shares the region type and keeps 0.
+fn render_schema(schema: &mut schemars::Schema) {
+    no_null_defaults(schema);
+    for side in ["w", "h"] {
+        let pointer = format!("/properties/region/properties/{side}");
+        if let Some(Value::Object(map)) = schema.pointer_mut(&pointer) {
+            map.insert("minimum".to_owned(), 1.into());
+        }
+    }
+}
+
 /// The arguments of `list_boards`.
 #[derive(Deserialize, JsonSchema)]
 #[schemars(transform = no_null_defaults)]
@@ -117,7 +129,7 @@ struct ReadArgs {
 
 /// The arguments of `render_board`.
 #[derive(Deserialize, JsonSchema)]
-#[schemars(transform = no_null_defaults)]
+#[schemars(transform = render_schema)]
 struct RenderArgs {
     /// The board, relative to the root with `/` separators.
     path: String,

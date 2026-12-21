@@ -108,13 +108,13 @@
             "h": {
               "description": "Height.",
               "format": "uint32",
-              "minimum": 0,
+              "minimum": 1,
               "type": "integer"
             },
             "w": {
               "description": "Width.",
               "format": "uint32",
-              "minimum": 0,
+              "minimum": 1,
               "type": "integer"
             },
             "x": {

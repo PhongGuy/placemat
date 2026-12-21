@@ -176,8 +176,8 @@ async fn an_empty_board_is_empty_whole_and_blank_in_a_region() {
 
 #[tokio::test]
 async fn too_much_detail_is_too_large_for_detail() {
-    // The detail cap is met only after the elements before it are drawn, which an unoptimised
-    // test build takes far longer than the production deadline to do.
+    // The detail cap is met only after the elements before it are drawn, which a test build
+    // takes longer than the production deadline to do.
     let h = Harness::start_with(&[("wordy.board", &wordy())], |o| {
         o.render_deadline(std::time::Duration::from_secs(120))
     })

@@ -80,6 +80,32 @@ opt-level = 3
 [profile.test.package.gpui]
 opt-level = 3
 
+# The render tests rasterise boards up to the detail cap; an optimised rasteriser and its font
+# and path crates keep them short.
+[profile.test.package.resvg]
+opt-level = 3
+
+[profile.test.package.usvg]
+opt-level = 3
+
+[profile.test.package.tiny-skia]
+opt-level = 3
+
+[profile.test.package.tiny-skia-path]
+opt-level = 3
+
+[profile.test.package.roxmltree]
+opt-level = 3
+
+[profile.test.package.svgtypes]
+opt-level = 3
+
+[profile.test.package.ttf-parser]
+opt-level = 3
+
+[profile.test.package.kurbo]
+opt-level = 3
+
 [profile.release]
 strip = true
 lto = "thin"

@@ -8,7 +8,7 @@ use placemat_app::viewer::notice::{
     export_text, progress_text, readonly_text, warning_list,
 };
 use placemat_core::board::{ElementId, End, LoadError, OpenError, SaveError, Warning, save_bytes};
-use placemat_core::export::ExportError;
+use placemat_core::export::{Cap, ExportError};
 
 fn id(s: &str) -> ElementId {
     ElementId::new(s).unwrap()
@@ -322,6 +322,7 @@ fn export_failures_name_the_file_and_what_to_do() {
     let big = text(ExportError::TooLarge {
         width: 20000,
         height: 900,
+        cap: Cap::Pixels,
     });
     assert!(
         big.starts_with("Could not export plan.png: 20000 x 900 px") && big.contains("SVG"),
@@ -337,6 +338,7 @@ fn export_failures_name_the_file_and_what_to_do() {
         &Err(Failure::Export(ExportError::TooLarge {
             width: 1,
             height: 1,
+            cap: Cap::Detail,
         })),
     )
     .unwrap();
@@ -390,7 +392,8 @@ fn only_a_failed_export_is_shown_as_a_failure() {
     assert_eq!(
         kind(ExportError::TooLarge {
             width: 1,
-            height: 1
+            height: 1,
+            cap: Cap::Detail,
         }),
         NoteKind::Failure
     );
@@ -400,18 +403,18 @@ fn only_a_failed_export_is_shown_as_a_failure() {
 fn a_png_stopped_inside_the_pixel_limits_does_not_blame_its_size() {
     // 4000 x 3000 px is inside PNG_SIDE_MAX and PNG_PIXELS_MAX, so a node or byte cap stopped it.
     let p = Path::new("/repo/plan.png");
-    let big = |width, height| {
-        let e = ExportError::TooLarge { width, height };
+    let big = |width, height, cap| {
+        let e = ExportError::TooLarge { width, height, cap };
         export_text(p, Format::Png, &Err(Failure::Export(e))).unwrap()
     };
-    let detailed = big(4000, 3000);
+    let detailed = big(4000, 3000, Cap::Detail);
     assert!(!detailed.contains(" px"), "{detailed}");
     assert!(
         detailed.starts_with("Could not export plan.png: ") && detailed.contains("SVG"),
         "{detailed}"
     );
-    assert!(big(16385, 10).contains("16385 x 10 px"));
-    assert!(big(9000, 9000).contains("9000 x 9000 px"));
+    assert!(big(16385, 10, Cap::Pixels).contains("16385 x 10 px"));
+    assert!(big(9000, 9000, Cap::Pixels).contains("9000 x 9000 px"));
 }
 
 #[test]

@@ -5,8 +5,8 @@ use resvg::tiny_skia::Pixmap;
 use super::png;
 use super::svg::{self, num, sig8};
 use super::{
-    ExportError, Options, PNG_NODES_MAX, PNG_SVG_BYTES_MAX, Stats, View, render_png, render_view,
-    write_svg,
+    Cap, ExportError, Options, PNG_NODES_MAX, PNG_SVG_BYTES_MAX, Stats, View, render_png,
+    render_view, write_svg,
 };
 use crate::board::{
     Board, Boxed, Colour, Element, ElementId, Fill, FillStyle, Kind, Path, Point, Seed, Size, Text,
@@ -55,7 +55,10 @@ fn a_write_past_the_cap_is_too_large() {
         (s.height() + 32.0).ceil() as u32,
     );
     assert!(
-        matches!(r, Err(ExportError::TooLarge { width, height }) if (width, height) == (w, h)),
+        matches!(
+            r,
+            Err(ExportError::TooLarge { width, height, cap: Cap::Detail }) if (width, height) == (w, h)
+        ),
         "{r:?}"
     );
     assert!(
@@ -194,7 +197,10 @@ fn a_png_past_its_svg_cap_is_too_large_in_pixels() {
     let px = |side: f64| (num(side + 32.0).parse::<f64>().unwrap() * 2.0).ceil() as u32;
     let (w, h) = (px(s.width()), px(s.height()));
     assert!(
-        matches!(r, Err(ExportError::TooLarge { width, height }) if (width, height) == (w, h)),
+        matches!(
+            r,
+            Err(ExportError::TooLarge { width, height, cap: Cap::Detail }) if (width, height) == (w, h)
+        ),
         "{r:?}"
     );
 }
@@ -887,4 +893,41 @@ fn the_caps_count_only_the_culled_view() {
         matches!(whole, Err(ExportError::TooLarge { .. })),
         "{whole:?}"
     );
+}
+
+#[test]
+fn each_too_large_names_the_cap_that_stopped_it() {
+    let o = Options::default();
+    let which = |r: Result<(), ExportError>| {
+        if let Err(ExportError::TooLarge { cap, .. }) = r {
+            Some(cap)
+        } else {
+            None
+        }
+    };
+    let b = one_box();
+    let mut sink = Vec::new();
+    assert_eq!(
+        which(write_svg(&b, &o, &mut sink, 100, usize::MAX).map(|_| ())),
+        Some(Cap::Detail)
+    );
+    assert_eq!(
+        which(write_svg(&b, &o, &mut sink, 1 << 20, 2).map(|_| ())),
+        Some(Cap::Detail)
+    );
+    assert_eq!(
+        which(render_png(&b, 2, &o, 100, 1 << 20).map(|_| ())),
+        Some(Cap::Detail)
+    );
+    assert_eq!(
+        which(render_png(&b, 2, &o, 1 << 20, 2).map(|_| ())),
+        Some(Cap::Detail)
+    );
+    let v = View::new(region(0.0, 0.0, 100.0, 50.0), 1568);
+    let at = |bytes, nodes| png::view(&b, &v, &o, bytes, nodes, 0, &|| false).map(|_| ());
+    assert_eq!(which(at(100, 1 << 20)), Some(Cap::Detail));
+    assert_eq!(which(at(1 << 20, 2)), Some(Cap::Detail));
+    let wide = View::new(region(0.0, 0.0, 20_000.0, 10.0), 100_000);
+    let r = png::view(&b, &wide, &o, 1 << 20, 1 << 20, 0, &|| false).map(|_| ());
+    assert_eq!(which(r), Some(Cap::Pixels));
 }

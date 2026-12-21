@@ -2,7 +2,7 @@
 //! past the pixel limits is refused.
 
 use placemat_core::board::{Board, Boxed, Element, ElementId, Kind, Point, Seed, Size, ZKey};
-use placemat_core::export::{self, ExportError, Options, View};
+use placemat_core::export::{self, Cap, ExportError, Options, View};
 use placemat_core::scene::Rect;
 use resvg::tiny_skia::Pixmap;
 
@@ -50,7 +50,7 @@ fn a_view_past_the_pixel_limits_is_too_large() {
             Err(ExportError::TooLarge {
                 width: 40_000,
                 height: 20,
-                ..
+                cap: Cap::Pixels
             })
         ),
         "{r:?}"

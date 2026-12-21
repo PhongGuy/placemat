@@ -7,7 +7,7 @@ use resvg::tiny_skia::{Color, Pixmap, Transform};
 use resvg::usvg;
 
 use super::svg::{self, Framed, written};
-use super::{ExportError, Options, PNG_PIXELS_MAX, PNG_SIDE_MAX, Shown, Stats, View};
+use super::{Cap, ExportError, Options, PNG_PIXELS_MAX, PNG_SIDE_MAX, Shown, Stats, View};
 use crate::board::{Board, Colour};
 use crate::scene::Rect;
 
@@ -140,6 +140,7 @@ fn paint(
     let too_large = || ExportError::TooLarge {
         width: canvas.width,
         height: canvas.height,
+        cap: Cap::Detail,
     };
     let stats = match svg::write_framed(
         framed,
@@ -212,7 +213,11 @@ fn fitted(
         || height > PNG_SIDE_MAX
         || u64::from(width) * u64::from(height) > PNG_PIXELS_MAX
     {
-        return Err(ExportError::TooLarge { width, height });
+        return Err(ExportError::TooLarge {
+            width,
+            height,
+            cap: Cap::Pixels,
+        });
     }
     let shown = Shown {
         scale,
@@ -266,6 +271,7 @@ fn one_render(
             return Err(ExportError::TooLarge {
                 width: canvas.width,
                 height: canvas.height,
+                cap: Cap::Detail,
             });
         }
         Err(e) => return Err(e),
@@ -291,6 +297,7 @@ fn sized(board: &Board, scale: u8, options: &Options) -> Result<(Framed, u32, u3
         return Err(ExportError::TooLarge {
             width: w as u32,
             height: h as u32,
+            cap: Cap::Pixels,
         });
     }
     Ok((framed, w as u32, h as u32))

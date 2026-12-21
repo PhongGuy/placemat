@@ -157,6 +157,16 @@ pub struct Stats {
     pub nodes: usize,
 }
 
+/// Which limit stopped an export.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cap {
+    /// The node cap or the SVG byte cap: too much detail; a smaller region helps.
+    Detail,
+    /// The side or pixel limits of a PNG.
+    Pixels,
+}
+
 /// Why an export failed.
 #[non_exhaustive]
 #[derive(Debug, thiserror::Error)]
@@ -172,6 +182,8 @@ pub enum ExportError {
         width: u32,
         /// The image height, rounded up.
         height: u32,
+        /// The limit that stopped the export.
+        cap: Cap,
     },
     /// Writing the output failed.
     #[error("writing the export failed: {0}")]

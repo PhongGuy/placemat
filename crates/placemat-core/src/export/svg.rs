@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::io::{self, BufWriter, Write};
 
-use super::{ExportError, Options, Stats};
+use super::{Cap, ExportError, Options, Stats};
 use crate::board::{Align, Board, Colour, FontFamily};
 use crate::font::{BundledMeasure, GlyphOp, MISSING_ADVANCE_EM};
 use crate::scene::{
@@ -206,6 +206,7 @@ pub(super) fn write_framed(
         Err(_) if w.over => Err(ExportError::TooLarge {
             width: frame[2].ceil() as u32,
             height: frame[3].ceil() as u32,
+            cap: Cap::Detail,
         }),
         Err(e) => Err(ExportError::Io(e)),
     }

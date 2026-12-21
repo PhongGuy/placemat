@@ -21,7 +21,9 @@ async fn boards_come_breadth_first_in_byte_order_with_their_sizes() {
     let h = Harness::start(&[
         ("b.board", BOX),
         ("a.board", "x"),
-        ("B.board", ""),
+        // Upper case sorts before lower case in byte order. Not `B.board`, which is the same
+        // file as `b.board` on Windows.
+        ("C.board", ""),
         ("x.BOARD", BOX),
         ("readme.md", "x"),
         ("z/a.board", BOX),
@@ -33,7 +35,7 @@ async fn boards_come_breadth_first_in_byte_order_with_their_sizes() {
     let size = BOX.len();
     let want = json!({
         "boards": [
-            {"path": "B.board", "bytes": 0},
+            {"path": "C.board", "bytes": 0},
             {"path": "a.board", "bytes": 1},
             {"path": "b.board", "bytes": size},
             {"path": "x.BOARD", "bytes": size},

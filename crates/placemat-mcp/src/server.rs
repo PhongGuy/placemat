@@ -219,21 +219,16 @@ impl PlacematServer {
             let reason = "region w and h must be at least 1".to_owned();
             return answer(Err(ToolError::InvalidArguments { reason }));
         }
-        // The board is read here, since the open root borrows the server; only the draw moves
-        // to the worker.
+        // A queued call holds only its arguments: the worker opens and reads the board once
+        // it has the permit, on the render's deadline.
         let region = args.region.map(rect);
-        let job = self
-            .root
-            .open()
-            .and_then(|root| render::prepare(&root, &args.path, region, args.max_side));
-        match job {
-            Ok(job) => {
-                let ended =
-                    render::run(job, &self.options.render, Arc::clone(&self.renders), ct).await;
-                render::answer(ended)
-            }
-            Err(error) => answer(Err(error)),
-        }
+        let root = self.root.clone();
+        let prepare = move || {
+            root.open()
+                .and_then(|root| render::prepare(&root, &args.path, region, args.max_side))
+        };
+        let renders = Arc::clone(&self.renders);
+        render::answer(render::run(prepare, &self.options.render, renders, ct).await)
     }
 }
 

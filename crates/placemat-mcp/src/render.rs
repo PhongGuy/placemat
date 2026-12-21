@@ -1,5 +1,5 @@
-//! `render_board`: the board is read on the calling task, then drawn as a PNG on a blocking
-//! worker, one at a time, that gives up at its deadline or when the call is cancelled, and
+//! `render_board`: once the one render permit is free, a blocking worker reads the board and
+//! draws it as a PNG, giving up at its deadline or when the call is cancelled, and the call is
 //! answered as an image and its notice.
 
 use std::sync::Arc;
@@ -154,10 +154,11 @@ impl Default for Limits {
     }
 }
 
-/// Renders `job` once the server's one permit is free, within the deadline, unless the client
-/// cancels. A render abandoned at its deadline keeps the permit until its thread stops.
+/// Once the server's one permit is free, runs `prepare` and renders its job on a blocking
+/// worker, both within the deadline, unless the client cancels. A queued call holds only
+/// `prepare`; a render abandoned at its deadline keeps the permit until its thread stops.
 pub(crate) async fn run(
-    job: Job,
+    prepare: impl FnOnce() -> Result<Job, ToolError> + Send + 'static,
     limits: &Limits,
     permits: Arc<Semaphore>,
     ct: CancellationToken,
@@ -186,7 +187,7 @@ pub(crate) async fn run(
     let png_bytes_max = limits.png_bytes_max;
     let worker = tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        draw(job, png_bytes_max, &stop)
+        draw(prepare().map_err(Failed::Tool)?, png_bytes_max, &stop)
     });
     tokio::select! {
         biased;
@@ -284,7 +285,7 @@ rect "a" {
     }
 
     async fn finish(limits: &Limits, permits: &Arc<Semaphore>, ct: &CancellationToken) -> Ended {
-        let call = run(job(), limits, Arc::clone(permits), ct.clone());
+        let call = run(|| Ok(job()), limits, Arc::clone(permits), ct.clone());
         tokio::time::timeout(HANG, call)
             .await
             .expect("run did not end in time")
@@ -343,7 +344,7 @@ rect "a" {
         let ct = CancellationToken::new();
         let call = tokio::spawn({
             let (permits, ct) = (Arc::clone(&permits), ct.clone());
-            async move { run(job(), &limits, permits, ct).await }
+            async move { run(|| Ok(job()), &limits, permits, ct).await }
         });
         heard.recv().await.unwrap();
         ct.cancel();
@@ -371,7 +372,7 @@ rect "a" {
         let ct = CancellationToken::new();
         let call = tokio::spawn({
             let (permits, ct) = (Arc::clone(&permits), ct.clone());
-            async move { run(job(), &long, permits, ct).await }
+            async move { run(|| Ok(job()), &long, permits, ct).await }
         });
         ct.cancel();
         let ended = tokio::time::timeout(HANG, call).await.unwrap().unwrap();

@@ -52,3 +52,23 @@ async fn a_cancelled_render_holds_the_queue_only_until_its_worker_stops() {
     drop(release);
     assert_eq!(when_free(&h, &args).await.body["drawn"], 1);
 }
+
+#[tokio::test]
+async fn a_queued_call_has_not_read_its_board_when_it_answers_busy() {
+    let (hook, release, mut heard) = gate();
+    let h = Harness::start_with(&[("a.board", BOX)], |o| {
+        o.render_queue_wait(Duration::from_millis(300))
+            .render_stop_hook(hook)
+    })
+    .await;
+    let _held = h
+        .start_call("render_board", json!({"path": "a.board", "max_side": 256}))
+        .await;
+    heard.recv().await.unwrap();
+    // A board that is not there answers not_found once read; busy shows it never was.
+    assert_eq!(
+        h.code("render_board", json!({"path": "nope.board"})).await,
+        "busy"
+    );
+    drop(release);
+}

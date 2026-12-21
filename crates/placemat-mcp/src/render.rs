@@ -225,15 +225,20 @@ pub(crate) fn answer(ended: Ended) -> Result<CallToolResult, ErrorData> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex, mpsc};
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
+    use placemat_core::board::{
+        Board, Boxed, Colour, Element, ElementId, Fill, FillStyle, Kind, Point, Seed, Size,
+    };
     use placemat_core::export::{Cap, ExportError, View};
     use serde_json::json;
     use tokio::sync::Semaphore;
     use tokio_util::sync::CancellationToken;
 
-    use super::{Ended, Failed, Hook, Job, Limits, PNG_BYTES_MAX, refused, run};
+    use super::{Ended, Failed, Hook, Job, Limits, PNG_BYTES_MAX, prepare, refused, run};
+    use crate::beneath::Root;
     use crate::blocking::tests::HANG;
     use crate::error::ToolError;
 
@@ -422,5 +427,187 @@ rect "a" {
             assert_eq!(e.body(), body);
         }
         assert!(matches!(refused(ExportError::Cancelled), Failed::Stopped));
+    }
+
+    /// Elements in a board that every stop test must cut short.
+    const N: usize = 50;
+
+    /// `n` boxes of `side` units stacked at the origin, so all of them fall in the whole-board
+    /// view; cross-hatched ones are the costliest to draw.
+    fn boxes(n: usize, side: i32, hatched: bool, width: u16) -> Board {
+        let mut b = Board::new();
+        for i in 0..n {
+            let mut body = Boxed::new(Point::new(0, 0), Size::new(side, side));
+            if hatched {
+                body.fill = Fill::Colour {
+                    colour: Colour::rgb(0xa5, 0xd8, 0xff),
+                    style: FillStyle::CrossHatch,
+                };
+            }
+            let id = ElementId::new(&format!("w{i:05}")).unwrap();
+            let z = b.next_z().unwrap();
+            let mut e = Element::new(id, Seed::new(1).unwrap(), z, Kind::Rect(body));
+            e.stroke.width = width;
+            b.insert(e).unwrap();
+        }
+        b
+    }
+
+    fn many() -> Job {
+        Job {
+            board: boxes(N, 200, false, 20),
+            ..job()
+        }
+    }
+
+    /// Limits whose hook counts every stop check, reports it on the receiver and holds it
+    /// until the sender is dropped. A gate left shut past the hang guard panics by name.
+    fn counted(
+        deadline: Duration,
+    ) -> (
+        Limits,
+        Arc<AtomicUsize>,
+        mpsc::Sender<()>,
+        tokio::sync::mpsc::UnboundedReceiver<()>,
+    ) {
+        let (open, held) = mpsc::channel::<()>();
+        let held = Mutex::new(held);
+        let (tell, heard) = tokio::sync::mpsc::unbounded_channel();
+        let count = Arc::new(AtomicUsize::new(0));
+        let hook = {
+            let count = Arc::clone(&count);
+            move || {
+                count.fetch_add(1, Ordering::SeqCst);
+                let _ = tell.send(());
+                let waited = held.lock().unwrap().recv_timeout(HANG);
+                if waited == Err(mpsc::RecvTimeoutError::Timeout) {
+                    panic!("the stop gate was never opened");
+                }
+            }
+        };
+        let limits = Limits {
+            deadline,
+            hook: Some(Hook(Arc::new(hook))),
+            ..Limits::default()
+        };
+        (limits, count, open, heard)
+    }
+
+    async fn first_check(heard: &mut tokio::sync::mpsc::UnboundedReceiver<()>) {
+        let reached = tokio::time::timeout(HANG, heard.recv()).await;
+        assert!(
+            matches!(reached, Ok(Some(()))),
+            "the worker never reached a stop check"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_deadline_stops_the_worker_before_it_draws_every_element() {
+        let (limits, count, open, mut heard) = counted(Duration::from_millis(200));
+        let permits = Arc::new(Semaphore::new(1));
+        let call = run(
+            || Ok(many()),
+            &limits,
+            Arc::clone(&permits),
+            CancellationToken::new(),
+        );
+        let ended = tokio::time::timeout(HANG, call)
+            .await
+            .expect("run did not end in time");
+        assert!(matches!(ended, Ended::Answer(Err(ToolError::TimedOut))));
+        first_check(&mut heard).await;
+        drop(open);
+        freed(&permits).await;
+        let checks = count.load(Ordering::SeqCst);
+        assert!(checks < N, "{checks} stop checks for {N} elements");
+    }
+
+    #[tokio::test]
+    async fn a_cancel_stops_the_worker_before_it_draws_every_element() {
+        let (limits, count, open, mut heard) = counted(Duration::from_secs(60));
+        let permits = Arc::new(Semaphore::new(1));
+        let ct = CancellationToken::new();
+        let call = tokio::spawn({
+            let (permits, ct) = (Arc::clone(&permits), ct.clone());
+            async move { run(|| Ok(many()), &limits, permits, ct).await }
+        });
+        first_check(&mut heard).await;
+        ct.cancel();
+        let ended = tokio::time::timeout(HANG, call).await.unwrap().unwrap();
+        assert!(matches!(ended, Ended::Cancelled));
+        drop(open);
+        freed(&permits).await;
+        let checks = count.load(Ordering::SeqCst);
+        assert!(checks < N, "{checks} stop checks for {N} elements");
+    }
+
+    #[tokio::test]
+    async fn a_queued_call_never_prepares_its_board() {
+        let permits = Arc::new(Semaphore::new(1));
+        let _held = Arc::clone(&permits).acquire_owned().await.unwrap();
+        let limits = Limits {
+            queue_wait: Duration::from_millis(100),
+            ..Limits::default()
+        };
+        let prepared = Arc::new(AtomicUsize::new(0));
+        let call = run(
+            {
+                let prepared = Arc::clone(&prepared);
+                move || {
+                    prepared.fetch_add(1, Ordering::SeqCst);
+                    Ok(job())
+                }
+            },
+            &limits,
+            Arc::clone(&permits),
+            CancellationToken::new(),
+        );
+        let ended = tokio::time::timeout(HANG, call).await.unwrap();
+        assert!(matches!(ended, Ended::Answer(Err(ToolError::Busy))));
+        assert_eq!(
+            prepared.load(Ordering::SeqCst),
+            0,
+            "a queued call read its board"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_board_of_heavy_boxes_read_from_disk_stops_soon_after_its_deadline() {
+        const HEAVY: usize = 3000;
+        // The worker stops only between boxes, so a plain stroke at the smallest image side
+        // keeps each box short enough for an unoptimised build.
+        let dir = tempfile::tempdir().unwrap();
+        let text = placemat_core::board::write(&boxes(HEAVY, 4000, true, 20)).unwrap();
+        std::fs::write(dir.path().join("h.board"), text).unwrap();
+        let root = Root::new(std::fs::canonicalize(dir.path()).unwrap());
+        let count = Arc::new(AtomicUsize::new(0));
+        let limits = Limits {
+            deadline: Duration::from_secs(1),
+            hook: Some(Hook(Arc::new({
+                let count = Arc::clone(&count);
+                move || {
+                    count.fetch_add(1, Ordering::SeqCst);
+                }
+            }))),
+            ..Limits::default()
+        };
+        let permits = Arc::new(Semaphore::new(1));
+        let started = Instant::now();
+        let read = move || {
+            root.open()
+                .and_then(|root| prepare(&root, "h.board", None, Some(256)))
+        };
+        let call = run(
+            read,
+            &limits,
+            Arc::clone(&permits),
+            CancellationToken::new(),
+        );
+        let ended = tokio::time::timeout(HANG, call).await.unwrap();
+        assert!(matches!(ended, Ended::Answer(Err(ToolError::TimedOut))));
+        freed(&permits).await;
+        let (spent, checks) = (started.elapsed(), count.load(Ordering::SeqCst));
+        assert!(spent < Duration::from_secs(10), "the worker ran {spent:?}");
+        assert!(checks < HEAVY, "{checks} stop checks for {HEAVY} elements");
     }
 }

@@ -165,7 +165,7 @@ pub(super) fn inserted(
 }
 
 /// Every element `ids` would remove, with its snapshot, plus each surviving arrow bound
-/// to one of them with that end set free where the scene drew it.
+/// to one of them with that end set free at the tip the board resolves it to.
 pub(super) fn deleted(
     board: &Board,
     ids: &[ElementId],

@@ -3,6 +3,7 @@
 
 mod abandon;
 mod arrow_tool;
+mod batch;
 mod bind;
 mod binding;
 #[allow(dead_code)]

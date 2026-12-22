@@ -1,6 +1,8 @@
 //! Editing a loaded board: [`Document`] owns the board, its scene and the selection, applies
 //! [`Edit`]s as single undo steps, and tracks whether the board differs from its saved state.
+//! [`Batch`] applies the same edits to a board alone, with no scene and no undo history.
 
+mod batch;
 mod bind;
 mod change;
 pub mod clip;
@@ -17,6 +19,7 @@ mod tools;
 
 use std::collections::{BTreeMap, BTreeSet};
 
+pub use batch::Batch;
 pub use bind::{BIND_DISTANCE_PX, bind_target, facing_anchors};
 pub use create::{DEFAULT_BOX_SIDE, Style as NewStyle};
 pub use handle::{

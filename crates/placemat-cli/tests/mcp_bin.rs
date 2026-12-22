@@ -390,3 +390,54 @@ fn a_create_leaves_the_board_on_disk_and_read_only_refuses_the_tool() {
         assert_eq!(stderr, "", "{args:?}");
     }
 }
+
+#[cfg(unix)]
+const EDIT: &str = r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"edit_board","arguments":{"path":"plan.board","ops":[{"op":"add","kind":"rect","id":"b","x":400,"y":0},{"op":"connect","from":{"id":"a"},"to":{"id":"b"}}]}}}"#;
+
+#[cfg(unix)]
+#[test]
+fn an_edit_changes_the_board_on_disk_and_read_only_refuses_the_tool() {
+    for (args, written) in [(&[][..], true), (&["--read-only"], false)] {
+        let (dir, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let board = dir.path().join("plan.board");
+        std::fs::write(&board, BOX).unwrap();
+        let mut child = server(dir.path(), home.path(), args).spawn().unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        let rx = lines(&mut child);
+        for line in [INIT, READY, EDIT] {
+            writeln!(stdin, "{line}").unwrap();
+        }
+        let (_, edit) = (answer(&rx), answer(&rx));
+        assert_eq!(edit["id"], 4, "{args:?}");
+        let on_disk = std::fs::read_to_string(&board).unwrap();
+        if written {
+            let text = edit["result"]["content"][0]["text"].as_str().unwrap();
+            assert_ne!(edit["result"]["isError"], true, "{text}");
+            assert!(text.contains(r#""changed":true"#), "{text}");
+            assert!(text.contains(r#""count":3"#), "{text}");
+            assert!(on_disk.contains("rect \"b\""), "{on_disk}");
+            assert!(on_disk.contains("arrow \""), "{on_disk}");
+            // One file, as before: the temporary one was renamed over the board.
+            assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+        } else {
+            // A tool that was never offered is the protocol's error, not a tool answer.
+            assert!(edit.get("result").is_none(), "{edit}");
+            assert!(edit["error"]["code"].is_i64(), "{edit}");
+            assert_eq!(on_disk, BOX, "{args:?}");
+        }
+        drop(stdin);
+        assert_eq!(
+            exit_code(&mut child, Duration::from_secs(20)),
+            Some(0),
+            "{args:?}"
+        );
+        let mut stderr = String::new();
+        child
+            .stderr
+            .take()
+            .unwrap()
+            .read_to_string(&mut stderr)
+            .unwrap();
+        assert_eq!(stderr, "", "{args:?}");
+    }
+}

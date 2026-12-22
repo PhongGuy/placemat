@@ -1,7 +1,7 @@
 //! Choosing the shape an arrow end binds to.
 
 use super::Document;
-use crate::board::{Anchor, ArrowEnd, Element, ElementId, Kind};
+use crate::board::{Anchor, ArrowEnd, Boxed, Element, ElementId, Kind, Point, Size};
 use crate::scene::anchor::{facing, snap};
 use crate::scene::{Rect, TextMeasure};
 
@@ -40,6 +40,15 @@ pub fn facing_anchors(
     m: &dyn TextMeasure,
 ) -> Option<(Anchor, Anchor)> {
     facing(&from.kind, &to.kind, m)
+}
+
+/// The anchor for an arrow between `target` and the free point `at`: the midpoint of the side
+/// of `target` that faces `at`. `None` as in [`facing_anchors`].
+pub fn facing_anchor(target: &Element, at: Point, m: &dyn TextMeasure) -> Option<Anchor> {
+    // The point stands in as a unit box. The target goes first because `facing` breaks a tie
+    // toward the first shape's right side.
+    let point = Kind::Rect(Boxed::new(at, Size::new(1, 1)));
+    facing(&target.kind, &point, m).map(|(anchor, _)| anchor)
 }
 
 /// Whether every bound end of `e` passes [`end_bindable`] against its other end. Anything

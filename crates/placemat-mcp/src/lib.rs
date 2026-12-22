@@ -8,6 +8,8 @@ mod blocking;
 mod confine;
 #[cfg(unix)]
 mod create;
+#[cfg(unix)]
+mod edit;
 mod error;
 mod fence;
 mod read;

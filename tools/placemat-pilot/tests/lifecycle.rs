@@ -3,7 +3,8 @@
 
 mod common;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 
 use common::{Pilot, find_node, fixture, launch_args, launch_with, leaves, node, rect};
 use placemat_core::board::{
@@ -357,6 +358,70 @@ async fn a_clean_board_reloads_after_an_outside_change() {
     std::fs::write(&a, shapes(&["a", "b"])).unwrap();
     let pilot = launched_on(&a).await;
     write_outside(&a, &shapes(&["c"]));
+    pilot
+        .ok(
+            "wait",
+            json!({"target": {"id": ["shape-c"]}, "timeout_ms": 8000}),
+        )
+        .await;
+    title_is(&pilot, "a.board - Placemat").await;
+    assert!(pilot.ok("dialog", json!({})).await.get("dialog").is_none());
+}
+
+/// The `placemat` command line, which `make pilot-check-ci` builds beside the timing app.
+#[cfg(unix)]
+fn placemat_bin() -> PathBuf {
+    let target = std::env::var_os("CARGO_TARGET_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target"));
+    target.join("debug/placemat")
+}
+
+/// One `edit_board` call on `a.board` through `placemat mcp root`, as an AI client makes it:
+/// the handshake, the call, and the call's answer line.
+#[cfg(unix)]
+fn edit_through_mcp(root: &Path, ops: Value) -> Value {
+    use std::io::{BufRead as _, BufReader, Write as _};
+    let mut child = Command::new(placemat_bin())
+        .arg("mcp")
+        .arg(root)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("no placemat binary: `make pilot-check-ci` builds it");
+    let hello = json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+        "protocolVersion": "2025-06-18", "capabilities": {},
+        "clientInfo": {"name": "pilot", "version": "0"}}});
+    let ready = json!({"jsonrpc": "2.0", "method": "notifications/initialized"});
+    let call = json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {
+        "name": "edit_board", "arguments": {"path": "a.board", "ops": ops}}});
+    let mut stdin = child.stdin.take().unwrap();
+    for line in [hello, ready, call] {
+        writeln!(stdin, "{line}").unwrap();
+    }
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    let answer = lines
+        .by_ref()
+        .map(|line| serde_json::from_str::<Value>(&line.unwrap()).unwrap())
+        .find(|line| line["id"] == 2)
+        .expect("the server closed before it answered the edit");
+    drop(stdin);
+    child.wait().unwrap();
+    answer
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_clean_board_reloads_after_an_mcp_edit() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let a = dir.path().join("a.board");
+    std::fs::write(&a, shapes(&["a", "b"])).unwrap();
+    let pilot = launched_on(&a).await;
+    let ops = json!([{"op": "add", "kind": "rect", "id": "c", "x": 800, "y": 0}]);
+    let answer = edit_through_mcp(dir.path(), ops);
+    assert_ne!(answer["result"]["isError"], true, "{answer}");
+    assert!(answer.get("error").is_none(), "{answer}");
     pilot
         .ok(
             "wait",

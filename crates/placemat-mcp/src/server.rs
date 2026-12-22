@@ -96,7 +96,7 @@ impl PlacematServer {
 
 /// Optional fields keep `#[serde(default)]` so they stay out of `required`, which makes
 /// schemars write `"default": null`; strict clients reject that word, so it is removed here.
-fn no_null_defaults(schema: &mut schemars::Schema) {
+pub(crate) fn no_null_defaults(schema: &mut schemars::Schema) {
     let Some(properties) = schema.get_mut("properties").and_then(|p| p.as_object_mut()) else {
         return;
     };
@@ -288,6 +288,32 @@ impl PlacematServer {
         let writes = Arc::clone(&self.writes);
         slot::answer(slot::run(work, &self.options.write, writes, ct).await)
     }
+
+    #[tool(
+        description = "Change one board. `ops` are applied in order and saved in one write, or not at all: the first op that is refused refuses the whole call, and `index` in the error says which op. Each op is an object whose `op` is one of: `add` (`kind` rect, ellipse, diamond, text or line, with `x`, `y`; a text needs `content`, a line needs `to` as a point; a box takes `w` and `h` or fits its `label`), `connect` (an arrow `from` one end `to` another, each end `{\"id\"}`, `{\"id\", \"anchor\"}` or `{\"x\", \"y\"}`), `move` (`ids`, `dx`, `dy`), `place` (`id` at `x`, `y` as `read_board` gives them; `w`, `h` for a rect, ellipse or diamond), `restyle` (`ids` and at least one style field), `label` (`id`, `text`) or `delete` (`ids`). `add` and `connect` take an `id` for the new element, which later ops in the call can use. A field an op does not take is refused, never ignored. The style fields are `stroke_colour`, `width`, `roughness`, `dash`, `fill_colour`, `fill_style`, `start_head` and `end_head`: not the names in `read_board`'s output, which nests them under `stroke`, `fill` and `heads`. An arrow's ends and a line's shape cannot be changed: delete it and make it again. The answer gives the new `revision`, `changed`, `ids` (the id each `add` and `connect` made, null for the other ops), `count` and `warnings`; a call that changes nothing writes nothing. Pass the `revision` from `read_board` as `if_revision`: `conflict` means the file has changed since and nothing was written, so read it again. After `timed_out`, a cancelled call or a lost answer, read the board again before retrying: the edit may have been saved. The first edit of a board that was edited by hand rewrites the whole file in Placemat's own form, loses its comments and answers the warning `normalised`. A board whose file name is longer than 241 bytes cannot be edited: it answers `invalid_path`. Limits: 200 ops a call, 500 ids in one op, 2,000 ids in one call, 64 KiB of `label`, `content` and `text` in one call; the transport refuses a request over 16 MiB as error -32600.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn edit_board(
+        &self,
+        Parameters(args): Parameters<crate::edit::EditArgs>,
+        ct: CancellationToken,
+    ) -> Result<CallToolResult, ErrorData> {
+        // The decoder has no rule for an empty list, so it is refused here.
+        if args.ops.is_empty() {
+            return answer(Err(ToolError::InvalidArguments {
+                reason: "ops is empty".to_owned(),
+            }));
+        }
+        let (root, steps) = (self.root.clone(), self.options.steps.clone());
+        let work =
+            move |stop: &dyn Fn() -> bool| crate::edit::edit_board(&root, &args, &steps, stop);
+        let writes = Arc::clone(&self.writes);
+        slot::answer(slot::run(work, &self.options.write, writes, ct).await)
+    }
 }
 
 #[tool_handler(router = self.tool_router)]
@@ -398,7 +424,7 @@ mod tests {
             .await
             .expect("the tool list was never answered")
             .unwrap();
-        assert_eq!(tools.len(), if cfg!(unix) { 4 } else { 3 });
+        assert_eq!(tools.len(), if cfg!(unix) { 5 } else { 3 });
         release.send(()).unwrap();
         release.send(()).unwrap();
         for call in calls {

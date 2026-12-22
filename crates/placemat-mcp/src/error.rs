@@ -26,12 +26,20 @@ pub(crate) enum ToolError {
     InvalidArguments { reason: String },
     /// The path broke a form rule.
     InvalidPath,
-    /// A cap was passed: "file" for the 16 MiB board cap, or the render cap that tripped.
-    TooLarge { cap: &'static str },
+    /// A cap was passed: "file" for the 16 MiB board cap, a render cap, or an edit call cap;
+    /// `index` is the op at fault, for a cap one op passes alone.
+    TooLarge {
+        cap: &'static str,
+        index: Option<usize>,
+    },
     /// The whole board has nothing to draw.
     Empty,
-    /// The board holds more than a loader limit allows; `limit` is the loader's fixed name.
-    Limit { limit: &'static str },
+    /// The board holds, or op `index` of an edit would make it hold, more than a board limit
+    /// allows; `limit` is the limit's fixed name.
+    Limit {
+        limit: &'static str,
+        index: Option<usize>,
+    },
     /// The board did not load; `at` is the line and column, for `syntax` and `invalid` only.
     LoadFailed {
         class: &'static str,
@@ -47,6 +55,22 @@ pub(crate) enum ToolError {
     /// A write failed; `class` is "denied", "no_space" or "io".
     #[cfg(unix)]
     WriteFailed { class: &'static str },
+    /// Op `index` of an edit broke a rule: `reason` is the fixed word for it, `field` the one
+    /// field at fault, `id` the well-formed id at fault.
+    #[cfg(unix)]
+    InvalidOp {
+        index: usize,
+        reason: &'static str,
+        field: Option<&'static str>,
+        id: Option<String>,
+    },
+    /// The board no longer holds the bytes the edit was checked against; `revision` names the
+    /// file's when it is known.
+    #[cfg(unix)]
+    Conflict { revision: Option<String> },
+    /// The board is of a newer format than this build writes.
+    #[cfg(unix)]
+    BoardReadOnly,
 }
 
 impl ToolError {
@@ -68,9 +92,47 @@ impl ToolError {
             ToolError::WriteFailed { class } => {
                 json!({"error": {"code": "write_failed", "class": class}})
             }
-            ToolError::TooLarge { cap } => json!({"error": {"code": "too_large", "cap": cap}}),
+            #[cfg(unix)]
+            ToolError::InvalidOp {
+                index,
+                reason,
+                field,
+                id,
+            } => {
+                let mut error = json!({"code": "invalid_op", "index": index, "reason": reason});
+                if let Some(field) = field {
+                    error["field"] = json!(field);
+                }
+                if let Some(id) = id {
+                    error["id"] = json!(id);
+                }
+                json!({"error": error})
+            }
+            #[cfg(unix)]
+            ToolError::Conflict { revision } => {
+                let mut error = json!({"code": "conflict"});
+                if let Some(revision) = revision {
+                    error["revision"] = json!(revision);
+                }
+                json!({"error": error})
+            }
+            #[cfg(unix)]
+            ToolError::BoardReadOnly => json!({"error": {"code": "board_read_only"}}),
+            ToolError::TooLarge { cap, index } => {
+                let mut error = json!({"code": "too_large", "cap": cap});
+                if let Some(index) = index {
+                    error["index"] = json!(index);
+                }
+                json!({"error": error})
+            }
             ToolError::Empty => json!({"error": {"code": "empty"}}),
-            ToolError::Limit { limit } => json!({"error": {"code": "limit", "limit": limit}}),
+            ToolError::Limit { limit, index } => {
+                let mut error = json!({"code": "limit", "limit": limit});
+                if let Some(index) = index {
+                    error["index"] = json!(index);
+                }
+                json!({"error": error})
+            }
             ToolError::LoadFailed { class, at: None } => {
                 json!({"error": {"code": "load_failed", "class": class}})
             }
@@ -95,7 +157,7 @@ impl From<OpenError> for ToolError {
                 class: "io",
                 at: None,
             },
-            OpenError::TooLarge => ToolError::TooLarge { cap: "file" },
+            OpenError::TooLarge => FILE_TOO_LARGE,
             OpenError::Load(load) => load.into(),
             _ => LATER,
         }
@@ -105,8 +167,8 @@ impl From<OpenError> for ToolError {
 impl From<LoadError> for ToolError {
     fn from(error: LoadError) -> Self {
         let class = match error {
-            LoadError::TooLarge => return ToolError::TooLarge { cap: "file" },
-            LoadError::OverLimit { limit, .. } => return ToolError::Limit { limit },
+            LoadError::TooLarge => return FILE_TOO_LARGE,
+            LoadError::OverLimit { limit, .. } => return ToolError::Limit { limit, index: None },
             LoadError::NotUtf8 => "not_utf8",
             LoadError::NotABoard => "not_a_board",
             LoadError::Newer { .. } => "newer",
@@ -127,6 +189,12 @@ impl From<LoadError> for ToolError {
         ToolError::LoadFailed { class, at: None }
     }
 }
+
+/// A board over the 16 MiB file cap, whether found on reading or on writing it.
+pub(crate) const FILE_TOO_LARGE: ToolError = ToolError::TooLarge {
+    cap: "file",
+    index: None,
+};
 
 /// What a failure the core adds after this server was written answers.
 const LATER: ToolError = ToolError::LoadFailed {

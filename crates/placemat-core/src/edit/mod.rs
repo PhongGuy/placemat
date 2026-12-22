@@ -20,7 +20,7 @@ mod tools;
 use std::collections::{BTreeMap, BTreeSet};
 
 pub use batch::Batch;
-pub use bind::{BIND_DISTANCE_PX, bind_target, facing_anchors};
+pub use bind::{BIND_DISTANCE_PX, bind_target, facing_anchor, facing_anchors};
 pub use create::{DEFAULT_BOX_SIDE, Style as NewStyle};
 pub use handle::{
     EDGE_HANDLE_MIN_PX, Geometry, Handle, LineEnd, OUTLINE_GAP_PX, handle_at, handles,

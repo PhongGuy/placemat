@@ -48,16 +48,29 @@ fn is_gone(errno: Errno) -> bool {
     )
 }
 
+/// What a failed open or read of the board answers: the write side's codes, never a failed
+/// load, since nothing was loaded.
+fn unread(errno: Errno) -> ToolError {
+    if is_gone(errno) {
+        ToolError::NotFound
+    } else {
+        ToolError::WriteFailed {
+            class: Class::of(errno).as_str(),
+        }
+    }
+}
+
 impl Parent {
     /// Reads the board `name` here, capped as every board read is, keeping its mode.
     pub(crate) fn read(&self, name: &str) -> Result<Original, ToolError> {
-        let file = match openat(&self.handle, name, FILE, Mode::empty()) {
-            Ok(file) => file,
-            Err(errno) if is_gone(errno) => return Err(ToolError::NotFound),
-            Err(errno) => return Err(OpenError::Io(errno.into()).into()),
-        };
-        let stat = fstat(&file).map_err(|errno| OpenError::Io(errno.into()))?;
-        let (bytes, _) = board::read_bytes(File::from(file))?;
+        let file = openat(&self.handle, name, FILE, Mode::empty()).map_err(unread)?;
+        let stat = fstat(&file).map_err(unread)?;
+        let (bytes, _) = board::read_bytes(File::from(file)).map_err(|error| match error {
+            OpenError::Io(io) => unread(Errno::from_io_error(&io).unwrap_or(Errno::IO)),
+            other @ (OpenError::NotAFile | OpenError::TooLarge | OpenError::Load(_) | _) => {
+                other.into()
+            }
+        })?;
         Ok(Original {
             bytes,
             // Only the permission bits: setuid and setgid must not pass to a file the server owns.

@@ -22,7 +22,7 @@ fn assert_flat(schema: &Value, tool: &str) {
     match schema {
         Value::Object(map) => {
             for (key, value) in map {
-                let banned = ["$ref", "$defs", "anyOf", "oneOf", "default"];
+                let banned = ["$ref", "$defs", "anyOf", "oneOf", "allOf", "default"];
                 assert!(!banned.contains(&key.as_str()), "{tool}: {key} in {schema}");
                 assert!(
                     key != "type" || value.is_string(),
@@ -49,10 +49,14 @@ async fn every_tool_is_listed_with_its_hints_and_a_flat_schema() {
     assert_eq!(names, TOOLS);
     for tool in &tools {
         let name = tool["name"].as_str().unwrap();
-        let hints = if name == "create_board" {
-            json!({"readOnlyHint": false, "destructiveHint": false, "openWorldHint": false})
-        } else {
-            json!({"readOnlyHint": true, "openWorldHint": false})
+        let hints = match name {
+            "create_board" => {
+                json!({"readOnlyHint": false, "destructiveHint": false, "openWorldHint": false})
+            }
+            "edit_board" => {
+                json!({"readOnlyHint": false, "destructiveHint": true, "openWorldHint": false})
+            }
+            _ => json!({"readOnlyHint": true, "openWorldHint": false}),
         };
         assert_eq!(tool["annotations"], hints, "{name}");
         assert!(tool.get("outputSchema").is_none(), "{name}");
@@ -139,7 +143,13 @@ async fn assert_golden(h: &Harness, file: &str) {
 
 /// The tools a server started without `--read-only` lists, in the order it lists them.
 const TOOLS: &[&str] = if cfg!(unix) {
-    &["create_board", "list_boards", "read_board", "render_board"]
+    &[
+        "create_board",
+        "edit_board",
+        "list_boards",
+        "read_board",
+        "render_board",
+    ]
 } else {
     &["list_boards", "read_board", "render_board"]
 };
@@ -166,6 +176,149 @@ async fn create_board_takes_one_path_and_says_what_to_do_after_a_lost_answer() {
         "root_unavailable",
     ] {
         assert!(description.contains(word), "{word}");
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn edit_board_takes_one_flat_op_object_that_is_closed_at_every_level() {
+    let h = Harness::start(&[]).await;
+    let tools = h.tools().await;
+    let edit = tools.iter().find(|t| t.name == "edit_board").unwrap();
+    let schema = Value::Object(edit.input_schema.as_ref().clone());
+    assert_flat(&schema, "edit_board");
+    assert_eq!(schema["required"], json!(["path", "ops"]));
+    assert_eq!(schema["properties"].as_object().unwrap().len(), 3);
+    assert_eq!(schema["properties"]["if_revision"]["type"], "string");
+    let ops = &schema["properties"]["ops"];
+    assert_eq!(
+        (&ops["minItems"], &ops["maxItems"]),
+        (&json!(1), &json!(200))
+    );
+    let op = &ops["items"];
+    assert_eq!(op["type"], "object");
+    assert_eq!(op["required"], json!(["op"]));
+    let fields = op["properties"].as_object().unwrap();
+    assert_eq!(fields.len(), 23, "{:?}", fields.keys().collect::<Vec<_>>());
+    // Closed: a key from outside the schema is the decoder's to refuse, at each level.
+    let (from, to) = (&fields["from"], &fields["to"]);
+    for (level, object) in [
+        ("arguments", &schema),
+        ("op", op),
+        ("from", from),
+        ("to", to),
+    ] {
+        assert_eq!(object["additionalProperties"], false, "{level}");
+    }
+    // Every enum is a plain list of words, with no description per word.
+    let words = |field: &str| json!({"type": "string", "enum": fields[field]["enum"]});
+    let enums = [
+        (
+            "op",
+            json!([
+                "add", "connect", "move", "place", "restyle", "label", "delete"
+            ]),
+        ),
+        (
+            "kind",
+            json!(["rect", "ellipse", "diamond", "text", "line"]),
+        ),
+        ("dash", json!(["solid", "dashed", "dotted"])),
+        (
+            "fill_style",
+            json!(["hachure", "cross-hatch", "solid", "zigzag"]),
+        ),
+        (
+            "start_head",
+            json!(["none", "arrow", "triangle", "bar", "dot"]),
+        ),
+        (
+            "end_head",
+            json!(["none", "arrow", "triangle", "bar", "dot"]),
+        ),
+    ];
+    for (field, want) in enums {
+        assert_eq!(fields[field]["enum"], want, "{field}");
+        let mut bare = fields[field].clone();
+        bare.as_object_mut().unwrap().remove("description");
+        assert_eq!(bare, words(field), "{field}");
+    }
+    // The hints a client may check; the server's own rules are what refuse.
+    let ids = &fields["ids"];
+    assert_eq!(
+        (&ids["minItems"], &ids["maxItems"]),
+        (&json!(1), &json!(500))
+    );
+    assert_eq!(ids["items"]["type"], "string");
+    for side in ["w", "h"] {
+        assert_eq!(fields[side]["minimum"], 1, "{side}");
+    }
+    for (field, max) in [("width", 100), ("roughness", 10)] {
+        assert_eq!(fields[field]["type"], "number", "{field}");
+        assert_eq!(fields[field]["minimum"], 0, "{field}");
+        assert_eq!(fields[field]["maximum"], max, "{field}");
+    }
+    assert!(from.get("required").is_none(), "{from}");
+    let mut end: Vec<&String> = from["properties"].as_object().unwrap().keys().collect();
+    end.sort();
+    assert_eq!(end, ["anchor", "id", "x", "y"]);
+    let anchor = &from["properties"]["anchor"];
+    assert_eq!(anchor["items"]["type"], "number");
+    assert_eq!(
+        (&anchor["minItems"], &anchor["maxItems"]),
+        (&json!(2), &json!(2))
+    );
+    // A description on every field, since the words are documented nowhere else.
+    for (name, field) in fields {
+        assert!(field["description"].is_string(), "{name}");
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn edit_board_says_what_a_model_must_know_before_it_edits() {
+    let h = Harness::start(&[]).await;
+    let tools = h.tools().await;
+    let edit = tools.iter().find(|t| t.name == "edit_board").unwrap();
+    let description = edit.description.as_deref().unwrap();
+    for word in [
+        // All or nothing, in order, and a stray field is refused.
+        "in order",
+        "or not at all",
+        "`index`",
+        "refused, never ignored",
+        // The names that differ from `read_board`'s output.
+        "`stroke_colour`",
+        "`fill_colour`",
+        "`start_head`",
+        "`stroke`, `fill` and `heads`",
+        // The revision, and what to do when the outcome is unknown.
+        "`if_revision`",
+        "`conflict`",
+        "`timed_out`",
+        "cancelled",
+        "lost answer",
+        "read the board again",
+        // What the first edit of a hand-edited board does.
+        "rewrites the whole file",
+        "loses its comments",
+        "`normalised`",
+        // The limits, the board that cannot be edited among them.
+        "241 bytes",
+        "cannot be edited",
+        "200 ops",
+        "500 ids",
+        "2,000 ids",
+        "64 KiB",
+        "16 MiB",
+        "-32600",
+    ] {
+        assert!(description.contains(word), "{word}");
+    }
+    for op in [
+        "add", "connect", "move", "place", "restyle", "label", "delete",
+    ] {
+        assert!(description.contains(&format!("`{op}`")), "{op}");
     }
 }
 

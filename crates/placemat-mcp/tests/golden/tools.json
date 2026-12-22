@@ -1,5 +1,27 @@
 [
   {
+    "name": "create_board",
+    "description": "Make a new, empty board at `path`, a path relative to the root that ends in `.board` and has at most 16 parts; folders on the way that are missing are made. Nothing is ever replaced: `exists` means something already has that name, and it can be an entry `list_boards` does not show, such as a link or a folder. The answer gives the `path` and the `revision` that `read_board` will return for it; `unconfirmed: true` means the board is whole but the system could not confirm it is safely on disk. One write runs at a time: `busy` means another write held the turn for 10 seconds, so call again. After `timed_out`, a cancelled call or a lost answer the board may still have been made: call again, and `exists` then means the first call landed. `write_failed` says why in `class`: `denied`, `no_space` or `io`.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "path": {
+          "description": "Where the new board goes, relative to the root with `/` separators; it must end in `.board`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
     "name": "list_boards",
     "description": "List the .board files under the root folder, or under `under`: each board's path relative to the root and its size in bytes, at most 500 boards and 64 KiB of JSON. `truncated: true` means a limit left boards out or folders unread: pass `under` with a folder nearer the boards to see the rest. One folder that is over a limit by itself cannot be listed whole.",
     "inputSchema": {

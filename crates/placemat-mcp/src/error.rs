@@ -43,11 +43,9 @@ pub(crate) enum ToolError {
     Busy,
     /// Something is at the name a create was to make.
     #[cfg(unix)]
-    #[cfg_attr(not(test), expect(dead_code, reason = "create_board, wired in Task 6"))]
     Exists,
     /// A write failed; `class` is "denied", "no_space" or "io".
     #[cfg(unix)]
-    #[cfg_attr(not(test), expect(dead_code, reason = "create_board, wired in Task 6"))]
     WriteFailed { class: &'static str },
 }
 

@@ -7,7 +7,6 @@ mod beneath;
 mod blocking;
 mod confine;
 #[cfg(unix)]
-#[cfg_attr(not(test), expect(dead_code, reason = "create_board, wired in Task 6"))]
 mod create;
 mod error;
 mod fence;
@@ -16,7 +15,6 @@ mod render;
 mod server;
 mod shape;
 #[cfg(unix)]
-#[cfg_attr(not(test), expect(dead_code, reason = "create_board, wired in Task 6"))]
 mod slot;
 mod walk;
 

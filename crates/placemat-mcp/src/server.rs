@@ -1,5 +1,5 @@
 //! The MCP server: the handshake that names it and warns the client about board content, and
-//! the three read-only tools with their arguments.
+//! the tools with their arguments.
 
 use std::sync::Arc;
 
@@ -26,6 +26,8 @@ use crate::error::{ToolError, answer, standard};
 use crate::fence::{IMAGES, NOTICE, caught};
 use crate::read::Query;
 use crate::render;
+#[cfg(unix)]
+use crate::slot;
 
 /// Serves the boards under one root. On Unix that is the folder found there when the server was
 /// built, and no other that takes its place. Every call reads the disk afresh.
@@ -36,6 +38,9 @@ pub struct PlacematServer {
     root: Root,
     /// The one render slot, shared by every clone of the server.
     renders: Arc<Semaphore>,
+    /// The one write slot, shared by every clone of the server.
+    #[cfg(unix)]
+    writes: Arc<Semaphore>,
     tool_router: ToolRouter<Self>,
     /// Shared by every clone, so the cap holds across the whole session.
     reads: Arc<Semaphore>,
@@ -48,12 +53,31 @@ impl PlacematServer {
     pub fn new(options: McpOptions) -> Self {
         PlacematServer {
             root: Root::new(options.root().to_path_buf()),
+            tool_router: Self::routes(&options),
             options,
             renders: Arc::new(Semaphore::new(1)),
-            tool_router: Self::tool_router(),
+            #[cfg(unix)]
+            writes: Arc::new(Semaphore::new(1)),
             reads: Arc::new(Semaphore::new(READS_MAX)),
             hook: None,
         }
+    }
+
+    /// The tools this session offers: the ones that read, and on Unix the ones that write
+    /// unless read-only serving was asked for.
+    #[cfg(unix)]
+    fn routes(options: &McpOptions) -> ToolRouter<Self> {
+        let mut router = Self::tool_router();
+        if !options.read_only {
+            router += Self::write_router();
+        }
+        router
+    }
+
+    /// The tools this session offers. Nothing writes here yet, whatever was asked for.
+    #[cfg(not(unix))]
+    fn routes(_options: &McpOptions) -> ToolRouter<Self> {
+        Self::tool_router()
     }
 
     /// The options it was started with.
@@ -143,6 +167,14 @@ struct RenderArgs {
     max_side: Option<u32>,
 }
 
+/// The arguments of `create_board`.
+#[cfg(unix)]
+#[derive(Deserialize, JsonSchema)]
+struct CreateArgs {
+    /// Where the new board goes, relative to the root with `/` separators; it must end in `.board`.
+    path: String,
+}
+
 /// A rectangle in board units, written inline so the schema holds no reference.
 #[derive(Deserialize, JsonSchema)]
 #[schemars(inline)]
@@ -229,6 +261,32 @@ impl PlacematServer {
         };
         let renders = Arc::clone(&self.renders);
         render::answer(render::run(prepare, &self.options.render, renders, ct).await)
+    }
+}
+
+#[cfg(unix)]
+#[tool_router(router = write_router)]
+impl PlacematServer {
+    #[tool(
+        description = "Make a new, empty board at `path`, a path relative to the root that ends in `.board` and has at most 16 parts; folders on the way that are missing are made. Nothing is ever replaced: `exists` means something already has that name, and it can be an entry `list_boards` does not show, such as a link or a folder. The answer gives the `path` and the `revision` that `read_board` will return for it; `unconfirmed: true` means the board is whole but the system could not confirm it is safely on disk. One write runs at a time: `busy` means another write held the turn for 10 seconds, so call again. After `timed_out`, a cancelled call or a lost answer the board may still have been made: call again, and `exists` then means the first call landed. After `root_unavailable` a board may remain at a path inside the root if its folder was moved while the call ran. `write_failed` says why in `class`: `denied`, `no_space` or `io`.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            open_world_hint = false
+        )
+    )]
+    async fn create_board(
+        &self,
+        Parameters(args): Parameters<CreateArgs>,
+        ct: CancellationToken,
+    ) -> Result<CallToolResult, ErrorData> {
+        let (root, steps) = (self.root.clone(), self.options.steps.clone());
+        let work = move |stop: &dyn Fn() -> bool| {
+            let note = |line| crate::create::note_to(&mut std::io::stderr(), line);
+            crate::create::create_board(&root, &args.path, &steps, stop, &note)
+        };
+        let writes = Arc::clone(&self.writes);
+        slot::answer(slot::run(work, &self.options.write, writes, ct).await)
     }
 }
 
@@ -340,7 +398,7 @@ mod tests {
             .await
             .expect("the tool list was never answered")
             .unwrap();
-        assert_eq!(tools.len(), 3);
+        assert_eq!(tools.len(), if cfg!(unix) { 4 } else { 3 });
         release.send(()).unwrap();
         release.send(()).unwrap();
         for call in calls {

@@ -92,7 +92,7 @@ pub enum Command {
         /// The folder whose boards are served; the current folder when not given.
         #[arg(value_name = "ROOT", value_hint = clap::ValueHint::DirPath)]
         root: Option<OsString>,
-        /// Accepted for the version that edits; this one only reads.
+        /// Offer only the tools that read: without it, the tools that write are offered too.
         #[arg(long)]
         read_only: bool,
     },

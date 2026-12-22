@@ -432,7 +432,12 @@ fn help_lists_mcp_and_its_own_help_names_the_root_and_the_exit_codes() {
         assert_eq!(help.kind(), ErrorKind::DisplayHelp, "{row:?}");
         assert_eq!(help.exit_code(), 0, "{row:?}");
         let text = help.to_string();
-        for part in ["[ROOT]", "--read-only", MCP_EXIT_CODES] {
+        for part in [
+            "[ROOT]",
+            "--read-only",
+            "the tools that write",
+            MCP_EXIT_CODES,
+        ] {
             assert!(text.contains(part), "{part} is missing:\n{text}");
         }
         assert!(!text.contains("Not available"), "{text}");

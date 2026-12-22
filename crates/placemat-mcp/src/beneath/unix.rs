@@ -15,6 +15,11 @@ use super::Kept;
 use crate::confine::{component_ok, is_board_name};
 use crate::error::ToolError;
 
+mod write;
+
+pub use write::Step;
+pub(crate) use write::{Missing, Refused, Removal, Steps};
+
 /// How the root and every folder under it is opened.
 const FOLDER: OFlags = OFlags::RDONLY
     .union(OFlags::DIRECTORY)

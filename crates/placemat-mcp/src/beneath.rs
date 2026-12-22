@@ -9,7 +9,9 @@ mod unix;
 #[cfg(not(unix))]
 pub(crate) use by_path::{OpenRoot, Root};
 #[cfg(unix)]
-pub(crate) use unix::{OpenRoot, Root};
+pub use unix::Step as WriteStep;
+#[cfg(unix)]
+pub(crate) use unix::{Missing, OpenRoot, Refused, Removal, Root, Steps};
 
 /// A folder entry worth keeping: a board with its length, or a folder to look into.
 #[derive(Debug, PartialEq, Eq)]

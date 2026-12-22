@@ -10,6 +10,10 @@
 
 mod common;
 mod confine;
+#[cfg(unix)]
+mod create;
+#[cfg(unix)]
+mod create_queue;
 mod list;
 mod pages;
 mod queue;

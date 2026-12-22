@@ -16,6 +16,12 @@ pub(crate) const MOVED_OUT: &str = "could not confirm the folder is still inside
 /// Said on standard error when the file a failed create made could not be removed.
 pub(crate) const NOT_REMOVED: &str = "could not remove the file a failed create made";
 
+/// Writes one fixed line to `out`, dropping a failed write: a closed standard error must never
+/// unwind a write that has already touched the disk.
+pub(crate) fn note_to(out: &mut dyn std::io::Write, line: &'static str) {
+    let _ = writeln!(out, "placemat: {line}");
+}
+
 /// What a refused walk or create answers.
 fn refused(why: Refused) -> ToolError {
     match why {
@@ -65,8 +71,10 @@ pub(crate) fn create_board(
     // far to tell, has the board taken back. Either way the path no longer names it.
     if !open.still_at(folders, &parent) {
         if !open.holds(&parent) {
+            // Taken back first, so a note that fails cannot leave the board outside the root.
+            let removal = parent.remove_made(name, &made);
             note(MOVED_OUT);
-            if parent.remove_made(name, &made) == Removal::Failed {
+            if removal == Removal::Failed {
                 note(NOT_REMOVED);
             }
         }
@@ -317,6 +325,49 @@ mod tests {
         assert_eq!(error(got), json!({"code": "root_unavailable"}));
         assert!(outside.join("sub/new.board").exists());
         assert_eq!(notes, [MOVED_OUT, NOT_REMOVED]);
+    }
+
+    #[test]
+    fn a_board_moved_out_is_taken_back_before_the_note_even_when_the_note_fails() {
+        let (_keep, root, outside) = dirs();
+        let (from, to) = (root.join("sub"), outside.join("sub"));
+        let steps = at_confirm(move || std::fs::rename(&from, &to).unwrap());
+        let left = outside.join("sub/new.board");
+        let seen = Mutex::new(Vec::new());
+        let note = |line| seen.lock().unwrap().push((line, left.exists()));
+        let got = create_board(&Root::new(root), "sub/new.board", &steps, &never, &note);
+        assert_eq!(error(got), json!({"code": "root_unavailable"}));
+        assert_eq!(seen.into_inner().unwrap(), [(MOVED_OUT, false)]);
+        // A note that fails by unwinding must not keep the board outside the root.
+        let (_keep, root, outside) = dirs();
+        let (from, to) = (root.join("sub"), outside.join("sub"));
+        let steps = at_confirm(move || std::fs::rename(&from, &to).unwrap());
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let note = |_: &'static str| panic!("standard error is closed");
+            create_board(&Root::new(root), "sub/new.board", &steps, &never, &note)
+        }));
+        assert!(unwound.is_err());
+        assert!(
+            !outside.join("sub/new.board").exists(),
+            "the board was left outside"
+        );
+    }
+
+    #[test]
+    fn a_note_on_a_closed_stream_is_dropped_without_unwinding() {
+        struct Closed;
+        impl std::io::Write for Closed {
+            fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+                Err(std::io::ErrorKind::BrokenPipe.into())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Err(std::io::ErrorKind::BrokenPipe.into())
+            }
+        }
+        super::note_to(&mut Closed, MOVED_OUT);
+        let mut open = Vec::new();
+        super::note_to(&mut open, MOVED_OUT);
+        assert_eq!(open, format!("placemat: {MOVED_OUT}\n").as_bytes());
     }
 
     #[test]

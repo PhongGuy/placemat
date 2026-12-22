@@ -282,7 +282,7 @@ impl PlacematServer {
     ) -> Result<CallToolResult, ErrorData> {
         let (root, steps) = (self.root.clone(), self.options.steps.clone());
         let work = move |stop: &dyn Fn() -> bool| {
-            let note = |line: &'static str| eprintln!("placemat: {line}");
+            let note = |line| crate::create::note_to(&mut std::io::stderr(), line);
             crate::create::create_board(&root, &args.path, &steps, stop, &note)
         };
         let writes = Arc::clone(&self.writes);

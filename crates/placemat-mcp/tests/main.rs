@@ -20,6 +20,8 @@ mod edit;
 mod edit_commit;
 #[cfg(unix)]
 mod edit_limits;
+#[cfg(unix)]
+mod edit_warnings;
 mod list;
 mod pages;
 mod queue;

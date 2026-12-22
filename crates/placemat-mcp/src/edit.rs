@@ -7,7 +7,7 @@ mod ops;
 #[cfg(test)]
 mod tests;
 
-use placemat_core::board::{self, Access, WriteError};
+use placemat_core::board::{self, Access, Loaded, Warning, WriteError};
 use serde_json::{Value, json};
 
 pub(crate) use args::EditArgs;
@@ -68,15 +68,16 @@ pub(crate) fn edit_board(
     if matches!(loaded.access, Access::ReadOnly { .. }) {
         return Err(ToolError::BoardReadOnly.into());
     }
+    let warnings = warnings(&loaded, &original.bytes);
     let edited = ops::apply_all(loaded, &args.ops, stop)?;
     let board = edited.batch.into_board();
-    let answer = |revision: String| {
+    let answer = |revision: String, warnings: Vec<Value>| {
         json!({"path": path, "revision": revision, "changed": edited.changed,
-               "ids": edited.ids, "count": board.len(), "warnings": []})
+               "ids": edited.ids, "count": board.len(), "warnings": warnings})
     };
     // A call that changed nothing leaves the file as it was, even one Placemat would rewrite.
     if !edited.changed {
-        return Ok(answer(read_revision));
+        return Ok(answer(read_revision, Vec::new()));
     }
     let text = board::write(&board).map_err(|error| match error {
         WriteError::TooLarge { .. } => FILE_TOO_LARGE,
@@ -98,11 +99,37 @@ pub(crate) fn edit_board(
     if !open.still_at(folders, &parent) {
         return Err(ToolError::RootUnavailable.into());
     }
-    let mut body = answer(read::revision(text.as_bytes()));
+    let mut body = answer(read::revision(text.as_bytes()), warnings);
     if unconfirmed {
         body["unconfirmed"] = json!(true);
     }
     Ok(body)
+}
+
+/// What a write of `loaded` will tell the caller: `normalised` when Placemat's own form of the
+/// board differs from the bytes read, then `repaired` with the count of the load's repairs.
+fn warnings(loaded: &Loaded, read: &[u8]) -> Vec<Value> {
+    let mut warnings = Vec::new();
+    if !board::write(&loaded.board).is_ok_and(|text| text.as_bytes() == read) {
+        warnings.push(json!({"code": "normalised"}));
+    }
+    let repaired = loaded
+        .warnings
+        .iter()
+        .filter(|warning| {
+            matches!(
+                warning,
+                Warning::DanglingBinding { .. }
+                    | Warning::DuplicateId { .. }
+                    | Warning::SeedClamped { .. }
+                    | Warning::InvalidZ { .. }
+            )
+        })
+        .count();
+    if repaired > 0 {
+        warnings.push(json!({"code": "repaired", "count": repaired}));
+    }
+    warnings
 }
 
 /// Refuses a call over one of its caps, checked in the order `ops`, `ids`, `id_refs`, `text`.

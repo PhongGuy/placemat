@@ -274,6 +274,54 @@ async fn edit_board_takes_one_flat_op_object_that_is_closed_at_every_level() {
     }
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn edit_board_says_what_a_model_must_know_before_it_edits() {
+    let h = Harness::start(&[]).await;
+    let tools = h.tools().await;
+    let edit = tools.iter().find(|t| t.name == "edit_board").unwrap();
+    let description = edit.description.as_deref().unwrap();
+    for word in [
+        // All or nothing, in order, and a stray field is refused.
+        "in order",
+        "or not at all",
+        "`index`",
+        "refused, never ignored",
+        // The names that differ from `read_board`'s output.
+        "`stroke_colour`",
+        "`fill_colour`",
+        "`start_head`",
+        "`stroke`, `fill` and `heads`",
+        // The revision, and what to do when the outcome is unknown.
+        "`if_revision`",
+        "`conflict`",
+        "`timed_out`",
+        "cancelled",
+        "lost answer",
+        "read the board again",
+        // What the first edit of a hand-edited board does.
+        "rewrites the whole file",
+        "loses its comments",
+        "`normalised`",
+        // The limits, the board that cannot be edited among them.
+        "241 bytes",
+        "cannot be edited",
+        "200 ops",
+        "500 ids",
+        "2,000 ids",
+        "64 KiB",
+        "16 MiB",
+        "-32600",
+    ] {
+        assert!(description.contains(word), "{word}");
+    }
+    for op in [
+        "add", "connect", "move", "place", "restyle", "label", "delete",
+    ] {
+        assert!(description.contains(&format!("`{op}`")), "{op}");
+    }
+}
+
 #[tokio::test]
 async fn the_tool_list_matches_the_golden() {
     let h = Harness::start(&[]).await;

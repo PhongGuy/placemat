@@ -689,3 +689,154 @@ fn restyle_refuses_an_unknown_id_a_bad_colour_and_a_number_out_of_range() {
         invalid("out_of_range", "roughness")
     );
 }
+
+#[test]
+fn move_shifts_every_listed_element_and_a_repeated_id_moves_once() {
+    let (shapes, edited) =
+        after(json!([{"op": "move", "ids": ["a", "t", "a"], "dx": 15, "dy": -25}]));
+    assert!(edited.changed);
+    assert_eq!(edited.ids, [None]);
+    assert_eq!(frame(&shapes, "a"), [15, -25, 200, 100]);
+    let (before, _) = after(json!([]));
+    let ([x, y, ..], [was_x, was_y, ..]) = (frame(&shapes, "t"), frame(&before, "t"));
+    assert_eq!((x - was_x, y - was_y), (15, -25));
+    assert_eq!(frame(&shapes, "b"), [400, 0, 200, 100]);
+    // The arrow was not listed: it stays bound to the box that moved and follows it.
+    assert_eq!(
+        shapes["r"]["from"],
+        json!({"id": "a", "anchor": [1.0, 0.5]})
+    );
+    // A listed arrow whose boxes stay behind is freed where it was drawn, then moved.
+    let (shapes, _) = after(json!([{"op": "move", "ids": ["r"], "dx": 0, "dy": 50}]));
+    assert!(shapes["r"]["from"].get("id").is_none(), "{}", shapes["r"]);
+    assert_eq!(shapes["r"]["from"]["y"], 100);
+}
+
+#[test]
+fn a_move_by_nothing_changes_nothing_and_one_off_the_board_is_refused() {
+    let edited = run(
+        BOARD,
+        json!([{"op": "move", "ids": ["a", "b"], "dx": 0, "dy": 0}]),
+    )
+    .unwrap();
+    assert!(!edited.changed);
+    assert_eq!(
+        error(json!([{"op": "move", "ids": ["a"], "dx": 2_000_000_000, "dy": 0}])),
+        json!({"code": "invalid_op", "index": 0, "reason": "out_of_range"})
+    );
+    assert_eq!(
+        error(json!([{"op": "move", "ids": ["a", "q"], "dx": 1, "dy": 1}])),
+        json!({"code": "invalid_op", "index": 0, "reason": "unknown_id", "field": "ids", "id": "q"})
+    );
+}
+
+#[test]
+fn label_sets_a_texts_content_and_a_box_or_arrow_label_and_blank_removes_a_label() {
+    let (shapes, edited) = after(json!([
+        {"op": "label", "id": "t", "text": "Goodbye\nnow"},
+        {"op": "label", "id": "a", "text": "Gateway"},
+        {"op": "label", "id": "r", "text": "HTTPS"},
+    ]));
+    assert!(edited.changed);
+    assert_eq!(edited.ids, [None, None, None]);
+    assert_eq!(shapes["t"]["content"], "Goodbye\nnow");
+    assert_eq!(shapes["a"]["label"], "Gateway");
+    assert_eq!(shapes["r"]["label"], "HTTPS");
+    // The same text again is no change; a blank one takes a label away.
+    let again = json!([
+        {"op": "label", "id": "a", "text": "Gateway"},
+        {"op": "label", "id": "a", "text": "Gateway"},
+        {"op": "label", "id": "a", "text": " "},
+        {"op": "label", "id": "a", "text": ""},
+    ]);
+    let (shapes, _) = after(again);
+    assert!(shapes["a"].get("label").is_none(), "{}", shapes["a"]);
+    let same = run(BOARD, json!([{"op": "label", "id": "t", "text": "Hello"}])).unwrap();
+    assert!(!same.changed);
+    // A CRLF or a lone CR is a line break, stored as a newline.
+    let (shapes, _) = after(json!([
+        {"op": "label", "id": "t", "text": "one\r\ntwo\rthree"},
+        {"op": "label", "id": "a", "text": "up\r\ndown"},
+    ]));
+    assert_eq!(shapes["t"]["content"], "one\ntwo\nthree");
+    assert_eq!(shapes["a"]["label"], "up\ndown");
+}
+
+#[test]
+fn label_refuses_a_blank_text_a_kind_without_text_and_text_the_board_cannot_hold() {
+    let label = |id: &str, text: &str| error(json!([{"op": "label", "id": id, "text": text}]));
+    // A blank free text would be a deleted one, which is `delete`'s to ask for.
+    assert_eq!(label("t", ""), invalid("blank_text", "text"));
+    assert_eq!(label("t", " \n "), invalid("blank_text", "text"));
+    assert_eq!(label("l", "hi"), invalid("wrong_kind", "id"));
+    assert_eq!(label("f", "hi"), invalid("wrong_kind", "id"));
+    assert_eq!(label("a", "a\u{202e}b"), invalid("hidden_text", "text"));
+    // A line ending is let through, and a hidden character beside it is still refused.
+    assert_eq!(
+        label("t", "one\r\n\u{200b}two"),
+        invalid("hidden_text", "text")
+    );
+    assert_eq!(label("t", "\r\n"), invalid("blank_text", "text"));
+    assert_eq!(
+        label("a", &"x\n".repeat(16)),
+        json!({"code": "invalid_op", "index": 0, "reason": "out_of_range"})
+    );
+    assert_eq!(
+        label("zz", "hi"),
+        json!({"code": "invalid_op", "index": 0, "reason": "unknown_id", "field": "id", "id": "zz"})
+    );
+}
+
+#[test]
+fn delete_removes_the_listed_elements_and_frees_the_arrows_bound_to_them() {
+    // A repeated id counts once, and an optional field given as null is an absent one.
+    let (shapes, edited) = after(json!([{"op": "delete", "ids": ["a", "t", "a"], "id": null}]));
+    assert!(edited.changed);
+    assert_eq!(edited.ids, [None]);
+    assert_eq!(edited.batch.board().len(), 4);
+    assert!(!shapes.contains_key("a") && !shapes.contains_key("t"));
+    // The arrow stays, with its `from` end free where it was painted.
+    assert_eq!(shapes["r"]["from"]["y"], 50);
+    assert!(shapes["r"]["from"].get("id").is_none(), "{}", shapes["r"]);
+    assert_eq!(shapes["r"]["to"]["id"], "b");
+}
+
+#[test]
+fn a_deleted_id_is_unknown_to_the_ops_after_it_and_free_for_a_new_element() {
+    let gone = |index: usize, field: &str| json!({"code": "invalid_op", "index": index, "reason": "unknown_id", "field": field, "id": "a"});
+    let delete = json!({"op": "delete", "ids": ["a"]});
+    assert_eq!(
+        error(json!([delete, {"op": "move", "ids": ["a"], "dx": 1, "dy": 1}])),
+        gone(1, "ids")
+    );
+    assert_eq!(error(json!([delete, delete])), gone(1, "ids"));
+    assert_eq!(
+        error(json!([delete, {"op": "label", "id": "a", "text": "x"}])),
+        gone(1, "id")
+    );
+    assert_eq!(
+        error(json!([delete, {"op": "connect", "from": {"id": "a"}, "to": {"id": "b"}}])),
+        gone(1, "from")
+    );
+    // A caller's id serves the ops after it, is free again once deleted, and can be reused.
+    let (shapes, edited) = after(json!([
+        {"op": "add", "kind": "rect", "id": "n", "x": 0, "y": 900},
+        {"op": "label", "id": "n", "text": "first"},
+        {"op": "delete", "ids": ["n", "a"]},
+        {"op": "add", "kind": "ellipse", "id": "n", "x": 0, "y": 900},
+        {"op": "add", "kind": "text", "id": "a", "x": 0, "y": 1100, "content": "again"},
+    ]));
+    assert_eq!(
+        edited.ids,
+        [
+            Some("n".to_owned()),
+            None,
+            None,
+            Some("n".to_owned()),
+            Some("a".to_owned())
+        ]
+    );
+    assert_eq!(shapes["n"]["kind"], "ellipse");
+    assert!(shapes["n"].get("label").is_none());
+    assert_eq!(shapes["a"]["kind"], "text");
+}

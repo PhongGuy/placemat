@@ -131,8 +131,42 @@ fn apply(batch: &mut Batch, rng: &mut Rng, op: &Op) -> Result<(Option<String>, b
         Verb::Connect => connect(batch, rng, op),
         Verb::Place => place(batch, op).map(|did| (None, did)),
         Verb::Restyle => restyle(batch, op).map(|did| (None, did)),
-        Verb::Move | Verb::Label | Verb::Delete => Err(Fault::Internal),
+        Verb::Move => shift(batch, op).map(|did| (None, did)),
+        Verb::Label => label(batch, op).map(|did| (None, did)),
+        Verb::Delete => delete(batch, op).map(|did| (None, did)),
     }
+}
+
+/// Moves every element of `ids` by `dx`, `dy`; the core frees or carries the bound arrows.
+fn shift(batch: &mut Batch, op: &Op) -> Result<bool, Fault> {
+    let ids = listed(batch.board(), op)?;
+    let (dx, dy) = (need(op.dx, "dx")?, need(op.dy, "dy")?);
+    Ok(batch.apply(Edit::Translate { ids, dx, dy }, &BundledMeasure)?)
+}
+
+/// Sets a free text's content or a box's or arrow's label. A blank free text is refused,
+/// since the core would delete it and that is `delete`'s to ask for.
+fn label(batch: &mut Batch, op: &Op) -> Result<bool, Fault> {
+    let element = known(batch.board(), need(op.id.as_deref(), "id")?, "id")?;
+    let free = match &element.kind {
+        Kind::Text(_) => true,
+        Kind::Rect(_) | Kind::Ellipse(_) | Kind::Diamond(_) | Kind::Arrow(_) => false,
+        Kind::Line(_) | Kind::Freedraw(_) | _ => {
+            return Err(Refusal::on("wrong_kind", "id").into());
+        }
+    };
+    let id = element.id.clone();
+    let text = typed(need(op.text.as_deref(), "text")?, "text")?;
+    if free && text.trim().is_empty() {
+        return Err(Refusal::on("blank_text", "text").into());
+    }
+    Ok(batch.apply(Edit::SetText { id, text }, &BundledMeasure)?)
+}
+
+/// Removes every element of `ids`; the core frees the arrows bound to them.
+fn delete(batch: &mut Batch, op: &Op) -> Result<bool, Fault> {
+    let ids = listed(batch.board(), op)?;
+    Ok(batch.apply(Edit::Delete { ids }, &BundledMeasure)?)
 }
 
 /// Puts element `id` with its top left where `read_board` prints it: a box by its stored
@@ -183,11 +217,7 @@ fn offset(to: i32, from: f64) -> Result<i32, Fault> {
 
 /// Writes the op's style fields into every element of `ids` whose kind takes them.
 fn restyle(batch: &mut Batch, op: &Op) -> Result<bool, Fault> {
-    let given = need(op.ids.as_deref(), "ids")?;
-    let ids = given
-        .iter()
-        .map(|id| Ok(known(batch.board(), id, "ids")?.id.clone()))
-        .collect::<Result<Vec<_>, Fault>>()?;
+    let ids = listed(batch.board(), op)?;
     let mut patch = StylePatch::default();
     if let Some(given) = &op.stroke_colour {
         patch.stroke_colour = Some(colour(given, "stroke_colour")?);
@@ -229,6 +259,14 @@ fn restyle(batch: &mut Batch, op: &Op) -> Result<bool, Fault> {
         changed |= batch.apply(Edit::Style { ids, patch }, &BundledMeasure)?;
     }
     Ok(changed)
+}
+
+/// The op's `ids`, every one on the board, else `unknown_id` on `ids` for the first that is not.
+fn listed(board: &Board, op: &Op) -> Result<Vec<ElementId>, Fault> {
+    need(op.ids.as_deref(), "ids")?
+        .iter()
+        .map(|id| Ok(known(board, id, "ids")?.id.clone()))
+        .collect()
 }
 
 /// The element `id` names on the board, else `unknown_id` on `field`, echoing a well-formed id.

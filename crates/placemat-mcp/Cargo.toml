@@ -1,7 +1,7 @@
 [package]
 name = "placemat-mcp"
 version.workspace = true
-description = "The Placemat MCP server: serves the boards in one folder to an AI client, read-only"
+description = "The Placemat MCP server: serves the boards in one folder to an AI client"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true

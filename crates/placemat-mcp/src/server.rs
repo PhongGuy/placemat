@@ -1,5 +1,5 @@
 //! The MCP server: the handshake that names it and warns the client about board content, and
-//! the three read-only tools with their arguments.
+//! the tools with their arguments.
 
 use std::sync::Arc;
 

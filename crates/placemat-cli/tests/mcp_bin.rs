@@ -335,3 +335,52 @@ fn a_render_crosses_standard_output_as_a_png_and_its_notice() {
     drop(stdin);
     assert_eq!(exit_code(&mut child, Duration::from_secs(20)), Some(0));
 }
+
+#[cfg(unix)]
+const CREATE: &str = r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"create_board","arguments":{"path":"new/plan.board"}}}"#;
+
+#[cfg(unix)]
+#[test]
+fn a_create_leaves_the_board_on_disk_and_read_only_refuses_the_tool() {
+    for (args, written) in [(&[][..], true), (&["--read-only"], false)] {
+        let (dir, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let mut child = server(dir.path(), home.path(), args).spawn().unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        let rx = lines(&mut child);
+        for line in [INIT, READY, CREATE] {
+            writeln!(stdin, "{line}").unwrap();
+        }
+        let (_, create) = (answer(&rx), answer(&rx));
+        assert_eq!(create["id"], 4, "{args:?}");
+        let board = dir.path().join("new/plan.board");
+        if written {
+            let text = create["result"]["content"][0]["text"].as_str().unwrap();
+            assert_ne!(create["result"]["isError"], true, "{text}");
+            assert!(text.contains(r#""path":"new/plan.board""#), "{text}");
+            assert!(text.contains(r#""revision":""#), "{text}");
+            assert_eq!(
+                std::fs::read_to_string(&board).unwrap(),
+                "placemat-board version=1\n"
+            );
+        } else {
+            // A tool that was never offered is the protocol's error, not a tool answer.
+            assert!(create.get("result").is_none(), "{create}");
+            assert!(create["error"]["code"].is_i64(), "{create}");
+            assert!(!dir.path().join("new").exists(), "{args:?}");
+        }
+        drop(stdin);
+        assert_eq!(
+            exit_code(&mut child, Duration::from_secs(20)),
+            Some(0),
+            "{args:?}"
+        );
+        let mut stderr = String::new();
+        child
+            .stderr
+            .take()
+            .unwrap()
+            .read_to_string(&mut stderr)
+            .unwrap();
+        assert_eq!(stderr, "", "{args:?}");
+    }
+}

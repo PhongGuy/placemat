@@ -1,5 +1,5 @@
-//! MCP server for Placemat: serves the boards in one folder to an AI client, read-only, with
-//! every answer marked as untrusted data. The command line that starts it lives elsewhere.
+//! MCP server for Placemat: serves the boards in one folder to an AI client, with every answer
+//! marked as untrusted data. The command line that starts it lives elsewhere.
 
 #![deny(missing_docs)]
 

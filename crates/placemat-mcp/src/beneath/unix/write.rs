@@ -44,6 +44,8 @@ pub enum Step {
     Reopen,
     /// The rename of the temporary file over the board.
     Rename,
+    /// The second walk that confirms a create's folder is still where the first one ended.
+    Confirm,
 }
 
 /// The hook run before each write step: it may block, act, or answer an errno that fails the
@@ -94,6 +96,15 @@ impl Class {
             Errno::ACCESS | Errno::PERM | Errno::ROFS => Class::Denied,
             Errno::NOSPC | Errno::DQUOT => Class::NoSpace,
             _ => Class::Io,
+        }
+    }
+
+    /// The class as a tool answer names it.
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Class::Denied => "denied",
+            Class::NoSpace => "no_space",
+            Class::Io => "io",
         }
     }
 }
@@ -167,6 +178,9 @@ const CREATE: OFlags = OFlags::WRONLY
     .union(OFlags::NOFOLLOW)
     .union(OFlags::CLOEXEC);
 
+/// How many `..` hops `holds` climbs looking for the root: as deep as `list_boards` reaches.
+const HOPS_MAX: usize = 16;
+
 /// Whether two stats name the same file. The field types differ by platform, so no cast.
 fn same(a: &Stat, b: &Stat) -> bool {
     a.st_dev == b.st_dev && a.st_ino == b.st_ino
@@ -224,6 +238,39 @@ impl OpenRoot<'_> {
             gained,
             steps: steps.clone(),
         })
+    }
+
+    /// Whether a second walk of `folders` from the root ends at the folder `parent` holds. An
+    /// errno the hook answers for `Step::Confirm` means it does not.
+    pub(crate) fn still_at(&self, folders: &[&str], parent: &Parent) -> bool {
+        parent.steps.at(Step::Confirm).is_ok()
+            && self
+                .parent(folders, Missing::Refuse, &Steps::default())
+                .is_ok_and(|again| same(&again.stat, &parent.stat))
+    }
+
+    /// Whether `..` from `parent` reaches the root within `HOPS_MAX` hops. A failed open or
+    /// `fstat` on the way counts as not.
+    pub(crate) fn holds(&self, parent: &Parent) -> bool {
+        let Ok(root) = fstat(&self.handle) else {
+            return false;
+        };
+        if same(&parent.stat, &root) {
+            return true;
+        }
+        let mut at = None::<OwnedFd>;
+        for _ in 0..HOPS_MAX {
+            let from = at.as_ref().unwrap_or(&parent.handle);
+            let Ok(up) = openat(from, "..", FOLDER, Mode::empty()) else {
+                return false;
+            };
+            match fstat(&up) {
+                Ok(stat) if same(&stat, &root) => return true,
+                Ok(_) => at = Some(up),
+                Err(_) => return false,
+            }
+        }
+        false
     }
 }
 

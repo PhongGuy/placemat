@@ -41,6 +41,14 @@ pub(crate) enum ToolError {
     TimedOut,
     /// Another render held the one render slot for the whole queue wait.
     Busy,
+    /// Something is at the name a create was to make.
+    #[cfg(unix)]
+    #[cfg_attr(not(test), expect(dead_code, reason = "create_board, wired in Task 6"))]
+    Exists,
+    /// A write failed; `class` is "denied", "no_space" or "io".
+    #[cfg(unix)]
+    #[cfg_attr(not(test), expect(dead_code, reason = "create_board, wired in Task 6"))]
+    WriteFailed { class: &'static str },
 }
 
 impl ToolError {
@@ -56,6 +64,12 @@ impl ToolError {
             ToolError::InvalidPath => json!({"error": {"code": "invalid_path"}}),
             ToolError::TimedOut => json!({"error": {"code": "timed_out"}}),
             ToolError::Busy => json!({"error": {"code": "busy"}}),
+            #[cfg(unix)]
+            ToolError::Exists => json!({"error": {"code": "exists"}}),
+            #[cfg(unix)]
+            ToolError::WriteFailed { class } => {
+                json!({"error": {"code": "write_failed", "class": class}})
+            }
             ToolError::TooLarge { cap } => json!({"error": {"code": "too_large", "cap": cap}}),
             ToolError::Empty => json!({"error": {"code": "empty"}}),
             ToolError::Limit { limit } => json!({"error": {"code": "limit", "limit": limit}}),

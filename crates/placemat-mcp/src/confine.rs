@@ -42,6 +42,19 @@ pub(crate) fn confine_board(root: &Path, input: &str) -> Result<String, ToolErro
     resolve(root, input, board_form_ok)
 }
 
+/// The components of a board path that passes the form rules and is no deeper than
+/// `list_boards` reaches. Nothing is resolved: a path about to be made names no file yet.
+#[cfg(unix)]
+#[cfg_attr(not(test), expect(dead_code, reason = "create_board, wired in Task 6"))]
+pub(crate) fn board_form(input: &str) -> Result<Vec<&str>, ToolError> {
+    let components: Vec<&str> = input.split('/').collect();
+    if board_form_ok(&components) && components.len() <= crate::walk::Caps::DEFAULT.depth {
+        Ok(components)
+    } else {
+        Err(ToolError::InvalidPath)
+    }
+}
+
 /// The same for a folder: the form rules without the `.board` one.
 pub(crate) fn confine_folder(root: &Path, input: &str) -> Result<String, ToolError> {
     resolve(root, input, folder_form_ok)

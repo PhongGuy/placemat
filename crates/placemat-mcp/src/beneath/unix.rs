@@ -18,6 +18,9 @@ use crate::error::ToolError;
 #[cfg_attr(not(test), expect(dead_code, reason = "create_board, wired in Task 6"))]
 mod write;
 
+pub use write::Step;
+pub(crate) use write::{Missing, Refused, Removal, Steps};
+
 /// How the root and every folder under it is opened.
 const FOLDER: OFlags = OFlags::RDONLY
     .union(OFlags::DIRECTORY)

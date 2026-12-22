@@ -6,6 +6,9 @@
 mod beneath;
 mod blocking;
 mod confine;
+#[cfg(unix)]
+#[cfg_attr(not(test), expect(dead_code, reason = "create_board, wired in Task 6"))]
+mod create;
 mod error;
 mod fence;
 mod read;
@@ -23,6 +26,9 @@ use std::time::Duration;
 
 use rmcp::ServiceExt as _;
 
+#[cfg(unix)]
+#[doc(hidden)]
+pub use beneath::WriteStep;
 pub use server::PlacematServer;
 
 /// The folder to serve and how to serve it.

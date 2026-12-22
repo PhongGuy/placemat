@@ -1,9 +1,13 @@
 //! `edit_board` on disk, through an in-process client: what lands and reads back, what leaves
 //! the file alone, and who wins when the file changes under an edit.
 
-use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _, symlink};
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
+use placemat_mcp::WriteStep;
+use rustix::io::Errno;
 use serde_json::{Value, json};
 
 use crate::common::{BOX, Harness};
@@ -253,4 +257,227 @@ async fn a_board_that_cannot_be_read_is_a_failed_write_and_not_a_failed_load() {
     assert_eq!(names(&h.root().join("sub")), ["a.board"]);
     std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
     assert_eq!(on_disk(&h), BOX);
+}
+
+#[tokio::test]
+async fn a_path_that_names_no_board_is_refused_and_no_folder_is_made() {
+    let h = Harness::start(&[("sub/a.board", BOX), ("sub/notes.txt", "x")]).await;
+    let outside = tempfile::tempdir().unwrap();
+    std::fs::write(outside.path().join("b.board"), BOX).unwrap();
+    symlink(outside.path(), h.root().join("out")).unwrap();
+    symlink(
+        outside.path().join("b.board"),
+        h.root().join("sub/far.board"),
+    )
+    .unwrap();
+    let rows = [
+        ("sub/none.board", "not_found"),
+        ("missing/a.board", "not_found"),
+        ("out/b.board", "not_found"),
+        ("sub/far.board", "not_found"),
+        ("sub/notes.txt", "invalid_path"),
+        ("../a.board", "invalid_path"),
+        ("/sub/a.board", "invalid_path"),
+        ("sub", "invalid_path"),
+    ];
+    for (path, code) in rows {
+        let args = json!({"path": path, "ops": moved()});
+        assert_eq!(
+            h.error("edit_board", args).await,
+            json!({"code": code}),
+            "{path}"
+        );
+    }
+    assert!(!h.root().join("missing").exists(), "a folder was made");
+    assert_eq!(
+        std::fs::read_to_string(outside.path().join("b.board")).unwrap(),
+        BOX
+    );
+    assert_eq!(names(outside.path()), ["b.board"]);
+    // A link that stays inside the root is followed, as `read_board` follows it.
+    symlink(h.root().join("sub/a.board"), h.root().join("near.board")).unwrap();
+    let done = h
+        .ok("edit_board", json!({"path": "near.board", "ops": moved()}))
+        .await;
+    assert_eq!(done["path"], "sub/a.board");
+    assert!(h.root().join("near.board").is_symlink());
+}
+
+#[tokio::test]
+async fn two_edits_of_one_revision_at_once_give_one_success_and_one_conflict() {
+    let h = Harness::start(&[("sub/a.board", BOX)]).await;
+    let read = h.ok("read_board", json!({"path": "sub/a.board"})).await;
+    let args = json!({"path": "sub/a.board", "if_revision": read["revision"], "ops": moved()});
+    let (one, two) = tokio::join!(
+        h.call("edit_board", args.clone()),
+        h.call("edit_board", args)
+    );
+    let (won, lost) = if one.is_error { (two, one) } else { (one, two) };
+    assert!(
+        !won.is_error && lost.is_error,
+        "{} / {}",
+        won.text,
+        lost.text
+    );
+    assert_eq!(
+        lost.body,
+        json!({"error": {"code": "conflict", "revision": won.body["revision"]}})
+    );
+    assert_eq!(elements(&h).await.1["a"]["x"], 10);
+}
+
+/// A server whose write runs `act` the first time it reaches `step`.
+async fn acting(step: WriteStep, act: impl Fn(&Path) + Send + Sync + 'static) -> Harness {
+    let done = AtomicBool::new(false);
+    let root = Arc::new(std::sync::OnceLock::<std::path::PathBuf>::new());
+    let seen = Arc::clone(&root);
+    let h = Harness::start_with(&[("sub/a.board", BOX)], move |o| {
+        o.write_step_hook(move |at| {
+            if at == step && !done.swap(true, Ordering::SeqCst) {
+                act(seen.get().unwrap());
+            }
+            None
+        })
+    })
+    .await;
+    root.set(h.root().to_path_buf()).unwrap();
+    h
+}
+
+/// What another program's save leaves: a board with one more blank line.
+fn saved() -> String {
+    format!("{BOX}\n")
+}
+
+#[tokio::test]
+async fn a_save_by_another_program_before_the_rename_check_wins_and_the_edit_is_a_conflict() {
+    // In place, as an editor writes, and by a rename, as the app and git do.
+    for step in [
+        WriteStep::TempCreate,
+        WriteStep::TempSync,
+        WriteStep::Reopen,
+    ] {
+        for by_rename in [false, true] {
+            let save = move |root: &Path| {
+                if by_rename {
+                    std::fs::write(root.join("sub/other"), saved()).unwrap();
+                    std::fs::rename(root.join("sub/other"), root.join("sub/a.board")).unwrap();
+                } else {
+                    std::fs::write(root.join("sub/a.board"), saved()).unwrap();
+                }
+            };
+            let h = acting(step, save).await;
+            let read = h.ok("read_board", json!({"path": "sub/a.board"})).await;
+            let args =
+                json!({"path": "sub/a.board", "if_revision": read["revision"], "ops": moved()});
+            // The file changed after the comparison, so there is no revision to answer.
+            let error = h.error("edit_board", args).await;
+            assert_eq!(error, json!({"code": "conflict"}), "{step:?} {by_rename}");
+            assert_eq!(on_disk(&h), saved(), "{step:?} {by_rename}");
+            assert_eq!(
+                names(&h.root().join("sub")),
+                ["a.board"],
+                "{step:?} {by_rename}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_board_that_is_gone_or_no_longer_a_file_at_the_rename_check_is_a_conflict() {
+    let removed = |root: &Path| std::fs::remove_file(root.join("sub/a.board")).unwrap();
+    let h = acting(WriteStep::Reopen, removed).await;
+    assert_eq!(
+        h.error("edit_board", edit(moved())).await,
+        json!({"code": "conflict"})
+    );
+    assert!(
+        names(&h.root().join("sub")).is_empty(),
+        "the edit brought the board back"
+    );
+    let linked = |root: &Path| {
+        std::fs::rename(root.join("sub/a.board"), root.join("sub/kept")).unwrap();
+        symlink(root.join("sub/kept"), root.join("sub/a.board")).unwrap();
+    };
+    let h = acting(WriteStep::Reopen, linked).await;
+    assert_eq!(
+        h.error("edit_board", edit(moved())).await,
+        json!({"code": "conflict"})
+    );
+    assert_eq!(
+        std::fs::read_to_string(h.root().join("sub/kept")).unwrap(),
+        BOX
+    );
+    assert_eq!(names(&h.root().join("sub")), ["a.board", "kept"]);
+}
+
+#[tokio::test]
+async fn a_save_between_the_rename_check_and_the_rename_is_replaced() {
+    // The accepted gap: nothing compares after the last read, so the edit lands over the save.
+    let save = |root: &Path| std::fs::write(root.join("sub/a.board"), saved()).unwrap();
+    let h = acting(WriteStep::Rename, save).await;
+    let done = h.ok("edit_board", edit(moved())).await;
+    assert_eq!(done["changed"], true);
+    let read = h.ok("read_board", json!({"path": "sub/a.board"})).await;
+    assert_eq!(read["revision"], done["revision"]);
+    assert_eq!(read["elements"][0]["x"], 10);
+}
+
+#[tokio::test]
+async fn a_folder_that_moved_during_the_edit_answers_root_unavailable_and_keeps_the_edit() {
+    let moved_away =
+        |root: &Path| std::fs::rename(root.join("sub"), root.join("elsewhere")).unwrap();
+    let h = acting(WriteStep::Confirm, moved_away).await;
+    assert_eq!(
+        h.error("edit_board", edit(moved())).await,
+        json!({"code": "root_unavailable"})
+    );
+    // Nothing is taken back: the board went with its folder, edited.
+    let read = h
+        .ok("read_board", json!({"path": "elsewhere/a.board"}))
+        .await;
+    assert_eq!(read["elements"][0]["x"], 10);
+    assert_eq!(names(&h.root().join("elsewhere")), ["a.board"]);
+}
+
+#[tokio::test]
+async fn a_failed_write_names_its_class_and_a_failed_folder_sync_is_unconfirmed() {
+    let fault = Arc::new(std::sync::Mutex::new(None::<(WriteStep, Errno)>));
+    let hook = {
+        let fault = Arc::clone(&fault);
+        move |at| {
+            let fault = *fault.lock().unwrap();
+            fault.and_then(|(step, errno)| (at == step).then(|| errno.raw_os_error()))
+        }
+    };
+    let h = Harness::start_with(&[("sub/a.board", BOX)], |o| o.write_step_hook(hook)).await;
+    let failed = |class: &str| json!({"code": "write_failed", "class": class});
+    let rows = [
+        (WriteStep::WalkOpen, Errno::ACCESS, failed("denied")),
+        (WriteStep::TempCreate, Errno::ACCESS, failed("denied")),
+        (WriteStep::TempWrite, Errno::NOSPC, failed("no_space")),
+        (WriteStep::TempSync, Errno::IO, failed("io")),
+        // The open that starts the rename check: a failure there is not a changed board.
+        (WriteStep::Reopen, Errno::IO, failed("io")),
+        (WriteStep::Reopen, Errno::ACCESS, failed("denied")),
+        (WriteStep::Rename, Errno::IO, failed("io")),
+        (
+            WriteStep::Confirm,
+            Errno::IO,
+            json!({"code": "root_unavailable"}),
+        ),
+    ];
+    for (step, errno, want) in rows {
+        *fault.lock().unwrap() = Some((step, errno));
+        std::fs::write(h.root().join("sub/a.board"), BOX).unwrap();
+        assert_eq!(h.error("edit_board", edit(moved())).await, want, "{step:?}");
+        assert_eq!(names(&h.root().join("sub")), ["a.board"], "{step:?}");
+        // Only a failure after the rename leaves the edit behind.
+        assert_eq!(on_disk(&h) == BOX, step != WriteStep::Confirm, "{step:?}");
+    }
+    *fault.lock().unwrap() = Some((WriteStep::SyncFolder, Errno::IO));
+    let done = h.ok("edit_board", edit(moved())).await;
+    assert_eq!(done["unconfirmed"], true);
+    let read = h.ok("read_board", json!({"path": "sub/a.board"})).await;
+    assert_eq!(read["revision"], done["revision"]);
 }

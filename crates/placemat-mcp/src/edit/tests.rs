@@ -843,3 +843,75 @@ fn a_deleted_id_is_unknown_to_the_ops_after_it_and_free_for_a_new_element() {
     assert!(shapes["n"].get("label").is_none());
     assert_eq!(shapes["a"]["kind"], "text");
 }
+
+#[test]
+fn an_edit_never_writes_through_a_link_swapped_in_for_the_boards_folder() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::{Duration, Instant};
+
+    use placemat_core::board::{ElementId, Kind};
+    use rustix::fs::{CWD, RenameFlags, renameat_with};
+
+    use super::{EditArgs, edit_board};
+    use crate::beneath::{Root, Steps};
+    use crate::error::ToolError;
+
+    let keep = [(); 2].map(|()| tempfile::tempdir().unwrap());
+    let [root, outside] = [0, 1].map(|i| std::fs::canonicalize(keep[i].path()).unwrap());
+    let (sub, link) = (root.join("sub"), root.join("link"));
+    std::fs::create_dir(&sub).unwrap();
+    std::fs::write(sub.join("b.board"), BOARD).unwrap();
+    std::fs::write(outside.join("b.board"), BOARD).unwrap();
+    std::os::unix::fs::symlink(&outside, &link).unwrap();
+    let served = Root::new(root.clone());
+    let step =
+        json!({"path": "sub/b.board", "ops": [{"op": "move", "ids": ["a"], "dx": 1, "dy": 0}]});
+    let args: EditArgs = serde_json::from_value(step).unwrap();
+    let done = AtomicBool::new(false);
+    let started = Instant::now();
+    let (mut landed, mut refused) = (0, 0);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            // Exchanged twice a turn, so `sub` ends as the real folder; in between it is a link
+            // that leads out of the root.
+            while !done.load(Ordering::SeqCst) {
+                for _ in 0..2 {
+                    let _ = renameat_with(CWD, &sub, CWD, &link, RenameFlags::EXCHANGE);
+                }
+            }
+        });
+        // Two seconds of edits, and 200 at least however slow the disk.
+        let mut round = 0;
+        while round < 200 || started.elapsed() < Duration::from_secs(2) {
+            round += 1;
+            match edit_board(&served, &args, &Steps::default(), &|| false) {
+                // A folder seen as moved after the rename has the edit all the same.
+                Ok(_) | Err(Failed::Tool(ToolError::RootUnavailable)) => landed += 1,
+                Err(Failed::Tool(ToolError::NotFound)) => refused += 1,
+                other => {
+                    done.store(true, Ordering::SeqCst);
+                    panic!("round {round}: {other:?}");
+                }
+            }
+        }
+        done.store(true, Ordering::SeqCst);
+    });
+    println!("{landed} landed, {refused} not_found");
+    // Nothing outside was written or made, and every edit that landed is in the real board.
+    assert_eq!(
+        std::fs::read_to_string(outside.join("b.board")).unwrap(),
+        BOARD
+    );
+    assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 1);
+    assert_eq!(
+        std::fs::read_dir(&sub).unwrap().count(),
+        1,
+        "a temporary file was left"
+    );
+    let loaded = board::load(&std::fs::read(sub.join("b.board")).unwrap()).unwrap();
+    let a = loaded.board.get(&ElementId::new("a").unwrap()).unwrap();
+    let Kind::Rect(b) = &a.kind else {
+        panic!("{:?}", a.kind)
+    };
+    assert_eq!(b.at.x, landed);
+}

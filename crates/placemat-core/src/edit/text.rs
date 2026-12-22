@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use super::history::Change;
-use super::{Document, Edit, EditError};
+use super::{Edit, EditError};
 use crate::board::{Board, Element, ElementId, Kind, check_text};
 use crate::scene::TextMeasure;
 
@@ -87,61 +87,59 @@ impl TextTarget {
     }
 }
 
-impl Document {
-    /// The change `SetText { id, text }` makes, or none; checked before anything is written.
-    pub(super) fn texted(
-        &self,
-        id: &ElementId,
-        text: &str,
-        m: &dyn TextMeasure,
-    ) -> Result<BTreeMap<ElementId, Change>, EditError> {
-        let mut changes = BTreeMap::new();
-        let Some(e) = self.board.get(id) else {
-            return Ok(changes);
-        };
-        let Some(old) = editable_text(e) else {
-            return Ok(changes);
-        };
-        // Compare after normalising both sides, so text loaded with a lone '\r' or already past
-        // the caps commits back as a no-op instead of being rewritten or refused.
-        let text = crate::text::normalise_newlines(text);
-        // Blank text removes rather than stores: a free text goes as a delete would, and a
-        // label line goes even when it reads `label ""`, which `old` cannot tell from no label.
-        if is_blank(&text) {
-            let mut after = e.clone();
-            let label = match &mut after.kind {
-                Kind::Text(_) => return Ok(self.deleted(std::slice::from_ref(id), m)),
-                Kind::Rect(b) | Kind::Ellipse(b) | Kind::Diamond(b) => &mut b.label,
-                Kind::Arrow(a) => &mut a.label,
-                Kind::Line(_) | Kind::Freedraw(_) => return Ok(changes),
-            };
-            if label.take().is_some() {
-                let change = Change {
-                    before: Some(e.clone()),
-                    after: Some(after),
-                };
-                changes.insert(id.clone(), change);
-            }
-            return Ok(changes);
-        }
-        if crate::text::normalise_newlines(old) == text {
-            return Ok(changes);
-        }
-        check_text(&text)?;
+/// The change `SetText { id, text }` makes, or none; checked before anything is written.
+pub(super) fn texted(
+    board: &Board,
+    id: &ElementId,
+    text: &str,
+    m: &dyn TextMeasure,
+) -> Result<BTreeMap<ElementId, Change>, EditError> {
+    let mut changes = BTreeMap::new();
+    let Some(e) = board.get(id) else {
+        return Ok(changes);
+    };
+    let Some(old) = editable_text(e) else {
+        return Ok(changes);
+    };
+    // Compare after normalising both sides, so text loaded with a lone '\r' or already past
+    // the caps commits back as a no-op instead of being rewritten or refused.
+    let text = crate::text::normalise_newlines(text);
+    // Blank text removes rather than stores: a free text goes as a delete would, and a
+    // label line goes even when it reads `label ""`, which `old` cannot tell from no label.
+    if is_blank(&text) {
         let mut after = e.clone();
-        match &mut after.kind {
-            Kind::Text(t) => t.content = text.into_owned(),
-            Kind::Rect(b) | Kind::Ellipse(b) | Kind::Diamond(b) => {
-                b.label = Some(text.into_owned());
-            }
-            Kind::Arrow(a) => a.label = Some(text.into_owned()),
+        let label = match &mut after.kind {
+            Kind::Text(_) => return Ok(super::change::deleted(board, std::slice::from_ref(id), m)),
+            Kind::Rect(b) | Kind::Ellipse(b) | Kind::Diamond(b) => &mut b.label,
+            Kind::Arrow(a) => &mut a.label,
             Kind::Line(_) | Kind::Freedraw(_) => return Ok(changes),
-        }
-        let change = Change {
-            before: Some(e.clone()),
-            after: Some(after),
         };
-        changes.insert(id.clone(), change);
-        Ok(changes)
+        if label.take().is_some() {
+            let change = Change {
+                before: Some(e.clone()),
+                after: Some(after),
+            };
+            changes.insert(id.clone(), change);
+        }
+        return Ok(changes);
     }
+    if crate::text::normalise_newlines(old) == text {
+        return Ok(changes);
+    }
+    check_text(&text)?;
+    let mut after = e.clone();
+    match &mut after.kind {
+        Kind::Text(t) => t.content = text.into_owned(),
+        Kind::Rect(b) | Kind::Ellipse(b) | Kind::Diamond(b) => {
+            b.label = Some(text.into_owned());
+        }
+        Kind::Arrow(a) => a.label = Some(text.into_owned()),
+        Kind::Line(_) | Kind::Freedraw(_) => return Ok(changes),
+    }
+    let change = Change {
+        before: Some(e.clone()),
+        after: Some(after),
+    };
+    changes.insert(id.clone(), change);
+    Ok(changes)
 }

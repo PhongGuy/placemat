@@ -136,7 +136,9 @@ fn a_board_changed_while_a_step_is_held_is_changed_and_left_alone() {
         ("removed", Step::Reopen, |b| {
             std::fs::remove_file(b).unwrap()
         }),
+        // The target holds the old bytes, so only the reopen's NOFOLLOW makes it changed.
         ("a link", Step::Reopen, |b| {
+            std::fs::write(b.with_file_name("elsewhere"), OLD).unwrap();
             std::fs::remove_file(b).unwrap();
             symlink(b.with_file_name("elsewhere"), b).unwrap();
         }),

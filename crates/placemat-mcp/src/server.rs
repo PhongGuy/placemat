@@ -301,14 +301,13 @@ impl PlacematServer {
         &self,
         Parameters(args): Parameters<crate::edit::EditArgs>,
     ) -> Result<CallToolResult, ErrorData> {
-        // The decoder has no rule for an empty list, so it is refused here; the rest of the
-        // call is not built yet.
+        // The decoder has no rule for an empty list, so it is refused here.
         if args.ops.is_empty() {
             return answer(Err(ToolError::InvalidArguments {
                 reason: "ops is empty".to_owned(),
             }));
         }
-        answer(Err(ToolError::Internal))
+        answer(crate::edit::edit_board(&args))
     }
 }
 

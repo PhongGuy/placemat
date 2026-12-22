@@ -245,24 +245,39 @@ pub async fn first_check(heard: &mut tokio::sync::mpsc::UnboundedReceiver<()>) {
     );
 }
 
-/// The `error` object of a failed answer, checked to hold fixed words and numbers only;
-/// `invalid_arguments` alone adds a `reason`, about the caller's own arguments, of at most
-/// 200 characters.
+/// The `error` object of a failed answer, checked to hold fixed words and numbers only. Three
+/// fields are the caller's own: the `reason` of `invalid_arguments`, at most 200 characters; the
+/// `id` of `invalid_op`, which has an id's form; and a `revision`, which is 16 hex digits.
 fn checked(answer: &Answer) -> Value {
     assert!(answer.is_error, "not an error: {}", answer.text);
     let body = answer.body.as_object().unwrap();
     assert_eq!(body.len(), 1, "{}", answer.text);
+    let word = |value: &Value| {
+        value.as_str().is_some_and(|s| {
+            s.bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+        })
+    };
+    let code = &body["error"]["code"];
     for (key, value) in body["error"].as_object().unwrap() {
         let fixed = match key.as_str() {
-            "code" | "class" | "limit" | "cap" => value.as_str().is_some_and(|s| {
-                s.bytes()
-                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
-            }),
-            "line" | "col" => value.is_u64(),
-            "reason" => {
-                body["error"]["code"] == "invalid_arguments"
-                    && value.as_str().is_some_and(|s| s.chars().count() <= 200)
+            "code" | "class" | "limit" | "cap" | "field" => word(value),
+            "line" | "col" | "index" => value.is_u64(),
+            "reason" if code == "invalid_arguments" => {
+                value.as_str().is_some_and(|s| s.chars().count() <= 200)
             }
+            "reason" => code == "invalid_op" && word(value),
+            "id" => {
+                code == "invalid_op"
+                    && value.as_str().is_some_and(|s| {
+                        (1..=32).contains(&s.len())
+                            && s.bytes()
+                                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+                    })
+            }
+            "revision" => value.as_str().is_some_and(|s| {
+                s.len() == 16 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+            }),
             _ => false,
         };
         assert!(fixed, "{key} is not a fixed field: {}", answer.text);

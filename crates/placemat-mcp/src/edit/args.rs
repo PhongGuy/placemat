@@ -28,7 +28,6 @@ pub(crate) struct EditArgs {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[schemars(inline, transform = no_null_defaults)]
-#[expect(dead_code, reason = "read by the field rules")]
 pub(crate) struct Op {
     /// `add` (kind, x, y), `connect` (from, to), `move` (ids, dx, dy), `place` (id, x, y), `restyle` (ids and a style field), `label` (id, text) or `delete` (ids).
     pub(crate) op: Verb,
@@ -126,7 +125,6 @@ pub(crate) struct Op {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[schemars(inline, transform = no_null_defaults)]
-#[expect(dead_code, reason = "read by the field rules")]
 pub(crate) struct End {
     /// The rect, ellipse, diamond or text this end follows.
     #[serde(default)]

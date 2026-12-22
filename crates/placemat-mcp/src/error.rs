@@ -47,6 +47,15 @@ pub(crate) enum ToolError {
     /// A write failed; `class` is "denied", "no_space" or "io".
     #[cfg(unix)]
     WriteFailed { class: &'static str },
+    /// Op `index` of an edit broke a rule: `reason` is the fixed word for it, `field` the one
+    /// field at fault, `id` the well-formed id at fault.
+    #[cfg(unix)]
+    InvalidOp {
+        index: usize,
+        reason: &'static str,
+        field: Option<&'static str>,
+        id: Option<String>,
+    },
 }
 
 impl ToolError {
@@ -67,6 +76,22 @@ impl ToolError {
             #[cfg(unix)]
             ToolError::WriteFailed { class } => {
                 json!({"error": {"code": "write_failed", "class": class}})
+            }
+            #[cfg(unix)]
+            ToolError::InvalidOp {
+                index,
+                reason,
+                field,
+                id,
+            } => {
+                let mut error = json!({"code": "invalid_op", "index": index, "reason": reason});
+                if let Some(field) = field {
+                    error["field"] = json!(field);
+                }
+                if let Some(id) = id {
+                    error["id"] = json!(id);
+                }
+                json!({"error": error})
             }
             ToolError::TooLarge { cap } => json!({"error": {"code": "too_large", "cap": cap}}),
             ToolError::Empty => json!({"error": {"code": "empty"}}),

@@ -30,8 +30,12 @@ pub(crate) enum ToolError {
     TooLarge { cap: &'static str },
     /// The whole board has nothing to draw.
     Empty,
-    /// The board holds more than a loader limit allows; `limit` is the loader's fixed name.
-    Limit { limit: &'static str },
+    /// The board holds, or op `index` of an edit would make it hold, more than a board limit
+    /// allows; `limit` is the limit's fixed name.
+    Limit {
+        limit: &'static str,
+        index: Option<usize>,
+    },
     /// The board did not load; `at` is the line and column, for `syntax` and `invalid` only.
     LoadFailed {
         class: &'static str,
@@ -95,7 +99,13 @@ impl ToolError {
             }
             ToolError::TooLarge { cap } => json!({"error": {"code": "too_large", "cap": cap}}),
             ToolError::Empty => json!({"error": {"code": "empty"}}),
-            ToolError::Limit { limit } => json!({"error": {"code": "limit", "limit": limit}}),
+            ToolError::Limit { limit, index } => {
+                let mut error = json!({"code": "limit", "limit": limit});
+                if let Some(index) = index {
+                    error["index"] = json!(index);
+                }
+                json!({"error": error})
+            }
             ToolError::LoadFailed { class, at: None } => {
                 json!({"error": {"code": "load_failed", "class": class}})
             }
@@ -131,7 +141,7 @@ impl From<LoadError> for ToolError {
     fn from(error: LoadError) -> Self {
         let class = match error {
             LoadError::TooLarge => return ToolError::TooLarge { cap: "file" },
-            LoadError::OverLimit { limit, .. } => return ToolError::Limit { limit },
+            LoadError::OverLimit { limit, .. } => return ToolError::Limit { limit, index: None },
             LoadError::NotUtf8 => "not_utf8",
             LoadError::NotABoard => "not_a_board",
             LoadError::Newer { .. } => "newer",

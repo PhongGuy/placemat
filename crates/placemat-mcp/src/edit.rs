@@ -3,6 +3,10 @@
 
 mod args;
 mod fields;
+#[cfg_attr(not(test), expect(dead_code, reason = "called by the commit path"))]
+mod ops;
+#[cfg(test)]
+mod tests;
 
 use serde_json::Value;
 

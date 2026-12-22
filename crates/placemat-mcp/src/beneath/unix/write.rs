@@ -61,10 +61,6 @@ impl fmt::Debug for Steps {
 
 impl Steps {
     /// Steps that run `hook` before each system call.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the hidden step-hook setter, Task 7")
-    )]
     pub(crate) fn new(hook: impl Fn(Step) -> Option<i32> + Send + Sync + 'static) -> Self {
         Steps(Some(Arc::new(hook)))
     }

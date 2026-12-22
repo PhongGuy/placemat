@@ -21,8 +21,6 @@ use tokio_util::sync::CancellationToken;
 
 use crate::McpOptions;
 use crate::beneath::Root;
-#[cfg(unix)]
-use crate::beneath::Steps;
 use crate::blocking::{Hook, READS_MAX, run};
 use crate::error::{ToolError, answer, standard};
 use crate::fence::{IMAGES, NOTICE, caught};
@@ -282,15 +280,13 @@ impl PlacematServer {
         Parameters(args): Parameters<CreateArgs>,
         ct: CancellationToken,
     ) -> Result<CallToolResult, ErrorData> {
-        // The step hook and the write limits become options of their own; until then every
-        // step runs and the limits are the fixed ones.
-        let (root, steps) = (self.root.clone(), Steps::default());
+        let (root, steps) = (self.root.clone(), self.options.steps.clone());
         let work = move |stop: &dyn Fn() -> bool| {
             let note = |line: &'static str| eprintln!("placemat: {line}");
             crate::create::create_board(&root, &args.path, &steps, stop, &note)
         };
         let writes = Arc::clone(&self.writes);
-        slot::answer(slot::run(work, &slot::Limits::default(), writes, ct).await)
+        slot::answer(slot::run(work, &self.options.write, writes, ct).await)
     }
 }
 

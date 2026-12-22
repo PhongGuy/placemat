@@ -36,6 +36,10 @@ pub struct McpOptions {
     root: PathBuf,
     read_only: bool,
     render: render::Limits,
+    #[cfg(unix)]
+    write: slot::Limits,
+    #[cfg(unix)]
+    steps: beneath::Steps,
 }
 
 impl McpOptions {
@@ -45,10 +49,15 @@ impl McpOptions {
             root,
             read_only: false,
             render: render::Limits::default(),
+            #[cfg(unix)]
+            write: slot::Limits::default(),
+            #[cfg(unix)]
+            steps: beneath::Steps::default(),
         }
     }
 
-    /// Ask for read-only serving. Every tool so far only reads, so this changes nothing yet.
+    /// Ask for read-only serving: the tools that write are not offered, and calling one is a
+    /// protocol error, as for any unknown tool.
     pub fn read_only(mut self, on: bool) -> Self {
         self.read_only = on;
         self
@@ -80,6 +89,34 @@ impl McpOptions {
     #[doc(hidden)]
     pub fn render_stop_hook(mut self, hook: impl Fn() + Send + Sync + 'static) -> Self {
         self.render.hook = Some(render::Hook(Arc::new(hook)));
+        self
+    }
+
+    /// Sets how long a write may run before it answers `timed_out`. For tests.
+    #[cfg(unix)]
+    #[doc(hidden)]
+    pub fn write_deadline(mut self, deadline: Duration) -> Self {
+        self.write.deadline = deadline;
+        self
+    }
+
+    /// Sets how long a call waits for the write slot before it answers `busy`. For tests.
+    #[cfg(unix)]
+    #[doc(hidden)]
+    pub fn write_queue_wait(mut self, wait: Duration) -> Self {
+        self.write.queue_wait = wait;
+        self
+    }
+
+    /// Runs `hook` before every step of a write; it may hold the step, and an errno it returns
+    /// fails the step in place of the system call. For tests.
+    #[cfg(unix)]
+    #[doc(hidden)]
+    pub fn write_step_hook(
+        mut self,
+        hook: impl Fn(WriteStep) -> Option<i32> + Send + Sync + 'static,
+    ) -> Self {
+        self.steps = beneath::Steps::new(hook);
         self
     }
 

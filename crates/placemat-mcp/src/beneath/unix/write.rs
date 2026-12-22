@@ -32,6 +32,18 @@ pub enum Step {
     Lookup,
     /// The removal of a failed create's file.
     Unlink,
+    /// The exclusive open that makes a replace's temporary file.
+    TempCreate,
+    /// The write of a temporary file's bytes.
+    TempWrite,
+    /// The change of a temporary file's mode to the board's.
+    TempChmod,
+    /// The sync of a temporary file's bytes.
+    TempSync,
+    /// The open of the board again, to compare it with what was read.
+    Reopen,
+    /// The rename of the temporary file over the board.
+    Rename,
 }
 
 /// The hook run before each write step: it may block, act, or answer an errno that fails the
@@ -310,5 +322,9 @@ impl Parent {
     }
 }
 
+#[cfg_attr(not(test), expect(dead_code, reason = "edit_board, slice 2"))]
+mod replace;
+#[cfg(test)]
+mod replace_tests;
 #[cfg(test)]
 mod tests;

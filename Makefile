@@ -55,6 +55,7 @@ pilot-check-ci:
 	$(CARGO) fmt --check $(PILOT)
 	$(CARGO) clippy $(LOCKED) $(PILOT) --all-targets -- -Dwarnings
 	$(CARGO) build $(LOCKED) -p placemat-app --bin placemat-app --profile timing
+	$(CARGO) build $(LOCKED) -p placemat-cli --bin placemat
 	env -u WAYLAND_DISPLAY -u DISPLAY $(CARGO) test $(LOCKED) $(PILOT) -- --show-output
 
 pilot-check: pilot-check-ci

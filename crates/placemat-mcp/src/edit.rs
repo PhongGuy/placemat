@@ -11,13 +11,26 @@ use placemat_core::board::{self, Access, WriteError};
 use serde_json::{Value, json};
 
 pub(crate) use args::EditArgs;
+use args::{Op, Verb};
 
 use crate::beneath::{Missing, Outcome, Root, Steps};
 use crate::confine::confine_board;
 use crate::create::refused;
-use crate::error::ToolError;
+use crate::error::{FILE_TOO_LARGE, ToolError};
 use crate::read;
 use crate::slot::Failed;
+
+/// The most ops one call carries.
+const OPS_MAX: usize = 200;
+/// The most entries one op's `ids` lists.
+const IDS_MAX: usize = 500;
+/// The most existing elements one call names, counted each time they are named.
+const ID_REFS_MAX: usize = 2_000;
+/// The most bytes of `label`, `content` and `text` one call carries, as sent.
+const TEXT_BYTES_MAX: usize = 65_536;
+/// The longest board file name an edit takes: the temporary file beside it is 14 bytes longer,
+/// and a name holds 255.
+const NAME_BYTES_MAX: usize = 241;
 
 /// Applies `args.ops` to the board at `args.path` and replaces the file with the result, only
 /// while it still holds the bytes that were read. `stop` is asked before each op and once more
@@ -28,12 +41,16 @@ pub(crate) fn edit_board(
     steps: &Steps,
     stop: &dyn Fn() -> bool,
 ) -> Result<Value, Failed> {
+    within_caps(&args.ops)?;
     let open = root.open()?;
     let path = confine_board(open.path(), &args.path)?;
     let components: Vec<&str> = path.split('/').collect();
     let Some((name, folders)) = components.split_last() else {
         return Err(ToolError::InvalidPath.into());
     };
+    if name.len() > NAME_BYTES_MAX {
+        return Err(ToolError::InvalidPath.into());
+    }
     let parent = open
         .parent(folders, Missing::Refuse, steps)
         .map_err(refused)?;
@@ -62,7 +79,7 @@ pub(crate) fn edit_board(
         return Ok(answer(read_revision));
     }
     let text = board::write(&board).map_err(|error| match error {
-        WriteError::TooLarge { .. } => ToolError::TooLarge { cap: "file" },
+        WriteError::TooLarge { .. } => FILE_TOO_LARGE,
         WriteError::OverLimit { limit } => ToolError::Limit { limit, index: None },
         WriteError::ReadOnly { .. } => ToolError::BoardReadOnly,
         _ => ToolError::Internal,
@@ -86,4 +103,40 @@ pub(crate) fn edit_board(
         body["unconfirmed"] = json!(true);
     }
     Ok(body)
+}
+
+/// Refuses a call over one of its caps, checked in the order `ops`, `ids`, `id_refs`, `text`.
+/// It reads the ops as decoded, before the field rules, so it counts whatever fields are there.
+fn within_caps(ops: &[Op]) -> Result<(), ToolError> {
+    let over = |cap, index| Err(ToolError::TooLarge { cap, index });
+    if ops.len() > OPS_MAX {
+        return over("ops", None);
+    }
+    let listed = |op: &Op| op.ids.as_ref().map_or(0, Vec::len);
+    if let Some(index) = ops.iter().position(|op| listed(op) > IDS_MAX) {
+        return over("ids", Some(index));
+    }
+    // An `add` or `connect` gives its `id` to a new element, which names nothing yet.
+    let refs = |op: &Op| {
+        let own = matches!(op.op, Verb::Place | Verb::Label) && op.id.is_some();
+        let ends = [&op.from, &op.to]
+            .into_iter()
+            .filter(|end| end.as_ref().is_some_and(|end| end.id.is_some()))
+            .count();
+        listed(op) + usize::from(own) + ends
+    };
+    if ops.iter().map(refs).sum::<usize>() > ID_REFS_MAX {
+        return over("id_refs", None);
+    }
+    let bytes = |op: &Op| {
+        [&op.label, &op.content, &op.text]
+            .into_iter()
+            .flatten()
+            .map(String::len)
+            .sum::<usize>()
+    };
+    if ops.iter().map(bytes).sum::<usize>() > TEXT_BYTES_MAX {
+        return over("text", None);
+    }
+    Ok(())
 }

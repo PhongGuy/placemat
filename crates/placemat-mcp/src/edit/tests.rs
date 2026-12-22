@@ -915,3 +915,35 @@ fn an_edit_never_writes_through_a_link_swapped_in_for_the_boards_folder() {
     };
     assert_eq!(b.at.x, landed);
 }
+
+/// What 200 `place` ops cost when each has to outline a freehand stroke at the point limit:
+/// the board's point total in strokes of the most points one may hold.
+#[test]
+#[ignore = "a measurement: run it by hand with --release -- --ignored --nocapture"]
+fn two_hundred_places_of_strokes_at_the_point_limit() {
+    let per = board::LIMITS.points_per_element;
+    let strokes = board::LIMITS.points_total / per;
+    let mut text = String::from("placemat-board version=1\n");
+    let mut z = board::ZKey::first();
+    for stroke in 0..strokes {
+        let points: String = (0..per).map(|i| format!(" {i} {}", (i % 2) * 5)).collect();
+        text.push_str(&format!(
+            "\nfreedraw \"f{stroke}\" {{\n    at 0 {}\n    seed 1\n    points{points}\n    stroke \"#1e1e1e\" width=2 roughness=1 dash=solid\n    z \"{}\"\n}}\n",
+            stroke * 100,
+            z.as_str()
+        ));
+        z = z.after().unwrap();
+    }
+    let ops: Vec<Value> = (0..200)
+        .map(|i| json!({"op": "place", "id": format!("f{}", i % strokes), "x": 7 * i + 1, "y": 11 * i + 1}))
+        .collect();
+    let ops: Vec<Op> = serde_json::from_value(Value::Array(ops)).unwrap();
+    let loaded = board::load(text.as_bytes()).unwrap();
+    let started = std::time::Instant::now();
+    let edited = apply_all(loaded, &ops, &|| false).unwrap();
+    println!(
+        "200 place ops over {strokes} strokes of {per} points: {:?}",
+        started.elapsed()
+    );
+    assert!(edited.changed);
+}

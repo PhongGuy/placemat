@@ -79,7 +79,10 @@ pub(crate) fn draw(
     let (png, shown) =
         export::render_view(&job.board, &job.view, &Options::default(), stop).map_err(refused)?;
     if png.len() > png_bytes_max {
-        return Err(Failed::Tool(ToolError::TooLarge { cap: "png_bytes" }));
+        return Err(Failed::Tool(ToolError::TooLarge {
+            cap: "png_bytes",
+            index: None,
+        }));
     }
     let body = json!({
         "path": job.rel,
@@ -110,7 +113,7 @@ fn refused(error: ExportError) -> Failed {
             return Failed::Tool(ToolError::Internal);
         }
     };
-    Failed::Tool(ToolError::TooLarge { cap })
+    Failed::Tool(ToolError::TooLarge { cap, index: None })
 }
 
 /// How a render call ended: with an answer for the client, or cancelled by it.

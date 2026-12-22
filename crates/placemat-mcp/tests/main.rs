@@ -18,6 +18,8 @@ mod create_queue;
 mod edit;
 #[cfg(unix)]
 mod edit_commit;
+#[cfg(unix)]
+mod edit_limits;
 mod list;
 mod pages;
 mod queue;

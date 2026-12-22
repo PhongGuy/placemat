@@ -26,8 +26,12 @@ pub(crate) enum ToolError {
     InvalidArguments { reason: String },
     /// The path broke a form rule.
     InvalidPath,
-    /// A cap was passed: "file" for the 16 MiB board cap, or the render cap that tripped.
-    TooLarge { cap: &'static str },
+    /// A cap was passed: "file" for the 16 MiB board cap, a render cap, or an edit call cap;
+    /// `index` is the op at fault, for a cap one op passes alone.
+    TooLarge {
+        cap: &'static str,
+        index: Option<usize>,
+    },
     /// The whole board has nothing to draw.
     Empty,
     /// The board holds, or op `index` of an edit would make it hold, more than a board limit
@@ -114,7 +118,13 @@ impl ToolError {
             }
             #[cfg(unix)]
             ToolError::BoardReadOnly => json!({"error": {"code": "board_read_only"}}),
-            ToolError::TooLarge { cap } => json!({"error": {"code": "too_large", "cap": cap}}),
+            ToolError::TooLarge { cap, index } => {
+                let mut error = json!({"code": "too_large", "cap": cap});
+                if let Some(index) = index {
+                    error["index"] = json!(index);
+                }
+                json!({"error": error})
+            }
             ToolError::Empty => json!({"error": {"code": "empty"}}),
             ToolError::Limit { limit, index } => {
                 let mut error = json!({"code": "limit", "limit": limit});
@@ -147,7 +157,7 @@ impl From<OpenError> for ToolError {
                 class: "io",
                 at: None,
             },
-            OpenError::TooLarge => ToolError::TooLarge { cap: "file" },
+            OpenError::TooLarge => FILE_TOO_LARGE,
             OpenError::Load(load) => load.into(),
             _ => LATER,
         }
@@ -157,7 +167,7 @@ impl From<OpenError> for ToolError {
 impl From<LoadError> for ToolError {
     fn from(error: LoadError) -> Self {
         let class = match error {
-            LoadError::TooLarge => return ToolError::TooLarge { cap: "file" },
+            LoadError::TooLarge => return FILE_TOO_LARGE,
             LoadError::OverLimit { limit, .. } => return ToolError::Limit { limit, index: None },
             LoadError::NotUtf8 => "not_utf8",
             LoadError::NotABoard => "not_a_board",
@@ -179,6 +189,12 @@ impl From<LoadError> for ToolError {
         ToolError::LoadFailed { class, at: None }
     }
 }
+
+/// A board over the 16 MiB file cap, whether found on reading or on writing it.
+pub(crate) const FILE_TOO_LARGE: ToolError = ToolError::TooLarge {
+    cap: "file",
+    index: None,
+};
 
 /// What a failure the core adds after this server was written answers.
 const LATER: ToolError = ToolError::LoadFailed {

@@ -339,14 +339,17 @@ mod tests {
             }
         };
         let ct = CancellationToken::new();
-        let call = tokio::spawn({
-            let (permits, ct) = (Arc::clone(&permits), ct.clone());
-            async move { run(work, &limits(HANG, HANG), permits, ct).await }
-        });
-        // Let the call reach the queue before it is cancelled.
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        let long = limits(HANG, HANG);
+        let call = run(work, &long, Arc::clone(&permits), ct.clone());
+        tokio::pin!(call);
+        // Poll once: with the permit taken and the token live, pending can only mean queued.
+        tokio::select! {
+            biased;
+            ended = &mut call => panic!("the call ended before it was queued: {ended:?}"),
+            () = std::future::ready(()) => {}
+        }
         ct.cancel();
-        let ended = in_time(call).await.unwrap();
+        let ended = in_time(call).await;
         assert!(matches!(ended, Ended::Cancelled), "{ended:?}");
         drop(taken);
         freed(&permits).await;

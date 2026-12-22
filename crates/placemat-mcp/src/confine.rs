@@ -10,6 +10,14 @@ use placemat_core::text::{self, Piece};
 
 use crate::error::ToolError;
 
+/// The longest folder name a file system takes.
+#[cfg(unix)]
+const FOLDER_BYTES_MAX: usize = 255;
+/// The longest board file name `create_board` makes and `edit_board` takes: the temporary
+/// file beside it is 14 bytes longer, and a name holds 255.
+#[cfg(unix)]
+pub(crate) const NAME_BYTES_MAX: usize = 241;
+
 /// The form rules for one component: not empty, `.` or `..`; no leading `.`; no `:`, `\` or NUL;
 /// no trailing `.` or space; not `board::is_windows_reserved`. The same on every platform.
 pub(crate) fn component_ok(name: &str) -> bool {
@@ -66,12 +74,17 @@ pub(crate) fn confine_board(root: &Path, input: &str) -> Result<String, ToolErro
 }
 
 /// The components of a board path that passes the form rules, whose every part passes
-/// [`new_name_ok`], and that is no deeper than `list_boards` reaches. Nothing is resolved: a
-/// path about to be made names no file yet.
+/// [`new_name_ok`] and fits its byte cap, and that is no deeper than `list_boards` reaches.
+/// Nothing is resolved: a path about to be made names no file yet.
 #[cfg(unix)]
 pub(crate) fn board_form(input: &str) -> Result<Vec<&str>, ToolError> {
     let components: Vec<&str> = input.split('/').collect();
+    // The caps are checked here, before any folder is made, so a long last part leaves none.
+    let fits = components.split_last().is_some_and(|(name, folders)| {
+        name.len() <= NAME_BYTES_MAX && folders.iter().all(|f| f.len() <= FOLDER_BYTES_MAX)
+    });
     if board_form_ok(&components)
+        && fits
         && components.iter().all(|c| new_name_ok(c))
         && components.len() <= crate::walk::Caps::DEFAULT.depth
     {

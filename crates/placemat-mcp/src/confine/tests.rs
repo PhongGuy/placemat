@@ -1,7 +1,8 @@
 //! The rules for the names `create_board` makes: every code point against the rule rows
 //! written out here, names that must pass and fail, and the `.git` spellings HFS+ folds.
 
-use super::{component_ok, new_name_ok};
+use super::{board_form, component_ok, new_name_ok};
+use crate::error::ToolError;
 
 /// Refused wherever they stand: control characters, hidden code points that never attach,
 /// tag and ideographic selectors with no flag or ideograph before them, the direction marks.
@@ -174,5 +175,30 @@ fn a_name_that_passes_starts_and_ends_with_a_character_hfs_compares() {
                 name.escape_unicode()
             );
         }
+    }
+}
+
+#[test]
+fn a_folder_name_holds_255_bytes_and_a_board_name_241() {
+    let file = |bytes: usize| format!("{}.board", "n".repeat(bytes - 6));
+    let longest = format!("{}/{}", "f".repeat(255), file(241));
+    assert!(
+        board_form(&longest).is_ok(),
+        "the longest names were refused"
+    );
+    for path in [
+        format!("{}/x.board", "f".repeat(256)),
+        file(242),
+        format!("ok/{}", file(242)),
+        // Bytes, not chars: 128 two-byte letters are 256 bytes.
+        format!("{}/x.board", "\u{E9}".repeat(128)),
+        format!("{}.board", "\u{E9}".repeat(118)),
+        "ok/a\u{200B}b/x.board".to_owned(),
+    ] {
+        assert!(
+            matches!(board_form(&path), Err(ToolError::InvalidPath)),
+            "{} bytes passed",
+            path.len()
+        );
     }
 }

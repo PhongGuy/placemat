@@ -96,7 +96,7 @@ impl PlacematServer {
 
 /// Optional fields keep `#[serde(default)]` so they stay out of `required`, which makes
 /// schemars write `"default": null`; strict clients reject that word, so it is removed here.
-fn no_null_defaults(schema: &mut schemars::Schema) {
+pub(crate) fn no_null_defaults(schema: &mut schemars::Schema) {
     let Some(properties) = schema.get_mut("properties").and_then(|p| p.as_object_mut()) else {
         return;
     };
@@ -288,6 +288,28 @@ impl PlacematServer {
         let writes = Arc::clone(&self.writes);
         slot::answer(slot::run(work, &self.options.write, writes, ct).await)
     }
+
+    #[tool(
+        description = "Change one board: `ops` are applied in order and saved together, or not at all.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn edit_board(
+        &self,
+        Parameters(args): Parameters<crate::edit::EditArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        // The decoder has no rule for an empty list, so it is refused here; the rest of the
+        // call is not built yet.
+        if args.ops.is_empty() {
+            return answer(Err(ToolError::InvalidArguments {
+                reason: "ops is empty".to_owned(),
+            }));
+        }
+        answer(Err(ToolError::Internal))
+    }
 }
 
 #[tool_handler(router = self.tool_router)]
@@ -398,7 +420,7 @@ mod tests {
             .await
             .expect("the tool list was never answered")
             .unwrap();
-        assert_eq!(tools.len(), if cfg!(unix) { 4 } else { 3 });
+        assert_eq!(tools.len(), if cfg!(unix) { 5 } else { 3 });
         release.send(()).unwrap();
         release.send(()).unwrap();
         for call in calls {

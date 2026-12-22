@@ -94,7 +94,13 @@ fn a_session_writes_only_protocol_lines_and_a_disconnect_exits_0() {
         // The write tools are Unix only so far, and `--read-only` leaves them out.
         let writes = cfg!(unix) && !args.contains(&"--read-only");
         let want: &[&str] = if writes {
-            &["create_board", "list_boards", "read_board", "render_board"]
+            &[
+                "create_board",
+                "edit_board",
+                "list_boards",
+                "read_board",
+                "render_board",
+            ]
         } else {
             &["list_boards", "read_board", "render_board"]
         };

@@ -14,6 +14,8 @@ mod confine;
 mod create;
 #[cfg(unix)]
 mod create_queue;
+#[cfg(unix)]
+mod edit;
 mod list;
 mod pages;
 mod queue;

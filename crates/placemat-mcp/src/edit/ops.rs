@@ -210,9 +210,11 @@ fn place(batch: &mut Batch, op: &Op) -> Result<bool, Fault> {
 
 /// How far an edge at `from` moves to reach `to` once floored as `read_board` floors it.
 fn offset(to: i32, from: f64) -> Result<i32, Fault> {
-    // A board coordinate is bounded far inside i64, so the floored edge converts whole.
-    let delta = i64::from(to) - from.floor() as i64;
-    i32::try_from(delta).map_err(|_| Refusal::new("out_of_range").into())
+    // A board coordinate is bounded far inside i64; the checked steps answer anything else.
+    let delta = i64::from(to).checked_sub(from.floor() as i64);
+    delta
+        .and_then(|d| i32::try_from(d).ok())
+        .ok_or_else(|| Refusal::new("out_of_range").into())
 }
 
 /// Writes the op's style fields into every element of `ids` whose kind takes them.

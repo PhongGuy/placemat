@@ -624,7 +624,7 @@ fn restyle_fills_by_colour_pattern_or_both_and_none_empties() {
             true
         )
     );
-    // Only the second of the two changes lands here, and the op still counts as a change.
+    // On `b` only the second of the two changes lands, and the op still counts as a change.
     assert_eq!(
         fill(json!({"fill_colour": "#a5d8ff", "fill_style": "hachure"})),
         (
@@ -633,6 +633,9 @@ fn restyle_fills_by_colour_pattern_or_both_and_none_empties() {
             true
         )
     );
+    let pattern_only =
+        json!([{"op": "restyle", "ids": ["b"], "fill_colour": "#a5d8ff", "fill_style": "hachure"}]);
+    assert!(run(BOARD, pattern_only).unwrap().changed);
     // A pattern alone restyles a fill and leaves an unfilled box unfilled.
     assert_eq!(
         fill(json!({"fill_style": "cross-hatch"})),

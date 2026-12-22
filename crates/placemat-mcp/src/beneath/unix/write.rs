@@ -5,7 +5,9 @@ use std::fmt;
 use std::os::fd::OwnedFd;
 use std::sync::Arc;
 
-use rustix::fs::{Mode, Stat, fstat, mkdirat, openat};
+use rustix::fs::{
+    AtFlags, FileType, Mode, OFlags, Stat, fstat, fsync, mkdirat, openat, statat, unlinkat,
+};
 use rustix::io::Errno;
 
 use super::{FOLDER, OpenRoot};
@@ -18,6 +20,18 @@ pub enum Step {
     WalkOpen,
     /// The making of a folder the walk found missing.
     WalkMkdir,
+    /// The exclusive open that makes a new file.
+    Create,
+    /// The write of a new file's bytes.
+    Write,
+    /// The sync of a new file's bytes.
+    SyncFile,
+    /// The sync of one folder that gained an entry.
+    SyncFolder,
+    /// The look at the name before a failed create's file is removed.
+    Lookup,
+    /// The removal of a failed create's file.
+    Unlink,
 }
 
 /// The hook run before each write step: it may block, act, or answer an errno that fails the
@@ -77,6 +91,8 @@ impl Class {
 pub(crate) enum Refused {
     /// A folder is missing, is a link or is not a folder.
     NotFound,
+    /// Something is at the name already.
+    Exists,
     /// The file system calls a name too long.
     NameTooLong,
     /// Any other failure, by class.
@@ -98,10 +114,46 @@ pub(crate) struct Parent {
     handle: OwnedFd,
     stat: Stat,
     gained: Vec<OwnedFd>,
+    steps: Steps,
+}
+
+/// The file a create made: which inode it is, and whether every folder sync succeeded.
+#[derive(Debug)]
+pub(crate) struct Made {
+    stat: Stat,
+    pub(crate) confirmed: bool,
+}
+
+/// What became of the file a failed create made.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Removal {
+    /// It was removed.
+    Removed,
+    /// Something else is at the name now, or nothing, and it was left.
+    NotOurs,
+    /// The look or the removal failed, and the file may be left.
+    Failed,
+}
+
+/// A create that made no board. `removal` is `None` when no file was made.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct NotMade {
+    pub(crate) why: Refused,
+    pub(crate) removal: Option<Removal>,
 }
 
 /// The mode a made folder asks for; the umask narrows it.
 const FOLDER_MODE: Mode = Mode::from_raw_mode(0o777);
+
+/// The mode a made file asks for; the umask narrows it.
+const FILE_MODE: Mode = Mode::from_raw_mode(0o666);
+
+/// How a new file is made: only if nothing is at the name, a link there included.
+const CREATE: OFlags = OFlags::WRONLY
+    .union(OFlags::CREATE)
+    .union(OFlags::EXCL)
+    .union(OFlags::NOFOLLOW)
+    .union(OFlags::CLOEXEC);
 
 /// Whether two stats name the same file. The field types differ by platform, so no cast.
 fn same(a: &Stat, b: &Stat) -> bool {
@@ -119,7 +171,8 @@ fn walk_refused(errno: Errno) -> Refused {
 
 impl OpenRoot<'_> {
     /// Walks `folders` down from a fresh handle on the root, one open per component, following
-    /// no link. With `Missing::Make` a folder that is not there is made and opened.
+    /// no link. With `Missing::Make` a folder that is not there is made and opened. Each
+    /// component must be one checked name: no `/`, `.` or `..`, which `openat` would resolve.
     pub(crate) fn parent(
         &self,
         folders: &[&str],
@@ -157,7 +210,103 @@ impl OpenRoot<'_> {
             handle: at,
             stat,
             gained,
+            steps: steps.clone(),
         })
+    }
+}
+
+/// Writes all of `bytes`, going on after a short write and retrying an interrupted one.
+fn write_all(file: &OwnedFd, mut bytes: &[u8]) -> rustix::io::Result<()> {
+    while !bytes.is_empty() {
+        match rustix::io::write(file, bytes) {
+            Ok(0) => return Err(Errno::IO),
+            Ok(n) => bytes = bytes.get(n..).unwrap_or_default(),
+            Err(Errno::INTR) => {}
+            Err(errno) => return Err(errno),
+        }
+    }
+    Ok(())
+}
+
+impl Parent {
+    /// Makes `name` in this folder only if nothing is there, writes `bytes` and syncs the file
+    /// and every folder that gained an entry. A write or file sync that fails removes the file
+    /// again when it is still the one made; a folder sync that fails leaves it, unconfirmed.
+    pub(crate) fn create(&self, name: &str, bytes: &[u8]) -> Result<Made, NotMade> {
+        let refused = |why| NotMade { why, removal: None };
+        let file = self
+            .steps
+            .at(Step::Create)
+            .and_then(|()| openat(&self.handle, name, CREATE, FILE_MODE))
+            .map_err(|errno| {
+                refused(match errno {
+                    Errno::EXIST => Refused::Exists,
+                    Errno::NOENT | Errno::NOTDIR => Refused::NotFound,
+                    Errno::NAMETOOLONG => Refused::NameTooLong,
+                    _ => Refused::Failed(Class::of(errno)),
+                })
+            })?;
+        // Without its inode the file cannot be told from a racer's, so it is left.
+        let made = Made {
+            stat: fstat(&file).map_err(|errno| NotMade {
+                why: Refused::Failed(Class::of(errno)),
+                removal: Some(Removal::Failed),
+            })?,
+            confirmed: false,
+        };
+        let written = self
+            .steps
+            .at(Step::Write)
+            .and_then(|()| write_all(&file, bytes))
+            .and_then(|()| self.steps.at(Step::SyncFile))
+            .and_then(|()| fsync(&file));
+        drop(file);
+        if let Err(errno) = written {
+            return Err(NotMade {
+                why: Refused::Failed(Class::of(errno)),
+                removal: Some(self.remove_made(name, &made)),
+            });
+        }
+        // Every folder is synced even after one fails, so as much as can be is durable.
+        let mut synced = true;
+        for folder in std::iter::once(&self.handle).chain(&self.gained) {
+            synced &= self
+                .steps
+                .at(Step::SyncFolder)
+                .and_then(|()| fsync(folder))
+                .is_ok();
+        }
+        Ok(Made {
+            confirmed: synced,
+            ..made
+        })
+    }
+
+    /// Removes `name` only when it is still the regular file `made` names. A file put at the
+    /// name between the look and the unlink is removed; nothing narrower is possible here.
+    pub(crate) fn remove_made(&self, name: &str, made: &Made) -> Removal {
+        let found = self
+            .steps
+            .at(Step::Lookup)
+            .and_then(|()| statat(&self.handle, name, AtFlags::SYMLINK_NOFOLLOW));
+        match found {
+            Err(Errno::NOENT) => Removal::NotOurs,
+            Err(_) => Removal::Failed,
+            Ok(stat)
+                if !same(&stat, &made.stat)
+                    || FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile =>
+            {
+                Removal::NotOurs
+            }
+            Ok(_) => match self
+                .steps
+                .at(Step::Unlink)
+                .and_then(|()| unlinkat(&self.handle, name, AtFlags::empty()))
+            {
+                Ok(()) => Removal::Removed,
+                Err(_) => Removal::Failed,
+            },
+        }
     }
 }
 

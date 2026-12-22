@@ -12,6 +12,9 @@ mod read;
 mod render;
 mod server;
 mod shape;
+#[cfg(unix)]
+#[cfg_attr(not(test), expect(dead_code, reason = "create_board, wired in Task 6"))]
+mod slot;
 mod walk;
 
 use std::path::{Path, PathBuf};

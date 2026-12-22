@@ -18,7 +18,7 @@ use crate::error::ToolError;
 mod write;
 
 pub use write::Step;
-pub(crate) use write::{Missing, Refused, Removal, Steps};
+pub(crate) use write::{Missing, Outcome, Refused, Removal, Steps};
 
 /// How the root and every folder under it is opened.
 const FOLDER: OFlags = OFlags::RDONLY

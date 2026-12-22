@@ -12,12 +12,10 @@ use crate::server::no_null_defaults;
 #[schemars(transform = no_null_defaults)]
 pub(crate) struct EditArgs {
     /// The board, relative to the root with `/` separators.
-    #[expect(dead_code, reason = "read by the commit path")]
     pub(crate) path: String,
     /// The `revision` `read_board` gave. When the file no longer has it the call answers `conflict` and changes nothing.
     #[serde(default)]
     #[schemars(with = "String")]
-    #[expect(dead_code, reason = "read by the commit path")]
     pub(crate) if_revision: Option<String>,
     /// The changes, applied in order: all of them are saved, or none.
     #[schemars(length(min = 1, max = 200))]

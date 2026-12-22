@@ -60,6 +60,13 @@ pub(crate) enum ToolError {
         field: Option<&'static str>,
         id: Option<String>,
     },
+    /// The board no longer holds the bytes the edit was checked against; `revision` names the
+    /// file's when it is known.
+    #[cfg(unix)]
+    Conflict { revision: Option<String> },
+    /// The board is of a newer format than this build writes.
+    #[cfg(unix)]
+    BoardReadOnly,
 }
 
 impl ToolError {
@@ -97,6 +104,16 @@ impl ToolError {
                 }
                 json!({"error": error})
             }
+            #[cfg(unix)]
+            ToolError::Conflict { revision } => {
+                let mut error = json!({"code": "conflict"});
+                if let Some(revision) = revision {
+                    error["revision"] = json!(revision);
+                }
+                json!({"error": error})
+            }
+            #[cfg(unix)]
+            ToolError::BoardReadOnly => json!({"error": {"code": "board_read_only"}}),
             ToolError::TooLarge { cap } => json!({"error": {"code": "too_large", "cap": cap}}),
             ToolError::Empty => json!({"error": {"code": "empty"}}),
             ToolError::Limit { limit, index } => {

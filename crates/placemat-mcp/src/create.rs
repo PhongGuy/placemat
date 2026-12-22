@@ -23,7 +23,7 @@ pub(crate) fn note_to(out: &mut dyn std::io::Write, line: &'static str) {
 }
 
 /// What a refused walk or create answers.
-fn refused(why: Refused) -> ToolError {
+pub(crate) fn refused(why: Refused) -> ToolError {
     match why {
         Refused::NotFound => ToolError::NotFound,
         Refused::Exists => ToolError::Exists,

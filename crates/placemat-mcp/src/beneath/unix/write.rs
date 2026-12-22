@@ -365,8 +365,8 @@ impl Parent {
     }
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "edit_board, slice 2"))]
 mod replace;
+pub(crate) use replace::Outcome;
 #[cfg(test)]
 mod replace_tests;
 #[cfg(test)]

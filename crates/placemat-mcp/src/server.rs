@@ -300,6 +300,7 @@ impl PlacematServer {
     async fn edit_board(
         &self,
         Parameters(args): Parameters<crate::edit::EditArgs>,
+        ct: CancellationToken,
     ) -> Result<CallToolResult, ErrorData> {
         // The decoder has no rule for an empty list, so it is refused here.
         if args.ops.is_empty() {
@@ -307,7 +308,11 @@ impl PlacematServer {
                 reason: "ops is empty".to_owned(),
             }));
         }
-        answer(crate::edit::edit_board(&args))
+        let (root, steps) = (self.root.clone(), self.options.steps.clone());
+        let work =
+            move |stop: &dyn Fn() -> bool| crate::edit::edit_board(&root, &args, &steps, stop);
+        let writes = Arc::clone(&self.writes);
+        slot::answer(slot::run(work, &self.options.write, writes, ct).await)
     }
 }
 

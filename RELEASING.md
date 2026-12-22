@@ -89,6 +89,23 @@ The `release-<version>` artifact of the run holds every file plus `SHA256SUMS`. 
 
 The platform tokens are `linux`, `windows`, `macos-arm64` and `macos-intel`. The default leaves out `macos-intel`, because every macOS minute bills 10x. A real release must build all four tokens, and the guard refuses a subset unless `dry_run` is set.
 
+### Upgrade rehearsal
+
+A release build reads only the public feed, and `releases/latest/download` skips drafts, so an installed release cannot be offered a candidate before it is published. To try the upgrade first, build a throwaway copy of the previous release that follows a feed on the same machine:
+
+1. Generate a test key pair with `cargo packager signer generate`. In a checkout of the previous tag, make three one-line changes: `MANIFEST_URL` in `crates/placemat-core/src/update/mod.rs` becomes `http://127.0.0.1:8787/latest.json`, the release arm of `build_config_with` in `crates/placemat-core/src/update/config.rs` allows loopback http, and `assets/update/keys.txt` holds the test public key, encoded as Keys describes. Never commit this patch.
+2. Package that checkout with `PLACEMAT_RELEASE_BUILD=1` set (`make package` on Linux) and install the result. A build without it counts as built from source and only tells the user to download by hand.
+3. In an empty folder, put the dry run's files and a `latest.json` shaped as `scripts/release.sh manifest` writes it, without `notes_asset` (a dry run has no `notes.json`): the candidate's version, and for each target a `http://127.0.0.1:8787/<file>` URL with the file's size and SHA-256. Sign it with the test key and write the signature beside it as `latest.json.sig`, the way the `attest` job does: `minisign -S`, then `base64 -w0`.
+4. Serve the folder with `python3 -m http.server 8787 --bind 127.0.0.1`, start the patched install and update through its notice. The candidate opens and reports its own version.
+5. Delete the test key and the patched checkout.
+
+The candidate is a release build, so it cannot follow the test feed, and updating twice cannot be rehearsed.
+
+Two upgrades do not use the updater:
+
+- `.deb`: install the previous release's `.deb`, then `dpkg -i` the dry run's. One launcher entry remains, it starts the app, and `placemat --version` prints the new version.
+- Source install: with `PREFIX=<scratch>` and `XDG_DATA_HOME=<data>` set to two empty folders on every command, run `make install` in a checkout of the previous tag, then in the candidate's checkout. `<scratch>/bin/placemat --version` prints the candidate's version. `make uninstall` there then leaves `<scratch>/bin` empty and no Placemat entry in `<data>/applications`. The bash tests run the install script against a stand-in for cargo, so this is the only check of what cargo itself does.
+
 ## Tagging
 
 1. Set `[workspace.package] version` in `Cargo.toml` and commit.
@@ -104,12 +121,23 @@ The guard fails on a tag that does not match the workspace version, before any b
 ## Draft review
 
 1. Download the draft's files, run `sha256sum -c SHA256SUMS`, and run `gh attestation verify` on one of them.
-2. Check the update manifest's signature against the committed key, and that its version and file names match the release:
+2. Check the update manifest's signature against the committed key, and that its version is the release's:
 
    ```sh
    base64 -d assets/update/keys.txt > placemat-update.pub
    base64 -d latest.json.sig > latest.json.minisig
    minisign -V -p placemat-update.pub -m latest.json -x latest.json.minisig
+   ```
+
+   Then check every entry against the downloaded files: each target's URL, size and digest, and `notes_asset` against `notes.json`. This must print nothing:
+
+   ```sh
+   base=https://github.com/PhongGuy/placemat/releases/download/v<version>
+   jq -r '.targets[], .notes_asset | [.url, .size, .sha256] | @tsv' latest.json |
+     while IFS=$'\t' read -r url size sha; do
+       f=${url##*/}
+       [[ $url == "$base/$f" && $(wc -c <"$f") -eq $size && $(sha256sum "$f" | cut -d' ' -f1) == "$sha" ]] || echo "mismatch: $f"
+     done
    ```
 
 3. Mount the `.dmg` and run `codesign -v` on the `.app`.
@@ -121,44 +149,13 @@ The guard fails on a tag that does not match the workspace version, before any b
    gh release view v<version> --json body -q .body | grep -c '<!-- intro:'
    ```
 
-7. Publish the release in the GitHub UI.
+7. The maintainer publishes the release, in the GitHub UI or with `gh release edit v<version> --draft=false --latest`.
 
-## First release with the command-line split
+## After publishing
 
-The release after v0.2.0 moves the app to `placemat-app` and makes `placemat` the command line. A v0.2.0 install has to cross that change with the updater it already has, so check each upgrade by hand before publishing that release. Each check starts from an installed v0.2.0 and updates through its own notice to a release-built candidate. Remove this section once that release is out.
+Update a real install of the previous version through its own notice, on each platform at hand.
 
-1. Windows: press Restart now. The installer finishes with no dialog, `placemat-app.exe` starts, the desktop and Start menu shortcuts open the app, and `placemat.exe --version` prints in a console. From a console in another folder, run the install folder's `placemat.exe` with a board path: the app from that install folder opens the board. Repeat with the old app held open past the installer's start, so the installer finds `placemat.exe` locked: it still finishes with no dialog and leaves `placemat.exe.old` beside the new files. Then update once more and confirm `placemat.exe.old` is gone.
-2. macOS: press Restart now. The app opens. Record which executable the relaunch started, with `ps -axo comm | grep Placemat.app`: `placemat-app`, or `placemat` when the old name was cached. Either is correct.
-3. AppImage: press Restart now. The app opens, and the file kept its name and its mode.
-4. `.deb`: run `dpkg -i` over v0.2.0. One launcher entry remains, it starts the app with the Placemat icon, and `placemat --version` answers.
-
-Three more checks do not go through the updater, and no CI job covers them:
-
-5. macOS, a link to the command line: in an empty folder, run `ln -s /Applications/Placemat.app/Contents/MacOS/placemat placemat`, then `./placemat` with a board path. The app from `/Applications` opens the board. Linux hands a program its own path with links already resolved, so the tests that run on Linux cannot show whether the command line resolves the link itself. That has to be seen on macOS, and CI runs no tests there. A start through a link on Windows is untested.
-6. Source install, with real cargo on Linux: the bash tests run the install script against a stand-in for cargo, so this is the only check of what cargo itself does. `<scratch>` and `<data>` are two empty folders given as absolute paths, and the candidate's version is later than 0.2.0. Every command below carries `PREFIX=<scratch> XDG_DATA_HOME=<data>`.
-
-   1. In a checkout of the `v0.2.0` tag, run `make install`. `<scratch>/bin` holds `placemat` alone and `<data>/applications` holds `placemat.desktop`.
-   2. In the candidate's checkout, at another path, run `make install`. It prints `Replacing <scratch>/bin/placemat, left by an earlier make install of Placemat.` and finishes. `<scratch>/bin` holds `placemat-app` and `placemat`, `<scratch>/bin/placemat --version` prints the candidate's version, and `<data>/applications` holds `placemat-app.desktop` and no `placemat.desktop`.
-   3. Run `make install` there again. It finishes without the install script's own line, `Replacing <scratch>/bin/placemat, left by an earlier make install of Placemat.`, and leaves the same files. Lines from cargo that start with `Replacing` are expected: cargo prints them on every reinstall.
-   4. Run `make uninstall` there. It prints `Uninstalled placemat.`, `cargo install --list --root <scratch>` prints nothing, `<scratch>/bin` is empty and `<data>/applications` holds no Placemat entry.
-7. macOS, from Terminal: run `/Applications/Placemat.app/Contents/MacOS/placemat` with a board path. A focused window comes forward with the Placemat Dock icon, and the prompt returns while the app is still open.
-
-Add these lines to that release's notes:
-
-- The released files keep the names they had in 0.2.0.
-- `placemat open board.board` opens a board, the same as `placemat board.board`, and `placemat help` prints the help. `placemat completions <shell>` prints a completion script for bash, zsh or fish. The word `update` is kept for a later command and is refused until it exists. Open a file with that name, or one named like any command, as `placemat open update` or `placemat ./update`.
-- `placemat export board.board` writes a board as an SVG or PNG image without opening a window. `-f` picks the format, `-o` names the output (`-o -` writes to standard output) and `--scale` sets a PNG's scale. `placemat export --help` gives the details, and the completion scripts offer its flags and values.
-- `placemat mcp <folder>` is a read-only MCP server for AI clients: `list_boards` lists the boards under the folder, `read_board` returns a board's elements, and `render_board` returns it as a PNG image. It writes no file and opens no network connection. The README has the setup line, the limits and the exit codes.
-- An exported board with a box filled with hatching, cross-hatching or zigzag lines gets a slightly larger frame, about 2 board units on each side, and the selection outline of such a box sits the same distance out.
-- `placemat board.board` now returns the prompt on every platform and no longer reports the app's exit code. A missing file or a folder is refused before the app starts. Run `placemat-app` directly to see the app's output.
-- Windows: a taskbar pin made before this release opens a console window for a moment before the app. Unpin it and pin the running app again. The same goes for a shortcut that still points at `placemat.exe`, such as the desktop shortcut after running the installer by hand with its desktop shortcut box left unticked: delete it and make a new one to `placemat-app.exe`.
-- Windows: an update puts the desktop shortcut back if you had deleted it.
-- Windows: an update that found the old app still running leaves `placemat.exe.old` in the install folder until the next update. Uninstalling before then leaves the folder behind; it is safe to delete by hand.
-- Windows: `placemat.exe` returns as soon as it has started the app. A script that captures its output still waits until the app closes (#348).
-- Linux `.deb`: the launcher entry is now `placemat-app.desktop`, so a favourite of the old entry has to be added again.
-- AppImage: the `placemat` command line cannot be reached from an AppImage. The `.deb` and a source install have it.
-- AppImage: a launcher entry AppImageLauncher made from v0.2.0 does not group with the updated window until it is made again.
-- Source install: run `make` from the new checkout. It replaces the `placemat` an earlier source install left and says so. A `placemat` that belongs to another cargo package, or that cargo did not install, stops the install with a message and is not overwritten.
+If an upgrade is broken, run `gh release edit v<version> --prerelease`. `releases/latest` then falls back to the previous release, so installed copies stop being offered the broken one. The published files are still never replaced: fix it in a new version.
 
 ## Actions minutes
 

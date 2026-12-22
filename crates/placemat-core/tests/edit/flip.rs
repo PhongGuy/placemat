@@ -1,7 +1,7 @@
 //! Normalising a stored negative box mirrors the anchors bound to it, in the edit and the preview.
 
-use placemat_core::board::{Board, Boxed, Kind, Point, Size};
-use placemat_core::edit::{Edit, Geometry};
+use placemat_core::board::{Board, Boxed, Kind, Point, Size, load, write};
+use placemat_core::edit::{Document, Edit, Geometry};
 use placemat_core::scene::Scene;
 
 use crate::util::{STUB, arrow, board_of, bound, changed_lines, doc, el, free, id, text};
@@ -109,4 +109,24 @@ fn the_preview_mirrors_as_the_edit_does() {
     after.apply(resize_n((0, 0), (200, 100)), &STUB).unwrap();
     let want = Scene::draft(after.board().get(&id("x")).unwrap(), after.board(), &STUB);
     assert_eq!(got, vec![(id("x"), want)]);
+}
+
+#[test]
+fn the_edit_finds_the_bound_arrows_on_the_board_not_in_the_scene() {
+    // An empty scene knows no arrows, so the mirrored anchor can only come from the board.
+    let loaded = load(write(&mirrored(-200, -100)).unwrap().as_bytes()).unwrap();
+    let mut d = Document::new(loaded, Scene::default());
+    let before = text(&d);
+    assert!(d.apply(resize_n((0, 0), (200, 100)), &STUB).unwrap());
+    let after = text(&d);
+    assert_eq!(
+        changed_lines(&before, &after),
+        [
+            ("    at 200 100", "    at 0 0"),
+            ("    size -200 -100", "    size 200 100"),
+            ("    from \"n\" x=0.25 y=0.7", "    from \"n\" x=0.75 y=0.3"),
+        ]
+    );
+    assert!(d.undo(&STUB));
+    assert_eq!(text(&d), before);
 }

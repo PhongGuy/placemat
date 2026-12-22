@@ -60,7 +60,8 @@ impl Parent {
         let (bytes, _) = board::read_bytes(File::from(file))?;
         Ok(Original {
             bytes,
-            mode: Mode::from_raw_mode(stat.st_mode),
+            // Only the permission bits: setuid and setgid must not pass to a file the server owns.
+            mode: Mode::from_raw_mode(stat.st_mode & 0o777),
         })
     }
 

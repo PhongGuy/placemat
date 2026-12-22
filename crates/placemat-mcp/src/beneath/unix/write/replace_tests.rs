@@ -67,6 +67,26 @@ fn a_replace_swaps_the_bytes_keeps_the_mode_and_leaves_no_temporary_file() {
 }
 
 #[test]
+fn a_replace_keeps_only_the_permission_bits_never_setuid_or_setgid() {
+    for (old, kept) in [(0o2644, 0o644), (0o4755, 0o755)] {
+        let d = dirs();
+        let board = d.root.join("b.board");
+        std::fs::write(&board, OLD).unwrap();
+        std::fs::set_permissions(&board, std::fs::Permissions::from_mode(old)).unwrap();
+        let root = Root::new(d.root.clone());
+        let root = root.open().unwrap();
+        let parent = root
+            .parent(&[], Missing::Refuse, &Steps::default())
+            .unwrap();
+        let original = parent.read("b.board").unwrap();
+        let ended = parent.replace("b.board", &original.bytes, original.mode, NEW, &never);
+        assert_eq!(ended, Outcome::Replaced { unconfirmed: false }, "{old:o}");
+        let mode = std::fs::metadata(&board).unwrap().permissions().mode();
+        assert_eq!(mode & 0o7777, kept, "{old:o}");
+    }
+}
+
+#[test]
 fn a_replace_fails_by_errno_with_the_board_untouched_and_no_temporary_file() {
     use Outcome::{Changed, Failed};
     let rows = [

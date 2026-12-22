@@ -3,15 +3,17 @@
 //! fault, and whether an id is taken.
 
 use placemat_core::board::{
-    Colour, Dash, ElementId, Fill, FillStyle, Limit, LimitReached, Loaded, Point, Rng, Size,
+    Anchor, ArrowEnd, Board, Colour, Dash, Element, ElementId, Fill, FillStyle, Head, Limit,
+    LimitReached, Loaded, Point, Rng, Size,
 };
 use placemat_core::edit::{
-    Batch, BoxShape, Edit, EditError, NewElement, NewElementError, NewStyle, new_element,
+    Batch, BoxShape, Edit, EditError, NewElement, NewElementError, NewStyle, facing_anchor,
+    facing_anchors, new_element,
 };
 use placemat_core::font::BundledMeasure;
 use placemat_core::text::{self, Piece};
 
-use super::args::{DashWord, FillWord, Op, Shape, Verb};
+use super::args::{DashWord, End, FillWord, HeadWord, Op, Shape, Verb};
 use super::fields::{self, Refusal};
 use crate::error::ToolError;
 use crate::slot::Failed;
@@ -125,7 +127,8 @@ pub(crate) fn apply_all(
 fn apply(batch: &mut Batch, rng: &mut Rng, op: &Op) -> Result<(Option<String>, bool), Fault> {
     match op.op {
         Verb::Add => add(batch, rng, op),
-        Verb::Connect | Verb::Move | Verb::Place | Verb::Restyle | Verb::Label | Verb::Delete => {
+        Verb::Connect => connect(batch, rng, op),
+        Verb::Move | Verb::Place | Verb::Restyle | Verb::Label | Verb::Delete => {
             Err(Fault::Internal)
         }
     }
@@ -154,7 +157,18 @@ fn add(batch: &mut Batch, rng: &mut Rng, op: &Op) -> Result<(Option<String>, boo
             NewElement::Line { from: at, to }
         }
     };
-    let mut element = new_element(batch.board(), rng, spec, &style, &BundledMeasure)?;
+    insert(batch, rng, spec, &style, wanted)
+}
+
+/// Builds `spec` against the board as it stands and inserts it, under `wanted` when given.
+fn insert(
+    batch: &mut Batch,
+    rng: &mut Rng,
+    spec: NewElement,
+    style: &NewStyle,
+    wanted: Option<ElementId>,
+) -> Result<(Option<String>, bool), Fault> {
+    let mut element = new_element(batch.board(), rng, spec, style, &BundledMeasure)?;
     if let Some(id) = wanted {
         element.id = id;
     }
@@ -166,6 +180,86 @@ fn add(batch: &mut Batch, rng: &mut Rng, op: &Op) -> Result<(Option<String>, boo
         &BundledMeasure,
     )?;
     Ok((Some(made), changed))
+}
+
+/// One end of a new arrow as the caller gave it, its target looked up.
+enum Side<'a> {
+    Bound(&'a Element, Option<Anchor>),
+    Free(Point),
+}
+
+/// Makes the arrow `op` describes. A bound end without an anchor takes the middle of the
+/// side facing the other end; which kinds may hold an arrow is the core's to say.
+fn connect(batch: &mut Batch, rng: &mut Rng, op: &Op) -> Result<(Option<String>, bool), Fault> {
+    let wanted = op.id.as_deref().map(|id| fresh_id(batch, id)).transpose()?;
+    let style = new_style(op)?;
+    let label = op.label.as_deref().map(|l| typed(l, "label")).transpose()?;
+    let board = batch.board();
+    let from = side(board, need(op.from.as_ref(), "from")?, "from")?;
+    let to = side(board, need(op.to.as_ref(), "to")?, "to")?;
+    let m = &BundledMeasure;
+    let unbindable = || Fault::Op(Refusal::new("unbindable"));
+    // Each end is worked out against the other as the caller gave it, so a given anchor on
+    // one end does not change which side the other end faces.
+    let bound = |e: &Element, anchor: Option<Anchor>, facing: &dyn Fn() -> Option<Anchor>| {
+        let anchor = anchor.or_else(facing).ok_or_else(unbindable)?;
+        Ok::<_, Fault>(ArrowEnd::Bound {
+            target: e.id.clone(),
+            anchor,
+        })
+    };
+    let (start, end) = match (&from, &to) {
+        (Side::Bound(a, fa), Side::Bound(b, fb)) => (
+            bound(a, *fa, &|| facing_anchors(a, b, m).map(|pair| pair.0))?,
+            bound(b, *fb, &|| facing_anchors(a, b, m).map(|pair| pair.1))?,
+        ),
+        (Side::Bound(a, fa), Side::Free(p)) => (
+            bound(a, *fa, &|| facing_anchor(a, *p, m))?,
+            ArrowEnd::Free(*p),
+        ),
+        (Side::Free(p), Side::Bound(b, fb)) => (
+            ArrowEnd::Free(*p),
+            bound(b, *fb, &|| facing_anchor(b, *p, m))?,
+        ),
+        (Side::Free(p), Side::Free(q)) => (ArrowEnd::Free(*p), ArrowEnd::Free(*q)),
+    };
+    let spec = NewElement::Arrow {
+        from: start,
+        to: end,
+        label,
+    };
+    insert(batch, rng, spec, &style, wanted)
+}
+
+/// The end the caller gave on `field`: an element on the board with its anchor checked, or a
+/// free point.
+fn side<'a>(board: &'a Board, end: &End, field: &'static str) -> Result<Side<'a>, Fault> {
+    let Some(id) = end.id.as_deref() else {
+        let point = Point::new(need(end.x, field)?, need(end.y, field)?);
+        return Ok(Side::Free(point));
+    };
+    let parsed = ElementId::new(id);
+    let Some(target) = parsed.as_ref().and_then(|parsed| board.get(parsed)) else {
+        return Err(Refusal {
+            id: parsed.map(|_| id.to_owned()),
+            ..Refusal::on("unknown_id", field)
+        }
+        .into());
+    };
+    let anchor = end.anchor.map(|xy| anchor(xy, field)).transpose()?;
+    Ok(Side::Bound(target, anchor))
+}
+
+/// Fractions of a box from its top left, each 0 to 1, as the board stores them.
+fn anchor([x, y]: [f64; 2], field: &'static str) -> Result<Anchor, Fault> {
+    let part = |f: f64| {
+        if !(0.0..=1.0).contains(&f) {
+            return Err(Fault::Op(Refusal::on("out_of_range", field)));
+        }
+        // In 0 to 1, so at most 10000: the cast cannot truncate.
+        Ok((f * 10_000.0).round() as u16)
+    };
+    Ok(Anchor::new(part(x)?, part(y)?))
 }
 
 /// A new box at `at`, sized by `w` and `h` when the op gives them, else fitted to its label.
@@ -239,6 +333,12 @@ fn new_style(op: &Op) -> Result<NewStyle, Fault> {
     if let Some(word) = op.dash {
         style.stroke.dash = dash(word);
     }
+    if let Some(word) = op.start_head {
+        style.heads.start = head(word);
+    }
+    if let Some(word) = op.end_head {
+        style.heads.end = head(word);
+    }
     if let Some(given) = op.fill_colour.as_deref()
         && given != "none"
     {
@@ -278,5 +378,15 @@ fn fill_style(word: FillWord) -> FillStyle {
         FillWord::CrossHatch => FillStyle::CrossHatch,
         FillWord::Solid => FillStyle::Solid,
         FillWord::Zigzag => FillStyle::Zigzag,
+    }
+}
+
+fn head(word: HeadWord) -> Head {
+    match word {
+        HeadWord::None => Head::None,
+        HeadWord::Arrow => Head::Arrow,
+        HeadWord::Triangle => Head::Triangle,
+        HeadWord::Bar => Head::Bar,
+        HeadWord::Dot => Head::Dot,
     }
 }

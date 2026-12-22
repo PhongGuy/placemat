@@ -343,3 +343,113 @@ fn stop_is_asked_before_each_op_and_ends_the_call() {
         );
     }
 }
+
+#[test]
+fn connect_binds_each_end_by_the_side_that_faces_the_other() {
+    let (shapes, _) = after(json!([
+        {"op": "connect", "id": "both", "from": {"id": "a"}, "to": {"id": "b"}, "label": "calls",
+         "start_head": "dot", "end_head": "triangle", "dash": "dashed"},
+        {"op": "connect", "id": "down", "from": {"id": "a"}, "to": {"x": 100, "y": 400}},
+        {"op": "connect", "id": "into", "from": {"x": 500, "y": -200}, "to": {"id": "b"}},
+        {"op": "connect", "id": "given", "from": {"id": "a", "anchor": [0.25, 0.75]}, "to": {"id": "t"}},
+        {"op": "connect", "id": "loose", "from": {"x": 0, "y": 800}, "to": {"x": 50, "y": 850}},
+    ]));
+    assert_eq!(
+        shapes["both"],
+        json!({
+            "id": "both", "kind": "arrow",
+            "from": {"id": "a", "anchor": [1.0, 0.5]}, "to": {"id": "b", "anchor": [0.0, 0.5]},
+            "heads": ["dot", "triangle"], "label": "calls", "stroke": {"dash": "dashed"},
+        })
+    );
+    // A free point is faced by one side; the other end is the point itself.
+    assert_eq!(
+        shapes["down"]["from"],
+        json!({"id": "a", "anchor": [0.5, 1.0]})
+    );
+    assert_eq!(shapes["down"]["to"], json!({"x": 100, "y": 400}));
+    assert_eq!(
+        shapes["into"]["to"],
+        json!({"id": "b", "anchor": [0.5, 0.0]})
+    );
+    // A given anchor is kept, and the other end still faces the element.
+    assert_eq!(
+        shapes["given"]["from"],
+        json!({"id": "a", "anchor": [0.25, 0.75]})
+    );
+    assert_eq!(
+        shapes["given"]["to"],
+        json!({"id": "t", "anchor": [0.5, 0.0]})
+    );
+    assert_eq!(shapes["loose"]["from"], json!({"x": 0, "y": 800}));
+    assert!(shapes["loose"].get("heads").is_none());
+}
+
+#[test]
+fn connect_reaches_an_element_made_earlier_in_the_call_and_takes_an_id_of_its_own() {
+    let (shapes, edited) = after(json!([
+        {"op": "add", "kind": "rect", "id": "api", "x": 0, "y": 900},
+        {"op": "add", "kind": "rect", "id": "db", "x": 400, "y": 900},
+        {"op": "connect", "from": {"id": "api"}, "to": {"id": "db"}},
+        {"op": "connect", "id": "back", "from": {"id": "db"}, "to": {"id": "api"}},
+    ]));
+    let arrow = &shapes[made(&edited, 2)];
+    assert_eq!(arrow["from"]["id"], "api");
+    assert_eq!(arrow["to"]["id"], "db");
+    assert_eq!(shapes["back"]["kind"], "arrow");
+    assert_eq!(made(&edited, 3), "back");
+    let taken = json!({"op": "connect", "id": "r", "from": {"id": "a"}, "to": {"id": "b"}});
+    assert_eq!(
+        error(json!([taken])),
+        json!({"code": "invalid_op", "index": 0, "reason": "id_taken", "field": "id", "id": "r"})
+    );
+}
+
+#[test]
+fn connect_refuses_what_the_board_cannot_hold() {
+    let connect = |from: Value, to: Value| json!([{"op": "connect", "from": from, "to": to}]);
+    let bare = |reason: &str| json!({"code": "invalid_op", "index": 0, "reason": reason});
+    let free = json!({"x": 0, "y": 900});
+    let hidden = json!([{"op": "connect", "from": free, "to": {"id": "a"}, "label": "\u{7}"}]);
+    assert_eq!(error(hidden), invalid("hidden_text", "label"));
+    // Two free ends that meet leave nothing to draw.
+    assert_eq!(
+        error(connect(free.clone(), free.clone())),
+        bare("no_extent")
+    );
+    let anchored = |anchor: Value| connect(json!({"id": "a", "anchor": anchor}), free.clone());
+    assert_eq!(
+        error(anchored(json!([1.5, 0]))),
+        invalid("out_of_range", "from")
+    );
+    assert_eq!(
+        error(anchored(json!([0, -0.01]))),
+        invalid("out_of_range", "from")
+    );
+    // An arrow binds to a rect, ellipse, diamond or text, and not twice to one element.
+    for to in [
+        json!({"id": "l"}),
+        json!({"id": "l", "anchor": [0.5, 0.5]}),
+        json!({"id": "f"}),
+        json!({"id": "r"}),
+    ] {
+        assert_eq!(
+            error(connect(free.clone(), to.clone())),
+            bare("unbindable"),
+            "{to}"
+        );
+    }
+    assert_eq!(
+        error(connect(json!({"id": "a"}), json!({"id": "a"}))),
+        bare("unbindable")
+    );
+    // An id that is not on the board is echoed only when it has an id's form.
+    assert_eq!(
+        error(connect(json!({"id": "nope"}), free.clone())),
+        json!({"code": "invalid_op", "index": 0, "reason": "unknown_id", "field": "from", "id": "nope"})
+    );
+    assert_eq!(
+        error(connect(free, json!({"id": "no pe"}))),
+        invalid("unknown_id", "to")
+    );
+}

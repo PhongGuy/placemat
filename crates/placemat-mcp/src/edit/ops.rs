@@ -3,14 +3,15 @@
 //! fault, and whether an id is taken.
 
 use placemat_core::board::{
-    Anchor, ArrowEnd, Board, Colour, Dash, Element, ElementId, Fill, FillStyle, Head, Limit,
+    Anchor, ArrowEnd, Board, Colour, Dash, Element, ElementId, Fill, FillStyle, Head, Kind, Limit,
     LimitReached, Loaded, Point, Rng, Size,
 };
 use placemat_core::edit::{
-    Batch, BoxShape, Edit, EditError, NewElement, NewElementError, NewStyle, facing_anchor,
-    facing_anchors, new_element,
+    Batch, BoxShape, Edit, EditError, FillSet, Geometry, NewElement, NewElementError, NewStyle,
+    StylePatch, facing_anchor, facing_anchors, new_element,
 };
 use placemat_core::font::BundledMeasure;
+use placemat_core::scene::Scene;
 use placemat_core::text::{self, Piece};
 
 use super::args::{DashWord, End, FillWord, HeadWord, Op, Shape, Verb};
@@ -128,10 +129,121 @@ fn apply(batch: &mut Batch, rng: &mut Rng, op: &Op) -> Result<(Option<String>, b
     match op.op {
         Verb::Add => add(batch, rng, op),
         Verb::Connect => connect(batch, rng, op),
-        Verb::Move | Verb::Place | Verb::Restyle | Verb::Label | Verb::Delete => {
-            Err(Fault::Internal)
-        }
+        Verb::Place => place(batch, op).map(|did| (None, did)),
+        Verb::Restyle => restyle(batch, op).map(|did| (None, did)),
+        Verb::Move | Verb::Label | Verb::Delete => Err(Fault::Internal),
     }
+}
+
+/// Puts element `id` with its top left where `read_board` prints it: a box by its stored
+/// corner, resized by a given `w` or `h`; anything else moved by its painted bounds.
+fn place(batch: &mut Batch, op: &Op) -> Result<bool, Fault> {
+    let id = need(op.id.as_deref(), "id")?;
+    let element = known(batch.board(), id, "id")?;
+    let (x, y) = (need(op.x, "x")?, need(op.y, "y")?);
+    let edit = match &element.kind {
+        Kind::Rect(b) | Kind::Ellipse(b) | Kind::Diamond(b) => {
+            // An absent side keeps the stored one, even a hand-edited negative one.
+            let w = op.w.map_or(Ok(b.size.w), |w| extent(w, "w"))?;
+            let h = op.h.map_or(Ok(b.size.h), |h| extent(h, "h"))?;
+            Edit::Resize {
+                id: element.id.clone(),
+                geometry: Geometry::Box {
+                    at: Point::new(x, y),
+                    size: Size::new(w, h),
+                },
+            }
+        }
+        Kind::Text(_) | Kind::Line(_) | Kind::Freedraw(_) => {
+            if op.w.is_some() {
+                return Err(Refusal::on("unexpected_field", "w").into());
+            }
+            if op.h.is_some() {
+                return Err(Refusal::on("unexpected_field", "h").into());
+            }
+            // The painted box, not the stored origin, is what `read_board` reports.
+            let bounds = Scene::draft(element, batch.board(), &BundledMeasure).bounds;
+            Edit::Translate {
+                ids: vec![element.id.clone()],
+                dx: offset(x, bounds.x0)?,
+                dy: offset(y, bounds.y0)?,
+            }
+        }
+        Kind::Arrow(_) | _ => return Err(Refusal::on("wrong_kind", "id").into()),
+    };
+    Ok(batch.apply(edit, &BundledMeasure)?)
+}
+
+/// How far an edge at `from` moves to reach `to` once floored as `read_board` floors it.
+fn offset(to: i32, from: f64) -> Result<i32, Fault> {
+    // A board coordinate is bounded far inside i64, so the floored edge converts whole.
+    let delta = i64::from(to) - from.floor() as i64;
+    i32::try_from(delta).map_err(|_| Refusal::new("out_of_range").into())
+}
+
+/// Writes the op's style fields into every element of `ids` whose kind takes them.
+fn restyle(batch: &mut Batch, op: &Op) -> Result<bool, Fault> {
+    let given = need(op.ids.as_deref(), "ids")?;
+    let ids = given
+        .iter()
+        .map(|id| Ok(known(batch.board(), id, "ids")?.id.clone()))
+        .collect::<Result<Vec<_>, Fault>>()?;
+    let mut patch = StylePatch::default();
+    if let Some(given) = &op.stroke_colour {
+        patch.stroke_colour = Some(colour(given, "stroke_colour")?);
+    }
+    if let Some(width) = op.width {
+        patch.width = Some(tenths(width, 100.0, "width")?);
+    }
+    if let Some(roughness) = op.roughness {
+        patch.roughness = Some(tenths(roughness, 10.0, "roughness")?);
+    }
+    patch.dash = op.dash.map(dash);
+    patch.start_head = op.start_head.map(head);
+    patch.end_head = op.end_head.map(head);
+    let style = op.fill_style.map(fill_style);
+    // A colour with a pattern needs two patches: the core's colour patch keeps a filled box's
+    // pattern, so the pattern follows on its own.
+    let mut then = None;
+    patch.fill = match op.fill_colour.as_deref() {
+        Some("none") => Some(FillSet::None),
+        Some(given) => {
+            then = style;
+            Some(FillSet::Colour {
+                colour: colour(given, "fill_colour")?,
+                style_if_unfilled: style.unwrap_or(FillStyle::Hachure),
+            })
+        }
+        None => style.map(FillSet::Style),
+    };
+    let mut changed = batch.apply(
+        Edit::Style {
+            ids: ids.clone(),
+            patch,
+        },
+        &BundledMeasure,
+    )?;
+    if let Some(style) = then {
+        let mut patch = StylePatch::default();
+        patch.fill = Some(FillSet::Style(style));
+        changed |= batch.apply(Edit::Style { ids, patch }, &BundledMeasure)?;
+    }
+    Ok(changed)
+}
+
+/// The element `id` names on the board, else `unknown_id` on `field`, echoing a well-formed id.
+fn known<'a>(board: &'a Board, id: &str, field: &'static str) -> Result<&'a Element, Fault> {
+    let parsed = ElementId::new(id);
+    parsed
+        .as_ref()
+        .and_then(|parsed| board.get(parsed))
+        .ok_or_else(|| {
+            Refusal {
+                id: parsed.as_ref().map(|_| id.to_owned()),
+                ..Refusal::on("unknown_id", field)
+            }
+            .into()
+        })
 }
 
 /// Makes the element `op` describes and inserts it, under the caller's id when one is given.
@@ -238,14 +350,7 @@ fn side<'a>(board: &'a Board, end: &End, field: &'static str) -> Result<Side<'a>
         let point = Point::new(need(end.x, field)?, need(end.y, field)?);
         return Ok(Side::Free(point));
     };
-    let parsed = ElementId::new(id);
-    let Some(target) = parsed.as_ref().and_then(|parsed| board.get(parsed)) else {
-        return Err(Refusal {
-            id: parsed.map(|_| id.to_owned()),
-            ..Refusal::on("unknown_id", field)
-        }
-        .into());
-    };
+    let target = known(board, id, field)?;
     let anchor = end.anchor.map(|xy| anchor(xy, field)).transpose()?;
     Ok(Side::Bound(target, anchor))
 }

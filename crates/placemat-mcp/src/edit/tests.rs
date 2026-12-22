@@ -453,3 +453,239 @@ fn connect_refuses_what_the_board_cannot_hold() {
         invalid("unknown_id", "to")
     );
 }
+
+/// The `x`, `y`, `w`, `h` of element `id`.
+fn frame(shapes: &BTreeMap<String, Value>, id: &str) -> [i64; 4] {
+    ["x", "y", "w", "h"].map(|key| shapes[id][key].as_i64().unwrap())
+}
+
+#[test]
+fn place_puts_a_box_at_its_corner_and_keeps_a_side_that_was_not_given() {
+    let (shapes, edited) = after(json!([
+        {"op": "place", "id": "a", "x": 30, "y": -40},
+        {"op": "place", "id": "b", "x": 400, "y": 0, "w": 320},
+    ]));
+    assert!(edited.changed);
+    assert_eq!(edited.ids, [None, None]);
+    assert_eq!(frame(&shapes, "a"), [30, -40, 200, 100]);
+    assert_eq!(frame(&shapes, "b"), [400, 0, 320, 100]);
+    let (shapes, _) = after(json!([{"op": "place", "id": "a", "x": 0, "y": 0, "w": 7, "h": 9}]));
+    assert_eq!(frame(&shapes, "a"), [0, 0, 7, 9]);
+    // The arrow bound to both boxes is still bound to them.
+    assert_eq!(shapes["r"]["from"]["id"], "a");
+}
+
+#[test]
+fn place_where_read_board_says_an_element_is_changes_nothing() {
+    let (before, _) = after(json!([]));
+    for id in ["a", "b", "f", "l", "t"] {
+        let [x, y, ..] = frame(&before, id);
+        let edited = run(BOARD, json!([{"op": "place", "id": id, "x": x, "y": y}])).unwrap();
+        assert!(!edited.changed, "{id}");
+        assert_eq!(shapes(&edited), before, "{id}");
+    }
+    // A hand-edited box with a negative width is placed by its stored corner, not its left edge.
+    let flipped = BOARD.replacen("size 200 100", "size -200 100", 1);
+    let stay = json!([{"op": "place", "id": "a", "x": 0, "y": 0}]);
+    assert!(!run(&flipped, stay).unwrap().changed);
+    let edited = run(
+        &flipped,
+        json!([{"op": "place", "id": "a", "x": 0, "y": 0, "h": 50}]),
+    )
+    .unwrap();
+    assert_eq!(frame(&shapes(&edited), "a"), [0, 0, -200, 50]);
+}
+
+#[test]
+fn place_moves_a_text_a_line_and_a_stroke_to_within_a_unit_of_the_point() {
+    let spots = [
+        (0, 0),
+        (-1234, 567),
+        (999, -1),
+        (40_000, 40_000),
+        (-7, -7),
+        (1, 2),
+    ];
+    for id in ["f", "l", "t"] {
+        for (x, y) in spots {
+            let op = json!({"op": "place", "id": id, "x": x, "y": y});
+            let edited = run(BOARD, json!([op])).unwrap();
+            let [got_x, got_y, ..] = frame(&shapes(&edited), id);
+            assert!(
+                (got_x - x).abs() <= 1 && (got_y - y).abs() <= 1,
+                "{id} at ({x}, {y}): ({got_x}, {got_y})"
+            );
+            // Its size is its own: only where it sits changes.
+            let (before, _) = after(json!([]));
+            let ([.., w, h], [.., was_w, was_h]) =
+                (frame(&shapes(&edited), id), frame(&before, id));
+            assert!(
+                (w - was_w).abs() <= 1 && (h - was_h).abs() <= 1,
+                "{id}: {w} by {h}"
+            );
+        }
+    }
+}
+
+#[test]
+fn place_refuses_a_size_on_what_has_none_an_arrow_and_an_unknown_id() {
+    let place = |extra: Value| {
+        let mut op = json!({"op": "place", "x": 0, "y": 0});
+        op.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        error(json!([op]))
+    };
+    for id in ["t", "l", "f"] {
+        assert_eq!(
+            place(json!({"id": id, "w": 50})),
+            invalid("unexpected_field", "w"),
+            "{id}"
+        );
+        assert_eq!(
+            place(json!({"id": id, "h": 50})),
+            invalid("unexpected_field", "h"),
+            "{id}"
+        );
+    }
+    assert_eq!(place(json!({"id": "r"})), invalid("wrong_kind", "id"));
+    assert_eq!(place(json!({"id": "a", "w": 0})), invalid("no_extent", "w"));
+    assert_eq!(
+        place(json!({"id": "a", "h": -1})),
+        invalid("no_extent", "h")
+    );
+    assert_eq!(
+        place(json!({"id": "zz"})),
+        json!({"code": "invalid_op", "index": 0, "reason": "unknown_id", "field": "id", "id": "zz"})
+    );
+    let far = json!({"code": "invalid_op", "index": 0, "reason": "out_of_range"});
+    assert_eq!(
+        error(json!([{"op": "place", "id": "a", "x": 16_777_217, "y": 0}])),
+        far
+    );
+    assert_eq!(
+        error(json!([{"op": "place", "id": "t", "x": 0, "y": -16_777_217}])),
+        far
+    );
+}
+
+#[test]
+fn restyle_writes_the_stroke_and_heads_into_every_listed_element_that_takes_them() {
+    let (shapes, edited) = after(json!([
+        {"op": "restyle", "ids": ["a", "t", "r"], "stroke_colour": "#e03131", "width": 4, "roughness": 2.5,
+         "dash": "dashed", "start_head": "bar", "end_head": "none"},
+    ]));
+    assert!(edited.changed);
+    assert_eq!(edited.ids, [None]);
+    let stroke = json!({"colour": "#e03131", "width": 4.0, "roughness": 2.5, "dash": "dashed"});
+    assert_eq!(shapes["a"]["stroke"], stroke);
+    assert_eq!(shapes["r"]["stroke"], stroke);
+    assert_eq!(shapes["r"]["heads"], json!(["bar", "none"]));
+    // A text takes the colour alone, and a box takes no heads.
+    assert_eq!(shapes["t"]["stroke"], json!({"colour": "#e03131"}));
+    assert!(shapes["a"].get("heads").is_none());
+    assert!(
+        shapes["b"].get("stroke").is_none(),
+        "an unlisted element changed"
+    );
+}
+
+#[test]
+fn restyle_fills_by_colour_pattern_or_both_and_none_empties() {
+    // `a` is unfilled and `b` is filled solid.
+    let fill = |extra: Value| {
+        let mut op = json!({"op": "restyle", "ids": ["a", "b"]});
+        op.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let (shapes, edited) = after(json!([op]));
+        (
+            shapes["a"].get("fill").cloned(),
+            shapes["b"].get("fill").cloned(),
+            edited.changed,
+        )
+    };
+    let filled = |colour: &str, style: &str| Some(json!({"colour": colour, "style": style}));
+    // A colour alone: hachure where there was no fill, the pattern kept where there was one.
+    assert_eq!(
+        fill(json!({"fill_colour": "#ffc9c9"})),
+        (
+            filled("#ffc9c9", "hachure"),
+            filled("#ffc9c9", "solid"),
+            true
+        )
+    );
+    // A colour with a pattern sets both on both.
+    assert_eq!(
+        fill(json!({"fill_colour": "#ffc9c9", "fill_style": "zigzag"})),
+        (
+            filled("#ffc9c9", "zigzag"),
+            filled("#ffc9c9", "zigzag"),
+            true
+        )
+    );
+    // Only the second of the two changes lands here, and the op still counts as a change.
+    assert_eq!(
+        fill(json!({"fill_colour": "#a5d8ff", "fill_style": "hachure"})),
+        (
+            filled("#a5d8ff", "hachure"),
+            filled("#a5d8ff", "hachure"),
+            true
+        )
+    );
+    // A pattern alone restyles a fill and leaves an unfilled box unfilled.
+    assert_eq!(
+        fill(json!({"fill_style": "cross-hatch"})),
+        (None, filled("#a5d8ff", "cross-hatch"), true)
+    );
+    assert_eq!(fill(json!({"fill_colour": "none"})), (None, None, true));
+}
+
+#[test]
+fn a_restyle_that_leaves_every_element_equal_changes_nothing() {
+    for op in [
+        json!({"op": "restyle", "ids": ["a"], "width": 2, "roughness": 1, "dash": "solid", "stroke_colour": "#1e1e1e"}),
+        json!({"op": "restyle", "ids": ["a"], "fill_colour": "none"}),
+        json!({"op": "restyle", "ids": ["a"], "fill_style": "solid"}),
+        json!({"op": "restyle", "ids": ["b"], "fill_colour": "#a5d8ff", "fill_style": "solid"}),
+        // Fields the kind does not take are left out, not refused.
+        json!({"op": "restyle", "ids": ["t", "l"], "fill_colour": "#ffc9c9", "end_head": "dot"}),
+    ] {
+        assert!(!run(BOARD, json!([op.clone()])).unwrap().changed, "{op}");
+    }
+}
+
+#[test]
+fn restyle_refuses_an_unknown_id_a_bad_colour_and_a_number_out_of_range() {
+    let restyle = |extra: Value| {
+        let mut op = json!({"op": "restyle", "ids": ["a"]});
+        op.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        error(json!([op]))
+    };
+    assert_eq!(
+        restyle(json!({"ids": ["a", "gone"], "width": 3})),
+        json!({"code": "invalid_op", "index": 0, "reason": "unknown_id", "field": "ids", "id": "gone"})
+    );
+    assert_eq!(
+        restyle(json!({"ids": ["a", "no pe"], "width": 3})),
+        invalid("unknown_id", "ids")
+    );
+    assert_eq!(
+        restyle(json!({"stroke_colour": "#12345g"})),
+        invalid("bad_colour", "stroke_colour")
+    );
+    assert_eq!(
+        restyle(json!({"fill_colour": "blue"})),
+        invalid("bad_colour", "fill_colour")
+    );
+    assert_eq!(
+        restyle(json!({"width": 101})),
+        invalid("out_of_range", "width")
+    );
+    assert_eq!(
+        restyle(json!({"roughness": 11})),
+        invalid("out_of_range", "roughness")
+    );
+}

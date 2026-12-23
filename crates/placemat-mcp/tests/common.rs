@@ -302,3 +302,22 @@ fn unwrapped(text: &str) -> (String, Value) {
     let body = serde_json::from_str(lines[2]).unwrap_or_else(|e| panic!("{e}: {text}"));
     (nonce.to_owned(), body)
 }
+
+/// `path` without a `\\?\` prefix: what `mklink` takes, and what links are made to point at.
+#[cfg(windows)]
+pub fn plain(path: &Path) -> PathBuf {
+    let text = path.to_string_lossy();
+    PathBuf::from(text.strip_prefix(r"\\?\").unwrap_or(&text))
+}
+
+/// Makes a junction at `link` to the folder `target` with `mklink /J`.
+#[cfg(windows)]
+pub fn junction(link: &Path, target: &Path) {
+    let out = std::process::Command::new("cmd")
+        .args(["/c", "mklink", "/J"])
+        .arg(plain(link))
+        .arg(plain(target))
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "mklink /J failed: {out:?}");
+}

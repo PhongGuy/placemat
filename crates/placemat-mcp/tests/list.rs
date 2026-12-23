@@ -271,3 +271,68 @@ async fn a_board_held_share_none_is_listed_and_answers_load_failed_io() {
     assert_eq!(answer, (want, false));
     assert_eq!(read, json!({"code": "load_failed", "class": "io"}));
 }
+
+#[cfg(windows)]
+#[tokio::test]
+async fn hidden_malformed_and_linked_entries_are_never_listed_on_windows() {
+    use std::os::windows::fs::{symlink_dir, symlink_file};
+    let h = Harness::start(&[
+        ("ok.board", BOX),
+        ("UP.BOARD", BOX),
+        ("notes.txt", "x"),
+        (".git/x.board", BOX),
+        (".hidden.board", BOX),
+        ("sub/.h/x.board", BOX),
+        ("sub2/in.board", BOX),
+        ("dir.board/in.board", BOX),
+        ("a/b/c/deep.board", BOX),
+    ])
+    .await;
+    let root = h.root().to_path_buf();
+    // The canonical root carries `\\?\`, so these names are made exactly as written.
+    std::fs::write(root.join("con.board"), BOX).unwrap();
+    std::fs::create_dir(root.join("NUL")).unwrap();
+    std::fs::write(root.join("NUL").join("x.board"), BOX).unwrap();
+    std::fs::write(root.join("dot.board."), BOX).unwrap();
+    std::fs::write(root.join("sp.board "), BOX).unwrap();
+    std::fs::create_dir(root.join("dir.")).unwrap();
+    std::fs::write(root.join("dir.").join("x.board"), BOX).unwrap();
+    let want = [
+        "UP.BOARD",
+        "ok.board",
+        "dir.board/in.board",
+        "sub2/in.board",
+        "a/b/c/deep.board",
+    ];
+    assert_eq!(
+        listed(&h, json!({})).await,
+        (owned(&want), false),
+        "no links"
+    );
+    let target = crate::common::plain(&root);
+    symlink_file(target.join("ok.board"), root.join("link.board")).unwrap();
+    symlink_dir(target.join("sub2"), root.join("linkdir")).unwrap();
+    crate::common::junction(&root.join("junction"), &root.join("sub2"));
+    assert_eq!(listed(&h, json!({})).await, (owned(&want), false), "links");
+}
+
+#[cfg(windows)]
+fn owned(paths: &[&str]) -> Vec<String> {
+    paths.iter().map(|p| (*p).to_owned()).collect()
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn under_follows_a_link_only_inside_the_root_on_windows() {
+    let outside = tempfile::tempdir().unwrap();
+    std::fs::write(outside.path().join("b.board"), BOX).unwrap();
+    let h = Harness::start(&[("sub/deep.board", BOX)]).await;
+    crate::common::junction(&h.root().join("outdir"), outside.path());
+    crate::common::junction(&h.root().join("subalias"), &h.root().join("sub"));
+    assert_eq!(
+        h.code("list_boards", json!({"under": "outdir"})).await,
+        "not_found"
+    );
+    let (paths, _) = listed(&h, json!({"under": "subalias"})).await;
+    assert_eq!(paths, ["sub/deep.board"]);
+}

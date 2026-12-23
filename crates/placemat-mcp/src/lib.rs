@@ -2,6 +2,10 @@
 //! marked as untrusted data. The command line that starts it lives elsewhere.
 
 #![deny(missing_docs)]
+#![cfg_attr(
+    not(test),
+    deny(clippy::print_stdout, clippy::print_stderr, clippy::dbg_macro)
+)]
 
 mod beneath;
 mod blocking;

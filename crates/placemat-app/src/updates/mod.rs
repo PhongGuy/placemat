@@ -16,6 +16,8 @@ use placemat_core::update::{
     install_kind, staging_dir, sweep_staged,
 };
 
+use crate::console;
+
 pub use dialog::open_notes;
 pub use model::{Armed, Failed, Notice, Offer, UpdateModel};
 pub use notes::{Notes, NotesView};
@@ -151,7 +153,7 @@ fn start(cx: &mut App, kind: InstallKind, launcher: Arc<dyn Launcher>) {
                     .background_spawn(async move { update::check(&cfg) })
                     .await;
                 if let Err(e) = &found {
-                    eprintln!("placemat: update check failed: {e}");
+                    console::err(format_args!("placemat: update check failed: {e}"));
                 }
                 // The notes payload is taken before the release moves into the offer; the cache
                 // hears of it only when the model took the offer.
@@ -196,8 +198,12 @@ pub fn quit(cx: &mut App) {
     };
     match install_at_quit(model, update::install, launcher.as_ref()) {
         QuitInstall::Nothing | QuitInstall::Installed => {}
-        QuitInstall::InstallFailed(e) => eprintln!("placemat: update install failed: {e}"),
-        QuitInstall::RelaunchFailed(e) => eprintln!("placemat: relaunch after update failed: {e}"),
+        QuitInstall::InstallFailed(e) => {
+            console::err(format_args!("placemat: update install failed: {e}"))
+        }
+        QuitInstall::RelaunchFailed(e) => {
+            console::err(format_args!("placemat: relaunch after update failed: {e}"))
+        }
     }
 }
 
@@ -219,7 +225,7 @@ pub fn start_install(cx: &mut App) {
     let claim = match claim {
         Ok(claim) => claim,
         Err(e) => {
-            eprintln!("placemat: update download: {e}");
+            console::err(format_args!("placemat: update download: {e}"));
             cx.update_global::<Updater, _>(|u, _| u.model.downloaded(Err(Failed::Retryable)));
             return;
         }
@@ -229,7 +235,7 @@ pub fn start_install(cx: &mut App) {
             .background_spawn(async move { update::download(&payload, &claim, |_, _| {}) })
             .await;
         let outcome = result.map_err(|e| {
-            eprintln!("placemat: update download failed: {e}");
+            console::err(format_args!("placemat: update download failed: {e}"));
             if e.is_retryable() {
                 Failed::Retryable
             } else {
@@ -255,7 +261,7 @@ pub fn start_notes(cx: &mut App) {
             .background_spawn(async move { update::release_notes(&available) })
             .await;
         if let Err(e) = &result {
-            eprintln!("placemat: release notes failed: {e}");
+            console::err(format_args!("placemat: release notes failed: {e}"));
         }
         cx.update(|cx| {
             cx.update_global::<Updater, _>(|u, _| u.notes.finished(&version, result.ok()));

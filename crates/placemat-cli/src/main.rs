@@ -3,6 +3,11 @@
 //! script, exports a board as an image, or serves a folder of boards over MCP. A console program
 //! in every profile.
 
+#![cfg_attr(
+    not(test),
+    deny(clippy::print_stdout, clippy::print_stderr, clippy::dbg_macro)
+)]
+
 use std::ffi::{OsStr, OsString};
 use std::io::{self, IsTerminal as _, Write as _};
 use std::path::Path;

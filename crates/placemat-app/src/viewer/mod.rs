@@ -7,6 +7,8 @@ use gpui_kit::assets::IconName;
 use gpui_kit::{Action, App, KeyBinding, KeyBindingContextPredicate, actions};
 use placemat_core::edit::ToolKind;
 
+use crate::console;
+
 pub mod budget;
 pub mod clipboard;
 pub mod editor;
@@ -258,7 +260,9 @@ fn bind(context: &str, actions: Vec<(&str, Box<dyn Action>)>, cx: &mut App) {
     let context = match KeyBindingContextPredicate::parse(context) {
         Ok(context) => Some(Rc::new(context)),
         Err(err) => {
-            eprintln!("placemat: key binding context {context} skipped, keys bind app-wide: {err}");
+            console::err(format_args!(
+                "placemat: key binding context {context} skipped, keys bind app-wide: {err}"
+            ));
             None
         }
     };
@@ -267,7 +271,7 @@ fn bind(context: &str, actions: Vec<(&str, Box<dyn Action>)>, cx: &mut App) {
         // `KeyBinding::new` does not.
         match KeyBinding::load(key, action, context.clone(), false, None, cx) {
             Ok(binding) => cx.bind_keys([binding]),
-            Err(err) => eprintln!("placemat: key binding {key} skipped: {err}"),
+            Err(err) => console::err(format_args!("placemat: key binding {key} skipped: {err}")),
         }
     }
 }

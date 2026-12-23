@@ -1,6 +1,6 @@
 //! The PNG renderer: the export's own SVG, held to its caps, parsed by usvg and rasterised by
-//! resvg in batches of whole elements onto one pixmap. A view builds each element in full only
-//! while drawing it.
+//! resvg in batches of whole elements onto one pixmap. Fill lines are built only while an
+//! element is written.
 
 use std::io;
 
@@ -39,7 +39,7 @@ pub(super) fn render(
 /// The board's pixels: the whole SVG is first written into a sink only to hold it to `cap`
 /// and `nodes`, then each batch of whole elements is parsed and drawn onto one pixmap in
 /// paint order, so only one batch's tree is alive at a time. `stop` is asked once the caps
-/// hold and before each batch; a yes gives `Cancelled` at once. The stats are the sink pass's.
+/// hold and before each element; a yes gives `Cancelled` at once. The stats are the sink pass's.
 pub(super) fn pixmap(
     board: &Board,
     scale: u8,
@@ -49,7 +49,7 @@ pub(super) fn pixmap(
     min_bytes: usize,
     stop: &dyn Fn() -> bool,
 ) -> Result<(Pixmap, Stats), ExportError> {
-    let (framed, width, height) = sized(board, scale, options)?;
+    let (framed, width, height) = sized(svg::frame(board, options)?, scale)?;
     let canvas = Canvas {
         width,
         height,
@@ -173,20 +173,21 @@ fn paint(
         Err(ExportError::TooLarge { .. }) => return Err(canvas.too_large()),
         Err(e) => return Err(e),
     };
-    if stop() {
-        return Err(ExportError::Cancelled);
-    }
     let mut pixmap = blank(canvas)?;
     let s = canvas.scale;
-    svg::batches(
+    // The pass above held the whole SVG to the caps, so the drawing counts against none.
+    let limits = Limits {
+        cap: usize::MAX,
+        nodes: usize::MAX,
+        ..*limits
+    };
+    svg::drafted(
         framed,
         board,
         options,
-        limits.min_bytes,
+        &limits,
+        stop,
         &mut |doc: &[u8]| {
-            if stop() {
-                return Err(ExportError::Cancelled);
-            }
             let tree = tree(doc)?;
             resvg::render(&tree, Transform::from_scale(s, s), &mut pixmap.as_mut());
             Ok(())
@@ -258,7 +259,7 @@ fn fitted(
 /// The board's pixels from one parse of the whole SVG, the reference the batches must equal.
 #[cfg(test)]
 pub(super) fn single(board: &Board, scale: u8, options: &Options) -> Result<Pixmap, ExportError> {
-    let (framed, width, height) = sized(board, scale, options)?;
+    let (framed, width, height) = sized(svg::frame_view(board, options, None)?, scale)?;
     let canvas = Canvas {
         width,
         height,
@@ -298,11 +299,9 @@ fn one_render(
     Ok(pixmap)
 }
 
-/// The framed board and its pixel size at `scale` (clamped to 1..=2), `TooLarge` past a
-/// pixel limit.
-fn sized(board: &Board, scale: u8, options: &Options) -> Result<(Framed, u32, u32), ExportError> {
+/// `framed` with its pixel size at `scale` (clamped to 1..=2), `TooLarge` past a pixel limit.
+fn sized(framed: Framed, scale: u8) -> Result<(Framed, u32, u32), ExportError> {
     let s = scale.clamp(1, 2);
-    let framed = svg::frame(board, options)?;
     // The pixel size comes from the viewBox as written, so the image matches the SVG exactly.
     let side = |v: f64| (written(v) * f64::from(s)).ceil();
     let (w, h) = (side(framed.frame[2]), side(framed.frame[3]));

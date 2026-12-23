@@ -1037,8 +1037,8 @@ impl MainView {
         Some(row.test_support().into_any_element())
     }
 
-    /// Asks the PNG render in flight to stop at its next batch; the banner says so until the
-    /// worker returns. Does nothing unless a cancellable export is writing.
+    /// Asks the PNG render in flight to stop before its next element; the banner says so until
+    /// the worker returns. Does nothing unless a cancellable export is writing.
     fn cancel_export(&mut self, cx: &mut Context<Self>) {
         let Some(Exporting::Writing {
             cancel: Some(flag), ..

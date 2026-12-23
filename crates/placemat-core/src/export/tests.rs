@@ -1,3 +1,5 @@
+mod against_full;
+
 use std::collections::BTreeSet;
 
 use resvg::tiny_skia::Pixmap;
@@ -339,15 +341,20 @@ fn three() -> Board {
     b
 }
 
-/// Every document `svg::batches` hands out for `board`.
+/// Every document `svg::drafted` hands out for `board` with no caps.
 fn batch_docs(board: &Board, options: &Options, min_bytes: usize) -> Vec<String> {
     let framed = svg::frame(board, options).unwrap();
     let mut docs = Vec::new();
-    svg::batches(&framed, board, options, min_bytes, &mut |doc: &[u8]| {
+    let limits = svg::Limits {
+        cap: usize::MAX,
+        nodes: usize::MAX,
+        min_bytes,
+    };
+    let mut each = |doc: &[u8]| {
         docs.push(String::from_utf8(doc.to_vec()).unwrap());
-        Ok::<(), ExportError>(())
-    })
-    .unwrap();
+        Ok(())
+    };
+    svg::drafted(&framed, board, options, &limits, &|| false, &mut each).unwrap();
     docs
 }
 
@@ -574,7 +581,7 @@ fn stopped_at(k: usize) -> (Result<(Vec<u8>, Stats), ExportError>, usize) {
 
 #[test]
 fn a_stop_at_any_stop_point_cancels_and_nothing_runs_past_it() {
-    // One ask after the cap pass, one before each of the three batches, one before encoding.
+    // One ask after the cap pass, one before each of the three elements, one before encoding.
     let (whole, asked) = stopped_at(0);
     assert_eq!(asked, 5, "the stop points");
     let want = crate::export::png(&three(), 1, &Options::default()).unwrap();

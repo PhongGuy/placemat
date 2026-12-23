@@ -1,9 +1,11 @@
 //! The value types, and how invalidate keeps the private arrow links current.
 
+use std::borrow::Cow;
+
 use super::{FixedAdvance, Geometry, Op, Op32, OpSet, Rect, Scene, SetKind, TextMeasure};
 use crate::board::{
-    Align, Anchor, Arrow, ArrowEnd, Board, Boxed, Element, ElementId, Font, FontFamily, Kind,
-    LABEL_FONT, Point, Seed, Size, Text, ZKey,
+    Align, Anchor, Arrow, ArrowEnd, Board, Boxed, Colour, Element, ElementId, Fill, FillStyle,
+    Font, FontFamily, Kind, LABEL_FONT, Point, Seed, Size, Text, ZKey,
 };
 
 const STUB: FixedAdvance = FixedAdvance::new(0.5, 1.25);
@@ -597,5 +599,49 @@ fn ops_from_reads_the_ops_from_an_index_in_either_storage() {
                 "from {start}"
             );
         }
+    }
+}
+
+#[test]
+fn full_rebuilds_only_what_an_outline_scene_left_out() {
+    let mut board = Board::new();
+    for (i, x, style) in [
+        ("lines", 0, Some(FillStyle::CrossHatch)),
+        ("plain", 400, None),
+        ("solid", 800, Some(FillStyle::Solid)),
+    ] {
+        let mut body = Boxed::new(Point::new(x, 0), Size::new(200, 100));
+        body.label = Some(i.to_owned());
+        if let Some(style) = style {
+            body.fill = Fill::Colour {
+                colour: Colour::rgb(0, 0, 0),
+                style,
+            };
+        }
+        board.insert(at_z(i, "a1", Kind::Rect(body))).unwrap();
+    }
+    board.insert(arrow("lines", "plain")).unwrap();
+    board.insert(at_z("t", "a3", text_kind("words"))).unwrap();
+    let all = Rect::new(-1e12, -1e12, 1e12, 1e12);
+    for (scene, rebuilt) in [
+        (Scene::outline(&board, &STUB), vec!["lines"]),
+        (Scene::build(&board, &STUB), vec![]),
+    ] {
+        let mut owned = Vec::new();
+        for v in scene.visible(all) {
+            let full = scene.full(&v, &board, &STUB);
+            let draft = Scene::draft(board.get(v.id).unwrap(), &board, &STUB);
+            assert_eq!(*full, draft.geometry, "{}", v.id);
+            assert_eq!(
+                (v.bounds, v.origin),
+                (draft.bounds, draft.origin),
+                "{}",
+                v.id
+            );
+            if matches!(full, Cow::Owned(_)) {
+                owned.push(v.id.as_str());
+            }
+        }
+        assert_eq!(owned, rebuilt);
     }
 }

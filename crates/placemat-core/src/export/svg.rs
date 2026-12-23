@@ -115,9 +115,10 @@ impl Framed {
 /// How a frame builds its scene: [`Scene::build`] in full, or [`Scene::outline`] to cull by.
 pub(super) type Build = fn(&Board, &dyn TextMeasure) -> Scene;
 
-/// The scene of `board` framed by the content bounds plus the margin; `Empty` when nothing draws.
+/// The outline scene of `board` framed by the content bounds plus the margin; `Empty` when
+/// nothing draws. Its fill lines are built only while an element is written.
 pub(super) fn frame(board: &Board, options: &Options) -> Result<Framed, ExportError> {
-    around(Scene::build(board, &M), options)
+    around(Scene::outline(board, &M), options)
 }
 
 /// `scene` framed by its bounds plus the margin; `Empty` when nothing draws.
@@ -248,7 +249,14 @@ fn document<W: Write>(
     glyph_defs(w, &glyphs)?;
     let mut missing = 0;
     for v in scene.visible(bounds) {
-        missing += element(w, board, &v, &glyphs)?;
+        // Built for this element alone and dropped before the next, so one element's fill
+        // lines are in memory at a time.
+        let geometry = scene.full(&v, board, &M);
+        let full = Visible {
+            geometry: &geometry,
+            ..v
+        };
+        missing += element(w, board, &full, &glyphs)?;
     }
     writeln!(w, "</svg>")?;
     Ok(missing)
@@ -258,31 +266,11 @@ fn document<W: Write>(
 /// closed once its elements' bytes reach `min_bytes` (0: one element each), and hands each to
 /// `each`. Every document has the export's header and viewBox and only the glyph defs its own
 /// labels use; the background rect is in the first only.
-pub(super) fn batches(
-    framed: &Framed,
-    board: &Board,
-    options: &Options,
-    min_bytes: usize,
-    each: &mut dyn FnMut(&[u8]) -> Result<(), ExportError>,
-) -> Result<(), ExportError> {
-    let Framed {
-        scene,
-        bounds,
-        frame,
-    } = framed;
-    let mut batch = Batch::new(options.background, *frame, uncapped(Vec::new()));
-    for v in scene.visible(*bounds) {
-        batch.add(board, &v)?;
-        batch.close_at(min_bytes, each)?;
-    }
-    batch.finish(each)
-}
-
-/// Draws the framed view as [`batches`] does, but culls on the frame's scene alone: each
-/// element's full geometry is built just before it is written and dropped right after, so
-/// memory holds one batch. `stop` is asked once before any element and once before each, and
-/// the bytes and nodes the one whole SVG would hold are counted as elements are written,
-/// `TooLarge` the moment either passes `cap` or `nodes`.
+///
+/// Fill lines the scene left out are built just before their element is written and dropped
+/// right after, so memory holds one element's lines and one batch. `stop` is asked once before
+/// any element and once before each, and the bytes and nodes the one whole SVG would hold are
+/// counted as elements are written, `TooLarge` the moment either passes `cap` or `nodes`.
 pub(super) fn drafted(
     framed: &Framed,
     board: &Board,
@@ -327,17 +315,14 @@ pub(super) fn drafted(
         if stop() {
             return Err(ExportError::Cancelled);
         }
-        let Some(e) = board.get(v.id) else {
-            continue;
-        };
-        let draft = Scene::draft(e, board, &M);
+        let geometry = scene.full(&v, board, &M);
         let full = Visible {
-            bounds: draft.bounds,
-            origin: draft.origin,
-            geometry: &draft.geometry,
+            geometry: &geometry,
             ..v
         };
         batch.add(board, &full)?;
+        // The element's bytes are all the drawing needs, so its lines go before `each` runs.
+        drop(geometry);
         batch.charge_defs(&mut defined)?;
         batch.close_at(min_bytes, each)?;
     }
@@ -484,7 +469,7 @@ fn tally(
     done
 }
 
-/// A writer that counts but never refuses, for documents whose whole the cap pass accepted.
+/// A writer that counts but never refuses, for documents of elements already counted.
 fn uncapped<W: Write>(inner: W) -> Capped<W> {
     Capped {
         inner,

@@ -3,7 +3,9 @@
 
 use std::time::Instant;
 
-use placemat_core::board::{Board, Boxed, Element, ElementId, Kind, Point, Seed, Size};
+use placemat_core::board::{
+    Board, Boxed, Colour, Element, ElementId, Fill, FillStyle, Kind, Point, Seed, Size,
+};
 use placemat_core::export::{self, Options};
 use resvg::tiny_skia::{Pixmap, Transform};
 use resvg::usvg;
@@ -140,4 +142,32 @@ fn small_boxes_png() {
 #[ignore = "measurement; run alone"]
 fn small_boxes_png_single() {
     single_png("small_boxes", &small_boxes());
+}
+
+/// [`small_boxes`] cross-hatched: a line-filled board whose PNG succeeds.
+fn small_hatched() -> Board {
+    let mut b = Board::new();
+    for e in small_boxes().paint_order() {
+        let mut e = e.clone();
+        if let Kind::Rect(body) = &mut e.kind {
+            body.fill = Fill::Colour {
+                colour: Colour::rgb(0xa5, 0xd8, 0xff),
+                style: FillStyle::CrossHatch,
+            };
+        }
+        b.insert(e).unwrap();
+    }
+    b
+}
+
+#[test]
+#[ignore = "measurement; run alone"]
+fn small_hatched_svg() {
+    svg("small_hatched", &small_hatched());
+}
+
+#[test]
+#[ignore = "measurement; run alone"]
+fn small_hatched_png() {
+    png("small_hatched", &small_hatched());
 }

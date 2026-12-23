@@ -4,8 +4,8 @@ use roughr::generator::Generator;
 
 use super::coord::{PRECISE_EXTENT, Precision, local_extent};
 use super::{
-    Built, Depth, Style, arrow, build, checked, guarded, hachure_gap, options, path, points,
-    resolve, tips,
+    Built, Depth, Style, arrow, build, checked, guarded, hachure_gap, has_fill_lines, options,
+    path, points, resolve, tips,
 };
 use crate::board::{
     Anchor, Arrow, ArrowEnd, Board, Boxed, COORD_MAX, Colour, Dash, Element, ElementId, Fill,
@@ -1922,5 +1922,48 @@ fn filled_heads_keep_their_own_roughness_caps() {
             let (got, want) = head_against(kind, r, &want);
             assert_eq!(got, want, "{kind:?} at roughness {r}");
         }
+    }
+}
+
+#[test]
+fn has_fill_lines_says_exactly_when_a_full_build_draws_them() {
+    let styles = [
+        None,
+        Some(FillStyle::Solid),
+        Some(FillStyle::Hachure),
+        Some(FillStyle::CrossHatch),
+        Some(FillStyle::Zigzag),
+    ];
+    let sizes = [(200, 100), (-200, 100), (1, 1), (200, 0), (0, -100), (0, 0)];
+    let (mut with, mut without) = (0, 0);
+    for style in styles {
+        for size in sizes {
+            let body = boxed((5, 5), size, style);
+            for kind in [
+                Kind::Rect(body.clone()),
+                Kind::Ellipse(body.clone()),
+                Kind::Diamond(body.clone()),
+            ] {
+                let e = el(7, kind);
+                let drawn = built(&e)
+                    .geometry
+                    .rough
+                    .iter()
+                    .any(|s| s.kind == SetKind::Sketch);
+                assert_eq!(has_fill_lines(&e), drawn, "{style:?} {size:?}");
+                with += usize::from(drawn);
+                without += usize::from(!drawn);
+            }
+        }
+    }
+    // Three shapes in three line styles at the three sizes with area.
+    assert_eq!((with, without), (27, 63));
+    for e in [
+        el(7, text((0, 0), "t", 200)),
+        headed(Head::None, Head::Triangle),
+        far_path((0, 0), &[(0, 0), (500, 300)], 10, false),
+        far_path((0, 0), &[(0, 0), (500, 300)], 10, true),
+    ] {
+        assert!(!has_fill_lines(&e), "{:?}", e.kind);
     }
 }

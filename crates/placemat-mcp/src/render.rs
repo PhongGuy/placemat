@@ -76,14 +76,10 @@ pub(crate) fn draw(
     png_bytes_max: usize,
     stop: &dyn Fn() -> bool,
 ) -> Result<Rendered, Failed> {
+    let mut view = job.view;
+    view.bytes_max = Some(png_bytes_max);
     let (png, shown) =
-        export::render_view(&job.board, &job.view, &Options::default(), stop).map_err(refused)?;
-    if png.len() > png_bytes_max {
-        return Err(Failed::Tool(ToolError::TooLarge {
-            cap: "png_bytes",
-            index: None,
-        }));
-    }
+        export::render_view(&job.board, &view, &Options::default(), stop).map_err(refused)?;
     let body = json!({
         "path": job.rel,
         "revision": job.revision,
@@ -96,8 +92,8 @@ pub(crate) fn draw(
     Ok(Rendered { png, body })
 }
 
-/// Empty is Empty; TooLarge is "detail" or "pixels" by its Cap; Cancelled is Stopped; anything
-/// else, which the caller cannot act on, is Internal.
+/// Empty is Empty; TooLarge is "detail", "pixels" or "png_bytes" by its Cap; Cancelled is
+/// Stopped; anything else, which the caller cannot act on, is Internal.
 fn refused(error: ExportError) -> Failed {
     let cap = match error {
         ExportError::Cancelled => return Failed::Stopped,
@@ -108,6 +104,9 @@ fn refused(error: ExportError) -> Failed {
         ExportError::TooLarge {
             cap: Cap::Pixels, ..
         } => "pixels",
+        ExportError::TooLarge {
+            cap: Cap::Bytes, ..
+        } => "png_bytes",
         // A cap the core adds later, an I/O or a render failure.
         ExportError::TooLarge { .. } | ExportError::Io(_) | ExportError::Render | _ => {
             return Failed::Tool(ToolError::Internal);
@@ -159,9 +158,9 @@ impl Default for Limits {
 
 /// Once the server's one permit is free, runs `prepare` and renders its job on a blocking
 /// worker, both within the deadline, unless the client cancels. A queued call holds only
-/// `prepare`. The worker stops only between elements, so a render abandoned at its deadline or
-/// on a cancel keeps the permit through `prepare` and the outline build, then up to one
-/// element's draw.
+/// `prepare`. The worker stops only between elements and encodings, so a render abandoned at
+/// its deadline or on a cancel keeps the permit through `prepare` and the outline build, then
+/// up to one element's draw or one encoding.
 pub(crate) async fn run(
     prepare: impl FnOnce() -> Result<Job, ToolError> + Send + 'static,
     limits: &Limits,
@@ -442,6 +441,10 @@ rect "a" {
             (
                 too_large(Cap::Pixels),
                 json!({"error": {"code": "too_large", "cap": "pixels"}}),
+            ),
+            (
+                too_large(Cap::Bytes),
+                json!({"error": {"code": "too_large", "cap": "png_bytes"}}),
             ),
             (ExportError::Render, json!({"error": {"code": "internal"}})),
         ] {

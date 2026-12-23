@@ -97,12 +97,19 @@ pub struct View {
     pub region: Option<Rect>,
     /// The longest pixel side; 0 counts as 1.
     pub max_side: u32,
+    /// The most bytes the PNG may have; `None` sets no limit.
+    pub bytes_max: Option<usize>,
 }
 
 impl View {
-    /// A view of `region`, or of the whole board for `None`, fitted to `max_side` pixels.
+    /// A view of `region`, or of the whole board for `None`, fitted to `max_side` pixels, with
+    /// no limit on its bytes.
     pub fn new(region: Option<Rect>, max_side: u32) -> Self {
-        Self { region, max_side }
+        Self {
+            region,
+            max_side,
+            bytes_max: None,
+        }
     }
 }
 
@@ -125,14 +132,16 @@ pub struct Shown {
 /// `board` seen through `view` as a PNG: the region (or the whole board framed as [`png`]
 /// frames it) at a scale of at most 2 that fits its longest side to `view.max_side`, culled to
 /// the region and held to the PNG caps. Elements are drawn one at a time, each built in full
-/// only while it is drawn. `stop` is asked once the pixel caps hold, before each element the
-/// view meets and before encoding: `drawn + 2` times in all.
+/// only while it is drawn. A PNG over `view.bytes_max` is encoded once more, slower and often
+/// smaller. `stop` is asked once the pixel caps hold, before each element the view meets and
+/// before each encoding: `drawn + 2` times in all, `drawn + 3` with the second encoding.
 ///
 /// # Errors
 /// `Empty` for a whole board with nothing to draw, `TooLarge` past a pixel limit (decided
 /// before `stop` is first asked) or past [`PNG_SVG_BYTES_MAX`] or [`PNG_NODES_MAX`] (counted
-/// while drawing, so it can come after some elements are drawn; the image is discarded),
-/// `Render` when rasterising fails, `Cancelled` once `stop` says yes.
+/// while drawing, so it can come after some elements are drawn; the image is discarded) or when
+/// both encodings are over `view.bytes_max`, `Render` when rasterising fails, `Cancelled` once
+/// `stop` says yes.
 pub fn render_view(
     board: &Board,
     view: &View,
@@ -168,6 +177,8 @@ pub enum Cap {
     Detail,
     /// The side or pixel limits of a PNG.
     Pixels,
+    /// The view's own limit on the PNG's bytes, [`View::bytes_max`].
+    Bytes,
 }
 
 /// Why an export failed.

@@ -1158,6 +1158,103 @@ fn an_export_with_a_partly_covered_edge_stays_rgba() {
     encodes_as("fractional edge", &pixmap, 6);
 }
 
+/// Faint random-walk ink in six colours, all over itself: smooth shades that a PNG's row
+/// filters pack tighter than the export's own settings do.
+fn faint_ink() -> Board {
+    let mut rng = fastrand::Rng::with_seed(3);
+    let mut b = Board::new();
+    let colours = [
+        [0x1e, 0x1e, 0x1e],
+        [0xe0, 0x31, 0x31],
+        [0x2f, 0x9e, 0x44],
+        [0x19, 0x71, 0xc2],
+        [0xf0, 0x8c, 0x00],
+        [0x9c, 0x36, 0xb5],
+    ];
+    for i in 0..30 {
+        let mut at = (rng.i32(0..3800), rng.i32(0..3800));
+        let points = (0..1500)
+            .map(|_| {
+                at.0 = (at.0 + rng.i32(-300..=300)).clamp(0, 3800);
+                at.1 = (at.1 + rng.i32(-300..=300)).clamp(0, 3800);
+                Point::new(at.0, at.1)
+            })
+            .collect();
+        let [r, g, bl] = colours[i % colours.len()];
+        let kind = Kind::Freedraw(Path::new(Point::new(0, 0), points));
+        add(&mut b, kind, 40, Colour::rgba(r, g, bl, 30));
+    }
+    b
+}
+
+/// The faint ink's view with no byte limit, what it shows, its PNG and the one
+/// `encode_png` makes, which is the smaller.
+fn two_sizes(b: &Board) -> (View, super::Shown, Vec<u8>, Vec<u8>) {
+    let v = View::new(None, 750);
+    let o = Options::default();
+    let (fast, shown) = render_view(b, &v, &o, &|| false).unwrap();
+    let never = || false;
+    let (pixmap, _) =
+        png::view_pixmap(b, &v, &o, PNG_SVG_BYTES_MAX, PNG_NODES_MAX, 0, &never).unwrap();
+    let small = pixmap.encode_png().unwrap();
+    assert!(
+        fast.len() > small.len(),
+        "the ink no longer grows: {} and {} bytes",
+        fast.len(),
+        small.len()
+    );
+    (v, shown, fast, small)
+}
+
+#[test]
+fn a_view_over_its_byte_cap_is_encoded_smaller_before_it_is_refused() {
+    let b = faint_ink();
+    let (view, shown, fast, small) = two_sizes(&b);
+    let drawn = shown.drawn;
+    let at = |bytes_max, k| {
+        let v = View {
+            bytes_max: Some(bytes_max),
+            ..view
+        };
+        let (asked, stop) = counting(k);
+        let r = render_view(&b, &v, &Options::default(), &stop).map(|(png, _)| png);
+        (r, asked.get())
+    };
+
+    let (r, asked) = at(fast.len(), 0);
+    assert!(r.unwrap() == fast, "a view at its cap keeps the fast bytes");
+    assert_eq!(asked, drawn + 2, "the asks with no retry");
+
+    for cap in [fast.len() - 1, small.len()] {
+        let (r, asked) = at(cap, 0);
+        assert!(r.unwrap() == small, "cap {cap}: the smaller encoding");
+        assert_eq!(asked, drawn + 3, "cap {cap}: the asks with a retry");
+    }
+
+    let (r, asked) = at(small.len() - 1, 0);
+    assert!(
+        matches!(
+            r,
+            Err(ExportError::TooLarge { width, height, cap: Cap::Bytes })
+                if (width, height) == (shown.width, shown.height)
+        ),
+        "under both sizes: {:?}",
+        r.map(|png| png.len())
+    );
+    assert_eq!(asked, drawn + 3, "the asks of a refusal");
+}
+
+#[test]
+fn a_stop_before_the_smaller_encoding_cancels_it() {
+    let b = faint_ink();
+    let (mut view, shown, _, small) = two_sizes(&b);
+    view.bytes_max = Some(small.len());
+    let (asked, stop) = counting(shown.drawn + 3);
+    let r = render_view(&b, &view, &Options::default(), &stop).map(|(png, _)| png.len());
+    assert!(matches!(r, Err(ExportError::Cancelled)), "{r:?}");
+    assert_eq!(asked.get(), shown.drawn + 3, "asked again after a yes");
+}
+
 /// Prints the time and size of a large cross-hatched box at the default view size, best of five.
 #[test]
 #[ignore = "release timing: heavy cargo test --release -p placemat-core --lib one_cross_hatched_box_as_a_view -- --ignored --nocapture"]

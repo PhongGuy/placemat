@@ -135,8 +135,9 @@ pub(super) fn view_pixmap(
     }
 }
 
-/// The view encoded as a PNG, with `stop` asked as in [`view_pixmap`] and once more before
-/// encoding: once per element it meets plus two in all.
+/// The view encoded as a PNG of at most `view.bytes_max` bytes, `TooLarge` past it. `stop` is
+/// asked as in [`view_pixmap`] and before each encoding: once per element it meets plus two in
+/// all, or plus three when the first PNG is over the limit.
 pub(super) fn view(
     board: &Board,
     view: &View,
@@ -151,6 +152,23 @@ pub(super) fn view(
         return Err(ExportError::Cancelled);
     }
     let png = encode(&pixmap)?;
+    let over = |png: &[u8]| view.bytes_max.is_some_and(|max| png.len() > max);
+    if !over(&png) {
+        return Ok((png, shown));
+    }
+    // Row filters pack smooth shades such as faint ink tighter, so try them before refusing.
+    drop(png);
+    if stop() {
+        return Err(ExportError::Cancelled);
+    }
+    let png = pixmap.encode_png().map_err(|_| ExportError::Render)?;
+    if over(&png) {
+        return Err(ExportError::TooLarge {
+            width: shown.width,
+            height: shown.height,
+            cap: Cap::Bytes,
+        });
+    }
     Ok((png, shown))
 }
 

@@ -65,7 +65,7 @@ Open a board from a terminal with `placemat board.board` or `placemat open board
 
 Files and folders whose names start with a dot, `.git` among them, are not listed, read, made or edited, and neither are names that Windows does not allow, such as `con.board`. `read_board`, `edit_board` and `under` follow a link, relative or absolute, when what it names is inside the folder; a link that leads out answers `not_found`. `list_boards` leaves links out of its list.
 
-On Linux, macOS and Windows, a path is resolved and checked, then opened from the served folder one step at a time without following links. This is tested on Linux and Windows; on macOS the same code is built but has not been run yet. A file or folder swapped for a link after the check therefore answers `not_found`. If the served folder itself is deleted or replaced while the server runs, every tool answers `root_unavailable`. On Windows a name matches whatever its case, and a short 8.3 name opens the file it stands for; the answer gives the path as it is on disk, and a short name for a dot folder answers `not_found`.
+On Linux, macOS and Windows, a path is resolved and checked, then opened from the served folder one step at a time without following links. This is tested on all three. A file or folder swapped for a link after the check therefore answers `not_found`. If the served folder itself is deleted or replaced while the server runs, every tool answers `root_unavailable`. On Windows a name matches whatever its case, and a short 8.3 name opens the file it stands for; the answer gives the path as it is on disk, and a short name for a dot folder answers `not_found`.
 
 Limits of that protection:
 
@@ -80,7 +80,7 @@ What `create_board` can leave behind:
 - A create that answered `timed_out`, was cancelled, or whose answer was lost can still happen afterwards. Calling again then answers `exists`.
 - A program that moves the new board's folder out of the served folder during a create takes the empty board with it. The server notices, removes the board and answers `root_unavailable`. If that program moves the folder again first, the board stays where it went; if it puts another file at the board's name first, that file can be the one removed.
 - On macOS the board is written with `fsync`, which does not force the drive's own cache.
-- Writing is tested on Linux; on macOS the same code is built but has not been run yet. On Windows there are no tools that write.
+- Writing is tested on Linux and macOS. On Windows there are no tools that write.
 
 What `edit_board` can do to a board:
 

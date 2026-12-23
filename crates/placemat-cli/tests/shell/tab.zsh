@@ -14,7 +14,8 @@ for row; do
   zpty -w -n tab "${row/\|/}$back"$'\t\x18e'
   zpty -r tab junk "*@@done${n}@@*" || { print -u2 "row $n: the shell ended early"; exit 1 }
 done
-# Leave the shell and read until it has gone, so no process outlives this script.
+# Leave the shell and read until it has gone, so no process outlives this script. A read that
+# waits for a pattern never ends on macOS once the shell is gone, so each one takes what is there.
 zpty -w tab exit
-zpty -r tab junk '*@@gone@@*'
+while zpty -t tab; do zpty -rt tab junk; done
 zpty -d tab

@@ -187,92 +187,198 @@ fn nsis_restart_appends_r_plain_quit_does_not() {
 }
 
 #[test]
-fn relaunch_command_waits_for_pid_then_runs() {
-    let path = Path::new(TARGET);
-    for (os, start) in [
-        (Os::Linux, "exec \"$1\""),
-        (Os::Macos, "exec /usr/bin/open \"$1\""),
-    ] {
-        let c = relaunch_command(path, 4242, os, Duration::from_secs(30)).expect("a Unix relaunch");
+fn relaunch_scripts_are_exact() {
+    let wait = "i=0; n=$2; while [ \"$i\" -lt \"$n\" ] && kill -0 \"$0\" 2>/dev/null; \
+                do sleep 0.1; i=$((i+1)); done; ";
+    let close = "exec 3<&- 4<&- 5<&- 6<&- 7<&- 8<&- 9<&-; ";
+    let linux = format!("{close}{wait}cd -- \"$3\" 2>/dev/null || cd /; exec \"$1\"");
+    let macos = format!("{wait}exec /usr/bin/open \"$1\"");
+    let folder = Path::new("/home/u/repo");
+    let half_minute = Duration::from_secs(30);
+    let command = |os| relaunch_command(Path::new(TARGET), 4242, os, half_minute, folder);
+    let args = |c: &std::process::Command| -> Vec<OsString> {
         assert_eq!(c.get_program(), "/bin/sh");
-        let args: Vec<_> = c.get_args().collect();
-        assert_eq!(args.len(), 5, "{args:?}");
-        assert_eq!(args[0], "-c");
-        let script = args[1].to_str().unwrap();
-        assert!(script.starts_with("i=0; n=$2; while"), "{script}");
-        assert!(!script.contains(['\\', '\n']), "one clean line: {script:?}");
-        assert!(script.contains("kill -0 \"$0\""), "{script}");
-        assert!(script.ends_with(start), "{script}");
-        assert_eq!(args[2], "4242");
-        assert_eq!(args[3], path.as_os_str());
-        assert_eq!(args[4], "300", "30 s in 100 ms ticks");
-    }
-    assert!(
-        relaunch_command(path, 4242, Os::Windows, Duration::from_secs(30)).is_none(),
-        "NSIS relaunches on Windows"
-    );
+        c.get_args().map(OsString::from).collect()
+    };
+
+    let c = command(Os::Linux).expect("a Linux relaunch");
+    let want = ["-c", &linux, "4242", TARGET, "300", "/home/u/repo"];
+    assert_eq!(args(&c), want.map(OsString::from));
+    assert_eq!(c.get_current_dir(), Some(Path::new("/")));
+
+    let c = command(Os::Macos).expect("a macOS relaunch");
+    let want = ["-c", &macos, "4242", TARGET, "300"];
+    assert_eq!(args(&c), want.map(OsString::from));
+    assert_eq!(c.get_current_dir(), None);
+
+    assert!(command(Os::Windows).is_none(), "NSIS relaunches on Windows");
 }
 
-#[cfg(unix)]
-#[test]
-fn relaunch_command_runs_the_target_once_the_pid_is_gone() {
-    use std::os::unix::fs::PermissionsExt as _;
-    let dir = tempfile::tempdir().unwrap();
-    let marker = dir.path().join("started");
-    let target = dir.path().join("fake-app");
-    std::fs::write(
-        &target,
-        format!("#!/bin/sh\ntouch '{}'\n", marker.display()),
-    )
-    .unwrap();
-    std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let mut gone = std::process::Command::new("true").spawn().unwrap();
-    let pid = gone.id();
-    gone.wait().unwrap();
-    let status = relaunch_command(&target, pid, Os::Linux, Duration::from_secs(30))
-        .unwrap()
-        .status()
-        .unwrap();
-    assert!(status.success(), "{status}");
-    assert!(marker.exists(), "the target never ran");
-}
-
-// A pid that never exits (or was reused) must not keep the new version from starting.
+/// The relaunch script run for real, with a stand-in app that writes down what it was given.
 #[cfg(target_os = "linux")]
-#[test]
-fn relaunch_command_runs_the_target_when_the_wait_runs_out() {
+mod relaunch {
+    use super::*;
+    use placemat_app::updates::SystemLauncher;
     use std::os::unix::fs::PermissionsExt as _;
-    let dir = tempfile::tempdir().unwrap();
-    let marker = dir.path().join("started");
-    let target = dir.path().join("fake-app");
-    std::fs::write(
-        &target,
-        format!("#!/bin/sh\ntouch '{}'\n", marker.display()),
-    )
-    .unwrap();
-    std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let mut alive = std::process::Command::new("sleep")
-        .arg("30")
-        .spawn()
-        .unwrap();
-    let started = std::time::Instant::now();
-    let status = relaunch_command(&target, alive.id(), Os::Linux, Duration::from_millis(300))
-        .unwrap()
-        .status();
-    let waited = started.elapsed();
-    alive.kill().unwrap();
-    alive.wait().unwrap();
-    let status = status.unwrap();
-    assert!(status.success(), "{status}");
-    assert!(
-        marker.exists(),
-        "the target never ran while the old pid lived"
-    );
-    assert!(waited >= Duration::from_millis(300), "{waited:?}");
-    assert!(
-        waited < Duration::from_secs(10),
-        "the wait was not bounded: {waited:?}"
-    );
+    use std::process::Command;
+    use std::time::Instant;
+
+    // Moved into place whole, so a reader never sees half a report. Only builtins run before
+    // the descriptors are read.
+    const APP: &str = r#"#!/bin/sh
+exec >"${0%/*}/part"
+for fd in 3 9; do if [ -e "/proc/$$/fd/$fd" ]; then echo "fd $fd open"; fi; done
+echo "folder $(pwd -P)"
+for name in APPDIR APPIMAGE OWD LISTED; do
+  eval "if [ -n \"\${$name+set}\" ]; then echo \"$name=\$$name\"; fi"
+done
+mv "${0%/*}/part" "${0%/*}/report"
+"#;
+
+    /// A folder with the stand-in app in it, and the canonical path of that folder.
+    fn stand_in() -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let app = root.join("app");
+        std::fs::write(&app, APP).unwrap();
+        std::fs::set_permissions(&app, std::fs::Permissions::from_mode(0o755)).unwrap();
+        (dir, root)
+    }
+
+    /// The pid of a process that has exited.
+    fn gone() -> u32 {
+        let mut child = Command::new("true").spawn().unwrap();
+        child.wait().unwrap();
+        child.id()
+    }
+
+    /// Runs `inner` from a shell holding descriptors 3 and 9 open, as the AppImage runtime
+    /// leaves its pipe, and returns what the stand-in app in `root` reported.
+    fn run_holding(inner: &Command, root: &Path) -> String {
+        let mut outer = Command::new("/bin/sh");
+        outer
+            .args(["-c", "exec 3</dev/null 9</dev/null; exec \"$@\"", "sh"])
+            .arg(inner.get_program())
+            .args(inner.get_args())
+            .env_remove("APPDIR")
+            .env_remove("APPIMAGE")
+            .env_remove("OWD");
+        if let Some(dir) = inner.get_current_dir() {
+            outer.current_dir(dir);
+        }
+        let status = outer.status().unwrap();
+        assert!(status.success(), "{status}");
+        std::fs::read_to_string(root.join("report")).unwrap()
+    }
+
+    #[test]
+    fn the_new_app_gets_the_folder_and_no_inherited_descriptor() {
+        let (_dir, root) = stand_in();
+        let app = root.join("app");
+        let folder = root.join("-a \"quoted\" $HOME folder");
+        std::fs::create_dir(&folder).unwrap();
+
+        let mut direct = Command::new(&app);
+        direct.current_dir(&folder);
+        let here = format!("folder {}\n", folder.display());
+        let held = format!("fd 3 open\nfd 9 open\n{here}");
+        assert_eq!(run_holding(&direct, &root), held, "the check sees both");
+
+        let wait = Duration::from_secs(30);
+        let relaunch = relaunch_command(&app, gone(), Os::Linux, wait, &folder).unwrap();
+        assert_eq!(run_holding(&relaunch, &root), here);
+    }
+
+    #[test]
+    fn the_new_app_starts_when_the_folder_is_gone() {
+        let (_dir, root) = stand_in();
+        let folder = root.join("gone");
+        let wait = Duration::from_secs(30);
+        let relaunch =
+            relaunch_command(&root.join("app"), gone(), Os::Linux, wait, &folder).unwrap();
+        assert_eq!(run_holding(&relaunch, &root), "folder /\n");
+    }
+
+    // A pid that never exits (or was reused) must not keep the new version from starting.
+    #[test]
+    fn the_new_app_starts_when_the_wait_runs_out() {
+        let (_dir, root) = stand_in();
+        let mut alive = Command::new("sleep").arg("30").spawn().unwrap();
+        let wait = Duration::from_millis(300);
+        let relaunch = relaunch_command(&root.join("app"), alive.id(), Os::Linux, wait, &root);
+        let started = Instant::now();
+        let status = relaunch.unwrap().status();
+        let waited = started.elapsed();
+        alive.kill().unwrap();
+        alive.wait().unwrap();
+        assert!(status.unwrap().success());
+        assert!(root.join("report").exists(), "the app never ran");
+        assert!(waited >= wait, "{waited:?}");
+        assert!(waited < Duration::from_secs(10), "not bounded: {waited:?}");
+    }
+
+    const TARGET_VAR: &str = "PLACEMAT_TEST_RELAUNCH";
+
+    /// The old app of the test below, which runs this one from its stand-in image.
+    #[test]
+    #[ignore = "started by launcher_leaves_the_image_it_runs_from"]
+    fn old_app() {
+        if let Some(target) = std::env::var_os(TARGET_VAR) {
+            SystemLauncher.restart(Path::new(&target)).unwrap();
+        }
+    }
+
+    #[test]
+    fn launcher_leaves_the_image_it_runs_from() {
+        let (_dir, root) = stand_in();
+        let repo = root.join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        let exe = std::fs::canonicalize(std::env::current_exe().unwrap()).unwrap();
+        // Beside the test program, so the image can hold it as a link rather than a copy.
+        let image = tempfile::tempdir_in(exe.parent().unwrap()).unwrap();
+        let usr = image.path().join("usr");
+        std::fs::create_dir(&usr).unwrap();
+        std::fs::hard_link(&exe, usr.join("old-app")).unwrap();
+        let report = root.join("report");
+
+        // The same program beneath its own $APPDIR, then beneath another AppImage's.
+        let listed = format!("{}/lib:/b:/a", usr.display());
+        for (appdir, want) in [
+            (
+                image.path(),
+                format!("folder {}\nLISTED=/b:/a\n", repo.display()),
+            ),
+            (
+                &*repo,
+                format!(
+                    "folder {}\nAPPDIR={}\nAPPIMAGE=/x.AppImage\nOWD={}\nLISTED={listed}\n",
+                    usr.display(),
+                    repo.display(),
+                    repo.display(),
+                ),
+            ),
+        ] {
+            let status = Command::new(usr.join("old-app"))
+                .args(["--exact", "update_quit::relaunch::old_app", "--ignored"])
+                .current_dir(&usr)
+                .env("APPDIR", appdir)
+                .env("APPIMAGE", "/x.AppImage")
+                .env("OWD", &repo)
+                .env("LISTED", &listed)
+                .env(TARGET_VAR, root.join("app"))
+                .stdout(std::process::Stdio::null())
+                .status()
+                .unwrap();
+            assert!(status.success(), "{status}");
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while !report.exists() {
+                assert!(Instant::now() < deadline, "the new app never started");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            assert_eq!(std::fs::read_to_string(&report).unwrap(), want);
+            std::fs::remove_file(&report).unwrap();
+        }
+    }
 }
 
 #[test]

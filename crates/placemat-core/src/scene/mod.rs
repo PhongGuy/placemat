@@ -12,6 +12,7 @@
     clippy::print_stderr
 )]
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -619,6 +620,23 @@ impl Scene {
             if let Some(slot) = self.entries.get_mut(i) {
                 slot.built = rough::build(e, board, m, self.depth);
             }
+        }
+    }
+
+    /// Everything `v`'s element paints: the cached geometry, or a fresh full build where this
+    /// is an outline scene that left the element's fill lines out. `v` must come from this
+    /// scene, and `board` and `m` must be the ones it was built with.
+    pub(crate) fn full<'a>(
+        &self,
+        v: &Visible<'a>,
+        board: &Board,
+        m: &dyn TextMeasure,
+    ) -> Cow<'a, Geometry> {
+        match board.get(v.id) {
+            Some(e) if self.depth == rough::Depth::Outline && rough::has_fill_lines(e) => {
+                Cow::Owned(rough::build(e, board, m, rough::Depth::Full).geometry)
+            }
+            _ => Cow::Borrowed(v.geometry),
         }
     }
 

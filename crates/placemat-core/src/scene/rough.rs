@@ -218,6 +218,22 @@ pub(crate) fn build(
 /// f32 fill arithmetic was measured to stray, with headroom.
 const FILL_F32_SLACK: f64 = 1.0 / 8192.0;
 
+/// Whether a full build of `e` draws fill lines, which an outline build leaves out: a box with
+/// a hachure, cross-hatch or zigzag fill and neither side zero.
+pub(crate) fn has_fill_lines(e: &Element) -> bool {
+    let (Kind::Rect(b) | Kind::Ellipse(b) | Kind::Diamond(b)) = &e.kind else {
+        return false;
+    };
+    let lines = matches!(
+        b.fill,
+        Fill::Colour {
+            style: FillStyle::Hachure | FillStyle::CrossHatch | FillStyle::Zigzag,
+            ..
+        }
+    );
+    lines && b.size.w != 0 && b.size.h != 0
+}
+
 /// How far a line-filled box's fill lines may reach past its outline's op bound, beyond the
 /// half-width every outline pads by: their points' displacement plus the f32 term. 0 for
 /// anything else. A fill line's bow scales with its chord, so the box's own room holds it.
@@ -225,17 +241,10 @@ fn fill_margin(e: &Element) -> f64 {
     let (Kind::Rect(b) | Kind::Ellipse(b) | Kind::Diamond(b)) = &e.kind else {
         return 0.0;
     };
-    let Fill::Colour {
-        style: FillStyle::Hachure | FillStyle::CrossHatch | FillStyle::Zigzag,
-        ..
-    } = b.fill
-    else {
-        return 0.0;
-    };
-    let (w, h) = (f64::from(b.size.w).abs(), f64::from(b.size.h).abs());
-    if w == 0.0 || h == 0.0 {
+    if !has_fill_lines(e) {
         return 0.0;
     }
+    let (w, h) = (f64::from(b.size.w).abs(), f64::from(b.size.h).abs());
     let r = adjusted_roughness(f32::from(e.stroke.roughness) / 10.0, w, h, false);
     f64::from(MAX_RANDOMNESS_OFFSET) * f64::from(r) + w.max(h) * FILL_F32_SLACK
 }

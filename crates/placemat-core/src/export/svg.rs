@@ -278,11 +278,11 @@ pub(super) fn batches(
     batch.finish(each)
 }
 
-/// Draws the framed view as [`batches`] does, but culls on the frame's scene alone: each
-/// element's full geometry is built just before it is written and dropped right after, so
-/// memory holds one batch. `stop` is asked once before any element and once before each, and
-/// the bytes and nodes the one whole SVG would hold are counted as elements are written,
-/// `TooLarge` the moment either passes `cap` or `nodes`.
+/// Draws the framed view as [`batches`] does, but culls on the frame's scene alone: fill
+/// lines the scene left out are built just before their element is written and dropped right
+/// after, so memory holds one element's lines and one batch. `stop` is asked once before any
+/// element and once before each, and the bytes and nodes the one whole SVG would hold are
+/// counted as elements are written, `TooLarge` the moment either passes `cap` or `nodes`.
 pub(super) fn drafted(
     framed: &Framed,
     board: &Board,
@@ -327,14 +327,9 @@ pub(super) fn drafted(
         if stop() {
             return Err(ExportError::Cancelled);
         }
-        let Some(e) = board.get(v.id) else {
-            continue;
-        };
-        let draft = Scene::draft(e, board, &M);
+        let geometry = scene.full(&v, board, &M);
         let full = Visible {
-            bounds: draft.bounds,
-            origin: draft.origin,
-            geometry: &draft.geometry,
+            geometry: &geometry,
             ..v
         };
         batch.add(board, &full)?;

@@ -206,7 +206,6 @@ async fn a_socket_named_like_a_board_is_not_found() {
 }
 
 /// What both tools answer, `list_boards` with and without a folder.
-#[cfg(unix)]
 async fn all_codes(h: &Harness) -> [String; 3] {
     [
         code(h, "a.board").await,
@@ -215,7 +214,6 @@ async fn all_codes(h: &Harness) -> [String; 3] {
     ]
 }
 
-#[cfg(unix)]
 #[tokio::test]
 async fn a_deleted_root_is_unavailable_to_both_tools() {
     let h = fixture().await;
@@ -236,6 +234,127 @@ async fn a_root_replaced_by_a_link_or_another_folder_is_unavailable_until_it_is_
     std::os::unix::fs::symlink(&other, h.root()).unwrap();
     assert_eq!(all_codes(&h).await, ["root_unavailable"; 3], "a link");
     std::fs::remove_file(h.root()).unwrap();
+    std::fs::rename(&other, h.root()).unwrap();
+    assert_eq!(all_codes(&h).await, ["root_unavailable"; 3], "a folder");
+    // The root is opened on every call, so the served folder is found again once it returns.
+    std::fs::rename(h.root(), &other).unwrap();
+    std::fs::rename(&kept, h.root()).unwrap();
+    let body = h.ok("read_board", json!({"path": "a.board"})).await;
+    assert_eq!(body["path"], "a.board");
+}
+
+/// The 8.3 alias `dir /x` shows for the entry `long` of `folder`, if it has one.
+#[cfg(windows)]
+fn short_name(folder: &std::path::Path, long: &str) -> Option<String> {
+    let plain = folder.to_string_lossy();
+    let plain = plain.strip_prefix(r"\\?\").unwrap_or(&plain);
+    let out = std::process::Command::new("cmd")
+        .args(["/c", "dir", "/x", "/a", plain])
+        .output()
+        .unwrap();
+    let listing = String::from_utf8_lossy(&out.stdout);
+    // A row ends with the alias, when there is one, then the long name.
+    let alias = listing
+        .lines()
+        .map(|line| line.split_whitespace().collect::<Vec<_>>())
+        .find(|words| words.last() == Some(&long))
+        .and_then(|words| words.len().checked_sub(2).map(|i| words[i].to_owned()))
+        .filter(|word| word.contains('~'));
+    if alias.is_none() {
+        eprintln!("no 8.3 alias for {long:?} in:\n{listing}");
+    }
+    alias
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn a_path_in_another_case_answers_the_path_on_disk() {
+    let h = Harness::start(&[("sub/x.board", BOX)]).await;
+    let body = h.ok("read_board", json!({"path": "SUB/X.BOARD"})).await;
+    assert_eq!(body["path"], "sub/x.board");
+}
+
+// Only a file's alias was measured on the runner (probe 6), so that half must run; a folder's
+// and a dot folder's are checked where the volume made one, and skipped with a line otherwise.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_short_name_answers_the_long_path_and_cannot_reach_a_dot_folder() {
+    let h = Harness::start(&[
+        ("averylongfilename.board", BOX),
+        ("averylongfoldername/x.board", BOX),
+        (".hidden/x.board", BOX),
+    ])
+    .await;
+    // An alias keeps three letters of the extension, so it never passes the board form.
+    let file = short_name(h.root(), "averylongfilename.board").expect("no alias for the file");
+    assert_eq!(code(&h, &file).await, "invalid_path", "{file}");
+    match short_name(h.root(), "averylongfoldername") {
+        Some(long) => {
+            let body = h
+                .ok("read_board", json!({"path": format!("{long}/x.board")}))
+                .await;
+            assert_eq!(body["path"], "averylongfoldername/x.board", "{long}");
+        }
+        None => eprintln!("SKIPPED: the folder's alias half"),
+    }
+    match short_name(h.root(), ".hidden") {
+        Some(hidden) => assert_eq!(
+            code(&h, &format!("{hidden}/x.board")).await,
+            "not_found",
+            "{hidden}"
+        ),
+        None => eprintln!("SKIPPED: the dot folder's alias half"),
+    }
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn a_link_cannot_leave_the_root_or_reach_what_the_rules_hide_on_windows() {
+    use std::os::windows::fs::{symlink_dir, symlink_file};
+    let outside = tempfile::tempdir().unwrap();
+    std::fs::write(outside.path().join("b.board"), BOX).unwrap();
+    let h = fixture().await;
+    let root = h.root().to_path_buf();
+    symlink_file(outside.path().join("b.board"), root.join("out.board")).unwrap();
+    crate::common::junction(&root.join("outdir"), outside.path());
+    symlink_dir(outside.path(), root.join("outlink")).unwrap();
+    let target = crate::common::plain(&root);
+    symlink_file(target.join(".git/x.board"), root.join("tohidden.board")).unwrap();
+    symlink_file(target.join("notes.txt"), root.join("totxt.board")).unwrap();
+    symlink_file(target.join("a.board"), root.join("alias.board")).unwrap();
+    crate::common::junction(&root.join("subalias"), &root.join("sub"));
+    for path in [
+        "out.board",
+        "outdir/b.board",
+        "outlink/b.board",
+        "tohidden.board",
+        "totxt.board",
+    ] {
+        assert_eq!(code(&h, path).await, "not_found", "{path:?}");
+    }
+    // A link that stays inside reads the file it names, under that file's own path.
+    for (path, real) in [
+        ("alias.board", "a.board"),
+        ("subalias/deep.board", "sub/deep.board"),
+    ] {
+        let body = h.ok("read_board", json!({"path": path})).await;
+        assert_eq!(body["path"], real, "{path:?}");
+    }
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn a_root_replaced_by_a_junction_or_another_folder_is_unavailable_until_it_is_back() {
+    let h = fixture().await;
+    let away = tempfile::tempdir().unwrap();
+    let kept = away.path().join("kept");
+    let other = away.path().join("other");
+    std::fs::create_dir_all(other.join("sub")).unwrap();
+    std::fs::write(other.join("a.board"), BOX).unwrap();
+    std::fs::rename(h.root(), &kept).unwrap();
+    crate::common::junction(h.root(), &other);
+    assert_eq!(all_codes(&h).await, ["root_unavailable"; 3], "a junction");
+    std::fs::remove_dir(h.root()).unwrap();
     std::fs::rename(&other, h.root()).unwrap();
     assert_eq!(all_codes(&h).await, ["root_unavailable"; 3], "a folder");
     // The root is opened on every call, so the served folder is found again once it returns.

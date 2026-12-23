@@ -65,14 +65,13 @@ Open a board from a terminal with `placemat board.board` or `placemat open board
 
 Files and folders whose names start with a dot, `.git` among them, are not listed, read, made or edited, and neither are names that Windows does not allow, such as `con.board`. `read_board`, `edit_board` and `under` follow a link, relative or absolute, when what it names is inside the folder; a link that leads out answers `not_found`. `list_boards` leaves links out of its list.
 
-On Linux and macOS, a path is resolved and checked, then opened from the served folder one step at a time without following links. This is tested on Linux; on macOS the same code is built but has not been run yet. A file or folder swapped for a link after the check therefore answers `not_found`. If the served folder itself is deleted or replaced while the server runs, every tool answers `root_unavailable`.
+On Linux, macOS and Windows, a path is resolved and checked, then opened from the served folder one step at a time without following links. This is tested on Linux and Windows; on macOS the same code is built but has not been run yet. A file or folder swapped for a link after the check therefore answers `not_found`. If the served folder itself is deleted or replaced while the server runs, every tool answers `root_unavailable`. On Windows a name matches whatever its case, and a short 8.3 name opens the file it stands for; the answer gives the path as it is on disk, and a short name for a dot folder answers `not_found`.
 
 Limits of that protection:
 
-- A program that moves files around in the folder while the server runs can still make it read a hidden (dot) folder inside the served folder. On Linux it cannot make it read anything outside.
-- On Windows, a program that can change files in this folder while the server runs can make it read `.board` files outside it.
-- On Windows, a served folder that is replaced while the server runs is not noticed. One that is deleted still answers `root_unavailable`.
-- A board inside a folder the server can enter but not list answers `load_failed` with class `io`.
+- A program that moves files around in the folder while the server runs can still make it read a hidden (dot) folder inside the served folder. On Linux and Windows it cannot make it read anything outside.
+- On Windows, a file or folder that shows as a reparse point, such as one made by Windows Server data deduplication, the Projected File System or a Windows container layer, is not read or listed: Placemat cannot tell such a file from a link without trusting the program behind it.
+- On Linux and macOS, a board inside a folder the server can enter but not list answers `load_failed` with class `io`.
 
 What `create_board` can leave behind:
 

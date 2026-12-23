@@ -29,6 +29,10 @@ tokio-util.workspace = true
 [target.'cfg(unix)'.dependencies]
 rustix.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+winapi-util.workspace = true
+windows-sys.workspace = true
+
 [[test]]
 name = "integration"
 path = "tests/main.rs"
@@ -38,3 +42,7 @@ resvg.workspace = true
 rmcp = { workspace = true, features = ["client"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "io-util", "time"] }
+
+# The reparse-tag fixture in the Windows unit tests.
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { workspace = true, features = ["Win32_System_Ioctl", "Win32_System_SystemServices"] }

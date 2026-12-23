@@ -2,7 +2,7 @@
 
 use roughr::generator::Generator;
 
-use super::coord::{PRECISE_EXTENT, Precision, local_extent};
+use super::coord::{Coord, PRECISE_EXTENT, Precision, local_extent};
 use super::{
     Built, Depth, Style, arrow, build, checked, guarded, hachure_gap, has_fill_lines, options,
     path, points, resolve, tips,
@@ -1965,5 +1965,119 @@ fn has_fill_lines_says_exactly_when_a_full_build_draws_them() {
         far_path((0, 0), &[(0, 0), (500, 300)], 10, true),
     ] {
         assert!(!has_fill_lines(&e), "{:?}", e.kind);
+    }
+}
+
+/// The world-free op bound of `g` outside its fill lines, as `[x0, y0, x1, y1]`.
+fn outline_box(g: &Geometry) -> [f64; 4] {
+    g.rough
+        .iter()
+        .filter(|s| s.kind != SetKind::Sketch)
+        .chain(&g.outline)
+        .flat_map(OpSet::ops)
+        .flat_map(points)
+        .fold(
+            [f64::MAX, f64::MAX, f64::MIN, f64::MIN],
+            |[a, b, c, d], (x, y)| [a.min(x), b.min(y), c.max(x), d.max(y)],
+        )
+}
+
+/// The ops of `g`'s fill lines, checked to be there.
+fn sketch_ops(g: &Geometry) -> Vec<Op> {
+    let sketch = g.rough.iter().filter(|s| s.kind == SetKind::Sketch);
+    let ops: Vec<Op> = sketch.flat_map(OpSet::ops).collect();
+    assert!(!ops.is_empty(), "no fill lines");
+    ops
+}
+
+#[test]
+fn a_large_box_keeps_its_fill_lines_inside_its_outline() {
+    const SIDE: i32 = 65_000;
+    // The thinnest stroke a board draws, so half of it hides next to nothing.
+    const WIDTH: u16 = 1;
+    let half = f64::from(WIDTH) / 20.0;
+    for style in [FillStyle::Hachure, FillStyle::CrossHatch] {
+        for roughness in [0, 10] {
+            let body = boxed((0, 0), (SIDE, SIDE), Some(style));
+            for kind in [
+                Kind::Rect(body.clone()),
+                Kind::Ellipse(body.clone()),
+                Kind::Diamond(body),
+            ] {
+                let mut e = el(7919, kind);
+                (e.stroke.width, e.stroke.roughness) = (WIDTH, roughness);
+                let g = built(&e).geometry;
+                // A rough side bows far past the box and would hide a stray line, so a rectangle
+                // is held to its plain corners.
+                let [x0, y0, x1, y1] = if matches!(e.kind, Kind::Rect(_)) {
+                    [0.0, 0.0, f64::from(SIDE), f64::from(SIDE)]
+                } else {
+                    outline_box(&g)
+                };
+                let ops = sketch_ops(&g);
+                let past = ops
+                    .iter()
+                    .flat_map(|&op| points(op))
+                    .map(|(x, y)| (x0 - x).max(x - x1).max(y0 - y).max(y - y1))
+                    .fold(f64::MIN, f64::max);
+                let case = format!("{style:?} roughness {roughness} {:?}", e.kind);
+                assert!(past <= half, "{case}: a fill line reaches {past} past");
+                // A diamond's slanted sides sit inside that box, so its line ends meet them too.
+                if matches!(e.kind, Kind::Diamond(_)) {
+                    let mid = f64::from(SIDE) / 2.0;
+                    let past = ops
+                        .iter()
+                        .map(|&op| end_of(op))
+                        .map(|(x, y)| ((x - mid).abs() + (y - mid).abs() - mid) / 2f64.sqrt())
+                        .fold(f64::MIN, f64::max);
+                    assert!(past <= half, "{case}: a fill line ends {past} outside");
+                }
+            }
+        }
+    }
+}
+
+/// The fill lines of the `w` x `h` rectangle `e`, cut in `F` after its outline took its draws,
+/// each value held in f32.
+fn rect_fill_cut_in<F: Coord>(e: &Element, (w, h): (f32, f32), style: FillStyle) -> Vec<Op> {
+    let sized = Style::of(e).sized(f64::from(w), f64::from(h), false);
+    let mut o = options(&sized, Some(style), w.max(h));
+    roughr::renderer::rectangle(0.0, 0.0, w, h, &mut o);
+    let corners = [(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)];
+    let polygon: Vec<roughr::Point2D<F>> = corners
+        .iter()
+        .map(|&(x, y)| roughr::Point2D::new(F::of(f64::from(x)), F::of(f64::from(y))))
+        .collect();
+    let held = |v: f64| Precision::Single.round(v);
+    super::hachure::fill(&polygon, &mut o)
+        .ops
+        .iter()
+        .map(|o| match super::op(o) {
+            Op::Move(x, y) => Op::Move(held(x), held(y)),
+            Op::Line(x, y) => Op::Line(held(x), held(y)),
+            Op::Cubic(c) => Op::Cubic(c.map(held)),
+        })
+        .collect()
+}
+
+#[test]
+fn a_fill_is_cut_in_f32_up_to_4096_units_and_in_f64_above() {
+    for style in [FillStyle::Hachure, FillStyle::CrossHatch, FillStyle::Zigzag] {
+        for (size, double) in [
+            ((4_096, 4_096), false),
+            ((4_096, 700), false),
+            ((4_097, 4_097), true),
+            ((4_097, 700), true),
+            ((700, 4_097), true),
+        ] {
+            let e = el(7, Kind::Rect(boxed((0, 0), size, Some(style))));
+            let sides = (size.0 as f32, size.1 as f32);
+            let narrow = rect_fill_cut_in::<f32>(&e, sides, style);
+            let wide = rect_fill_cut_in::<f64>(&e, sides, style);
+            assert_ne!(narrow, wide, "{style:?} {size:?}: the two cuts agree");
+            let want = if double { wide } else { narrow };
+            let got = sketch_ops(&built(&e).geometry);
+            assert!(got == want, "{style:?} {size:?}: cut in the wrong float");
+        }
     }
 }

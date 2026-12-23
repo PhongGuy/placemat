@@ -67,15 +67,22 @@ impl Updater {
     }
 }
 
-/// How this process is installed, judged from its canonical executable and `$APPIMAGE`;
-/// an unknown system or executable path is `Unrecognised`.
+/// How this process is installed, judged from its canonical executable, `$APPIMAGE` and
+/// `$APPDIR`; an unknown system or executable path is `Unrecognised`.
 pub fn local_kind() -> InstallKind {
     let exe = std::env::current_exe().and_then(std::fs::canonicalize);
     let (Some(os), Ok(exe)) = (Os::current(), exe) else {
         return InstallKind::NotOwned(Reason::Unrecognised);
     };
-    let appimage = std::env::var_os("APPIMAGE").and_then(|p| std::fs::canonicalize(p).ok());
-    install_kind(os, update::RELEASE_BUILD, &exe, appimage.as_deref())
+    let env_path = |name| std::env::var_os(name).and_then(|p| std::fs::canonicalize(p).ok());
+    let (appimage, appdir) = (env_path("APPIMAGE"), env_path("APPDIR"));
+    install_kind(
+        os,
+        update::RELEASE_BUILD,
+        &exe,
+        appimage.as_deref(),
+        appdir.as_deref(),
+    )
 }
 
 /// Removes staged downloads and `.part` files left beside the install `kind` by an earlier

@@ -174,6 +174,12 @@ async fn create_board_takes_one_path_and_says_what_to_do_after_a_lost_answer() {
         "unconfirmed",
         "write_failed",
         "root_unavailable",
+        "invalid_path",
+        "hidden character",
+        "direction mark",
+        "joiner",
+        "255 bytes",
+        "241 bytes",
     ] {
         assert!(description.contains(word), "{word}");
     }

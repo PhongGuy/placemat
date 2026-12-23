@@ -7,28 +7,34 @@ use std::path::{Path, PathBuf};
 
 const MAC_APP: &str = "/Applications/Placemat.app/Contents/MacOS/placemat";
 const MOUNT: &str = "/tmp/.mount_PlAbc/usr/bin/placemat";
-const IMAGE: Option<&str> = Some("/home/u/Apps/Placemat.AppImage");
+const APPIMAGE: Option<&str> = Some("/home/u/Apps/Placemat.AppImage");
+
+/// `$APPIMAGE` and `$APPDIR`.
+type Env = (Option<&'static str>, Option<&'static str>);
+/// What the AppImage runtime sets for `MOUNT`.
+const IMAGE: Env = (APPIMAGE, Some("/tmp/.mount_PlAbc"));
+const UNSET: Env = (None, None);
 
 #[test]
 fn install_kind_table() {
     use Os::{Linux, Macos, Windows};
     let p = PathBuf::from;
-    let rows: Vec<(Os, bool, &str, Option<&str>, K)> = vec![
+    let rows: Vec<(Os, bool, &str, Env, K)> = vec![
         // Not a release build: never owned, whatever the layout.
         (Linux, false, MOUNT, IMAGE, K::NotOwned(R::SourceBuild)),
         (
             Linux,
             false,
             "/usr/bin/placemat",
-            None,
+            UNSET,
             K::NotOwned(R::SourceBuild),
         ),
-        (Macos, false, MAC_APP, None, K::NotOwned(R::SourceBuild)),
+        (Macos, false, MAC_APP, UNSET, K::NotOwned(R::SourceBuild)),
         (
             Windows,
             false,
             r"C:\Program Files\Placemat\placemat.exe",
-            None,
+            UNSET,
             K::NotOwned(R::SourceBuild),
         ),
         // Not absolute, or holding a `.` or `..` segment.
@@ -36,7 +42,14 @@ fn install_kind_table() {
         (
             Linux,
             true,
-            "/tmp/./.mount_Pl/usr/bin/placemat",
+            "tmp/.mount_PlAbc/usr/bin/placemat",
+            (APPIMAGE, Some("tmp/.mount_PlAbc")),
+            K::NotOwned(R::Unrecognised),
+        ),
+        (
+            Linux,
+            true,
+            "/tmp/./.mount_PlAbc/usr/bin/placemat",
             IMAGE,
             K::NotOwned(R::Unrecognised),
         ),
@@ -44,21 +57,21 @@ fn install_kind_table() {
             Macos,
             true,
             "/Applications/../Volumes/X/Placemat.app/Contents/MacOS/placemat",
-            None,
+            UNSET,
             K::NotOwned(R::Unrecognised),
         ),
         (
             Windows,
             true,
             "placemat.exe",
-            None,
+            UNSET,
             K::NotOwned(R::Unrecognised),
         ),
         (
             Windows,
             true,
             r"C:\Placemat\..\placemat.exe",
-            None,
+            UNSET,
             K::NotOwned(R::Unrecognised),
         ),
         // The .deb, under /usr but not /usr/local, even with $APPIMAGE set.
@@ -66,14 +79,14 @@ fn install_kind_table() {
             Linux,
             true,
             "/usr/bin/placemat",
-            None,
+            UNSET,
             K::NotOwned(R::SystemPackage),
         ),
         (
             Linux,
             true,
             "//usr/bin/placemat",
-            None,
+            UNSET,
             K::NotOwned(R::SystemPackage),
         ),
         (
@@ -86,8 +99,15 @@ fn install_kind_table() {
         (
             Linux,
             true,
+            "/usr/bin/placemat",
+            (APPIMAGE, Some("/usr")),
+            K::NotOwned(R::SystemPackage),
+        ),
+        (
+            Linux,
+            true,
             "/usr/local/bin/placemat",
-            None,
+            UNSET,
             K::NotOwned(R::Unrecognised),
         ),
         // A mounted dmg and a translocated copy win over their bundle.
@@ -95,21 +115,21 @@ fn install_kind_table() {
             Macos,
             true,
             "/Volumes/Placemat/Placemat.app/Contents/MacOS/placemat",
-            None,
+            UNSET,
             K::NotOwned(R::ReadOnlyVolume),
         ),
         (
             Macos,
             true,
             "//Volumes/Placemat/Placemat.app/Contents/MacOS/placemat",
-            None,
+            UNSET,
             K::NotOwned(R::ReadOnlyVolume),
         ),
         (
             Macos,
             true,
             "/private/var/folders/ab/T/AppTranslocation/1234/d/Placemat.app/Contents/MacOS/placemat",
-            None,
+            UNSET,
             K::NotOwned(R::Translocated),
         ),
         // The owned layouts.
@@ -124,7 +144,7 @@ fn install_kind_table() {
             Macos,
             true,
             MAC_APP,
-            None,
+            UNSET,
             K::MacApp(p("/Applications/Placemat.app")),
         ),
         (
@@ -135,24 +155,31 @@ fn install_kind_table() {
             K::MacApp(p("/Applications/Placemat.app")),
         ),
         (
+            Macos,
+            true,
+            MAC_APP,
+            (APPIMAGE, Some("/Applications/Placemat.app")),
+            K::MacApp(p("/Applications/Placemat.app")),
+        ),
+        (
             Windows,
             true,
             r"C:\Users\u\AppData\Local\Placemat\placemat.exe",
-            None,
+            UNSET,
             K::WindowsNsis,
         ),
         (
             Windows,
             true,
             r"\\server\share\Placemat\placemat.exe",
-            None,
+            UNSET,
             K::WindowsNsis,
         ),
         (
             Windows,
             true,
             "C:/Placemat/placemat.exe",
-            None,
+            UNSET,
             K::WindowsNsis,
         ),
         // The same layouts with the GUI under its new name.
@@ -167,50 +194,127 @@ fn install_kind_table() {
             Linux,
             true,
             "/usr/bin/placemat-app",
-            None,
+            UNSET,
             K::NotOwned(R::SystemPackage),
         ),
         (
             Macos,
             true,
             "/Applications/Placemat.app/Contents/MacOS/placemat-app",
-            None,
+            UNSET,
             K::MacApp(p("/Applications/Placemat.app")),
         ),
         (
             Windows,
             true,
             r"C:\Users\u\AppData\Local\Placemat\placemat-app.exe",
-            None,
+            UNSET,
             K::WindowsNsis,
+        ),
+        // An AppImage unpacked by its runtime instead of mounted.
+        (
+            Linux,
+            true,
+            "/tmp/appimage_extracted_0a1b/usr/bin/placemat-app",
+            (APPIMAGE, Some("/tmp/appimage_extracted_0a1b")),
+            K::AppImage(p("/home/u/Apps/Placemat.AppImage")),
+        ),
+        // Variables inherited from another AppImage, or naming no folder that holds the app.
+        (
+            Linux,
+            true,
+            "/home/u/placemat/usr/bin/placemat-app",
+            (
+                Some("/home/u/Apps/Terminal.AppImage"),
+                Some("/tmp/.mount_TeXyz"),
+            ),
+            K::NotOwned(R::Unrecognised),
+        ),
+        (
+            Linux,
+            true,
+            MOUNT,
+            (APPIMAGE, None),
+            K::NotOwned(R::Unrecognised),
+        ),
+        (
+            Linux,
+            true,
+            MOUNT,
+            (APPIMAGE, Some("/tmp/.mount_PlA")),
+            K::NotOwned(R::Unrecognised),
+        ),
+        (
+            Linux,
+            true,
+            MOUNT,
+            (APPIMAGE, Some(MOUNT)),
+            K::NotOwned(R::Unrecognised),
+        ),
+        (
+            Linux,
+            true,
+            MOUNT,
+            (APPIMAGE, Some("/")),
+            K::NotOwned(R::Unrecognised),
+        ),
+        (
+            Linux,
+            true,
+            MOUNT,
+            (APPIMAGE, Some("")),
+            K::NotOwned(R::Unrecognised),
+        ),
+        // An AppImage unpacked by hand has no image file to replace, even if the folder is set.
+        (
+            Linux,
+            true,
+            "/home/u/squashfs-root/usr/bin/placemat-app",
+            (None, Some("/home/u/squashfs-root")),
+            K::NotOwned(R::Unrecognised),
         ),
         // Anything else.
         (
             Linux,
             true,
             "/home/u/bin/placemat",
-            None,
+            UNSET,
             K::NotOwned(R::Unrecognised),
         ),
         (
             Macos,
             true,
             "/Users/u/bin/placemat",
-            None,
+            UNSET,
             K::NotOwned(R::Unrecognised),
         ),
         (
             Macos,
             true,
             "/Applications/Placemat.app/placemat",
-            None,
+            UNSET,
             K::NotOwned(R::Unrecognised),
         ),
     ];
-    for (os, release, exe, appimage, want) in rows {
-        let got = install_kind(os, release, Path::new(exe), appimage.map(Path::new));
-        assert_eq!(got, want, "{os:?} release={release} {exe} {appimage:?}");
-    }
+    // Every row is judged before the assertion, so one run names every wrong one.
+    let wrong: Vec<String> = rows
+        .into_iter()
+        .filter_map(|(os, release, exe, (appimage, appdir), want)| {
+            let got = install_kind(
+                os,
+                release,
+                Path::new(exe),
+                appimage.map(Path::new),
+                appdir.map(Path::new),
+            );
+            (got != want).then(|| {
+                format!(
+                    "{os:?} release={release} {exe} {appimage:?} {appdir:?}: {got:?}, not {want:?}"
+                )
+            })
+        })
+        .collect();
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 #[test]

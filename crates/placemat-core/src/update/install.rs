@@ -54,13 +54,14 @@ pub enum Reason {
 }
 
 /// Classifies the install `exe` belongs to, applying the rules in order. Pure: the caller
-/// passes [`RELEASE_BUILD`](super::RELEASE_BUILD), canonicalizes `exe` and passes `$APPIMAGE`
-/// as `appimage_env`.
+/// passes [`RELEASE_BUILD`](super::RELEASE_BUILD), canonicalizes `exe` and passes the
+/// canonical `$APPIMAGE` and `$APPDIR`, which count only when `exe` lies beneath `appdir`.
 pub fn install_kind(
     os: Os,
     release_build: bool,
     exe: &Path,
     appimage_env: Option<&Path>,
+    appdir: Option<&Path>,
 ) -> InstallKind {
     if !release_build {
         return InstallKind::NotOwned(Reason::SourceBuild);
@@ -76,11 +77,14 @@ pub fn install_kind(
     if os == Os::Linux && segments.next() == Some("usr") && segments.next() != Some("local") {
         return InstallKind::NotOwned(Reason::SystemPackage);
     }
-    app_kind(os, &text, exe, appimage_env)
+    // A child of another AppImage inherits its variables, so they name this app's own image
+    // only when this app runs from inside the folder they give.
+    let own_image = appimage_env.filter(|_| appdir.is_some_and(|dir| runs_beneath(exe, dir)));
+    app_kind(os, &text, exe, own_image)
 }
 
 // The app's layouts, checked so a mounted dmg or a translocated copy wins over its bundle.
-fn app_kind(os: Os, text: &str, exe: &Path, appimage_env: Option<&Path>) -> InstallKind {
+fn app_kind(os: Os, text: &str, exe: &Path, own_image: Option<&Path>) -> InstallKind {
     // The first non-empty segment, so `//Volumes` is a mounted dmg like `/Volumes`.
     let first = text.split('/').find(|seg| !seg.is_empty());
     if os == Os::Macos && first == Some("Volumes") {
@@ -89,7 +93,7 @@ fn app_kind(os: Os, text: &str, exe: &Path, appimage_env: Option<&Path>) -> Inst
     if os == Os::Macos && text.contains("/AppTranslocation/") {
         return InstallKind::NotOwned(Reason::Translocated);
     }
-    if let (Os::Linux, Some(appimage)) = (os, appimage_env) {
+    if let (Os::Linux, Some(appimage)) = (os, own_image) {
         return InstallKind::AppImage(appimage.to_path_buf());
     }
     if os == Os::Macos
@@ -101,6 +105,12 @@ fn app_kind(os: Os, text: &str, exe: &Path, appimage_env: Option<&Path>) -> Inst
         return InstallKind::WindowsNsis;
     }
     InstallKind::NotOwned(Reason::Unrecognised)
+}
+
+/// Whether `exe` lies strictly beneath `appdir`, by whole path components; both canonical.
+/// The root and an empty path hold every program, so they say nothing and never count.
+fn runs_beneath(exe: &Path, appdir: &Path) -> bool {
+    appdir.parent().is_some() && exe != appdir && exe.starts_with(appdir)
 }
 
 /// Whether `text` is absolute for `os` and free of `.` and `..` segments. Judged on the text

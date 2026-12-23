@@ -5900,6 +5900,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tokio-util",
+ "winapi-util",
  "windows-sys 0.61.2",
 ]
 

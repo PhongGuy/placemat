@@ -1,6 +1,6 @@
 //! Path confinement: the form rules every input path must pass, and its resolution to a path
 //! that lies inside the root and passes them again once links are followed. Nothing is opened
-//! here: what is at the resolved path may change before the open, which `beneath` guards on Unix.
+//! here: what is at the resolved path may change before the open, which `beneath` guards.
 
 use std::path::{Component, Path, PathBuf};
 

@@ -18,7 +18,7 @@ const DECODE_PREFIX: &str = "failed to deserialize parameters:";
 pub(crate) enum ToolError {
     /// The board or folder is not there, or not one the root serves.
     NotFound,
-    /// The served folder is gone, or on Unix another folder or a link has taken its place.
+    /// The served folder is gone, or another folder or a link has taken its place.
     RootUnavailable,
     /// The tool failed in a way the caller cannot fix.
     Internal,

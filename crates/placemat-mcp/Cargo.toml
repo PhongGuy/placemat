@@ -30,6 +30,7 @@ tokio-util.workspace = true
 rustix.workspace = true
 
 [target.'cfg(windows)'.dependencies]
+winapi-util.workspace = true
 windows-sys.workspace = true
 
 [[test]]

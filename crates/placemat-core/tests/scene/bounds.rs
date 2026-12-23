@@ -92,7 +92,9 @@ fn side() -> impl Strategy<Value = i32> {
         1..=60i32,
         60..=5_000i32,
         5_000..=200_000i32,
-        65_000..=66_100i32
+        65_000..=66_100i32,
+        4_000..=4_200i32,
+        200_000..=16_777_216i32
     ]
 }
 
@@ -241,5 +243,49 @@ fn the_roughness_zero_grid_stays_inside_the_bound() {
             }
         }
         side *= 1.07;
+    }
+}
+
+/// The largest side a board holds.
+const SIDE_MAX: i32 = 1 << 24;
+
+#[test]
+fn long_zigzags_at_roughness_ten_stay_inside_the_bound() {
+    for size in [(400_000, 100), (100, 400_000), (SIDE_MAX, 3_000)] {
+        for shape in 0..3 {
+            for seed in 1..=16 {
+                let stroke = (0, 100, Dash::Solid);
+                let e = shaped(shape, (0, 0), size, Some(FillStyle::Zigzag), stroke, seed);
+                check(&e).unwrap_or_else(|err| panic!("shape {shape} {size:?} seed {seed}: {err}"));
+            }
+        }
+    }
+}
+
+#[test]
+fn a_hatch_with_no_stroke_width_stays_inside_the_bound_at_every_size() {
+    // No stroke leaves the derived margin alone to hold the fill, far from the origin included.
+    let sizes = [
+        (4_096, 4_096),
+        (4_097, 4_097),
+        (65_000, 65_000),
+        (65_537, 40),
+        (SIDE_MAX, SIDE_MAX),
+        (3, SIDE_MAX),
+    ];
+    for size in sizes {
+        for fill in [FillStyle::Hachure, FillStyle::CrossHatch] {
+            for shape in 0..3 {
+                for at in [(0, 0), (SIDE_MAX, -SIDE_MAX)] {
+                    for roughness in [0, 10, 100] {
+                        let stroke = (0, roughness, Dash::Solid);
+                        let e = shaped(shape, at, size, Some(fill), stroke, 7919);
+                        check(&e).unwrap_or_else(|err| {
+                            panic!("shape {shape} {size:?} {fill:?} at {at:?} roughness {roughness}: {err}")
+                        });
+                    }
+                }
+            }
+        }
     }
 }

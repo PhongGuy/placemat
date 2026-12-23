@@ -214,39 +214,51 @@ pub(crate) fn build(
     }
 }
 
-/// The f32 share of the fill-line margin, per unit of the box's larger side: the most roughr's
-/// f32 fill arithmetic was measured to stray, with headroom.
-const FILL_F32_SLACK: f64 = 1.0 / 8192.0;
+/// The size share of the fill-line margin, per unit of the box's larger side: room for the
+/// rounding of a fill cut in f32, and at any size for a zigzag's tilted rows, which bow past the
+/// roughness term.
+const FILL_SLACK: f64 = 1.0 / 8192.0;
 
-/// Whether a full build of `e` draws fill lines, which an outline build leaves out: a box with
-/// a hachure, cross-hatch or zigzag fill and neither side zero.
+/// [`FILL_SLACK`] for a hachure or cross-hatch cut in f64: room for the cut's own rounding.
+/// Storing the lines in f32 needs next to none, as the outline they follow is held in f32 too.
+const FILL_F64_SLACK: f64 = 1.0 / 4_294_967_296.0;
+
+/// Whether a full build of `e` draws fill lines, which an outline build leaves out.
 pub(crate) fn has_fill_lines(e: &Element) -> bool {
+    line_fill(e).is_some()
+}
+
+/// The box `e` draws fill lines in and their style: one with a hachure, cross-hatch or zigzag
+/// fill and neither side zero.
+fn line_fill(e: &Element) -> Option<(&Boxed, FillStyle)> {
     let (Kind::Rect(b) | Kind::Ellipse(b) | Kind::Diamond(b)) = &e.kind else {
-        return false;
+        return None;
+    };
+    let Fill::Colour { style, .. } = b.fill else {
+        return None;
     };
     let lines = matches!(
-        b.fill,
-        Fill::Colour {
-            style: FillStyle::Hachure | FillStyle::CrossHatch | FillStyle::Zigzag,
-            ..
-        }
+        style,
+        FillStyle::Hachure | FillStyle::CrossHatch | FillStyle::Zigzag
     );
-    lines && b.size.w != 0 && b.size.h != 0
+    (lines && b.size.w != 0 && b.size.h != 0).then_some((b, style))
 }
 
 /// How far a line-filled box's fill lines may reach past its outline's op bound, beyond the
-/// half-width every outline pads by: their points' displacement plus the f32 term. 0 for
-/// anything else. A fill line's bow scales with its chord, so the box's own room holds it.
+/// half-width every outline pads by: their points' displacement plus the size share. 0 for
+/// anything else. A hachure line's bow scales with its chord, so the box's own room holds it.
 fn fill_margin(e: &Element) -> f64 {
-    let (Kind::Rect(b) | Kind::Ellipse(b) | Kind::Diamond(b)) = &e.kind else {
+    let Some((b, style)) = line_fill(e) else {
         return 0.0;
     };
-    if !has_fill_lines(e) {
-        return 0.0;
-    }
     let (w, h) = (f64::from(b.size.w).abs(), f64::from(b.size.h).abs());
     let r = adjusted_roughness(f32::from(e.stroke.roughness) / 10.0, w, h, false);
-    f64::from(MAX_RANDOMNESS_OFFSET) * f64::from(r) + w.max(h) * FILL_F32_SLACK
+    let share = if fills_in_double(w, h) && style != FillStyle::Zigzag {
+        FILL_F64_SLACK
+    } else {
+        FILL_SLACK
+    };
+    f64::from(MAX_RANDOMNESS_OFFSET) * f64::from(r) + w.max(h) * share
 }
 
 /// `generate` under `catch_unwind`, so a roughr bug costs one element its jitter rather than
@@ -681,9 +693,19 @@ fn full_box<F: Coord>(shape: Shape, w: F, h: F, options: Options, depth: Depth) 
     }
 }
 
+/// The largest box side whose fill lines are cut in f32. Past it, rounding while the lines are
+/// rotated and walked carries them visibly out of the outline.
+const FILL_SINGLE_MAX: f64 = 4096.0;
+
+/// Whether a `w` x `h` box's fill lines are cut in f64, whatever float its outline is drawn in.
+fn fills_in_double(w: f64, h: f64) -> bool {
+    w.max(h) > FILL_SINGLE_MAX
+}
+
 /// A line-filled box in the generator's set order, fill then outline. The outline is drawn first
 /// on the one random stream, as the generator does, so it matches the generator's exactly and
 /// only the fill, cut by [`hachure::fill`], differs. At [`Depth::Outline`] the fill is skipped.
+/// A fill cut in f64 is rounded back to `F`, so it is stored no wider than its outline.
 fn line_filled<F: Coord>(
     shape: Shape,
     w: F,
@@ -710,8 +732,18 @@ fn line_filled<F: Coord>(
     if depth == Depth::Outline {
         return op_sets(stroked);
     }
-    let fill = hachure::fill(&polygon, &mut o);
-    op_sets(std::iter::once(fill).chain(stroked))
+    let fill = if fills_in_double(w.into(), h.into()) {
+        let wide: Vec<Point2D<f64>> = polygon
+            .iter()
+            .map(|p| Point2D::new(p.x.into(), p.y.into()))
+            .collect();
+        op_set(&hachure::fill(&wide, &mut o), |v| F::of(v).into())
+    } else {
+        op_set(&hachure::fill(&polygon, &mut o), |v| v)
+    };
+    let mut sets = vec![fill];
+    sets.extend(op_sets(stroked));
+    sets
 }
 
 /// The path's world origin, its precision, and its vertices in world units local to it,
@@ -865,16 +897,22 @@ fn sets<F: Coord>(d: Drawable<F>) -> Vec<OpSet> {
 }
 
 fn op_sets<F: Coord>(sets: impl IntoIterator<Item = RoughOpSet<F>>) -> Vec<OpSet> {
-    sets.into_iter()
-        .map(|s| {
-            let kind = match s.op_set_type {
-                OpSetType::Path => SetKind::Stroke,
-                OpSetType::FillPath => SetKind::Fill,
-                OpSetType::FillSketch => SetKind::Sketch,
-            };
-            OpSet::new(kind, s.ops.iter().map(op).collect())
-        })
-        .collect()
+    sets.into_iter().map(|s| op_set(&s, |v| v)).collect()
+}
+
+/// One roughr set as an [`OpSet`], every value passed through `held`.
+fn op_set<F: Coord>(s: &RoughOpSet<F>, held: impl Fn(f64) -> f64) -> OpSet {
+    let kind = match s.op_set_type {
+        OpSetType::Path => SetKind::Stroke,
+        OpSetType::FillPath => SetKind::Fill,
+        OpSetType::FillSketch => SetKind::Sketch,
+    };
+    let ops = s.ops.iter().map(|o| match op(o) {
+        Op::Move(x, y) => Op::Move(held(x), held(y)),
+        Op::Line(x, y) => Op::Line(held(x), held(y)),
+        Op::Cubic(c) => Op::Cubic(c.map(&held)),
+    });
+    OpSet::new(kind, ops.collect())
 }
 
 /// One roughr op by its data's shape; a malformed one becomes NaN so [`checked`] rejects it.

@@ -14,7 +14,7 @@ pub(crate) use args::EditArgs;
 use args::{Op, Verb};
 
 use crate::beneath::{Missing, Outcome, Root, Steps};
-use crate::confine::confine_board;
+use crate::confine::{NAME_BYTES_MAX, confine_board};
 use crate::create::refused;
 use crate::error::{FILE_TOO_LARGE, ToolError};
 use crate::read;
@@ -28,9 +28,6 @@ const IDS_MAX: usize = 500;
 const ID_REFS_MAX: usize = 2_000;
 /// The most bytes of `label`, `content` and `text` one call carries, as sent.
 const TEXT_BYTES_MAX: usize = 65_536;
-/// The longest board file name an edit takes: the temporary file beside it is 14 bytes longer,
-/// and a name holds 255.
-const NAME_BYTES_MAX: usize = 241;
 
 /// Applies `args.ops` to the board at `args.path` and replaces the file with the result, only
 /// while it still holds the bytes that were read. `stop` is asked before each op and once more

@@ -175,3 +175,78 @@ async fn read_only_serving_offers_no_write_tool_and_calling_one_is_a_protocol_er
         1
     );
 }
+
+#[tokio::test]
+async fn a_hidden_character_or_an_overlong_name_in_any_part_is_invalid_path_and_makes_nothing() {
+    let h = Harness::start(&[]).await;
+    let paths = [
+        "ok/a\u{200B}b/new.board".to_owned(),
+        "ok/new\u{202E}draob.board".to_owned(),
+        "ok/\u{200D}x/new.board".to_owned(),
+        "ok/ x/new.board".to_owned(),
+        "ok/a\tb/new.board".to_owned(),
+        "ok/\u{FE0F}x/new.board".to_owned(),
+        "ok/a\u{200F}b/new.board".to_owned(),
+        "ok/a\u{FFFE}b/new.board".to_owned(),
+        format!("ok/{}/new.board", "f".repeat(256)),
+        format!("ok/{}.board", "n".repeat(236)),
+    ];
+    for path in paths {
+        let error = h.error("create_board", json!({"path": path})).await;
+        assert_eq!(
+            error,
+            json!({"code": "invalid_path"}),
+            "{}",
+            path.escape_unicode()
+        );
+    }
+    assert!(
+        std::fs::read_dir(h.root()).unwrap().next().is_none(),
+        "something was made"
+    );
+    // The longest names that pass make a board that edit_board can change.
+    let longest = format!("{}/{}.board", "f".repeat(255), "n".repeat(235));
+    h.ok("create_board", json!({"path": longest})).await;
+    let ops = json!([{"op": "add", "kind": "rect", "x": 0, "y": 0, "w": 10, "h": 10}]);
+    let done = h
+        .ok("edit_board", json!({"path": longest, "ops": ops}))
+        .await;
+    assert_eq!(done["changed"], true);
+    // Names joined the way real scripts and emoji join them make boards too.
+    for path in [
+        "\u{0645}\u{06CC}\u{200C}\u{062E}\u{0648}\u{0627}\u{0647}\u{0645}/new.board",
+        "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}.board",
+        "\u{2764}\u{FE0F}/new.board",
+    ] {
+        h.ok("create_board", json!({"path": path})).await;
+        assert!(h.root().join(path).is_file(), "{}", path.escape_unicode());
+    }
+}
+
+#[tokio::test]
+async fn a_board_in_a_folder_with_a_hidden_character_is_read_listed_and_edited_but_none_is_made_there()
+ {
+    let h = Harness::start(&[("a\u{200B}b/keep.board", BOX)]).await;
+    let error = h
+        .error("create_board", json!({"path": "a\u{200B}b/new.board"}))
+        .await;
+    assert_eq!(error, json!({"code": "invalid_path"}));
+    assert!(!h.root().join("a\u{200B}b/new.board").exists(), "made");
+    let read = h
+        .ok("read_board", json!({"path": "a\u{200B}b/keep.board"}))
+        .await;
+    assert_eq!(read["count"], 1);
+    let listed = h.ok("list_boards", json!({})).await;
+    assert_eq!(
+        listed["boards"],
+        json!([{"path": "a\u{200B}b/keep.board", "bytes": BOX.len()}])
+    );
+    let ops = json!([{"op": "move", "ids": ["a"], "dx": 10, "dy": 0}]);
+    let done = h
+        .ok(
+            "edit_board",
+            json!({"path": "a\u{200B}b/keep.board", "ops": ops}),
+        )
+        .await;
+    assert_eq!(done["changed"], true);
+}

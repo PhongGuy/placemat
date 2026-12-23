@@ -5,8 +5,18 @@
 use std::path::{Component, Path, PathBuf};
 
 use placemat_core::board::is_windows_reserved;
+#[cfg(unix)]
+use placemat_core::text::{self, Piece};
 
 use crate::error::ToolError;
+
+/// The longest folder name a file system takes.
+#[cfg(unix)]
+const FOLDER_BYTES_MAX: usize = 255;
+/// The longest board file name `create_board` makes and `edit_board` takes: the temporary
+/// file beside it is 14 bytes longer, and a name holds 255.
+#[cfg(unix)]
+pub(crate) const NAME_BYTES_MAX: usize = 241;
 
 /// The form rules for one component: not empty, `.` or `..`; no leading `.`; no `:`, `\` or NUL;
 /// no trailing `.` or space; not `board::is_windows_reserved`. The same on every platform.
@@ -16,6 +26,27 @@ pub(crate) fn component_ok(name: &str) -> bool {
         && !name.contains([':', '\\', '\0'])
         && !name.ends_with(['.', ' '])
         && !is_windows_reserved(name)
+}
+
+/// Whether `name`, one part of a path `create_board` is about to make, is free of what
+/// displays as nothing or reorders the text around it: no control, hidden or noncharacter
+/// code point, no direction mark, and no joiner or white space first or last.
+#[cfg(unix)]
+pub(crate) fn new_name_ok(name: &str) -> bool {
+    // Board text's own hidden table judges the part whole, since a selector is stray or not
+    // by the code point before it; the rest are the marks and edges that table lets through.
+    let edge = |c: char| c.is_whitespace() || matches!(c, '\u{200C}' | '\u{200D}');
+    !text::pieces(name).any(|piece| matches!(piece, Piece::Hidden(_)))
+        && !name.chars().any(|c| {
+            c.is_control()
+                || matches!(
+                    c,
+                    '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{FDD0}'..='\u{FDEF}'
+                )
+                || u32::from(c) & 0xFFFE == 0xFFFE
+        })
+        && !name.starts_with(edge)
+        && !name.ends_with(edge)
 }
 
 /// Whether `name` ends in `.board`, ASCII case ignored.
@@ -42,12 +73,21 @@ pub(crate) fn confine_board(root: &Path, input: &str) -> Result<String, ToolErro
     resolve(root, input, board_form_ok)
 }
 
-/// The components of a board path that passes the form rules and is no deeper than
-/// `list_boards` reaches. Nothing is resolved: a path about to be made names no file yet.
+/// The components of a board path that passes the form rules, whose every part passes
+/// [`new_name_ok`] and fits its byte cap, and that is no deeper than `list_boards` reaches.
+/// Nothing is resolved: a path about to be made names no file yet.
 #[cfg(unix)]
 pub(crate) fn board_form(input: &str) -> Result<Vec<&str>, ToolError> {
     let components: Vec<&str> = input.split('/').collect();
-    if board_form_ok(&components) && components.len() <= crate::walk::Caps::DEFAULT.depth {
+    // The caps are checked here, before any folder is made, so a long last part leaves none.
+    let fits = components.split_last().is_some_and(|(name, folders)| {
+        name.len() <= NAME_BYTES_MAX && folders.iter().all(|f| f.len() <= FOLDER_BYTES_MAX)
+    });
+    if board_form_ok(&components)
+        && fits
+        && components.iter().all(|c| new_name_ok(c))
+        && components.len() <= crate::walk::Caps::DEFAULT.depth
+    {
         Ok(components)
     } else {
         Err(ToolError::InvalidPath)
@@ -87,3 +127,6 @@ fn resolve(root: &Path, input: &str, form_ok: fn(&[&str]) -> bool) -> Result<Str
     }
     Ok(resolved.join("/"))
 }
+
+#[cfg(all(test, unix))]
+mod tests;

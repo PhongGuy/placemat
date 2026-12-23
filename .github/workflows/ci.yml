@@ -124,9 +124,11 @@ jobs:
       - name: Clippy
         run: cargo clippy --workspace --all-targets --all-features --locked -- -Dwarnings
       # The server opens beneath a handle through openat, which macOS answers differently from
-      # Linux, so its tests and the binary's run here too.
+      # Linux, so its tests and those of `placemat mcp` run here too.
       - name: MCP server tests
-        run: cargo test --locked -p placemat-mcp -p placemat-cli --no-fail-fast
+        run: cargo test --locked -p placemat-mcp --no-fail-fast
+      - name: placemat mcp tests
+        run: cargo test --locked -p placemat-cli --test integration --no-fail-fast -- mcp_
 
   windows:
     runs-on: windows-latest

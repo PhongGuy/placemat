@@ -1,3 +1,5 @@
+mod against_full;
+
 use std::collections::BTreeSet;
 
 use resvg::tiny_skia::Pixmap;

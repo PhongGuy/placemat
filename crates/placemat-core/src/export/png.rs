@@ -49,7 +49,7 @@ pub(super) fn pixmap(
     min_bytes: usize,
     stop: &dyn Fn() -> bool,
 ) -> Result<(Pixmap, Stats), ExportError> {
-    let (framed, width, height) = sized(board, scale, options)?;
+    let (framed, width, height) = sized(svg::frame(board, options)?, scale)?;
     let canvas = Canvas {
         width,
         height,
@@ -258,7 +258,7 @@ fn fitted(
 /// The board's pixels from one parse of the whole SVG, the reference the batches must equal.
 #[cfg(test)]
 pub(super) fn single(board: &Board, scale: u8, options: &Options) -> Result<Pixmap, ExportError> {
-    let (framed, width, height) = sized(board, scale, options)?;
+    let (framed, width, height) = sized(svg::frame_view(board, options, None)?, scale)?;
     let canvas = Canvas {
         width,
         height,
@@ -298,11 +298,9 @@ fn one_render(
     Ok(pixmap)
 }
 
-/// The framed board and its pixel size at `scale` (clamped to 1..=2), `TooLarge` past a
-/// pixel limit.
-fn sized(board: &Board, scale: u8, options: &Options) -> Result<(Framed, u32, u32), ExportError> {
+/// `framed` with its pixel size at `scale` (clamped to 1..=2), `TooLarge` past a pixel limit.
+fn sized(framed: Framed, scale: u8) -> Result<(Framed, u32, u32), ExportError> {
     let s = scale.clamp(1, 2);
-    let framed = svg::frame(board, options)?;
     // The pixel size comes from the viewBox as written, so the image matches the SVG exactly.
     let side = |v: f64| (written(v) * f64::from(s)).ceil();
     let (w, h) = (side(framed.frame[2]), side(framed.frame[3]));

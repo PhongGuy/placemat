@@ -5,6 +5,10 @@
 mod by_path;
 #[cfg(unix)]
 mod unix;
+// Built and unit-tested beside `by_path` until it takes over the surface.
+#[cfg(windows)]
+#[allow(dead_code)]
+mod windows;
 
 #[cfg(not(unix))]
 pub(crate) use by_path::{OpenRoot, Root};

@@ -321,6 +321,8 @@ pub(super) fn drafted(
             ..v
         };
         batch.add(board, &full)?;
+        // The element's bytes are all the drawing needs, so its lines go before `each` runs.
+        drop(geometry);
         batch.charge_defs(&mut defined)?;
         batch.close_at(min_bytes, each)?;
     }
@@ -467,7 +469,7 @@ fn tally(
     done
 }
 
-/// A writer that counts but never refuses, for documents whose whole the cap pass accepted.
+/// A writer that counts but never refuses, for documents of elements already counted.
 fn uncapped<W: Write>(inner: W) -> Capped<W> {
     Capped {
         inner,

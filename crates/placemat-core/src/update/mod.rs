@@ -19,6 +19,8 @@ mod fetch;
 mod install;
 mod manifest;
 mod notes;
+#[cfg(target_os = "linux")]
+mod relaunch;
 mod sign;
 
 pub use apply::install;
@@ -33,6 +35,8 @@ pub use notes::{
     Between, Group, Item, NOTES_CAP, NotesAsset, NotesKind, ReleaseEntry, ReleaseNotes,
     release_notes,
 };
+#[cfg(target_os = "linux")]
+pub use relaunch::{own_appdirs, relaunch_folder, without_appimage};
 pub use sign::{Verified, verify_manifest};
 
 /// The marker line `assets/update/keys.txt` held before a real key existed. A release build

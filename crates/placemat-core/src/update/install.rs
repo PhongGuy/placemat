@@ -109,7 +109,7 @@ fn app_kind(os: Os, text: &str, exe: &Path, own_image: Option<&Path>) -> Install
 
 /// Whether `exe` lies strictly beneath `appdir`, by whole path components; both canonical.
 /// The root and an empty path hold every program, so they say nothing and never count.
-fn runs_beneath(exe: &Path, appdir: &Path) -> bool {
+pub(super) fn runs_beneath(exe: &Path, appdir: &Path) -> bool {
     appdir.parent().is_some() && exe != appdir && exe.starts_with(appdir)
 }
 

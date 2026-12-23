@@ -219,7 +219,6 @@ fn relaunch_scripts_are_exact() {
 mod relaunch {
     use super::*;
     use placemat_app::updates::SystemLauncher;
-    use std::os::unix::fs::PermissionsExt as _;
     use std::process::Command;
     use std::time::Instant;
 
@@ -240,8 +239,15 @@ mv "${0%/*}/part" "${0%/*}/report"
         let dir = tempfile::tempdir().unwrap();
         let root = std::fs::canonicalize(dir.path()).unwrap();
         let app = root.join("app");
-        std::fs::write(&app, APP).unwrap();
-        std::fs::set_permissions(&app, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // A child writes it: a file this process holds open for writing is passed on to whatever
+        // another test starts just then, and Linux refuses to run a file someone can write to.
+        let written = Command::new("/bin/sh")
+            .args(["-c", "printf %s \"$2\" > \"$1\" && chmod 755 \"$1\"", "sh"])
+            .arg(&app)
+            .arg(APP)
+            .status()
+            .unwrap();
+        assert!(written.success(), "the stand-in app was not written");
         (dir, root)
     }
 

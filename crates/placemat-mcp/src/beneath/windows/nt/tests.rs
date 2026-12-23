@@ -142,3 +142,123 @@ fn a_status_converts_to_its_os_error() {
     .io();
     assert_eq!(denied.raw_os_error(), Some(5));
 }
+
+#[test]
+fn a_link_opens_as_itself_and_shows_the_reparse_attribute() {
+    let tree = Tree::new();
+    junction(&tree.root.join("junction"), &tree.outside);
+    std::os::windows::fs::symlink_dir(&tree.outside, tree.root.join("dirlink")).unwrap();
+    std::os::windows::fs::symlink_file(
+        tree.outside.join("inside.board"),
+        tree.root.join("filelink.board"),
+    )
+    .unwrap();
+    let root = tree.handle();
+    for name in ["junction", "dirlink"] {
+        let link = open_at(&root, name, Kind::Folder, Access::WALK).unwrap();
+        assert!(reparse(&link), "{name}");
+        // Nothing resolves beneath a link's own handle.
+        let beneath = open_at(&link, "inside.board", Kind::File, Access::READ);
+        assert_eq!(
+            status(beneath),
+            windows_sys::Win32::Foundation::STATUS_REPARSE_POINT_NOT_RESOLVED,
+            "{name}"
+        );
+    }
+    let file = open_at(&root, "filelink.board", Kind::File, Access::READ).unwrap();
+    assert!(reparse(&file));
+    assert_eq!(text(&file), "", "the link's own data, not its target's");
+}
+
+#[test]
+fn a_tag_that_is_no_link_shows_the_reparse_attribute() {
+    let tree = Tree::new();
+    super::fixture::tagged_file(&tree.root.join("sock.board"));
+    let tagged = tree.root.join("tagged");
+    std::fs::create_dir(&tagged).unwrap();
+    super::fixture::tag_folder(&tagged);
+    let root = tree.handle();
+    let file = open_at(&root, "sock.board", Kind::File, Access::READ).unwrap();
+    assert!(reparse(&file) && !file.metadata().unwrap().file_type().is_symlink());
+    let folder = open_at(&root, "tagged", Kind::Folder, Access::WALK).unwrap();
+    assert!(reparse(&folder) && !folder.metadata().unwrap().file_type().is_symlink());
+}
+
+#[test]
+fn a_held_folder_renamed_away_keeps_its_own_entries() {
+    let tree = Tree::new();
+    let d = tree.root.join("d");
+    std::fs::create_dir(&d).unwrap();
+    std::fs::write(d.join("inside.board"), "inside-d").unwrap();
+    let held = open_at(&tree.handle(), "d", Kind::Folder, Access::WALK).unwrap();
+    std::fs::rename(&d, tree.root.join("d2")).unwrap();
+    junction(&d, &tree.outside);
+    let file = open_at(&held, "inside.board", Kind::File, Access::READ).unwrap();
+    assert_eq!(text(&file), "inside-d");
+}
+
+#[test]
+fn a_held_folder_removed_and_replaced_by_a_junction_is_delete_pending() {
+    let tree = Tree::new();
+    let e = tree.root.join("e");
+    std::fs::create_dir(&e).unwrap();
+    let held = open_at(&tree.handle(), "e", Kind::Folder, Access::WALK).unwrap();
+    std::fs::remove_dir(&e).unwrap();
+    junction(&e, &tree.outside);
+    let got = status(open_at(&held, "inside.board", Kind::File, Access::READ));
+    assert_eq!(got, windows_sys::Win32::Foundation::STATUS_DELETE_PENDING);
+}
+
+#[test]
+fn a_board_held_share_none_opens_for_its_attributes_only() {
+    let tree = Tree::new();
+    let _holder = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .share_mode(0)
+        .open(tree.root.join("x.board"))
+        .unwrap();
+    let root = tree.handle();
+    let read = open_at(&root, "x.board", Kind::File, Access::READ);
+    assert_eq!(
+        status(read),
+        windows_sys::Win32::Foundation::STATUS_SHARING_VIOLATION
+    );
+    let stat = open_at(&root, "x.board", Kind::File, Access::STAT).unwrap();
+    assert_eq!(stat.metadata().unwrap().len(), 1);
+}
+
+/// Runs icacls on `path`; the ACL rule must take.
+fn icacls(path: &Path, args: &[&str]) {
+    let out = std::process::Command::new("icacls")
+        .arg(path)
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "icacls {args:?}: {out:?}");
+}
+
+#[test]
+fn a_board_whose_acl_denies_its_data_is_denied_data_but_not_its_attributes() {
+    let tree = Tree::new();
+    let path = tree.root.join("x.board");
+    let user = std::env::var("USERNAME").unwrap();
+    // `(RD)` denies the data alone; `(R)` would deny the attributes too.
+    icacls(&path, &["/deny", &format!("{user}:(RD)")]);
+    let root = tree.handle();
+    let read = open_at(&root, "x.board", Kind::File, Access::READ).map(|_| ());
+    let stat = open_at(&root, "x.board", Kind::File, Access::STAT)
+        .map(|f| f.metadata().map(|m| m.len()).ok());
+    icacls(&path, &["/remove:d", &user]);
+    assert_eq!(
+        read,
+        Err(NtError {
+            status: windows_sys::Win32::Foundation::STATUS_ACCESS_DENIED
+        })
+    );
+    assert_eq!(
+        stat,
+        Ok(Some(1)),
+        "the listing's STAT open of a denied board"
+    );
+}

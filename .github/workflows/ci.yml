@@ -123,6 +123,10 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Clippy
         run: cargo clippy --workspace --all-targets --all-features --locked -- -Dwarnings
+      # The server opens beneath a handle through openat, which macOS answers differently from
+      # Linux, so its tests and the binary's run here too.
+      - name: MCP server tests
+        run: cargo test --locked -p placemat-mcp -p placemat-cli --no-fail-fast
 
   windows:
     runs-on: windows-latest

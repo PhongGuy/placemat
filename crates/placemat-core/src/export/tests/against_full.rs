@@ -187,7 +187,7 @@ fn a_png_reports_the_full_scene_s_stats() {
         let at = |cap, nodes| png::pixmap(&board, 1, &o, cap, nodes, 0, &|| false).map(|r| r.1);
         let got = at(PNG_SVG_BYTES_MAX, PNG_NODES_MAX).unwrap();
         assert_eq!(got, stats, "{name}");
-        // The caps hold the whole SVG to the byte and the node, before anything is drawn.
+        // The caps hold the whole SVG to the byte and the node.
         assert!(at(bytes.len(), stats.nodes).is_ok(), "{name}: at both caps");
         for (cap, nodes) in [
             (bytes.len() - 1, stats.nodes),
@@ -200,4 +200,10 @@ fn a_png_reports_the_full_scene_s_stats() {
             );
         }
     }
+}
+
+#[test]
+fn the_export_frames_a_scene_without_fill_lines() {
+    let framed = svg::frame(&hatched(), &Options::default()).unwrap();
+    assert!(!sketched(framed), "the export's scene holds fill lines");
 }

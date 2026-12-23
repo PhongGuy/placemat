@@ -1,6 +1,6 @@
 //! The PNG renderer: the export's own SVG, held to its caps, parsed by usvg and rasterised by
-//! resvg in batches of whole elements onto one pixmap. A view builds each element in full only
-//! while drawing it.
+//! resvg in batches of whole elements onto one pixmap. Fill lines are built only while an
+//! element is written.
 
 use std::io;
 
@@ -39,7 +39,7 @@ pub(super) fn render(
 /// The board's pixels: the whole SVG is first written into a sink only to hold it to `cap`
 /// and `nodes`, then each batch of whole elements is parsed and drawn onto one pixmap in
 /// paint order, so only one batch's tree is alive at a time. `stop` is asked once the caps
-/// hold and before each batch; a yes gives `Cancelled` at once. The stats are the sink pass's.
+/// hold and before each element; a yes gives `Cancelled` at once. The stats are the sink pass's.
 pub(super) fn pixmap(
     board: &Board,
     scale: u8,
@@ -173,20 +173,21 @@ fn paint(
         Err(ExportError::TooLarge { .. }) => return Err(canvas.too_large()),
         Err(e) => return Err(e),
     };
-    if stop() {
-        return Err(ExportError::Cancelled);
-    }
     let mut pixmap = blank(canvas)?;
     let s = canvas.scale;
-    svg::batches(
+    // The pass above held the whole SVG to the caps, so the drawing counts against none.
+    let limits = Limits {
+        cap: usize::MAX,
+        nodes: usize::MAX,
+        ..*limits
+    };
+    svg::drafted(
         framed,
         board,
         options,
-        limits.min_bytes,
+        &limits,
+        stop,
         &mut |doc: &[u8]| {
-            if stop() {
-                return Err(ExportError::Cancelled);
-            }
             let tree = tree(doc)?;
             resvg::render(&tree, Transform::from_scale(s, s), &mut pixmap.as_mut());
             Ok(())

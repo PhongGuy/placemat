@@ -250,7 +250,7 @@ pub(crate) fn render_png(
 }
 
 /// [`png`] that gives up with `Cancelled` once `stop` returns true at a stop point: after the
-/// size caps are checked, before each batch and before encoding.
+/// size caps are checked, before each element and before encoding.
 ///
 /// # Errors
 /// Those of [`png`], every cap decided before `stop` is first asked, and `Cancelled`.

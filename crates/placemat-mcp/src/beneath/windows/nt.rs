@@ -83,7 +83,7 @@ pub(super) fn open_at(dir: &File, name: &str, kind: Kind, access: Access) -> Res
         MaximumLength: bytes,
         Buffer: wide.as_ptr().cast_mut(),
     };
-    // No OBJ_CASE_INSENSITIVE: the name is looked up beneath `dir` and nowhere else.
+    // No OBJ_CASE_INSENSITIVE, as in std: the system's default makes the lookup case-insensitive anyway.
     let attributes = OBJECT_ATTRIBUTES {
         Length: ATTRIBUTES_BYTES,
         RootDirectory: dir.as_raw_handle(),

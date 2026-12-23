@@ -214,39 +214,51 @@ pub(crate) fn build(
     }
 }
 
-/// The f32 share of the fill-line margin, per unit of the box's larger side: the most roughr's
-/// f32 fill arithmetic was measured to stray, with headroom.
-const FILL_F32_SLACK: f64 = 1.0 / 8192.0;
+/// The size share of the fill-line margin, per unit of the box's larger side: room for the
+/// rounding of a fill cut in f32, and at any size for a zigzag's tilted rows, which bow past the
+/// roughness term.
+const FILL_SLACK: f64 = 1.0 / 8192.0;
 
-/// Whether a full build of `e` draws fill lines, which an outline build leaves out: a box with
-/// a hachure, cross-hatch or zigzag fill and neither side zero.
+/// [`FILL_SLACK`] for a hachure or cross-hatch cut in f64: room for the cut's own rounding.
+/// Storing the lines in f32 needs next to none, as the outline they follow is held in f32 too.
+const FILL_F64_SLACK: f64 = 1.0 / 4_294_967_296.0;
+
+/// Whether a full build of `e` draws fill lines, which an outline build leaves out.
 pub(crate) fn has_fill_lines(e: &Element) -> bool {
+    line_fill(e).is_some()
+}
+
+/// The box `e` draws fill lines in and their style: one with a hachure, cross-hatch or zigzag
+/// fill and neither side zero.
+fn line_fill(e: &Element) -> Option<(&Boxed, FillStyle)> {
     let (Kind::Rect(b) | Kind::Ellipse(b) | Kind::Diamond(b)) = &e.kind else {
-        return false;
+        return None;
+    };
+    let Fill::Colour { style, .. } = b.fill else {
+        return None;
     };
     let lines = matches!(
-        b.fill,
-        Fill::Colour {
-            style: FillStyle::Hachure | FillStyle::CrossHatch | FillStyle::Zigzag,
-            ..
-        }
+        style,
+        FillStyle::Hachure | FillStyle::CrossHatch | FillStyle::Zigzag
     );
-    lines && b.size.w != 0 && b.size.h != 0
+    (lines && b.size.w != 0 && b.size.h != 0).then_some((b, style))
 }
 
 /// How far a line-filled box's fill lines may reach past its outline's op bound, beyond the
-/// half-width every outline pads by: their points' displacement plus the f32 term. 0 for
-/// anything else. A fill line's bow scales with its chord, so the box's own room holds it.
+/// half-width every outline pads by: their points' displacement plus the size share. 0 for
+/// anything else. A hachure line's bow scales with its chord, so the box's own room holds it.
 fn fill_margin(e: &Element) -> f64 {
-    let (Kind::Rect(b) | Kind::Ellipse(b) | Kind::Diamond(b)) = &e.kind else {
+    let Some((b, style)) = line_fill(e) else {
         return 0.0;
     };
-    if !has_fill_lines(e) {
-        return 0.0;
-    }
     let (w, h) = (f64::from(b.size.w).abs(), f64::from(b.size.h).abs());
     let r = adjusted_roughness(f32::from(e.stroke.roughness) / 10.0, w, h, false);
-    f64::from(MAX_RANDOMNESS_OFFSET) * f64::from(r) + w.max(h) * FILL_F32_SLACK
+    let share = if fills_in_double(w, h) && style != FillStyle::Zigzag {
+        FILL_F64_SLACK
+    } else {
+        FILL_SLACK
+    };
+    f64::from(MAX_RANDOMNESS_OFFSET) * f64::from(r) + w.max(h) * share
 }
 
 /// `generate` under `catch_unwind`, so a roughr bug costs one element its jitter rather than

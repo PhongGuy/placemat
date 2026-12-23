@@ -558,10 +558,7 @@ fn batched_pixels_equal_the_single_render_on_ink_and_hatched_boxes() {
 #[test]
 fn the_production_batches_encode_the_single_render_s_png() {
     let o = Options::default();
-    let want = png::single(&hatched(), 2, &o)
-        .unwrap()
-        .encode_png()
-        .unwrap();
+    let want = png::encode(&png::single(&hatched(), 2, &o).unwrap()).unwrap();
     let got = render_png(&hatched(), 2, &o, PNG_SVG_BYTES_MAX, PNG_NODES_MAX).unwrap();
     assert!(got == want, "the PNG changed");
 }
@@ -1074,4 +1071,129 @@ fn each_too_large_names_the_cap_that_stopped_it() {
     let wide = View::new(region(0.0, 0.0, 20_000.0, 10.0), 100_000);
     let r = png::view(&b, &wide, &o, 1 << 20, 1 << 20, 0, &|| false).map(|_| ());
     assert_eq!(which(r), Some(Cap::Pixels));
+}
+
+/// The colour type byte of a PNG's header: 2 is RGB, 6 is RGBA.
+fn colour_type(png: &[u8]) -> u8 {
+    assert_eq!(&png[12..16], b"IHDR", "the header chunk comes first");
+    png[25]
+}
+
+/// Asserts `encode` writes the pixels `encode_png` does, as the given colour type.
+fn encodes_as(name: &str, pixmap: &Pixmap, colour: u8) {
+    let got = png::encode(pixmap).unwrap();
+    assert_eq!(colour_type(&got), colour, "{name}: the colour type");
+    let want = Pixmap::decode_png(&pixmap.encode_png().unwrap()).unwrap();
+    let got = Pixmap::decode_png(&got).unwrap();
+    assert_eq!(
+        (got.width(), got.height()),
+        (want.width(), want.height()),
+        "{name}"
+    );
+    assert!(got.data() == want.data(), "{name}: the pixels differ");
+}
+
+#[test]
+fn an_opaque_image_is_rgb_and_one_clear_pixel_makes_it_rgba() {
+    use resvg::tiny_skia::{Color, PremultipliedColorU8};
+    let mut p = Pixmap::new(7, 5).unwrap();
+    p.fill(Color::from_rgba8(12, 200, 90, 255));
+    encodes_as("opaque", &p, 2);
+    for (name, at) in [("first", 0), ("last", 34)] {
+        let mut p = p.clone();
+        p.pixels_mut()[at] = PremultipliedColorU8::from_rgba(3, 50, 22, 64).unwrap();
+        encodes_as(name, &p, 6);
+    }
+}
+
+#[test]
+fn a_view_encodes_as_rgb_only_over_an_opaque_background() {
+    let view = View::new(None, 512);
+    let clear = Options {
+        background: None,
+        ..Options::default()
+    };
+    for (name, options, colour) in [("white", Options::default(), 2), ("clear", clear, 6)] {
+        let never = || false;
+        let (pixmap, _) = png::view_pixmap(
+            &hatched(),
+            &view,
+            &options,
+            PNG_SVG_BYTES_MAX,
+            PNG_NODES_MAX,
+            0,
+            &never,
+        )
+        .unwrap();
+        encodes_as(name, &pixmap, colour);
+        let (got, _) = png::view(
+            &hatched(),
+            &view,
+            &options,
+            PNG_SVG_BYTES_MAX,
+            PNG_NODES_MAX,
+            0,
+            &never,
+        )
+        .unwrap();
+        assert!(
+            got == png::encode(&pixmap).unwrap(),
+            "{name}: a view uses the encoder"
+        );
+    }
+}
+
+#[test]
+fn an_export_with_a_partly_covered_edge_stays_rgba() {
+    let options = Options {
+        margin: 7.37,
+        ..Options::default()
+    };
+    let pixmap = batched(&hatched(), 1, &options);
+    let opaque = pixmap.pixels().iter().filter(|p| p.alpha() == 255).count();
+    assert!(
+        opaque > 0 && opaque < pixmap.pixels().len(),
+        "the frame no longer ends inside a pixel: {opaque} opaque"
+    );
+    encodes_as("fractional edge", &pixmap, 6);
+}
+
+/// Prints the time and size of a large cross-hatched box at the default view size, best of five.
+#[test]
+#[ignore = "release timing: heavy cargo test --release -p placemat-core --lib one_cross_hatched_box_as_a_view -- --ignored --nocapture"]
+fn one_cross_hatched_box_as_a_view() {
+    let mut body = Boxed::new(Point::new(0, 0), Size::new(4000, 4000));
+    body.fill = Fill::Colour {
+        colour: Colour::rgb(0xa5, 0xd8, 0xff),
+        style: FillStyle::CrossHatch,
+    };
+    let mut e = Element::new(
+        ElementId::new("e0").unwrap(),
+        Seed::new(7).unwrap(),
+        ZKey::new("a1").unwrap(),
+        Kind::Rect(body),
+    );
+    e.stroke.width = 1;
+    let mut b = Board::new();
+    b.insert(e).unwrap();
+    let view = View::new(None, 1568);
+    let mut best = f64::MAX;
+    let mut bytes = 0;
+    for _ in 0..5 {
+        let start = std::time::Instant::now();
+        let (png, _) = png::view(
+            &b,
+            &view,
+            &Options::default(),
+            PNG_SVG_BYTES_MAX,
+            PNG_NODES_MAX,
+            0,
+            &|| false,
+        )
+        .unwrap();
+        best = best.min(start.elapsed().as_secs_f64());
+        bytes = png.len();
+    }
+    println!("one cross-hatched box at 1568 px: {best:.2} s, {bytes} bytes");
+    assert!(bytes < 3_750_000, "too big for one tool reply: {bytes}");
 }

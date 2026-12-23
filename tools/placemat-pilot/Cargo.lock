@@ -5796,6 +5796,7 @@ dependencies = [
  "hex",
  "libc",
  "minisign-verify",
+ "png",
  "resvg",
  "roughr",
  "semver",

@@ -16,6 +16,7 @@ fastrand.workspace = true
 flate2.workspace = true
 hex.workspace = true
 minisign-verify.workspace = true
+png.workspace = true
 resvg.workspace = true
 roughr.workspace = true
 semver.workspace = true

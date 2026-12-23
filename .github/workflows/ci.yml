@@ -129,6 +129,9 @@ jobs:
         run: cargo test --locked -p placemat-mcp --no-fail-fast
       - name: placemat mcp tests
         run: cargo test --locked -p placemat-cli --test integration --no-fail-fast -- mcp_
+      # zsh is the shell macOS starts with, and its pty and the stock bash 3.2 differ from Linux.
+      - name: Shell completion tests
+        run: cargo test --locked -p placemat-cli --test integration --no-fail-fast -- completions
 
   windows:
     runs-on: windows-latest

@@ -321,17 +321,46 @@ mod driven {
     fn shell_or_skip(test: &str, name: &str) -> Option<PathBuf> {
         let found = on_path(name);
         if found.is_none() {
-            let required = std::env::var_os("PLACEMAT_REQUIRE_SHELLS").is_some_and(|v| v == "1");
-            assert!(
-                !required,
-                "{name} is not on PATH and PLACEMAT_REQUIRE_SHELLS=1"
-            );
-            // Written past the test harness's capture, so a skip shows in every log.
-            let line =
-                format!("\nSKIPPED {test}: {name} is not on PATH, so this shell was not driven\n");
-            std::io::stderr().write_all(line.as_bytes()).unwrap();
+            skip(test, &format!("{name} is not on PATH"));
         }
         found
+    }
+
+    /// The path of a bash the script supports, or `None` after a printed line. macOS ships
+    /// bash 3.2, where the script registers nothing and there is no answer to compare.
+    fn bash4_or_skip(test: &str) -> Option<PathBuf> {
+        let bash = on_path("bash").expect("bash is on PATH on every unix this suite runs on");
+        let asked = Command::new(&bash)
+            .args([
+                "--norc",
+                "--noprofile",
+                "-c",
+                "echo \"${BASH_VERSINFO[0]}\"",
+            ])
+            .output()
+            .unwrap();
+        let major: u32 = String::from_utf8(asked.stdout)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        if major < 4 {
+            skip(
+                test,
+                &format!("bash on PATH is version {major}, not 4 or newer"),
+            );
+            return None;
+        }
+        Some(bash)
+    }
+
+    /// Says on stderr why a shell was not driven, or fails when every shell is required.
+    fn skip(test: &str, why: &str) {
+        let required = std::env::var_os("PLACEMAT_REQUIRE_SHELLS").is_some_and(|v| v == "1");
+        assert!(!required, "{why} and PLACEMAT_REQUIRE_SHELLS=1");
+        // Written past the test harness's capture, so a skip shows in every log.
+        let line = format!("\nSKIPPED {test}: {why}, so this shell was not driven\n");
+        std::io::stderr().write_all(line.as_bytes()).unwrap();
     }
 
     /// `program` in the fixture's `work` folder with nothing of the user's environment but
@@ -457,8 +486,10 @@ mod driven {
 
     /// What bash's function answers for every row when it is called the way bash calls it,
     /// with `separator` as the shell's `IFS` when one is given.
-    fn called(separator: Option<&str>) {
-        let bash = on_path("bash").expect("bash is on PATH on every unix this suite runs on");
+    fn called(test: &str, separator: Option<&str>) {
+        let Some(bash) = bash4_or_skip(test) else {
+            return;
+        };
         let dir = fixture();
         let script = dir.path().join("placemat.bash");
         std::fs::write(&script, completion_script(Shell::Bash)).unwrap();
@@ -519,16 +550,19 @@ mod driven {
 
     #[test]
     fn bash_answers_every_row_when_its_function_is_called() {
-        called(None);
+        called("bash_answers_every_row_when_its_function_is_called", None);
     }
 
     #[test]
     fn bash_answers_every_row_whatever_the_field_separator() {
-        called(Some(":"));
+        called(
+            "bash_answers_every_row_whatever_the_field_separator",
+            Some(":"),
+        );
     }
 
     // macOS ships bash 3.2, which has neither builtin the script needs. Switching one off
-    // stands in for it: a bash major version cannot be faked.
+    // stands in for it on a newer bash; on macOS this runs in 3.2 itself.
     #[test]
     fn bash_without_mapfile_registers_nothing_and_says_nothing() {
         let bash = on_path("bash").expect("bash is on PATH on every unix this suite runs on");
@@ -552,7 +586,8 @@ mod driven {
     #[test]
     fn bash_answers_every_row_at_a_real_tab() {
         let test = "bash_answers_every_row_at_a_real_tab";
-        let Some(zsh) = shell_or_skip(test, "zsh") else {
+        // zsh types the rows; the bash it types into is the one on PATH.
+        let (Some(zsh), Some(_)) = (shell_or_skip(test, "zsh"), bash4_or_skip(test)) else {
             return;
         };
         let dir = fixture();

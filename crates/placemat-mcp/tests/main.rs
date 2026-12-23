@@ -27,4 +27,6 @@ mod pages;
 mod queue;
 mod read;
 mod render;
+#[cfg(windows)]
+mod swap;
 mod tools;

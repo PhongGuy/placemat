@@ -192,8 +192,11 @@ async fn too_much_detail_is_too_large_for_detail() {
 #[tokio::test]
 async fn a_png_past_the_byte_cap_is_too_large_for_png_bytes_and_one_at_it_passes() {
     let h = Harness::start(&[("a.board", BOX)]).await;
-    let size = h.render(json!({"path": "a.board"})).await.png.len();
-    for (cap, passes) in [(size, true), (size - 1, false)] {
+    let png = h.render(json!({"path": "a.board"})).await.png;
+    // A PNG over the cap gets a second, filtered encoding, so a refusal needs both over it.
+    let size = png.len();
+    let smallest = size.min(decoded(&png).encode_png().unwrap().len());
+    for (cap, passes) in [(size, true), (smallest - 1, false)] {
         let h = Harness::start_with(&[("a.board", BOX)], |o| o.render_png_bytes_max(cap)).await;
         let answer = h.render_or_error(json!({"path": "a.board"})).await;
         match (answer, passes) {
@@ -201,7 +204,7 @@ async fn a_png_past_the_byte_cap_is_too_large_for_png_bytes_and_one_at_it_passes
             (Err(error), false) => {
                 assert_eq!(error, json!({"code": "too_large", "cap": "png_bytes"}))
             }
-            (Ok(_), false) => panic!("a PNG one byte over the cap passed"),
+            (Ok(_), false) => panic!("a PNG over the cap in both encodings passed"),
             (Err(error), true) => panic!("a PNG at the cap failed: {error}"),
         }
     }

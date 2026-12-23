@@ -558,10 +558,7 @@ fn batched_pixels_equal_the_single_render_on_ink_and_hatched_boxes() {
 #[test]
 fn the_production_batches_encode_the_single_render_s_png() {
     let o = Options::default();
-    let want = png::single(&hatched(), 2, &o)
-        .unwrap()
-        .encode_png()
-        .unwrap();
+    let want = png::encode(&png::single(&hatched(), 2, &o).unwrap()).unwrap();
     let got = render_png(&hatched(), 2, &o, PNG_SVG_BYTES_MAX, PNG_NODES_MAX).unwrap();
     assert!(got == want, "the PNG changed");
 }
@@ -1074,4 +1071,226 @@ fn each_too_large_names_the_cap_that_stopped_it() {
     let wide = View::new(region(0.0, 0.0, 20_000.0, 10.0), 100_000);
     let r = png::view(&b, &wide, &o, 1 << 20, 1 << 20, 0, &|| false).map(|_| ());
     assert_eq!(which(r), Some(Cap::Pixels));
+}
+
+/// The colour type byte of a PNG's header: 2 is RGB, 6 is RGBA.
+fn colour_type(png: &[u8]) -> u8 {
+    assert_eq!(&png[12..16], b"IHDR", "the header chunk comes first");
+    png[25]
+}
+
+/// Asserts `encode` writes the pixels `encode_png` does, as the given colour type.
+fn encodes_as(name: &str, pixmap: &Pixmap, colour: u8) {
+    let got = png::encode(pixmap).unwrap();
+    assert_eq!(colour_type(&got), colour, "{name}: the colour type");
+    let want = Pixmap::decode_png(&pixmap.encode_png().unwrap()).unwrap();
+    let got = Pixmap::decode_png(&got).unwrap();
+    assert_eq!(
+        (got.width(), got.height()),
+        (want.width(), want.height()),
+        "{name}"
+    );
+    assert!(got.data() == want.data(), "{name}: the pixels differ");
+}
+
+#[test]
+fn an_opaque_image_is_rgb_and_one_clear_pixel_makes_it_rgba() {
+    use resvg::tiny_skia::{Color, PremultipliedColorU8};
+    let mut p = Pixmap::new(7, 5).unwrap();
+    p.fill(Color::from_rgba8(12, 200, 90, 255));
+    encodes_as("opaque", &p, 2);
+    for (name, at) in [("first", 0), ("last", 34)] {
+        let mut p = p.clone();
+        p.pixels_mut()[at] = PremultipliedColorU8::from_rgba(3, 50, 22, 64).unwrap();
+        encodes_as(name, &p, 6);
+    }
+}
+
+#[test]
+fn a_view_encodes_as_rgb_only_over_an_opaque_background() {
+    let view = View::new(None, 512);
+    let clear = Options {
+        background: None,
+        ..Options::default()
+    };
+    for (name, options, colour) in [("white", Options::default(), 2), ("clear", clear, 6)] {
+        let never = || false;
+        let (pixmap, _) = png::view_pixmap(
+            &hatched(),
+            &view,
+            &options,
+            PNG_SVG_BYTES_MAX,
+            PNG_NODES_MAX,
+            0,
+            &never,
+        )
+        .unwrap();
+        encodes_as(name, &pixmap, colour);
+        let (got, _) = png::view(
+            &hatched(),
+            &view,
+            &options,
+            PNG_SVG_BYTES_MAX,
+            PNG_NODES_MAX,
+            0,
+            &never,
+        )
+        .unwrap();
+        assert!(
+            got == png::encode(&pixmap).unwrap(),
+            "{name}: a view uses the encoder"
+        );
+    }
+}
+
+#[test]
+fn an_export_with_a_partly_covered_edge_stays_rgba() {
+    let options = Options {
+        margin: 7.37,
+        ..Options::default()
+    };
+    let pixmap = batched(&hatched(), 1, &options);
+    let opaque = pixmap.pixels().iter().filter(|p| p.alpha() == 255).count();
+    assert!(
+        opaque > 0 && opaque < pixmap.pixels().len(),
+        "the frame no longer ends inside a pixel: {opaque} opaque"
+    );
+    encodes_as("fractional edge", &pixmap, 6);
+}
+
+/// Faint random-walk ink in six colours, all over itself: smooth shades that a PNG's row
+/// filters pack tighter than the export's own settings do.
+fn faint_ink() -> Board {
+    let mut rng = fastrand::Rng::with_seed(3);
+    let mut b = Board::new();
+    let colours = [
+        [0x1e, 0x1e, 0x1e],
+        [0xe0, 0x31, 0x31],
+        [0x2f, 0x9e, 0x44],
+        [0x19, 0x71, 0xc2],
+        [0xf0, 0x8c, 0x00],
+        [0x9c, 0x36, 0xb5],
+    ];
+    for i in 0..30 {
+        let mut at = (rng.i32(0..3800), rng.i32(0..3800));
+        let points = (0..1500)
+            .map(|_| {
+                at.0 = (at.0 + rng.i32(-300..=300)).clamp(0, 3800);
+                at.1 = (at.1 + rng.i32(-300..=300)).clamp(0, 3800);
+                Point::new(at.0, at.1)
+            })
+            .collect();
+        let [r, g, bl] = colours[i % colours.len()];
+        let kind = Kind::Freedraw(Path::new(Point::new(0, 0), points));
+        add(&mut b, kind, 40, Colour::rgba(r, g, bl, 30));
+    }
+    b
+}
+
+/// The faint ink's view with no byte limit, what it shows, its PNG and the one
+/// `encode_png` makes, which is the smaller.
+fn two_sizes(b: &Board) -> (View, super::Shown, Vec<u8>, Vec<u8>) {
+    let v = View::new(None, 750);
+    let o = Options::default();
+    let (fast, shown) = render_view(b, &v, &o, &|| false).unwrap();
+    let never = || false;
+    let (pixmap, _) =
+        png::view_pixmap(b, &v, &o, PNG_SVG_BYTES_MAX, PNG_NODES_MAX, 0, &never).unwrap();
+    let small = pixmap.encode_png().unwrap();
+    assert!(
+        fast.len() > small.len(),
+        "the ink no longer grows: {} and {} bytes",
+        fast.len(),
+        small.len()
+    );
+    (v, shown, fast, small)
+}
+
+#[test]
+fn a_view_over_its_byte_cap_is_encoded_smaller_before_it_is_refused() {
+    let b = faint_ink();
+    let (view, shown, fast, small) = two_sizes(&b);
+    let drawn = shown.drawn;
+    let at = |bytes_max, k| {
+        let v = View {
+            bytes_max: Some(bytes_max),
+            ..view
+        };
+        let (asked, stop) = counting(k);
+        let r = render_view(&b, &v, &Options::default(), &stop).map(|(png, _)| png);
+        (r, asked.get())
+    };
+
+    let (r, asked) = at(fast.len(), 0);
+    assert!(r.unwrap() == fast, "a view at its cap keeps the fast bytes");
+    assert_eq!(asked, drawn + 2, "the asks with no retry");
+
+    for cap in [fast.len() - 1, small.len()] {
+        let (r, asked) = at(cap, 0);
+        assert!(r.unwrap() == small, "cap {cap}: the smaller encoding");
+        assert_eq!(asked, drawn + 3, "cap {cap}: the asks with a retry");
+    }
+
+    let (r, asked) = at(small.len() - 1, 0);
+    assert!(
+        matches!(
+            r,
+            Err(ExportError::TooLarge { width, height, cap: Cap::Bytes })
+                if (width, height) == (shown.width, shown.height)
+        ),
+        "under both sizes: {:?}",
+        r.map(|png| png.len())
+    );
+    assert_eq!(asked, drawn + 3, "the asks of a refusal");
+}
+
+#[test]
+fn a_stop_before_the_smaller_encoding_cancels_it() {
+    let b = faint_ink();
+    let (mut view, shown, _, small) = two_sizes(&b);
+    view.bytes_max = Some(small.len());
+    let (asked, stop) = counting(shown.drawn + 3);
+    let r = render_view(&b, &view, &Options::default(), &stop).map(|(png, _)| png.len());
+    assert!(matches!(r, Err(ExportError::Cancelled)), "{r:?}");
+    assert_eq!(asked.get(), shown.drawn + 3, "asked again after a yes");
+}
+
+/// Prints the time and size of a large cross-hatched box at the default view size, best of five.
+#[test]
+#[ignore = "release timing: heavy cargo test --release -p placemat-core --lib one_cross_hatched_box_as_a_view -- --ignored --nocapture"]
+fn one_cross_hatched_box_as_a_view() {
+    let mut body = Boxed::new(Point::new(0, 0), Size::new(4000, 4000));
+    body.fill = Fill::Colour {
+        colour: Colour::rgb(0xa5, 0xd8, 0xff),
+        style: FillStyle::CrossHatch,
+    };
+    let mut e = Element::new(
+        ElementId::new("e0").unwrap(),
+        Seed::new(7).unwrap(),
+        ZKey::new("a1").unwrap(),
+        Kind::Rect(body),
+    );
+    e.stroke.width = 1;
+    let mut b = Board::new();
+    b.insert(e).unwrap();
+    let view = View::new(None, 1568);
+    let mut best = f64::MAX;
+    let mut bytes = 0;
+    for _ in 0..5 {
+        let start = std::time::Instant::now();
+        let (png, _) = png::view(
+            &b,
+            &view,
+            &Options::default(),
+            PNG_SVG_BYTES_MAX,
+            PNG_NODES_MAX,
+            0,
+            &|| false,
+        )
+        .unwrap();
+        best = best.min(start.elapsed().as_secs_f64());
+        bytes = png.len();
+    }
+    println!("one cross-hatched box at 1568 px: {best:.2} s, {bytes} bytes");
+    assert!(bytes < 3_750_000, "too big for one tool reply: {bytes}");
 }

@@ -4,6 +4,7 @@
 
 use std::io;
 
+use ::png::{BitDepth, ColorType, DeflateCompression, EncodingError, Filter};
 use resvg::tiny_skia::{Color, Pixmap, Transform};
 use resvg::usvg;
 
@@ -32,8 +33,39 @@ pub(super) fn render(
     if stop() {
         return Err(ExportError::Cancelled);
     }
-    let png = pixmap.encode_png().map_err(|_| ExportError::Render)?;
+    let png = encode(&pixmap)?;
     Ok((png, stats))
+}
+
+/// `pixmap` as an 8-bit PNG of its demultiplied pixels: RGB when every pixel is opaque, else
+/// RGBA. An encoder error is `ExportError::Render`.
+pub(super) fn encode(pixmap: &Pixmap) -> Result<Vec<u8>, ExportError> {
+    // An opaque pixel is stored as its plain colour, so only the alpha bytes have to go.
+    let (colour, data) = if pixmap.pixels().iter().all(|p| p.is_opaque()) {
+        let mut rgb = Vec::with_capacity(pixmap.pixels().len() * 3);
+        for p in pixmap.pixels() {
+            rgb.extend_from_slice(&[p.red(), p.green(), p.blue()]);
+        }
+        (ColorType::Rgb, rgb)
+    } else {
+        (ColorType::Rgba, pixmap.clone().take_demultiplied())
+    };
+    written_as(pixmap, colour, &data).map_err(|_| ExportError::Render)
+}
+
+/// `data`, the pixels of `pixmap` laid out as `colour`, written as a whole PNG.
+fn written_as(pixmap: &Pixmap, colour: ColorType, data: &[u8]) -> Result<Vec<u8>, EncodingError> {
+    let mut out = Vec::new();
+    let mut encoder = ::png::Encoder::new(&mut out, pixmap.width(), pixmap.height());
+    encoder.set_color(colour);
+    encoder.set_depth(BitDepth::Eight);
+    // Row filters and harder compression cost seconds on a large drawing; dense ink pays in size.
+    encoder.set_filter(Filter::NoFilter);
+    encoder.set_deflate_compression(DeflateCompression::Level(3));
+    let mut writer = encoder.write_header()?;
+    writer.write_image_data(data)?;
+    writer.finish()?;
+    Ok(out)
 }
 
 /// The board's pixels: the whole SVG is first written into a sink only to hold it to `cap`
@@ -103,8 +135,9 @@ pub(super) fn view_pixmap(
     }
 }
 
-/// The view encoded as a PNG, with `stop` asked as in [`view_pixmap`] and once more before
-/// encoding: once per element it meets plus two in all.
+/// The view encoded as a PNG of at most `view.bytes_max` bytes, `TooLarge` past it. `stop` is
+/// asked as in [`view_pixmap`] and before each encoding: once per element it meets plus two in
+/// all, or plus three when the first PNG is over the limit.
 pub(super) fn view(
     board: &Board,
     view: &View,
@@ -118,7 +151,24 @@ pub(super) fn view(
     if stop() {
         return Err(ExportError::Cancelled);
     }
+    let png = encode(&pixmap)?;
+    let over = |png: &[u8]| view.bytes_max.is_some_and(|max| png.len() > max);
+    if !over(&png) {
+        return Ok((png, shown));
+    }
+    // Row filters pack smooth shades such as faint ink tighter, so try them before refusing.
+    drop(png);
+    if stop() {
+        return Err(ExportError::Cancelled);
+    }
     let png = pixmap.encode_png().map_err(|_| ExportError::Render)?;
+    if over(&png) {
+        return Err(ExportError::TooLarge {
+            width: shown.width,
+            height: shown.height,
+            cap: Cap::Bytes,
+        });
+    }
     Ok((png, shown))
 }
 

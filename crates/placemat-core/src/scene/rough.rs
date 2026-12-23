@@ -681,9 +681,19 @@ fn full_box<F: Coord>(shape: Shape, w: F, h: F, options: Options, depth: Depth) 
     }
 }
 
+/// The largest box side whose fill lines are cut in f32. Past it, rounding while the lines are
+/// rotated and walked carries them visibly out of the outline.
+const FILL_SINGLE_MAX: f64 = 4096.0;
+
+/// Whether a `w` x `h` box's fill lines are cut in f64, whatever float its outline is drawn in.
+fn fills_in_double(w: f64, h: f64) -> bool {
+    w.max(h) > FILL_SINGLE_MAX
+}
+
 /// A line-filled box in the generator's set order, fill then outline. The outline is drawn first
 /// on the one random stream, as the generator does, so it matches the generator's exactly and
 /// only the fill, cut by [`hachure::fill`], differs. At [`Depth::Outline`] the fill is skipped.
+/// A fill cut in f64 is rounded back to `F`, so it is stored no wider than its outline.
 fn line_filled<F: Coord>(
     shape: Shape,
     w: F,
@@ -710,8 +720,18 @@ fn line_filled<F: Coord>(
     if depth == Depth::Outline {
         return op_sets(stroked);
     }
-    let fill = hachure::fill(&polygon, &mut o);
-    op_sets(std::iter::once(fill).chain(stroked))
+    let fill = if fills_in_double(w.into(), h.into()) {
+        let wide: Vec<Point2D<f64>> = polygon
+            .iter()
+            .map(|p| Point2D::new(p.x.into(), p.y.into()))
+            .collect();
+        op_set(&hachure::fill(&wide, &mut o), |v| F::of(v).into())
+    } else {
+        op_set(&hachure::fill(&polygon, &mut o), |v| v)
+    };
+    let mut sets = vec![fill];
+    sets.extend(op_sets(stroked));
+    sets
 }
 
 /// The path's world origin, its precision, and its vertices in world units local to it,
@@ -865,16 +885,22 @@ fn sets<F: Coord>(d: Drawable<F>) -> Vec<OpSet> {
 }
 
 fn op_sets<F: Coord>(sets: impl IntoIterator<Item = RoughOpSet<F>>) -> Vec<OpSet> {
-    sets.into_iter()
-        .map(|s| {
-            let kind = match s.op_set_type {
-                OpSetType::Path => SetKind::Stroke,
-                OpSetType::FillPath => SetKind::Fill,
-                OpSetType::FillSketch => SetKind::Sketch,
-            };
-            OpSet::new(kind, s.ops.iter().map(op).collect())
-        })
-        .collect()
+    sets.into_iter().map(|s| op_set(&s, |v| v)).collect()
+}
+
+/// One roughr set as an [`OpSet`], every value passed through `held`.
+fn op_set<F: Coord>(s: &RoughOpSet<F>, held: impl Fn(f64) -> f64) -> OpSet {
+    let kind = match s.op_set_type {
+        OpSetType::Path => SetKind::Stroke,
+        OpSetType::FillPath => SetKind::Fill,
+        OpSetType::FillSketch => SetKind::Sketch,
+    };
+    let ops = s.ops.iter().map(|o| match op(o) {
+        Op::Move(x, y) => Op::Move(held(x), held(y)),
+        Op::Line(x, y) => Op::Line(held(x), held(y)),
+        Op::Cubic(c) => Op::Cubic(c.map(&held)),
+    });
+    OpSet::new(kind, ops.collect())
 }
 
 /// One roughr op by its data's shape; a malformed one becomes NaN so [`checked`] rejects it.

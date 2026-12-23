@@ -224,3 +224,50 @@ async fn every_listed_path_is_one_read_board_accepts() {
         assert_eq!(body["path"], path.as_str());
     }
 }
+
+/// Runs icacls on `path`, which it takes without a `\\?\` prefix; the rule must take.
+#[cfg(windows)]
+fn icacls(path: &std::path::Path, args: &[&str]) {
+    let path = path.to_string_lossy();
+    let out = std::process::Command::new("icacls")
+        .arg(path.strip_prefix(r"\\?\").unwrap_or(&path))
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "icacls {args:?}: {out:?}");
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn a_board_whose_acl_denies_its_data_is_listed_and_answers_load_failed_io() {
+    let h = Harness::start(&[("a.board", BOX), ("denied.board", BOX)]).await;
+    let path = h.root().join("denied.board");
+    let user = std::env::var("USERNAME").unwrap();
+    // `(RD)` denies the data alone; the listing still reads the attributes.
+    icacls(&path, &["/deny", &format!("{user}:(RD)")]);
+    let answer = listed(&h, json!({})).await;
+    let read = h.error("read_board", json!({"path": "denied.board"})).await;
+    icacls(&path, &["/remove:d", &user]);
+    let want = vec!["a.board".to_owned(), "denied.board".to_owned()];
+    assert_eq!(answer, (want, false));
+    assert_eq!(read, json!({"code": "load_failed", "class": "io"}));
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn a_board_held_share_none_is_listed_and_answers_load_failed_io() {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    let h = Harness::start(&[("a.board", BOX), ("held.board", BOX)]).await;
+    let holder = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .share_mode(0)
+        .open(h.root().join("held.board"))
+        .unwrap();
+    let answer = listed(&h, json!({})).await;
+    let read = h.error("read_board", json!({"path": "held.board"})).await;
+    drop(holder);
+    let want = vec!["a.board".to_owned(), "held.board".to_owned()];
+    assert_eq!(answer, (want, false));
+    assert_eq!(read, json!({"code": "load_failed", "class": "io"}));
+}

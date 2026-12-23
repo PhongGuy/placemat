@@ -10,6 +10,12 @@ mod unix;
 #[allow(dead_code)]
 mod windows;
 
+#[cfg(all(test, windows))]
+pub(crate) use windows::fixture;
+// The module is Windows-only inside; a plain `cfg(test)` is what clippy's test allowances see.
+#[cfg(test)]
+mod tests;
+
 #[cfg(not(unix))]
 pub(crate) use by_path::{OpenRoot, Root};
 #[cfg(unix)]

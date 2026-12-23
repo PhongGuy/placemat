@@ -270,4 +270,22 @@ mod tests {
         let paths: Vec<_> = walk.listing.boards.iter().map(|b| &b.path).collect();
         assert_eq!(paths, ["a.board"]);
     }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_queued_folder_swapped_for_a_junction_is_not_listed() {
+        let dir = tree(&["a.board", "s/b.board"]);
+        let outside = tree(&["secret.board"]);
+        let path = std::fs::canonicalize(dir.path()).unwrap();
+        let root = Root::new(path.clone());
+        let open = root.open().unwrap();
+        let mut walk = super::Walk::new(&open, String::new(), &Caps::DEFAULT);
+        assert!(walk.step(), "the root is read");
+        assert_eq!(walk.queue, [("s".to_owned(), 1)], "its folder is queued");
+        std::fs::rename(path.join("s"), path.join("gone")).unwrap();
+        crate::beneath::fixture::junction(&path.join("s"), outside.path());
+        while walk.step() {}
+        let paths: Vec<_> = walk.listing.boards.iter().map(|b| &b.path).collect();
+        assert_eq!(paths, ["a.board"]);
+    }
 }

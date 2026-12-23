@@ -244,3 +244,67 @@ async fn a_root_replaced_by_a_link_or_another_folder_is_unavailable_until_it_is_
     let body = h.ok("read_board", json!({"path": "a.board"})).await;
     assert_eq!(body["path"], "a.board");
 }
+
+/// The 8.3 alias `dir /x` shows for the entry `long` of `folder`, if it has one.
+#[cfg(windows)]
+fn short_name(folder: &std::path::Path, long: &str) -> Option<String> {
+    let plain = folder.to_string_lossy();
+    let plain = plain.strip_prefix(r"\\?\").unwrap_or(&plain);
+    let out = std::process::Command::new("cmd")
+        .args(["/c", "dir", "/x", "/a", plain])
+        .output()
+        .unwrap();
+    let listing = String::from_utf8_lossy(&out.stdout);
+    // A row ends with the alias, when there is one, then the long name.
+    let alias = listing
+        .lines()
+        .map(|line| line.split_whitespace().collect::<Vec<_>>())
+        .find(|words| words.last() == Some(&long))
+        .and_then(|words| words.len().checked_sub(2).map(|i| words[i].to_owned()))
+        .filter(|word| word.contains('~'));
+    if alias.is_none() {
+        eprintln!("no 8.3 alias for {long:?} in:\n{listing}");
+    }
+    alias
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn a_path_in_another_case_answers_the_path_on_disk() {
+    let h = Harness::start(&[("sub/x.board", BOX)]).await;
+    let body = h.ok("read_board", json!({"path": "SUB/X.BOARD"})).await;
+    assert_eq!(body["path"], "sub/x.board");
+}
+
+// Only a file's alias was measured on the runner (probe 6), so that half must run; a folder's
+// and a dot folder's are checked where the volume made one, and skipped with a line otherwise.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_short_name_answers_the_long_path_and_cannot_reach_a_dot_folder() {
+    let h = Harness::start(&[
+        ("averylongfilename.board", BOX),
+        ("averylongfoldername/x.board", BOX),
+        (".hidden/x.board", BOX),
+    ])
+    .await;
+    // An alias keeps three letters of the extension, so it never passes the board form.
+    let file = short_name(h.root(), "averylongfilename.board").expect("no alias for the file");
+    assert_eq!(code(&h, &file).await, "invalid_path", "{file}");
+    match short_name(h.root(), "averylongfoldername") {
+        Some(long) => {
+            let body = h
+                .ok("read_board", json!({"path": format!("{long}/x.board")}))
+                .await;
+            assert_eq!(body["path"], "averylongfoldername/x.board", "{long}");
+        }
+        None => eprintln!("SKIPPED: the folder's alias half"),
+    }
+    match short_name(h.root(), ".hidden") {
+        Some(hidden) => assert_eq!(
+            code(&h, &format!("{hidden}/x.board")).await,
+            "not_found",
+            "{hidden}"
+        ),
+        None => eprintln!("SKIPPED: the dot folder's alias half"),
+    }
+}

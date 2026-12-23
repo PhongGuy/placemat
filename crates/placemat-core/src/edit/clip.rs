@@ -39,14 +39,20 @@ impl Clip {
 
     /// The union of the elements' painted bounds, as the scene builds them, before any offset.
     pub fn bounds(&self, m: &dyn TextMeasure) -> Rect {
+        self.scene(m)
+            .bounds()
+            .unwrap_or(Rect::new(0.0, 0.0, 0.0, 0.0))
+    }
+
+    /// The elements alone, built to be measured: without fill lines, which can take seconds to
+    /// draw and leave the bounds as they are.
+    fn scene(&self, m: &dyn TextMeasure) -> Scene {
         // Each element fitted the board it was parsed from, so a refused insert is only skipped.
         let mut board = Board::new();
         for e in &self.elements {
             let _ = board.insert(e.clone());
         }
-        Scene::build(&board, m)
-            .bounds()
-            .unwrap_or(Rect::new(0.0, 0.0, 0.0, 0.0))
+        Scene::outline(&board, m)
     }
 }
 
@@ -268,4 +274,56 @@ pub fn duplicate(
     };
     let clip = parse(&text, doc.board(), rng, m)?;
     clip.into_insert(dx, dy).map(Some).map_err(PasteError::Edit)
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::board::{Boxed, Colour, Fill, FillStyle, Point, Seed, Size};
+    use crate::scene::{FixedAdvance, SetKind};
+
+    use super::*;
+
+    const STUB: FixedAdvance = FixedAdvance::new(0.5, 1.25);
+
+    type Shape = fn(Boxed) -> Kind;
+
+    #[test]
+    fn measuring_draws_no_fill_lines_and_gives_the_full_bounds() {
+        let shapes: [(&str, Shape); 3] = [
+            ("rect", Kind::Rect),
+            ("ellipse", Kind::Ellipse),
+            ("diamond", Kind::Diamond),
+        ];
+        for (name, shape) in shapes {
+            for style in [
+                FillStyle::Solid,
+                FillStyle::Hachure,
+                FillStyle::CrossHatch,
+                FillStyle::Zigzag,
+            ] {
+                let mut body = Boxed::new(Point::new(30, -20), Size::new(300, 200));
+                body.fill = Fill::Colour {
+                    colour: Colour::rgb(0, 0, 0),
+                    style,
+                };
+                let e = Element::new(
+                    ElementId::new("a").unwrap(),
+                    Seed::new(1).unwrap(),
+                    ZKey::new("a1").unwrap(),
+                    shape(body),
+                );
+                let mut board = Board::new();
+                board.insert(e.clone()).unwrap();
+                let clip = Clip { elements: vec![e] };
+                let full = Scene::build(&board, &STUB).bounds().unwrap();
+                assert_eq!(clip.bounds(&STUB), full, "{name} {style:?}");
+                let all = Rect::new(-1e12, -1e12, 1e12, 1e12);
+                let lines = clip
+                    .scene(&STUB)
+                    .visible(all)
+                    .any(|v| v.geometry.rough.iter().any(|s| s.kind == SetKind::Sketch));
+                assert!(!lines, "{name} {style:?}: fill lines drawn to measure");
+            }
+        }
+    }
 }

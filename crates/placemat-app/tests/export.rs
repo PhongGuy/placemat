@@ -4,7 +4,9 @@ use std::path::Path;
 use std::sync::atomic::AtomicBool;
 
 use placemat_app::export::{Failure, Format, default_name, run};
-use placemat_core::board::{Board, Boxed, Element, ElementId, Kind, Point, Seed, Size, ZKey};
+use placemat_core::board::{
+    Board, Boxed, Colour, Element, ElementId, Fill, FillStyle, Kind, Point, Seed, Size, ZKey,
+};
 use placemat_core::export::ExportError;
 
 fn one_box() -> Board {
@@ -16,6 +18,25 @@ fn one_box() -> Board {
         Kind::Rect(Boxed::new(Point::new(0, 0), Size::new(200, 100))),
     ))
     .unwrap();
+    b
+}
+
+/// `n` thinly outlined, cross-hatched boxes of 4,000 units in one stack: inside a PNG's pixel
+/// limits, but with 300 of them too much detail for a PNG or an SVG.
+fn hatched(n: usize) -> Board {
+    let mut b = Board::new();
+    for i in 0..n {
+        let mut body = Boxed::new(Point::new(0, 0), Size::new(4000, 4000));
+        body.fill = Fill::Colour {
+            colour: Colour::rgb(0xa5, 0xd8, 0xff),
+            style: FillStyle::CrossHatch,
+        };
+        let id = ElementId::new(&format!("b{i}")).unwrap();
+        let z = b.next_z().unwrap();
+        let mut e = Element::new(id, Seed::new(1).unwrap(), z, Kind::Rect(body));
+        e.stroke.width = 1;
+        b.insert(e).unwrap();
+    }
     b
 }
 
@@ -79,4 +100,48 @@ fn a_run_cancelled_before_it_saves_writes_nothing() {
         let left = std::fs::read_dir(dir.path()).unwrap().count();
         assert_eq!(left, 0, "{format:?} touched the directory");
     }
+}
+
+#[test]
+fn a_png_too_large_for_an_svg_as_well_says_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("x.png");
+    let board = hatched(300);
+    let r = run(&board, Format::Png, &path, &AtomicBool::new(false));
+    assert!(
+        matches!(
+            r,
+            Err(Failure::TooLargeForAny(ExportError::TooLarge { .. }))
+        ),
+        "{r:?}"
+    );
+    // A cancel that came first wins, so no notice follows it.
+    let r = run(&board, Format::Png, &path, &AtomicBool::new(true));
+    assert!(
+        matches!(r, Err(Failure::Export(ExportError::Cancelled))),
+        "{r:?}"
+    );
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn a_png_refused_for_its_pixels_alone_can_still_be_an_svg() {
+    // 9000 units wide is over 16,384 px at 2x.
+    let mut board = Board::new();
+    board
+        .insert(Element::new(
+            ElementId::new("a").unwrap(),
+            Seed::new(1).unwrap(),
+            ZKey::new("a1").unwrap(),
+            Kind::Rect(Boxed::new(Point::new(0, 0), Size::new(9000, 100))),
+        ))
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("x.png");
+    let r = run(&board, Format::Png, &path, &AtomicBool::new(false));
+    assert!(
+        matches!(r, Err(Failure::Export(ExportError::TooLarge { .. }))),
+        "{r:?}"
+    );
+    assert!(!path.exists());
 }

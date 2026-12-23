@@ -108,6 +108,23 @@ opt-level = 3
 [profile.test.package.kurbo]
 opt-level = 3
 
+# Filling a box draws random numbers for every line; unoptimised, those are most of the time a
+# test takes on a board too large to export.
+[profile.test.package.roughr]
+opt-level = 3
+
+[profile.test.package.rand]
+opt-level = 3
+
+[profile.test.package.rand_core]
+opt-level = 3
+
+[profile.test.package.rand_chacha]
+opt-level = 3
+
+[profile.test.package.ppv-lite86]
+opt-level = 3
+
 [profile.release]
 strip = true
 lto = "thin"

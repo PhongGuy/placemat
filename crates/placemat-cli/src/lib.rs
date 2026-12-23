@@ -2,6 +2,10 @@
 //! what the app is handed. Kept free of process and terminal work so they can be tested as
 //! tables.
 #![deny(missing_docs)]
+#![cfg_attr(
+    not(test),
+    deny(clippy::print_stdout, clippy::print_stderr, clippy::dbg_macro)
+)]
 
 use std::ffi::{OsStr, OsString};
 use std::io;

@@ -207,6 +207,12 @@ pub fn svg(board: &Board, options: &Options, out: &mut impl Write) -> Result<Sta
     write_svg(board, options, out, SVG_BYTES_MAX, usize::MAX)
 }
 
+/// Whether [`svg`] would succeed for `board`. It costs one full SVG pass, written to nowhere
+/// and stopped at the cap, so ask only once another export was refused.
+pub fn svg_fits(board: &Board, options: &Options) -> bool {
+    svg(board, options, &mut std::io::sink()).is_ok()
+}
+
 /// [`svg`] with its caps given: at most `cap` bytes and `nodes` usvg nodes.
 pub(crate) fn write_svg(
     board: &Board,

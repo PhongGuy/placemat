@@ -7,6 +7,7 @@ use gpui_kit::component::{Theme, ThemeMode, ThemeRegistry};
 use gpui_kit::{App, Window, WindowAppearance};
 use placemat_core::font::INTER_REGULAR;
 
+use crate::console;
 use crate::viewer::measure::Faces;
 
 /// The shipped theme set: one dark and one light theme.
@@ -45,16 +46,20 @@ pub fn install(cx: &mut App) {
         .map(Cow::Borrowed)
         .collect();
     if let Err(err) = cx.text_system().add_fonts(fonts) {
-        eprintln!("placemat: bundled fonts failed to register ({err}); using system fonts");
+        console::err(format_args!(
+            "placemat: bundled fonts failed to register ({err}); using system fonts"
+        ));
     }
     // Record which faces the text system now knows, so measure and paint fall back alike.
     let faces = Faces::from_names(&cx.text_system().all_font_names());
     if !faces.hand_loaded() {
-        eprintln!("placemat: the bundled hand font did not register; hand text uses Inter");
+        console::err("placemat: the bundled hand font did not register; hand text uses Inter");
     }
     cx.set_global(faces);
     if let Err(err) = ThemeRegistry::global_mut(cx).load_themes_from_str(THEME_JSON) {
-        eprintln!("placemat: the bundled theme failed to load: {err}");
+        console::err(format_args!(
+            "placemat: the bundled theme failed to load: {err}"
+        ));
         return;
     }
     let themes = ThemeRegistry::global(cx).themes();

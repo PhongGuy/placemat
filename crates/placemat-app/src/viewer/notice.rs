@@ -140,6 +140,9 @@ pub fn export_text(
                  Export it as SVG instead."
             ),
         },
+        Err(Failure::TooLargeForAny(_)) => {
+            format!("Could not export {name}: the board is too large for a PNG or an SVG.")
+        }
         Err(Failure::Export(ExportError::Render)) => {
             format!("Could not export {name}: the image could not be drawn.")
         }

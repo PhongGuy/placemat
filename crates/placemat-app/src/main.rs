@@ -3,27 +3,37 @@
 // A release build links as a Windows GUI program so no console opens beside the window;
 // debug builds keep the console for their logs.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+#![cfg_attr(
+    not(test),
+    deny(clippy::print_stdout, clippy::print_stderr, clippy::dbg_macro)
+)]
 
+use placemat_app::console;
 use placemat_app::launch::{self, Launch};
 
 fn main() {
     // The command line is settled before GPUI starts, so help, version and a bad argument all
     // answer without a display.
     let path = match launch::parse(std::env::args_os().skip(1)) {
-        Ok(Launch::Help) => return println!("{}", launch::usage("placemat-app")),
-        Ok(Launch::Version) => return println!("placemat-app {}", env!("CARGO_PKG_VERSION")),
+        Ok(Launch::Help) => return console::out(launch::usage("placemat-app")),
+        Ok(Launch::Version) => {
+            return console::out(format_args!("placemat-app {}", env!("CARGO_PKG_VERSION")));
+        }
         Ok(Launch::Open { path }) => path,
         // A launch kind this binary does not know yet opens the empty window.
         Ok(_) => None,
         Err(e) => {
-            eprintln!("placemat: {e}\n\n{}", launch::usage("placemat-app"));
+            console::err(format_args!(
+                "placemat: {e}\n\n{}",
+                launch::usage("placemat-app")
+            ));
             std::process::exit(2);
         }
     };
     // GPUI waits forever for a Linux display that is not there, so say so and stop.
     #[cfg(target_os = "linux")]
     if !launch::has_display(|v| std::env::var_os(v)) {
-        eprintln!("placemat needs a graphical display (WAYLAND_DISPLAY or DISPLAY is not set)");
+        console::err("placemat needs a graphical display (WAYLAND_DISPLAY or DISPLAY is not set)");
         std::process::exit(1);
     }
     gpui_kit::application()
@@ -45,7 +55,7 @@ fn main() {
             cx.spawn(async move |cx| match opening.await {
                 Ok(_) => cx.update(|cx| cx.activate(true)),
                 Err(e) => {
-                    eprintln!("placemat: {e}");
+                    console::err(format_args!("placemat: {e}"));
                     cx.update(|cx| cx.quit());
                 }
             })

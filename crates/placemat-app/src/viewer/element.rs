@@ -26,6 +26,7 @@ use placemat_core::scene::{
     dash_array, fill_of, label_px, round_caps, set_colour, set_paint, stroke_px,
 };
 
+use crate::console;
 use crate::viewer::budget::{
     CULL_PX, Cost, Grant, allocate, label_cost, stroke_curves, stroke_l1, whole,
 };
@@ -233,7 +234,9 @@ impl Element for BoardElement {
         let hit = planned.iter().any(|p| !whole(&p.cost, &p.grant));
         if hit != self.view.budget_hit.replace(hit) && cfg!(debug_assertions) {
             let state = if hit { "cuts" } else { "no longer cuts" };
-            eprintln!("placemat: the frame budget {state} detail or labels");
+            console::err(format_args!(
+                "placemat: the frame budget {state} detail or labels"
+            ));
         }
         let mut items = Vec::with_capacity(planned.len());
         let mut draws = Vec::new();

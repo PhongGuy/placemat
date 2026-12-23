@@ -20,6 +20,27 @@ rect "a" {
 }
 "##;
 
+/// `BOX`'s element as box `i` at `x`: 4,000 units square, thinly outlined and cross-hatched.
+fn rect_node(i: usize, x: usize) -> String {
+    let (_, node) = BOX.split_once("\n\n").unwrap();
+    node.replace("\"a\"", &format!("\"b{i}\""))
+        .replace("at 0 0", &format!("at {x} 0"))
+        .replace("size 200 100", "size 4000 4000")
+        .replace("fill none", "fill \"#a5d8ff\" style=cross-hatch")
+        .replace("width=2", "width=0.1")
+        .replace("\"a1\"", &format!("\"b{i:03}1\""))
+}
+
+/// `count` cross-hatched boxes of 4,000 units, `step` units apart; too much for an SVG as well.
+fn hatched_boxes(count: usize, step: usize) -> String {
+    let (head, _) = BOX.split_once('\n').unwrap();
+    let mut text = format!("{head}\n");
+    for i in 0..count {
+        text += &rect_node(i, i * step);
+    }
+    text
+}
+
 /// `placemat export <args>` in `dir`, with no display named.
 pub fn command(dir: &Path, args: &[&str]) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_placemat"));
@@ -174,6 +195,34 @@ fn a_png_past_the_limits_says_to_try_svg() {
     assert_eq!(names(dir.path()), ["sub", "wide.board"]);
     let svg = run(dir.path(), &["wide.board"]);
     assert_eq!(svg.status.code(), Some(0), "{}", stderr(&svg));
+}
+
+#[test]
+fn a_png_that_would_not_fit_as_svg_either_gets_no_hint() {
+    // Stacked, the detail stops the PNG; spread out, its pixels do. The SVG is too big for both.
+    for (name, step) in [("stacked", 0), ("spread", 5000)] {
+        let text = hatched_boxes(300, step);
+        let dir = folder(&[("big.board", text.as_str())]);
+        let out = run(dir.path(), &["big.board"]);
+        assert_eq!(
+            out.status.code(),
+            Some(1),
+            "{name}: the SVG fits: {}",
+            stderr(&out)
+        );
+        let out = run(dir.path(), &["big.board", "-f", "png"]);
+        let err = stderr(&out);
+        assert_eq!(out.status.code(), Some(1), "{name}: {err}");
+        assert!(
+            err.contains("the board is too large to export ("),
+            "{name}: {err}"
+        );
+        assert!(
+            err.ends_with(")\n") && !err.contains("svg"),
+            "{name}: {err}"
+        );
+        assert_eq!(names(dir.path()), ["big.board", "sub"], "{name}");
+    }
 }
 
 #[test]

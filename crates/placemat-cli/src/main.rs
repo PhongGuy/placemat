@@ -3,6 +3,11 @@
 //! script, exports a board as an image, or serves a folder of boards over MCP. A console program
 //! in every profile.
 
+#![cfg_attr(
+    not(test),
+    deny(clippy::print_stdout, clippy::print_stderr, clippy::dbg_macro)
+)]
+
 use std::ffi::{OsStr, OsString};
 use std::io::{self, IsTerminal as _, Write as _};
 use std::path::Path;
@@ -126,13 +131,8 @@ fn run_export(
     for line in load_warnings(&loaded.warnings, loaded.access) {
         say(line);
     }
-    let bytes = match export::render(
-        &loaded.board,
-        job.format,
-        job.scale,
-        &Options::default(),
-        &|| false,
-    ) {
+    let options = Options::default();
+    let bytes = match export::render(&loaded.board, job.format, job.scale, &options, &|| false) {
         Ok((bytes, stats)) => {
             if let Some(line) = glyph_warning(stats.missing_glyphs) {
                 say(line);
@@ -140,9 +140,13 @@ fn run_export(
             bytes
         }
         Err(error) => {
-            // A PNG past the pixel limits can still be exported as an SVG, which has none.
+            // A PNG has limits an SVG does not, but both stop at a size in bytes, so the SVG is
+            // suggested only once it is known to fit.
             let too_large = matches!(error, ExportError::TooLarge { .. });
-            let hint = if too_large && job.format == Format::Png {
+            let hint = if too_large
+                && job.format == Format::Png
+                && export::svg_fits(&loaded.board, &options)
+            {
                 "; try -f svg"
             } else {
                 ""

@@ -418,6 +418,21 @@ fn a_png_stopped_inside_the_pixel_limits_does_not_blame_its_size() {
 }
 
 #[test]
+fn a_board_too_large_for_any_format_is_not_sent_to_svg() {
+    let e = ExportError::TooLarge {
+        width: 4000,
+        height: 3000,
+        cap: Cap::Detail,
+    };
+    let failed = Err(Failure::TooLargeForAny(e));
+    assert_eq!(
+        export_text(Path::new("/repo/plan.png"), Format::Png, &failed).unwrap(),
+        "Could not export plan.png: the board is too large for a PNG or an SVG."
+    );
+    assert_eq!(export_kind(&failed), NoteKind::Failure);
+}
+
+#[test]
 fn a_late_success_note_is_dropped_once_another_board_is_shown() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("plan.svg");

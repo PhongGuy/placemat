@@ -179,6 +179,13 @@ Section PlacematMoveOldGui
   ${EndIf}
   ClearErrors
 SectionEnd
+
+; NSIS runs an "un." section when uninstalling. This one is defined before the template's own
+; Uninstall section, so the moved file is gone when that one removes the empty folder.
+Section un.PlacematSweepOldGui
+  Delete "$INSTDIR\placemat.exe.old"
+  ClearErrors
+SectionEnd
 NSIS
 )
   [[ -n $got ]] || { fail "placemat-app has no nsis.preinstallSection"; return 0; }

@@ -32,7 +32,10 @@ pub fn rows() -> Vec<Row> {
         ("placemat open ", PATHS.to_vec()),
         ("placemat open -- ", PATHS.to_vec()),
         ("placemat -- ", PATHS.to_vec()),
-        ("placemat completions ", vec!["bash", "fish", "zsh"]),
+        (
+            "placemat completions ",
+            vec!["bash", "fish", "powershell", "zsh"],
+        ),
         ("placemat completions bash ", vec![]),
         ("placemat a.board ", vec![]),
         ("placemat open alpha.board ", vec![]),
@@ -131,7 +134,13 @@ pub fn skip(test: &str, why: &str) {
 
 /// Runs `command` to its end and returns what it printed. A run that outlasts the limit
 /// is stopped and fails, so a shell that waits for input cannot hang the suite.
-pub fn finish(mut command: Command, dir: &Path) -> String {
+#[cfg(unix)]
+pub fn finish(command: Command, dir: &Path) -> String {
+    run(command, dir).unwrap_or_else(|why| panic!("{why}"))
+}
+
+/// The same, with a failed run described rather than a panic, so a caller can add to it.
+pub fn run(mut command: Command, dir: &Path) -> Result<String, String> {
     let (out, err) = (dir.join("stdout"), dir.join("stderr"));
     command
         .stdout(std::fs::File::create(&out).unwrap())
@@ -145,11 +154,22 @@ pub fn finish(mut command: Command, dir: &Path) -> String {
         if started.elapsed() > Duration::from_secs(60) {
             child.kill().unwrap();
             child.wait().unwrap();
-            panic!("{command:?} did not end within a minute");
+            return Err(format!(
+                "{command:?} did not end within a minute; it printed\n{}\nand on stderr\n{}",
+                printed(&out),
+                printed(&err)
+            ));
         }
         std::thread::sleep(Duration::from_millis(5));
     };
-    let err = std::fs::read_to_string(&err).unwrap();
-    assert!(status.success(), "{command:?}: {status}\n{err}");
-    std::fs::read_to_string(&out).unwrap()
+    let (out, err) = (printed(&out), printed(&err));
+    if !status.success() {
+        return Err(format!("{command:?}: {status}\n{err}\n{out}"));
+    }
+    Ok(out)
+}
+
+/// What a file holds; a shell on Windows may print in the console's code page, not UTF-8.
+fn printed(file: &Path) -> String {
+    String::from_utf8_lossy(&std::fs::read(file).unwrap()).into_owned()
 }

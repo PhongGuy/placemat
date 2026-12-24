@@ -93,10 +93,11 @@ fn a_hidden_word_swallows_everything_after_it() {
 }
 
 #[test]
-fn completions_takes_one_of_three_shells() {
+fn completions_takes_one_of_four_shells() {
     let rows = [
         ("bash", Shell::Bash),
         ("fish", Shell::Fish),
+        ("powershell", Shell::Powershell),
         ("zsh", Shell::Zsh),
     ];
     for (name, shell) in rows {
@@ -113,7 +114,7 @@ fn completions_without_a_known_shell_is_a_usage_error() {
     let rows: [(&[&str], ErrorKind); 6] = [
         (&["completions"], ErrorKind::MissingRequiredArgument),
         (&["completions", "tcsh"], ErrorKind::InvalidValue),
-        (&["completions", "powershell"], ErrorKind::InvalidValue),
+        (&["completions", "pwsh"], ErrorKind::InvalidValue),
         (&["completions", "elvish"], ErrorKind::InvalidValue),
         (&["completions", "Bash"], ErrorKind::InvalidValue),
         (&["completions", "bash", "zsh"], ErrorKind::UnknownArgument),
@@ -136,7 +137,7 @@ fn help_for_completions_names_the_shells() {
         assert!(text.contains("Print a shell completion script"), "{text}");
         assert!(text.contains("<SHELL>"), "{text}");
         assert!(!text.contains("Not available"), "{text}");
-        for shell in ["bash", "fish", "zsh"] {
+        for shell in ["bash", "fish", "powershell", "zsh"] {
             assert!(text.contains(shell), "{shell} is not named:\n{text}");
         }
     }

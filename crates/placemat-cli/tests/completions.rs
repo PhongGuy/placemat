@@ -1,7 +1,7 @@
-//! The completion scripts: the words each one holds, and what bash, zsh and fish offer once
-//! they have loaded theirs.
+//! The completion scripts: the words each one holds, and what bash, zsh, fish and
+//! PowerShell offer once they have loaded theirs.
 
-#[cfg(unix)]
+mod powershell;
 mod shared;
 
 use clap::{CommandFactory as _, ValueEnum as _};
@@ -20,7 +20,7 @@ enum Slot {
     Subcommands,
 }
 
-/// The slot each visible subcommand has in the three scripts. A new subcommand gets a row
+/// The slot each visible subcommand has in the scripts. A new subcommand gets a row
 /// here and an arm in every script, or `every_visible_subcommand_has_a_slot` fails.
 fn slot(word: &str) -> Option<Slot> {
     match word {
@@ -61,8 +61,8 @@ fn words(text: &str) -> Vec<&str> {
 }
 
 #[test]
-fn there_is_a_script_for_bash_fish_and_zsh() {
-    assert_eq!(shell_names(), ["bash", "fish", "zsh"]);
+fn there_is_a_script_for_bash_fish_powershell_and_zsh() {
+    assert_eq!(shell_names(), ["bash", "fish", "powershell", "zsh"]);
     assert_eq!(visible(), ["open", "completions", "export", "mcp", "help"]);
 }
 
@@ -97,6 +97,14 @@ fn every_script_is_filled_in_and_ends_each_line_with_a_line_feed() {
     }
 }
 
+// Windows PowerShell 5.1 reads a file with no byte order mark in the machine's own code page.
+#[test]
+fn the_powershell_script_is_ascii() {
+    let text = completion_script(Shell::Powershell);
+    let other: Vec<char> = text.chars().filter(|c| !c.is_ascii()).collect();
+    assert!(other.is_empty(), "{other:?}");
+}
+
 #[test]
 fn every_visible_subcommand_has_a_slot() {
     for word in visible() {
@@ -116,6 +124,10 @@ fn every_visible_subcommand_has_a_slot() {
             (
                 Shell::Fish,
                 format!("case top:{word}\n                set slot {state}\n"),
+            ),
+            (
+                Shell::Powershell,
+                format!("'top:{word}' {{ $slot = '{state}' }}\n"),
             ),
         ];
         for (shell, arm) in arms {

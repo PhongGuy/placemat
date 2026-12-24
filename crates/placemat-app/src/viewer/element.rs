@@ -533,7 +533,8 @@ impl Planned<'_> {
     }
 
     /// The outline cache slot of the `index`th set `sets()` yields: its rank, its own list and
-    /// its index in that list; None when the index passes u32.
+    /// its place there, counted at Simple among the outline sets Simple paints; None when that
+    /// passes u32.
     fn slot(&self, index: usize) -> Option<Slot> {
         let (list, index) = match self.grant.detail {
             Detail::Simple => (List::Outline, index),
@@ -4500,17 +4501,12 @@ mod tests {
             for p in &planned {
                 let e = board.get(p.item.id).unwrap();
                 let spine = p.v.geometry.spine.as_ref();
-                let list = if p.grant.detail == Detail::Simple {
-                    List::Outline
-                } else {
-                    List::Rough
-                };
                 for (index, set) in p.sets().enumerate() {
                     later_full += usize::from(index > 0 && p.grant.detail == Detail::Full);
                     let kept = p.kept(prices.culls(), index);
                     // A set with nothing kept paints no path, so it takes no slot.
                     if !kept.is_some_and(<[u32]>::is_empty) {
-                        slots.insert((p.v.rank, list, u32::try_from(index).unwrap()));
+                        slots.insert(p.slot(index).unwrap());
                     }
                     let culls = prices.culls();
                     let got = cached_path(&mut outlines, p, culls, index, set, e, view, corner);

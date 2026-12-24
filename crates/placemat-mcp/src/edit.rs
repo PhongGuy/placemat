@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 pub(crate) use args::EditArgs;
 use args::{Op, Verb};
 
-use crate::beneath::{Missing, Outcome, Root, Steps};
+use crate::beneath::{Missing, Outcome, Root, Steps, WriteStep};
 use crate::confine::{NAME_BYTES_MAX, confine_board};
 use crate::create::refused;
 use crate::error::{FILE_TOO_LARGE, ToolError};
@@ -30,8 +30,8 @@ const ID_REFS_MAX: usize = 2_000;
 const TEXT_BYTES_MAX: usize = 65_536;
 
 /// Applies `args.ops` to the board at `args.path` and replaces the file with the result, only
-/// while it still holds the bytes that were read. `stop` is asked before each op and once more
-/// before the rename, never after it.
+/// while it still holds the bytes that were read, in the folder they were read from. `stop` is
+/// asked before each op and once more before the rename, never after it.
 pub(crate) fn edit_board(
     root: &Root,
     args: &EditArgs,
@@ -82,7 +82,15 @@ pub(crate) fn edit_board(
         WriteError::ReadOnly { .. } => ToolError::BoardReadOnly,
         _ => ToolError::Internal,
     })?;
-    let replaced = parent.replace(name, &original.bytes, original.mode, text.as_bytes(), stop);
+    let in_place = || open.still_at(folders, &parent, WriteStep::InPlace);
+    let replaced = parent.replace(
+        name,
+        &original.bytes,
+        original.mode,
+        text.as_bytes(),
+        stop,
+        &in_place,
+    );
     let unconfirmed = match replaced {
         Outcome::Replaced { unconfirmed } => unconfirmed,
         Outcome::Changed => return Err(ToolError::Conflict { revision: None }.into()),
@@ -93,7 +101,7 @@ pub(crate) fn edit_board(
         }
     };
     // The board is replaced and stays so; the path just no longer names it once its folder moved.
-    if !open.still_at(folders, &parent) {
+    if !open.still_at(folders, &parent, WriteStep::Confirm) {
         return Err(ToolError::RootUnavailable.into());
     }
     let mut body = answer(read::revision(text.as_bytes()), warnings);

@@ -42,9 +42,12 @@ pub enum Step {
     TempSync,
     /// The open of the board again, to compare it with what was read.
     Reopen,
+    /// The walk that confirms a replace's folder is still where the first one ended.
+    InPlace,
     /// The rename of the temporary file over the board.
     Rename,
-    /// The second walk that confirms a create's folder is still where the first one ended.
+    /// The walk after a create or a replace that confirms its folder is still where the first
+    /// one ended.
     Confirm,
 }
 
@@ -237,9 +240,10 @@ impl OpenRoot<'_> {
     }
 
     /// Whether a second walk of `folders` from the root ends at the folder `parent` holds. An
-    /// errno the hook answers for `Step::Confirm` means it does not.
-    pub(crate) fn still_at(&self, folders: &[&str], parent: &Parent) -> bool {
-        parent.steps.at(Step::Confirm).is_ok()
+    /// errno the hook answers for `step` means it does not: `Step::InPlace` before a rename,
+    /// `Step::Confirm` after a write.
+    pub(crate) fn still_at(&self, folders: &[&str], parent: &Parent, step: Step) -> bool {
+        parent.steps.at(step).is_ok()
             && self
                 .parent(folders, Missing::Refuse, &Steps::default())
                 .is_ok_and(|again| same(&again.stat, &parent.stat))

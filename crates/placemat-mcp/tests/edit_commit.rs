@@ -424,20 +424,83 @@ async fn a_save_between_the_rename_check_and_the_rename_is_replaced() {
 }
 
 #[tokio::test]
-async fn a_folder_that_moved_during_the_edit_answers_root_unavailable_and_keeps_the_edit() {
-    let moved_away =
-        |root: &Path| std::fs::rename(root.join("sub"), root.join("elsewhere")).unwrap();
-    let h = acting(WriteStep::Confirm, moved_away).await;
-    assert_eq!(
-        h.error("edit_board", edit(moved())).await,
-        json!({"code": "root_unavailable"})
-    );
-    // Nothing is taken back: the board went with its folder, edited.
-    let read = h
-        .ok("read_board", json!({"path": "elsewhere/a.board"}))
+async fn a_folder_that_moved_before_the_last_check_is_a_conflict_and_its_board_is_left_alone() {
+    // The first is caught before a temporary file is made, the others before the comparison.
+    for step in [
+        WriteStep::InPlace,
+        WriteStep::TempCreate,
+        WriteStep::TempSync,
+    ] {
+        for how in ["within the root", "out of the root", "and was replaced"] {
+            let outside = tempfile::tempdir().unwrap();
+            let out = outside.path().join("sub");
+            let to = {
+                let out = out.clone();
+                move |root: &Path| {
+                    if how == "out of the root" {
+                        out.clone()
+                    } else {
+                        root.join("elsewhere")
+                    }
+                }
+            };
+            let went = to.clone();
+            let h = acting(step, move |root| {
+                std::fs::rename(root.join("sub"), to(root)).unwrap();
+                if how == "and was replaced" {
+                    std::fs::create_dir(root.join("sub")).unwrap();
+                    std::fs::write(root.join("sub/a.board"), BOX).unwrap();
+                }
+            })
+            .await;
+            // Nothing was written, so there is no revision to answer.
+            let error = h.error("edit_board", edit(moved())).await;
+            assert_eq!(error, json!({"code": "conflict"}), "{step:?} {how}");
+            let mut folders = vec![went(h.root())];
+            if how == "and was replaced" {
+                folders.push(h.root().join("sub"));
+            } else {
+                assert!(!h.root().join("sub").exists(), "{step:?} {how}");
+            }
+            for folder in folders {
+                let board = std::fs::read_to_string(folder.join("a.board")).unwrap();
+                assert_eq!(board, BOX, "{step:?} {how}");
+                assert_eq!(names(&folder), ["a.board"], "{step:?} {how}");
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_folder_that_moved_after_the_last_check_answers_root_unavailable_and_keeps_the_edit() {
+    // Moved between the check and the rename, which only the check after the rename sees, or
+    // after the rename.
+    for step in [WriteStep::Reopen, WriteStep::Rename, WriteStep::Confirm] {
+        let moved_away =
+            |root: &Path| std::fs::rename(root.join("sub"), root.join("elsewhere")).unwrap();
+        let h = acting(step, moved_away).await;
+        assert_eq!(
+            h.error("edit_board", edit(moved())).await,
+            json!({"code": "root_unavailable"}),
+            "{step:?}"
+        );
+        // Nothing is taken back: the board went with its folder, edited.
+        let read = h
+            .ok("read_board", json!({"path": "elsewhere/a.board"}))
+            .await;
+        assert_eq!(read["elements"][0]["x"], 10, "{step:?}");
+        assert_eq!(names(&h.root().join("elsewhere")), ["a.board"], "{step:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_board_nested_deeper_than_a_listing_reaches_is_edited() {
+    let path = format!("{}a.board", "d/".repeat(20));
+    let h = Harness::start(&[(&path, BOX)]).await;
+    let done = h
+        .ok("edit_board", json!({"path": path, "ops": moved()}))
         .await;
-    assert_eq!(read["elements"][0]["x"], 10);
-    assert_eq!(names(&h.root().join("elsewhere")), ["a.board"]);
+    assert_eq!(done["changed"], true);
 }
 
 #[tokio::test]
@@ -460,6 +523,8 @@ async fn a_failed_write_names_its_class_and_a_failed_folder_sync_is_unconfirmed(
         // The open that starts the rename check: a failure there is not a changed board.
         (WriteStep::Reopen, Errno::IO, failed("io")),
         (WriteStep::Reopen, Errno::ACCESS, failed("denied")),
+        // A folder that cannot be looked for is not known to be in place.
+        (WriteStep::InPlace, Errno::IO, json!({"code": "conflict"})),
         (WriteStep::Rename, Errno::IO, failed("io")),
         (
             WriteStep::Confirm,

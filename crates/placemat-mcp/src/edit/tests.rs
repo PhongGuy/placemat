@@ -887,7 +887,10 @@ fn an_edit_never_writes_through_a_link_swapped_in_for_the_boards_folder() {
             match edit_board(&served, &args, &Steps::default(), &|| false) {
                 // A folder seen as moved after the rename has the edit all the same.
                 Ok(_) | Err(Failed::Tool(ToolError::RootUnavailable)) => landed += 1,
-                Err(Failed::Tool(ToolError::NotFound)) => refused += 1,
+                // One seen as moved before the rename has not.
+                Err(Failed::Tool(ToolError::NotFound | ToolError::Conflict { revision: None })) => {
+                    refused += 1;
+                }
                 other => {
                     done.store(true, Ordering::SeqCst);
                     panic!("round {round}: {other:?}");
@@ -896,7 +899,8 @@ fn an_edit_never_writes_through_a_link_swapped_in_for_the_boards_folder() {
         }
         done.store(true, Ordering::SeqCst);
     });
-    println!("{landed} landed, {refused} not_found");
+    println!("{landed} landed, {refused} refused");
+    assert!(landed > 0, "no edit landed, so nothing was raced");
     // Nothing outside was written or made, and every edit that landed is in the real board.
     assert_eq!(
         std::fs::read_to_string(outside.join("b.board")).unwrap(),

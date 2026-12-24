@@ -352,6 +352,9 @@ fn connect_binds_each_end_by_the_side_that_faces_the_other() {
         {"op": "connect", "id": "down", "from": {"id": "a"}, "to": {"x": 100, "y": 400}},
         {"op": "connect", "id": "into", "from": {"x": 500, "y": -200}, "to": {"id": "b"}},
         {"op": "connect", "id": "given", "from": {"id": "a", "anchor": [0.25, 0.75]}, "to": {"id": "t"}},
+        {"op": "connect", "id": "given_to", "from": {"id": "a"}, "to": {"id": "b", "anchor": [0.25, 0.75]}},
+        {"op": "connect", "id": "given_both", "from": {"id": "a", "anchor": [0.75, 0.25]},
+         "to": {"id": "b", "anchor": [0.25, 0.75]}},
         {"op": "connect", "id": "loose", "from": {"x": 0, "y": 800}, "to": {"x": 50, "y": 850}},
     ]));
     assert_eq!(
@@ -380,6 +383,16 @@ fn connect_binds_each_end_by_the_side_that_faces_the_other() {
     assert_eq!(
         shapes["given"]["to"],
         json!({"id": "t", "anchor": [0.5, 0.0]})
+    );
+    // The same holds for an anchor on `to`, and for one on each end.
+    let ends = |id: &str| json!([shapes[id]["from"], shapes[id]["to"]]);
+    let to = json!({"id": "b", "anchor": [0.25, 0.75]});
+    assert_eq!(
+        [ends("given_to"), ends("given_both")],
+        [
+            json!([{"id": "a", "anchor": [1.0, 0.5]}, to]),
+            json!([{"id": "a", "anchor": [0.75, 0.25]}, to]),
+        ]
     );
     assert_eq!(shapes["loose"]["from"], json!({"x": 0, "y": 800}));
     assert!(shapes["loose"].get("heads").is_none());
@@ -776,6 +789,17 @@ fn restyle_refuses_a_pattern_alone_when_no_listed_box_is_filled() {
     let mixed = shapes(&edited);
     assert!(edited.changed && mixed["a"].get("fill").is_none());
     assert_eq!(mixed["b"]["fill"]["style"], "zigzag");
+    // Every kind of box counts, not only a rect.
+    let styles = ["ellipse", "diamond"].map(|kind| {
+        let ops = json!([
+            {"op": "add", "kind": kind, "id": "n", "x": 0, "y": 900, "fill_colour": "#ffc9c9"},
+            {"op": "restyle", "ids": ["n"], "fill_style": "zigzag"},
+        ]);
+        run(BOARD, ops)
+            .map(|edited| shapes(&edited)["n"]["fill"]["style"].clone())
+            .map_err(|refused| format!("{kind}: {refused:?}"))
+    });
+    assert_eq!(styles, [Ok(json!("zigzag")), Ok(json!("zigzag"))]);
     let filled = json!([
         {"op": "restyle", "ids": ["a"], "fill_colour": "#ffc9c9"},
         {"op": "restyle", "ids": ["a"], "fill_style": "zigzag"},
@@ -1026,9 +1050,13 @@ fn an_edit_never_writes_through_a_link_swapped_in_for_the_boards_folder() {
                 }
             }
         });
-        // Two seconds of edits, and 200 at least however slow the disk.
+        // Two seconds of edits, and 200 at least however slow the disk. Few rounds land on a real
+        // one, so with none landed yet it goes on for up to a minute.
         let mut round = 0;
-        while round < 200 || started.elapsed() < Duration::from_secs(2) {
+        while round < 200
+            || started.elapsed() < Duration::from_secs(2)
+            || (landed == 0 && started.elapsed() < Duration::from_secs(60))
+        {
             round += 1;
             match edit_board(&served, &args, &Steps::default(), &|| false) {
                 // A folder seen as moved after the rename has the edit all the same.

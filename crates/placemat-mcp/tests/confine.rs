@@ -323,8 +323,7 @@ async fn a_path_in_another_case_answers_the_path_on_disk() {
     assert_eq!(body["path"], "sub/x.board");
 }
 
-// Only a file's alias was measured on the runner (probe 6), so that half must run; a folder's
-// and a dot folder's are checked where the volume made one, and skipped with a line otherwise.
+// Every alias must be there: a half that was skipped would pass without saying so.
 #[cfg(windows)]
 #[tokio::test]
 async fn a_short_name_answers_the_long_path_and_cannot_reach_a_dot_folder() {
@@ -337,23 +336,14 @@ async fn a_short_name_answers_the_long_path_and_cannot_reach_a_dot_folder() {
     // An alias keeps three letters of the extension, so it never passes the board form.
     let file = short_name(h.root(), "averylongfilename.board").expect("no alias for the file");
     assert_eq!(code(&h, &file).await, "invalid_path", "{file}");
-    match short_name(h.root(), "averylongfoldername") {
-        Some(long) => {
-            let body = h
-                .ok("read_board", json!({"path": format!("{long}/x.board")}))
-                .await;
-            assert_eq!(body["path"], "averylongfoldername/x.board", "{long}");
-        }
-        None => eprintln!("SKIPPED: the folder's alias half"),
-    }
-    match short_name(h.root(), ".hidden") {
-        Some(hidden) => assert_eq!(
-            code(&h, &format!("{hidden}/x.board")).await,
-            "not_found",
-            "{hidden}"
-        ),
-        None => eprintln!("SKIPPED: the dot folder's alias half"),
-    }
+    let long = short_name(h.root(), "averylongfoldername").expect("no alias for the folder");
+    let body = h
+        .ok("read_board", json!({"path": format!("{long}/x.board")}))
+        .await;
+    assert_eq!(body["path"], "averylongfoldername/x.board", "{long}");
+    let hidden = short_name(h.root(), ".hidden").expect("no alias for the dot folder");
+    let refused = code(&h, &format!("{hidden}/x.board")).await;
+    assert_eq!(refused, "not_found", "{hidden}");
 }
 
 #[cfg(windows)]

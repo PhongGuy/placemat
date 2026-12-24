@@ -255,6 +255,22 @@ async fn a_board_whose_acl_denies_its_data_is_listed_and_answers_load_failed_io(
 
 #[cfg(windows)]
 #[tokio::test]
+async fn a_board_whose_acl_denies_every_read_right_is_left_out_of_a_listing() {
+    let h = Harness::start(&[("a.board", BOX), ("denied.board", BOX)]).await;
+    let path = h.root().join("denied.board");
+    let user = std::env::var("USERNAME").unwrap();
+    // `(R)` denies the attributes too, and the listing cannot tell what it may not look at.
+    icacls(&path, &["/deny", &format!("{user}:(R)")]);
+    let answer = listed(&h, json!({})).await;
+    icacls(&path, &["/remove:d", &user]);
+    assert_eq!(answer, (vec!["a.board".to_owned()], false));
+    // The rule was what hid it.
+    let (paths, _) = listed(&h, json!({})).await;
+    assert_eq!(paths, ["a.board", "denied.board"]);
+}
+
+#[cfg(windows)]
+#[tokio::test]
 async fn a_board_held_share_none_is_listed_and_answers_load_failed_io() {
     use std::os::windows::fs::OpenOptionsExt as _;
     let h = Harness::start(&[("a.board", BOX), ("held.board", BOX)]).await;

@@ -160,7 +160,7 @@ fn a_new_element_takes_the_style_fields_over_the_default() {
         {"op": "add", "kind": "ellipse", "id": "solid", "x": 0, "y": 1300, "fill_colour": "#a5d8ff",
          "fill_style": "cross-hatch"},
         {"op": "add", "kind": "rect", "id": "unfilled", "x": 0, "y": 1500, "fill_colour": "none"},
-        {"op": "add", "kind": "text", "id": "note", "x": 0, "y": 1700, "content": "x", "width": 100},
+        {"op": "add", "kind": "text", "id": "note", "x": 0, "y": 1700, "content": "x", "stroke_colour": "#e03131"},
     ]));
     assert!(edited.changed);
     assert!(
@@ -183,7 +183,7 @@ fn a_new_element_takes_the_style_fields_over_the_default() {
         json!({"colour": "#a5d8ff", "style": "cross-hatch"})
     );
     assert!(shapes["unfilled"].get("fill").is_none());
-    assert_eq!(shapes["note"]["stroke"], json!({"width": 100.0}));
+    assert_eq!(shapes["note"]["stroke"], json!({"colour": "#e03131"}));
 }
 
 #[test]

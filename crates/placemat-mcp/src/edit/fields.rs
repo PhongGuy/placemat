@@ -116,10 +116,9 @@ fn row(op: &Op) -> (&'static [&'static str], &'static [&'static str]) {
                 "fill_style",
             ],
         ),
-        (Verb::Add, Some(Shape::Text)) => (
-            &["kind", "x", "y", "content"],
-            &["id", "stroke_colour", "width", "roughness", "dash"],
-        ),
+        (Verb::Add, Some(Shape::Text)) => {
+            (&["kind", "x", "y", "content"], &["id", "stroke_colour"])
+        }
         (Verb::Add, Some(Shape::Line)) => (
             &["kind", "x", "y", "to"],
             &["id", "stroke_colour", "width", "roughness", "dash"],
@@ -194,16 +193,18 @@ pub(crate) fn check(op: &Op) -> Result<(), Refusal> {
         end(from, "from")?;
     }
     if let Some(to) = &op.to {
-        end(to, "to")?;
-        // A line's far end is a point: it follows nothing.
-        if op.op == Verb::Add && to.id.is_some() {
+        // A line's far end is a point and follows nothing. Asked first, or an anchor alone would
+        // be told to name the element a line cannot take.
+        if op.op == Verb::Add && (to.id.is_some() || to.anchor.is_some()) {
             return Err(Refusal::on("unexpected_field", "to"));
         }
+        end(to, "to")?;
     }
     Ok(())
 }
 
 /// Checks that an end is an element, with an anchor or not, or a whole point, and never both.
+/// An anchor alone lacks its element; beside any part of a point it is a stray.
 fn end(end: &End, field: &'static str) -> Result<(), Refusal> {
     let point = (end.x.is_some(), end.y.is_some());
     if end.id.is_some() {
@@ -212,7 +213,7 @@ fn end(end: &End, field: &'static str) -> Result<(), Refusal> {
         }
         return Ok(());
     }
-    if end.anchor.is_some() {
+    if end.anchor.is_some() && point != (false, false) {
         return Err(Refusal::on("unexpected_field", field));
     }
     if point != (true, true) {

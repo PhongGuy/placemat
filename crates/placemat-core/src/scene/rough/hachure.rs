@@ -59,16 +59,124 @@ fn zigzag<F: Coord>(polygon: &[Point2D<F>], o: &mut Options) -> Vec<Op<F>> {
 /// The zigzag's lines across `polygon`, `gap` apart (at least 0.1) at `angle` degrees.
 /// Each row's start is pushed off the edge, so every row is cut back to the polygon.
 fn zigzag_lines<F: Coord>(polygon: &[Point2D<F>], gap: F, angle: f32) -> Vec<Line<F>> {
-    rows(polygon, gap, angle)
-        .iter()
-        .flat_map(|l| clip(l, polygon))
-        .collect()
+    let rows = rows(polygon, gap, angle);
+    if rows.is_empty() {
+        return rows;
+    }
+    let edges = Edges::new(polygon, gap, angle);
+    rows.iter().flat_map(|l| clip(l, &edges)).collect()
 }
 
-/// The parts of `line` inside `polygon` (even-odd). The line is cut where it crosses an edge
+/// A closed polygon's edges, filed by where they lie across the zigzag's rows and by height, so
+/// cutting a row looks only at the edges near it: a large ellipse has thousands.
+struct Edges<F> {
+    all: Vec<(Point2D<F>, Point2D<F>)>,
+    /// The unit vector across the rows.
+    across: (f64, f64),
+    /// How far past a row's own reach to look, which rounding never spans.
+    slack: f64,
+    rows: Bands,
+    heights: Bands,
+}
+
+impl<F: Coord> Edges<F> {
+    /// The edges of `polygon`, to be cut by rows about `gap` apart at `angle` degrees.
+    fn new(polygon: &[Point2D<F>], gap: F, angle: f32) -> Self {
+        let ends = polygon.iter().cycle().skip(1);
+        let all: Vec<_> = polygon.iter().zip(ends).map(|(&a, &b)| (a, b)).collect();
+        let (sin, cos) = f64::from(angle).to_radians().sin_cos();
+        let across = (cos, -sin);
+        let spans = |of: &dyn Fn(Point2D<F>) -> f64| {
+            Bands::new(all.iter().map(|&(a, b)| ordered(of(a), of(b))).collect())
+        };
+        let rows = spans(&|p| along(p, across));
+        let heights = spans(&|p| p.y.into());
+        Self {
+            all,
+            across,
+            slack: gap.into() / 8.0,
+            rows,
+            heights,
+        }
+    }
+
+    /// Every edge `line` can cross, each once, and perhaps some it cannot.
+    fn near(&self, line: &Line<F>) -> impl Iterator<Item = (Point2D<F>, Point2D<F>)> {
+        let (lo, hi) = ordered(
+            along(line.start_point, self.across),
+            along(line.end_point, self.across),
+        );
+        let found = self.rows.meeting(lo - self.slack, hi + self.slack);
+        found.filter_map(|i| self.all.get(i).copied())
+    }
+
+    /// Every edge the level line at `y` crosses, each once, and perhaps some it does not.
+    fn level(&self, y: F) -> impl Iterator<Item = (Point2D<F>, Point2D<F>)> {
+        let found = self.heights.meeting(y.into(), y.into());
+        found.filter_map(|i| self.all.get(i).copied())
+    }
+}
+
+/// How far `p` lies along the unit vector `v`.
+fn along<F: Coord>(p: Point2D<F>, v: (f64, f64)) -> f64 {
+    p.x.into() * v.0 + p.y.into() * v.1
+}
+
+fn ordered(a: f64, b: f64) -> (f64, f64) {
+    (a.min(b), a.max(b))
+}
+
+/// Spans on a line, filed under equal bands of it, as many as there are spans.
+struct Bands {
+    lo: f64,
+    height: f64,
+    /// Each band's spans by index, with the first band the span is filed under.
+    bands: Vec<Vec<(usize, usize)>>,
+}
+
+impl Bands {
+    fn new(spans: Vec<(f64, f64)>) -> Self {
+        let lo = spans.iter().fold(f64::INFINITY, |m, s| m.min(s.0));
+        let hi = spans.iter().fold(f64::NEG_INFINITY, |m, s| m.max(s.1));
+        let mut filed = Self {
+            lo,
+            height: (hi - lo) / spans.len() as f64,
+            bands: vec![Vec::new(); spans.len()],
+        };
+        for (i, (from, to)) in spans.into_iter().enumerate() {
+            let (first, last) = (filed.band(from), filed.band(to));
+            for band in filed.bands.iter_mut().take(last + 1).skip(first) {
+                band.push((i, first));
+            }
+        }
+        filed
+    }
+
+    /// The band `v` falls in, the nearest one for a `v` past the ends. It never falls as `v`
+    /// rises, so spans that meet always share a band.
+    fn band(&self, v: f64) -> usize {
+        // The cast sends a NaN, from bands of no height, to the first band.
+        (((v - self.lo) / self.height) as usize).min(self.bands.len().saturating_sub(1))
+    }
+
+    /// The index of every span that meets `from..=to`, each once, and perhaps some near it.
+    fn meeting(&self, from: f64, to: f64) -> impl Iterator<Item = usize> {
+        let (first, last) = (self.band(from), self.band(to));
+        let bands = self.bands.iter().enumerate().take(last + 1).skip(first);
+        // A span filed under several of these bands counts in the first of them alone.
+        bands.flat_map(move |(at, band)| {
+            let new = band
+                .iter()
+                .filter(move |&&(_, start)| at == start.max(first));
+            new.map(|&(i, _)| i)
+        })
+    }
+}
+
+/// The parts of `line` inside the polygon of `edges` (even-odd). The line is cut where it crosses an edge
 /// away from its own ends, and each run of pieces whose midpoints lie inside is kept whole, so
 /// a line already inside comes back unchanged.
-fn clip<F: Coord>(line: &Line<F>, polygon: &[Point2D<F>]) -> Vec<Line<F>> {
+fn clip<F: Coord>(line: &Line<F>, edges: &Edges<F>) -> Vec<Line<F>> {
     let (s, e) = (line.start_point, line.end_point);
     let d = e - s;
     let len = d.length();
@@ -78,7 +186,7 @@ fn clip<F: Coord>(line: &Line<F>, polygon: &[Point2D<F>]) -> Vec<Line<F>> {
     // Crossings within a hair of an end are the end resting on the edge, not a cut.
     let near = F::of(f64::from(1e-4_f32)) / len;
     let mut cuts = vec![F::zero(), F::one()];
-    for (&a, &b) in polygon.iter().zip(polygon.iter().cycle().skip(1)) {
+    for (a, b) in edges.near(line) {
         let edge = b - a;
         let denom = d.cross(edge);
         if denom == F::zero() {
@@ -94,7 +202,7 @@ fn clip<F: Coord>(line: &Line<F>, polygon: &[Point2D<F>]) -> Vec<Line<F>> {
     let mut kept = Vec::new();
     let mut run: Option<F> = None;
     for (&t0, &t1) in cuts.iter().zip(cuts.iter().skip(1)) {
-        if contains(at((t0 + t1) / F::of(2.0)), polygon) {
+        if contains(at((t0 + t1) / F::of(2.0)), edges) {
             run.get_or_insert(t0);
         } else if let Some(from) = run.take() {
             kept.push(Line {
@@ -113,10 +221,10 @@ fn clip<F: Coord>(line: &Line<F>, polygon: &[Point2D<F>]) -> Vec<Line<F>> {
     kept
 }
 
-/// Whether `p` lies inside the closed `polygon`, by the even-odd rule.
-fn contains<F: Coord>(p: Point2D<F>, polygon: &[Point2D<F>]) -> bool {
+/// Whether `p` lies inside the polygon of `edges`, by the even-odd rule.
+fn contains<F: Coord>(p: Point2D<F>, edges: &Edges<F>) -> bool {
     let mut inside = false;
-    for (&a, &b) in polygon.iter().zip(polygon.iter().cycle().skip(1)) {
+    for (a, b) in edges.level(p.y) {
         if (a.y > p.y) != (b.y > p.y) && p.x < a.x + (p.y - a.y) * (b.x - a.x) / (b.y - a.y) {
             inside = !inside;
         }
@@ -253,7 +361,7 @@ fn straight<F: Coord>(mut polygon: Vec<Point2D<F>>, gap: F) -> Vec<Line<F>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{fill, lines, rows, zigzag_lines};
+    use super::{Bands, Edges, clip, fill, lines, rows, zigzag_lines};
     use roughr::Point2D;
     use roughr::geometry::Line;
 
@@ -407,6 +515,114 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    /// `n` points around an ellipse `w` by `h`, wobbling as a hand-drawn outline does.
+    fn wobbly(n: usize, w: f64, h: f64) -> Vec<Point2D<f64>> {
+        (0..n)
+            .map(|k| {
+                let t = std::f64::consts::TAU * k as f64 / n as f64;
+                let r = 1.0 + 0.002 * (17.0 * t).sin();
+                Point2D::new(w / 2.0 * (1.0 + r * t.cos()), h / 2.0 * (1.0 + r * t.sin()))
+            })
+            .collect()
+    }
+
+    /// Whether `l` crosses the segment from `a` to `b`, ends included, as `clip` decides it.
+    fn crosses<F: super::Coord>(l: &Line<F>, a: Point2D<F>, b: Point2D<F>) -> bool {
+        let (d, edge) = (l.end_point - l.start_point, b - a);
+        let denom = d.cross(edge);
+        let from = a - l.start_point;
+        let (t, u) = (from.cross(edge) / denom, from.cross(d) / denom);
+        let on = |v: F| v >= F::zero() && v <= F::one();
+        denom != F::zero() && on(t) && on(u)
+    }
+
+    /// `near` and `level` give every edge a full search finds, once each and as it is stored.
+    fn check_index<F: super::Coord>(name: &str, polygon: &[Point2D<F>], gap: F, angle: f32) {
+        let edges = Edges::new(polygon, gap, angle);
+        let count = |list: &[(Point2D<F>, Point2D<F>)], e: (Point2D<F>, Point2D<F>)| {
+            list.iter().filter(|&&n| n == e).count()
+        };
+        for l in &rows(polygon, gap, angle) {
+            let near: Vec<_> = edges.near(l).collect();
+            for &(a, b) in edges.all.iter().filter(|&&(a, b)| crosses(l, a, b)) {
+                assert_eq!(count(&near, (a, b)), 1, "{name} at {angle}: {l:?}");
+            }
+            let y = (l.start_point.y + l.end_point.y) / F::of(2.0);
+            let level: Vec<_> = edges.level(y).collect();
+            for &(a, b) in edges.all.iter().filter(|(a, b)| (a.y > y) != (b.y > y)) {
+                assert_eq!(count(&level, (a, b)), 1, "{name} at {angle}: level {y}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_edge_index_misses_and_repeats_no_edge() {
+        for angle in [-41.0, 49.0, 0.0, 90.0] {
+            for (name, polygon) in fill_polygons() {
+                check_index(name, &polygon, 10.0, angle);
+                check_index(name, &polygon, 0.4, angle);
+                check_index(name, &wide(&polygon), 10.0, angle);
+            }
+            for (w, h) in [(16_777_216.0, 16_777_216.0), (16_777_216.0, 40.0)] {
+                check_index("wobbly", &wobbly(700, w, h), w / 300.0, angle);
+            }
+        }
+    }
+
+    /// The index of `polygon` with every edge in one band, so a cut searches them all.
+    fn unindexed<F: super::Coord>(polygon: &[Point2D<F>], gap: F, angle: f32) -> Edges<F> {
+        let mut edges = Edges::new(polygon, gap, angle);
+        let one = |n| Bands {
+            lo: 0.0,
+            height: 1.0,
+            bands: vec![(0..n).map(|i| (i, 0)).collect()],
+        };
+        (edges.rows, edges.heights) = (one(edges.all.len()), one(edges.all.len()));
+        edges
+    }
+
+    #[test]
+    fn the_edge_index_cuts_every_row_as_a_full_search_does() {
+        for angle in [-41.0, 49.0, 0.0, 90.0] {
+            for (n, w, h) in [
+                (12, 60.0, 40.0),
+                (90, 4_000.0, 2_500.0),
+                (700, 16_777_216.0, 16_777_216.0),
+                (700, 16_777_216.0, 40.0),
+            ] {
+                let (polygon, gap) = (wobbly(n, w, h), w / 300.0);
+                let full = unindexed(&polygon, gap, angle);
+                let want: Vec<_> = rows(&polygon, gap, angle)
+                    .iter()
+                    .flat_map(|l| clip(l, &full))
+                    .map(|l| (l.start_point, l.end_point))
+                    .collect();
+                let got: Vec<_> = zigzag_lines(&polygon, gap, angle)
+                    .iter()
+                    .map(|l| (l.start_point, l.end_point))
+                    .collect();
+                // Rows further apart than a flat ellipse is high can miss it.
+                assert!(gap > h || !want.is_empty(), "{n} edges at {angle}: none");
+                assert_eq!(got, want, "{n} edges, {w} by {h} at {angle}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_zigzag_row_looks_at_few_edges_however_many_the_ellipse_has() {
+        for n in [500, 8_000] {
+            let polygon = wobbly(n, 1e7, 1e7);
+            let edges = Edges::new(&polygon, 5_000.0, -41.0);
+            let rows = rows(&polygon, 5_000.0, -41.0);
+            let looked: usize = rows
+                .iter()
+                .map(|l| edges.near(l).count() + edges.level(l.end_point.y).count())
+                .sum();
+            let mean = looked / rows.len();
+            assert!(mean <= 40, "{n} edges: {mean} looked at per row");
         }
     }
 

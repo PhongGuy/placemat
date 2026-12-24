@@ -28,7 +28,7 @@ use placemat_core::scene::{
 
 use crate::console;
 use crate::viewer::budget::{
-    CULL_PX, Cost, Grant, allocate, label_cost, stroke_curves, stroke_l1, whole,
+    CULL_PX, Cost, Grant, PathCost, Pools, label_cost, stroke_curves, stroke_l1, whole,
 };
 use crate::viewer::editor::{BoardEditor, ViewState};
 use crate::viewer::frame::{self, Item, Leaf};
@@ -445,13 +445,38 @@ impl Element for BoardElement {
     }
 }
 
+/// Whether the frame looked at an item's fill lines.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum FillLook {
+    /// None to look at, or the item is too small to paint them. Its costs are exact.
+    Absent,
+    /// Priced, and counted against the limit. Its costs are exact.
+    Looked { subpaths: u64 },
+    /// Not looked at: Full costs at least this, the rough sets without the fill.
+    Skipped { at_least: PathCost },
+}
+
+/// The prices of the sets one item could paint this frame.
+#[derive(Debug, PartialEq)]
+struct ItemPrices {
+    /// One price per rough set in paint order, empty when the item cannot paint at Full this
+    /// frame, a skipped fill included.
+    rough: Vec<Priced>,
+    /// One price per outline set in list order, empty for a dot.
+    outline: Vec<Priced>,
+    fill: FillLook,
+}
+
 /// A visible element with the detail and label the frame budget granted it.
 struct Planned<'a> {
     v: Visible<'a>,
     item: Item<'a>,
+    /// Its Full costs are a lower bound when `fill` was skipped, else exact.
     cost: Cost,
     grant: Grant,
-    /// Each of `v.geometry.rough`'s sets priced, empty when the item cannot paint at Full.
+    fill: FillLook,
+    /// Each of `v.geometry.rough`'s sets priced, empty when the item cannot paint at Full this
+    /// frame, a skipped fill included.
     rough: Vec<Priced>,
     /// Each of `v.geometry.outline`'s Stroke and Ink sets priced in outline order, empty when
     /// the item paints as a dot.
@@ -459,6 +484,16 @@ struct Planned<'a> {
 }
 
 impl Planned<'_> {
+    /// The cost it is granted on: `cost`, but with natural detail Simple when its fill was
+    /// skipped, so it is never offered Full on a lower bound.
+    fn offered(&self) -> Cost {
+        let mut cost = self.cost;
+        if matches!(self.fill, FillLook::Skipped { .. }) {
+            cost.natural = Detail::Simple;
+        }
+        cost
+    }
+
     /// The sets `paint::painted` chooses at the granted detail, as many as were priced.
     fn sets(&self) -> impl Iterator<Item = &OpSet> {
         let detail = self.grant.detail;
@@ -528,6 +563,12 @@ fn list_sets(g: &Geometry, list: List) -> &[OpSet] {
     }
 }
 
+/// `ops().len() / 2` over `lines`, saturating: each subpath is a move and a curve.
+fn subpaths_of(lines: &[OpSet]) -> u32 {
+    let counts = lines.iter().map(|s| s.ops().len() / 2);
+    u32::try_from(counts.fold(0, usize::saturating_add)).unwrap_or(u32::MAX)
+}
+
 /// One op set's estimated instance bytes and shade this frame.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Priced {
@@ -545,6 +586,16 @@ impl Priced {
     fn pattern(&self) -> Option<[f32; 2]> {
         (self.dash != [0.0; 2]).then_some(self.dash)
     }
+}
+
+/// What `sets` cost together, saturating.
+fn total(sets: &[Priced]) -> PathCost {
+    sets.iter().fold(PathCost::new(0, 0), |sum, p| {
+        PathCost::new(
+            sum.bytes.saturating_add(p.bytes),
+            sum.shade.saturating_add(p.shade),
+        )
+    })
 }
 
 /// Where the frame paints: the canvas as the camera sees it, and the device scale.
@@ -588,11 +639,12 @@ struct TagColours {
     bg: Hsla,
 }
 
-/// Culls the scene through the camera, prices each visible element and grants it what the
-/// frame budget allows, in paint order. `drag` is a move preview: the offset in world units
-/// and the selection it shifts. `hidden` are elements left out, as the original of a resize
-/// or a following arrow, whose drafts paint in their place. Each set is priced through
-/// `prices`, which walks it only the first time it is seen at this zoom.
+/// Culls the scene through the camera, then prices each visible element and grants it what is
+/// left of the frame budget, topmost first; returns them in paint order. `drag` is a move
+/// preview: the offset in world units and the selection it shifts. `hidden` are elements left
+/// out, as the original of a resize or a following arrow, whose drafts paint in their place.
+/// Each set is priced through `prices`, which walks it only the first time it is seen at this
+/// zoom.
 fn plan<'a>(
     scene: &'a Scene,
     board: &Board,
@@ -609,21 +661,22 @@ fn plan<'a>(
     let culled = frame::cull_moved(scene, view.camera, view.viewport, offset, moved);
     // One table serves every item's culled sets; its buffers survive from frame to frame.
     let mut culls = prices.take_culls();
-    let mut seen: Vec<Planned<'a>> = culled
-        .filter(|(v, _)| !hidden.contains(v.id))
+    let shown: Vec<_> = culled.filter(|(v, _)| !hidden.contains(v.id)).collect();
+    // Granting as it prices tells each item what the ones above it left, so a fill that could
+    // not be granted anyway is never walked.
+    let mut pools = Pools::default();
+    let mut seen: Vec<Planned<'a>> = shown
+        .into_iter()
+        .rev()
         .map(|(v, item)| {
             let natural = item.detail;
-            let (rough, outline) =
-                price_sets(&v, natural, || board.get(v.id), view, prices, &mut culls);
-            let sum = |sets: &[Priced], of: fn(&Priced) -> u64| {
-                sets.iter().map(of).fold(0, u64::saturating_add)
-            };
-            let (bytes, shade) = (|p: &Priced| p.bytes, |p: &Priced| p.shade);
+            let lookup = || board.get(v.id);
+            let priced = price_sets(&v, natural, lookup, view, prices, &mut culls, &mut pools);
             let simple: Vec<Priced> = v
                 .geometry
                 .outline
                 .iter()
-                .zip(&outline)
+                .zip(&priced.outline)
                 .filter(|(s, _)| paint::simple_paints(s.kind))
                 .map(|(_, p)| *p)
                 .collect();
@@ -633,36 +686,43 @@ fn plan<'a>(
                 .as_ref()
                 .filter(|l| label_px(l.world_size, view.camera.zoom).is_some())
                 .map_or(0, label_cost);
+            let full = match priced.fill {
+                FillLook::Skipped { at_least } => at_least,
+                FillLook::Absent | FillLook::Looked { .. } => total(&priced.rough),
+            };
+            let least = total(&simple);
             let cost = Cost::new(
                 natural,
-                sum(&rough, bytes),
-                sum(&simple, bytes),
+                full.bytes,
+                least.bytes,
                 glyphs,
-                sum(&rough, shade),
-                sum(&simple, shade),
+                full.shade,
+                least.shade,
             );
-            Planned {
+            let mut planned = Planned {
                 v,
                 item,
                 cost,
                 grant: Grant::new(Detail::Dot, false),
-                rough,
+                fill: priced.fill,
+                rough: priced.rough,
                 simple,
-            }
+            };
+            planned.grant = pools.grant(&planned.offered());
+            planned
         })
         .collect();
+    seen.reverse();
     prices.hold_culls(culls);
-    let costs: Vec<Cost> = seen.iter().map(|p| p.cost).collect();
-    for (p, grant) in seen.iter_mut().zip(allocate(&costs)) {
-        p.grant = grant;
-    }
     seen
 }
 
-/// Prices the sets an item at `natural` detail could paint: `rough` for Full, `outline` for
-/// Full or Simple; a dot prices nothing. `lookup` finds the element on the board, called at
-/// most once per call, when a list misses or a set first walks its records; so a frame whose
-/// lists all hit may still call it. Each culled set's kept subpaths go to `culls`.
+/// Prices the sets an item at `natural` detail could paint with what `pools` has left: `rough`
+/// for Full, `outline` for Full or Simple; a dot prices nothing. Its fill lines are skipped when
+/// the rough sets alone no longer fit or the frame has looked at its limit of fills, else counted
+/// in `pools`. `lookup` finds the element on the board, called at most once per call, when a list
+/// misses or a set first walks its records; so a frame whose lists all hit may still call it.
+/// Each culled set's kept subpaths go to `culls`.
 fn price_sets<'b>(
     v: &Visible<'_>,
     natural: Detail,
@@ -670,26 +730,47 @@ fn price_sets<'b>(
     view: View,
     prices: &mut PriceCache,
     culls: &mut Culls,
-) -> (Vec<Priced>, Vec<Priced>) {
+    pools: &mut Pools,
+) -> ItemPrices {
+    let mut item = ItemPrices {
+        rough: Vec::new(),
+        outline: Vec::new(),
+        fill: FillLook::Absent,
+    };
+    if !matches!(natural, Detail::Full | Detail::Simple) {
+        return item;
+    }
     // The lists of a Full item share the one lookup, which a hit on all of them never makes.
     let found = OnceCell::new();
     let element = || *found.get_or_init(&lookup);
-    let mut priced = |list, inside| cached_list(prices, list, v, element, view, inside, culls);
     // Whether the item lies inside the canvas is decided once here, so a dot pays nothing.
-    match natural {
-        Detail::Full => {
-            let inside = within(item_reach(v, view), clip_of(view));
-            // Fill lines paint first, so the joined prices pair with `geometry.rough` set for set.
-            let mut rough = priced(List::Fill, inside);
-            rough.extend(priced(List::Rough, inside));
-            (rough, priced(List::Outline, inside))
-        }
-        Detail::Simple => (
-            Vec::new(),
-            priced(List::Outline, within(item_reach(v, view), clip_of(view))),
-        ),
-        Detail::Dot | _ => (Vec::new(), Vec::new()),
+    let inside = within(item_reach(v, view), clip_of(view));
+    let mut priced =
+        |prices: &mut PriceCache, list| cached_list(prices, list, v, element, view, inside, culls);
+    item.outline = priced(prices, List::Outline);
+    if natural != Detail::Full {
+        return item;
     }
+    let mut rough = priced(prices, List::Rough);
+    let lines = list_sets(v.geometry, List::Fill);
+    if lines.is_empty() {
+        item.rough = rough;
+        return item;
+    }
+    // Full costs at least its rough sets, so when they alone do not fit the fill cannot matter.
+    let at_least = total(&rough);
+    if !pools.fits(at_least.bytes, at_least.shade) || !pools.may_look() {
+        item.fill = FillLook::Skipped { at_least };
+        return item;
+    }
+    // A cached fill counts too, so what a frame cuts does not depend on the frames before it.
+    let subpaths = u64::from(prices.fill_subpaths(v.rank, || subpaths_of(lines)));
+    pools.look(subpaths);
+    item.fill = FillLook::Looked { subpaths };
+    // Fill lines paint first, so the joined prices pair with `geometry.rough` set for set.
+    item.rough = priced(prices, List::Fill);
+    item.rough.append(&mut rough);
+    item
 }
 
 /// Prices every set of `list` of `v` in list order through `prices`. A miss walks every set
@@ -868,6 +949,8 @@ fn shape(
     let step = thin_step_of(set, stroke, zoom, view.scale);
     let ops = paint::thinned(drawn.ops(), step);
     let w = paint::walk(ops, at, view.camera, view.scale);
+    #[cfg(test)]
+    count_fill(set, &w);
     let dash = dash_of(painted, stroke, zoom, || w.len as f32);
     shape_of(&w, w.subpaths, painted, dash, view.scale)
 }
@@ -889,6 +972,8 @@ fn shape_parts(
     let step = thin_step_of(set, stroke, zoom, view.scale);
     let mut walks = Vec::new();
     let w = paint::walk_runs(drawn.ops(), step, at, view.camera, view.scale, &mut walks);
+    #[cfg(test)]
+    count_fill(set, &w);
     let dash = dash_of(painted, stroke, zoom, || w.len as f32);
     let (first_part, first_start) = (parts.len(), starts.len());
     for (start, part) in &walks {
@@ -984,7 +1069,7 @@ fn price(
     view: View,
     kept: Option<&[u32]>,
 ) -> Priced {
-    use crate::viewer::budget::{PathCost, path_cost};
+    use crate::viewer::budget::path_cost;
     let clip = clip_of(view);
     let painted = painted_ops(set, spine, stroke, origin, view.camera.zoom);
     let dash = walked_dash(set, stroke, painted, view.camera, view.scale);
@@ -1446,6 +1531,16 @@ thread_local! {
     static DASH_WALKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// How many ops traces and dash-length walks have read on this thread.
     static OPS_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// How many fill subpaths `shape` and `shape_parts` have walked on this thread.
+    static FILL_WALKED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Counts `w`, a walk of `set`, into `FILL_WALKED` when `set` is fill lines.
+#[cfg(test)]
+fn count_fill(set: &OpSet, w: &paint::Walk) {
+    if set.kind == SetKind::Sketch {
+        FILL_WALKED.with(|n| n.set(n.get() + w.subpaths));
+    }
 }
 
 /// `ops` as they are read, counted into `OPS_READ` under test.
@@ -1859,13 +1954,14 @@ mod tests {
     use placemat_core::scene::{HAIRLINE_PX, LabelLine, ink_thin};
 
     use super::board_util::{
-        all_kinds_board, extremes_board, hachured_box, limits_board, stacked_hachure_board,
-        stacked_hachure_boxes,
+        all_kinds_board, cross_hatched_boxes, extremes_board, hachured_box, limits_board,
+        stacked_hachure_board, stacked_hachure_boxes,
     };
     use super::*;
     use crate::theme::THEME_JSON;
     use crate::viewer::budget::{
-        GLYPHS_MAX, PATH_BYTES_MAX, SHADE_MAX, SHADE_SOLO_MAX, allocate_within, path_cost_near,
+        FILL_SUBPATHS_MAX, GLYPHS_MAX, PATH_BYTES_MAX, SHADE_MAX, SHADE_SOLO_MAX, allocate_within,
+        path_cost_near,
     };
     use crate::viewer::measure::{HAND_FACE, PLAIN_FACE};
     use crate::viewer::prices::{L1_EPS, Record};
@@ -1948,9 +2044,10 @@ mod tests {
     }
 
     /// `planned` re-granted by the glyph and byte pools alone, so the byte-pool checks keep
-    /// measuring the byte price whatever the shade pool cuts.
+    /// measuring the byte price whatever the shade pool cuts. A skipped fill has no
+    /// byte price, so its item is offered what the frame offered it.
     fn byte_only(mut planned: Vec<Planned<'_>>) -> Vec<Planned<'_>> {
-        let costs: Vec<Cost> = planned.iter().map(|p| p.cost).collect();
+        let costs: Vec<Cost> = planned.iter().map(Planned::offered).collect();
         let grants = allocate_within(&costs, GLYPHS_MAX, PATH_BYTES_MAX, u64::MAX);
         for (p, g) in planned.iter_mut().zip(grants) {
             p.grant = g;
@@ -3106,14 +3203,30 @@ mod tests {
             .sum();
         assert!(glyphs <= GLYPHS_MAX, "{name}: {glyphs} glyphs granted");
         let (mut bytes, mut shade) = (PATH_BYTES_MAX, SHADE_MAX);
-        let mut solo = true;
+        let (mut solo, mut looked) = (true, 0_u64);
         for p in planned.iter().rev() {
             let left = if solo {
                 shade.max(SHADE_SOLO_MAX)
             } else {
                 shade
             };
+            // Past the fill limit Full is not offered, so only then may it go though it fits.
+            let may_look = looked < FILL_SUBPATHS_MAX;
+            match p.fill {
+                FillLook::Absent => {}
+                FillLook::Looked { subpaths } => {
+                    assert!(may_look, "{name} {}: looked past the limit", p.item.id);
+                    looked += subpaths;
+                }
+                FillLook::Skipped { at_least } => assert!(
+                    !may_look || at_least.bytes > bytes || at_least.shade > left,
+                    "{name} {}: skipped a fill whose outline fits",
+                    p.item.id
+                ),
+            }
+            let limited = matches!(p.fill, FillLook::Skipped { .. }) && !may_look;
             let up = match (p.cost.natural, p.grant.detail) {
+                (Detail::Full, Detail::Simple) if limited => None,
                 (Detail::Full, Detail::Simple) => Some((p.cost.full, p.cost.full_shade)),
                 (Detail::Full | Detail::Simple, Detail::Dot) => {
                     Some((p.cost.simple, p.cost.simple_shade))
@@ -5844,20 +5957,36 @@ mod tests {
                 board.get(v.id)
             };
             let mut culls = Culls::default();
-            let miss = price_sets(&v, Detail::Full, lookup, view, &mut prices, &mut culls);
+            let miss = price_sets(
+                &v,
+                Detail::Full,
+                lookup,
+                view,
+                &mut prices,
+                &mut culls,
+                &mut Pools::default(),
+            );
             assert_eq!(lookups.get(), 1, "both lists of a miss share one lookup");
             let mut again = Culls::default();
-            let hit = price_sets(&v, Detail::Full, lookup, view, &mut prices, &mut again);
+            let hit = price_sets(
+                &v,
+                Detail::Full,
+                lookup,
+                view,
+                &mut prices,
+                &mut again,
+                &mut Pools::default(),
+            );
             assert_eq!(lookups.get(), 1, "a hit does not look the element up");
             assert_eq!(hit, miss, "the hit reads back the miss");
             assert_eq!(again, culls, "the hit keeps what the miss kept");
             assert_eq!(
-                miss.0.len(),
+                miss.rough.len(),
                 v.geometry.rough.len(),
                 "every rough set priced"
             );
             assert_eq!(
-                miss.1.len(),
+                miss.outline.len(),
                 v.geometry.outline.len(),
                 "every outline set priced"
             );
@@ -6601,5 +6730,104 @@ mod tests {
         );
         p.grant.detail = Detail::Simple;
         assert_eq!(slots(p), [(SetKind::Stroke, (0, List::Outline, 0))]);
+    }
+
+    /// The subpaths of each fill `planned` looked at, topmost first.
+    fn looked(planned: &[Planned<'_>]) -> Vec<u64> {
+        let fills = planned.iter().rev().filter_map(|p| match p.fill {
+            FillLook::Looked { subpaths } => Some(subpaths),
+            FillLook::Absent | FillLook::Skipped { .. } => None,
+        });
+        fills.collect()
+    }
+
+    /// Plans one frame and returns it with the fill subpaths it walked, record walks included.
+    fn plan_counted<'a>(
+        scene: &'a Scene,
+        board: &Board,
+        view: View,
+        prices: &mut PriceCache,
+    ) -> (Vec<Planned<'a>>, u64) {
+        let before = FILL_WALKED.with(std::cell::Cell::get);
+        let planned = plan(scene, board, view, None, &BTreeSet::new(), prices);
+        (planned, FILL_WALKED.with(std::cell::Cell::get) - before)
+    }
+
+    /// The fitted view zoomed in `times` about the canvas centre.
+    fn fit_times(scene: &Scene, times: f64) -> View {
+        let mut view = fitted(scene);
+        view.camera
+            .zoom_about((VIEWPORT.0 / 2.0, VIEWPORT.1 / 2.0), times);
+        view
+    }
+
+    /// The subpaths of one 4,000-unit cross-hatched box's fill.
+    const BOX_SUBPATHS: u64 = 5_644;
+    /// The fewest such boxes that tell a frame stopped at the limit from one that reads them all.
+    const BOXES: usize = 14;
+
+    #[test]
+    fn a_fills_subpaths_are_counted_without_a_walk() {
+        let boards = [
+            ("all kinds", all_kinds_board()),
+            ("extremes", extremes_board()),
+            ("stack", cross_hatched_boxes(1, 4000)),
+        ];
+        let mut counted = 0;
+        for (name, board) in &boards {
+            let scene = Scene::build(board, &MEASURE);
+            for v in scene.visible(scene.bounds().unwrap()) {
+                let lines = list_sets(v.geometry, List::Fill);
+                let moves = lines
+                    .iter()
+                    .flat_map(OpSet::ops)
+                    .filter(|op| matches!(op, Op::Move(..)))
+                    .count();
+                assert_eq!(subpaths_of(lines) as usize, moves, "{name} {}", v.id);
+                counted += moves;
+            }
+        }
+        assert!(counted as u64 > BOX_SUBPATHS, "some fill was counted");
+    }
+
+    #[test]
+    fn stacked_boxes_at_fit_look_at_one_fill() {
+        let board = cross_hatched_boxes(BOXES, 4000);
+        let scene = Scene::build(&board, &MEASURE);
+        let view = fitted(&scene);
+        let (planned, walked) = plan_counted(&scene, &board, view, &mut PriceCache::default());
+        assert_eq!(planned.len(), BOXES);
+        // The top box takes the solo slot, so no outline under it fits the shade left.
+        assert_eq!(looked(&planned), [BOX_SUBPATHS]);
+        assert_eq!(walked, BOX_SUBPATHS, "no other fill was walked");
+        let top = planned.last().unwrap();
+        assert!(whole(&top.cost, &top.grant), "{:?}", top.grant);
+        for p in &planned[..BOXES - 1] {
+            assert!(matches!(p.fill, FillLook::Skipped { .. }), "{:?}", p.fill);
+            assert!(p.rough.is_empty(), "nothing to paint at Full");
+        }
+        assert_the_rule("stack at fit", &planned);
+    }
+
+    #[test]
+    fn stacked_boxes_zoomed_in_stop_at_the_fill_limit() {
+        let board = cross_hatched_boxes(BOXES, 4000);
+        let scene = Scene::build(&board, &MEASURE);
+        let view = fit_times(&scene, 4.0);
+        let (planned, walked) = plan_counted(&scene, &board, view, &mut PriceCache::default());
+        // Twelve boxes stay under the limit, so the thirteenth is the last looked at.
+        assert_eq!(looked(&planned), [BOX_SUBPATHS; 13]);
+        assert_eq!(walked, 13 * BOX_SUBPATHS);
+        let bottom = &planned[0];
+        let FillLook::Skipped { at_least } = bottom.fill else {
+            panic!("the bottom fill was looked at");
+        };
+        assert_eq!(at_least, PathCost::new(0, 0), "its outline is off canvas");
+        assert_ne!(
+            bottom.grant.detail,
+            Detail::Full,
+            "a lower bound that fits is never granted Full"
+        );
+        assert_the_rule("stack at 4x fit", &planned);
     }
 }

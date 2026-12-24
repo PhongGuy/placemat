@@ -23,6 +23,10 @@ pub const SHADE_MAX: u64 = 1 << 29;
 // The largest cap measured, not a limit: one-shape frames met the GPU target at it; see docs/research/2026-12-15-shade-calibration.md.
 pub const SHADE_SOLO_MAX: u64 = 1 << 33;
 
+/// The fill subpaths one frame looks at before it looks at no further fill.
+// Keeps the worst stacked boards interactive and cost no ordinary view a fill; see docs/research/2026-12-24-fill-limit-probe.md.
+pub const FILL_SUBPATHS_MAX: u64 = 70_000;
+
 /// Glyph slots one tag's background quad is charged: two 112-byte sprites hold a 160-byte quad.
 pub const QUAD_GLYPHS: usize = 2;
 
@@ -475,6 +479,8 @@ pub struct Pools {
     solo_max: u64,
     /// Whether no item has been granted shade yet, so the next may take up to `solo_max`.
     solo: bool,
+    /// Subpaths of the fills looked at so far.
+    looked: u64,
 }
 
 impl Default for Pools {
@@ -494,6 +500,7 @@ impl Pools {
             shade: shade_max,
             solo_max,
             solo: true,
+            looked: 0,
         }
     }
 
@@ -507,6 +514,16 @@ impl Pools {
             self.shade
         };
         bytes <= self.bytes && shade <= limit
+    }
+
+    /// Whether the fills looked at so far total less than [`FILL_SUBPATHS_MAX`].
+    pub fn may_look(&self) -> bool {
+        self.looked < FILL_SUBPATHS_MAX
+    }
+
+    /// Counts a fill of `subpaths` as looked at, granted or not, saturating.
+    pub fn look(&mut self, subpaths: u64) {
+        self.looked = self.looked.saturating_add(subpaths);
     }
 
     /// Grants the next item down and takes its cost from the pools.
@@ -1423,5 +1440,21 @@ mod tests {
         let label = |glyphs| Pools::default().grant(&Cost::new(Detail::Full, 0, 0, glyphs, 0, 0));
         assert!(label(GLYPHS_MAX).label);
         assert!(!label(GLYPHS_MAX + 1).label);
+    }
+
+    #[test]
+    fn a_frame_looks_at_fills_until_they_total_the_limit() {
+        let mut left = Pools::default();
+        assert!(left.may_look(), "a fresh frame may look");
+        left.look(FILL_SUBPATHS_MAX - 1);
+        assert!(left.may_look(), "one under the limit still looks");
+        left.look(1);
+        assert!(!left.may_look(), "at the limit it stops");
+        left.look(u64::MAX);
+        assert!(!left.may_look(), "the total saturates");
+        assert!(
+            left.fits(PATH_BYTES_MAX, SHADE_SOLO_MAX),
+            "looking takes nothing from the other pools"
+        );
     }
 }

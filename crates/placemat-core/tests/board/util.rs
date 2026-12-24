@@ -402,3 +402,21 @@ pub fn extremes_board() -> Board {
     }
     b
 }
+
+/// `count` cross-hatched boxes `side` units square, stroke 1, stacked at the origin: at 4,000
+/// units each fill is 5,644 subpaths.
+pub fn cross_hatched_boxes(count: usize, side: i32) -> Board {
+    let mut b = Board::new();
+    for i in 0..count {
+        let mut e = hachured(&format!("c{i:05}"), 1 + i as u32, side);
+        if let Kind::Rect(body) = &mut e.kind {
+            body.fill = Fill::Colour {
+                colour: Colour::rgb(0xa5, 0xd8, 0xff),
+                style: FillStyle::CrossHatch,
+            };
+        }
+        (e.stroke.width, e.stroke.dash) = (10, Dash::Solid);
+        b.insert(e).unwrap();
+    }
+    b
+}

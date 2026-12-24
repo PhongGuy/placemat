@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use placemat_core::board::{Board, Dash, FillStyle, load};
-use placemat_core::scene::{Scene, SetKind, TextMeasure};
+use placemat_core::scene::{FillKey, OpSet, Rect, Scene, SetKind, TextMeasure};
 
 use crate::util::{STUB, arrow, everything, id, rect, rows, shaped, z};
 use crate::worst;
@@ -126,4 +126,57 @@ fn dependents_draft_the_same_arrows_from_outline_and_full_scenes() {
     let full = Scene::build(&before, &STUB).dependents(&before, std::slice::from_ref(&h), &STUB);
     assert_eq!(outline.len(), 1, "{outline:?}");
     assert_eq!(outline, full);
+}
+
+/// Each element's fill lines as `scene` holds them in its geometry.
+fn held_fills(scene: &Scene) -> Vec<Option<OpSet>> {
+    let first = |v: placemat_core::scene::Visible<'_>| v.geometry.rough.first().cloned();
+    let fills = scene.visible(everything()).map(first);
+    fills
+        .map(|s| s.filter(|s| s.kind == SetKind::Sketch))
+        .collect()
+}
+
+fn keys(scene: &Scene) -> Vec<Option<FillKey>> {
+    scene.visible(everything()).map(|v| v.fill).collect()
+}
+
+#[test]
+fn an_outline_scene_names_every_fill_it_left_out_and_a_full_scene_none() {
+    let mut built = 0;
+    let worst = [(PathBuf::from("hatched"), worst::hatched(3))];
+    for (path, board) in fixtures().into_iter().chain(worst) {
+        let name = path.display();
+        let (outline, full) = (Scene::outline(&board, &STUB), Scene::build(&board, &STUB));
+        assert!(keys(&full).iter().all(Option::is_none), "{name}: full");
+        let (keys, fills) = (keys(&outline), held_fills(&full));
+        assert_eq!(keys.len(), fills.len(), "{name}");
+        for (i, (key, fill)) in keys.iter().zip(fills).enumerate() {
+            // Not `assert_eq`, which would print both sets.
+            assert!(
+                key.as_ref().and_then(FillKey::build) == fill,
+                "{name}: element {i}"
+            );
+            built += usize::from(key.is_some());
+        }
+    }
+    assert!(built > 1000, "only {built} fills compared");
+}
+
+#[test]
+fn a_moved_and_an_undone_box_keep_their_fill_key_in_an_outline_scene() {
+    let (before, after) = (linked((0, 0)), linked((40, 500)));
+    let mut scene = Scene::outline(&before, &STUB);
+    let first = keys(&scene);
+    assert_eq!(first.iter().flatten().count(), 1, "only the hatched box");
+    scene.invalidate(&after, &STUB, &id("h"));
+    assert_eq!(keys(&scene), first, "moved");
+    scene.invalidate(&before, &STUB, &id("h"));
+    assert_eq!(keys(&scene), first, "undone");
+    let near = Rect::new(-1e3, -1e3, 1e3, 1e3);
+    let shifted: Vec<_> = scene
+        .visible_moved(near, (9.0, 9.0), |_| true)
+        .map(|v| v.fill)
+        .collect();
+    assert_eq!(shifted, first, "a move preview names it too");
 }

@@ -6,7 +6,7 @@ use super::coord::{Coord, PRECISE_EXTENT, Precision, local_extent};
 use super::fill::guarded_set;
 use super::{
     Built, Depth, FillKey, Style, arrow, build, checked, guarded, hachure_gap, has_fill_lines,
-    options, path, points, resolve, tips,
+    left_out, options, path, points, resolve, tips,
 };
 use crate::board::{
     Anchor, Arrow, ArrowEnd, Board, Boxed, COORD_MAX, Colour, Dash, Element, ElementId, Fill,
@@ -2210,4 +2210,20 @@ fn a_fill_that_panics_or_is_not_finite_builds_nothing() {
     assert_eq!(guarded_set(|| panic!("a roughr bug")), None);
     assert_eq!(guarded_set(|| lines(f64::NAN)), None);
     assert_eq!(guarded_set(|| lines(f64::INFINITY)), None);
+}
+
+#[test]
+fn a_fallback_box_left_no_fill_out_though_its_key_still_builds_lines() {
+    let e = el(
+        7,
+        Kind::Rect(boxed((0, 0), (200, 100), Some(FillStyle::Hachure))),
+    );
+    let key = FillKey::of(&e).unwrap();
+    assert!(key.build().is_some());
+    let drawn = build(&e, &Board::new(), &STUB, Depth::Outline).geometry;
+    let fallback = guarded(|| panic!("a roughr bug"), 200.0, 100.0);
+    assert!(fallback.fallback);
+    assert_eq!(left_out(&e, &drawn, Depth::Outline), Some(key));
+    assert_eq!(left_out(&e, &fallback, Depth::Outline), None);
+    assert_eq!(left_out(&e, &drawn, Depth::Full), None);
 }

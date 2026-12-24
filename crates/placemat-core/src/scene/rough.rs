@@ -75,6 +75,8 @@ pub(crate) struct Built {
     pub(crate) origin: (f64, f64),
     pub(crate) bounds: Rect,
     pub(crate) geometry: Geometry,
+    /// What builds the fill lines `geometry` lacks; None when it lacks none.
+    pub(crate) fill: Option<FillKey>,
 }
 
 /// The most hachure lines a fill may hold across its extent.
@@ -222,8 +224,18 @@ pub(crate) fn build(
     Built {
         origin,
         bounds,
+        fill: left_out(e, &geometry, depth),
         geometry,
     }
+}
+
+/// The key of the fill lines a build of `e` at `depth` left out of `geometry`. A fallback box
+/// stands in for the whole shape, so it left none out.
+fn left_out(e: &Element, geometry: &Geometry, depth: Depth) -> Option<FillKey> {
+    if depth == Depth::Full || geometry.fallback {
+        return None;
+    }
+    FillKey::of(e)
 }
 
 /// The size share of the fill-line margin, per unit of the box's larger side: room for the
@@ -344,6 +356,7 @@ fn text(t: &Text, measure: &dyn TextMeasure) -> Built {
             )),
             ..Geometry::default()
         },
+        fill: None,
     }
 }
 

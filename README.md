@@ -78,7 +78,7 @@ On Linux, macOS and Windows, a path is resolved and checked, then opened from th
 
 Limits of that protection:
 
-- A program that moves files around in the folder while the server runs can still make it read a hidden (dot) folder inside the served folder. On Linux and Windows it cannot make it follow a link outside. A hard link is not such a link: one in the folder to a file outside is read as an ordinary file.
+- A program that moves files around in the folder while the server runs can still make it read a hidden (dot) folder inside the served folder. On Linux and Windows it cannot make it read a file or list a board outside through a link. A hard link is not such a link: one in the folder to a file outside is read as an ordinary file.
 - On Windows, a file or folder that shows as a reparse point, such as one made by Windows Server data deduplication, the Projected File System or a Windows container layer, is not read or listed: Placemat cannot tell such a file from a link without trusting the program behind it.
 - On Linux and macOS, a board inside a folder the server can enter but not list answers `load_failed` with class `io`.
 

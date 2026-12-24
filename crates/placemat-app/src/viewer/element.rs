@@ -4238,7 +4238,11 @@ mod tests {
              build feed bin append total plan-hit cull cached rekey, median ms [max]"
         );
         for (name, board) in &boards {
-            let scene = Scene::build(board, &MEASURE);
+            // What the app opens: an outline scene with its topmost fills built.
+            let scene = Scene::outline(board, &MEASURE);
+            let mut fills = FillStore::prebuilt(&scene, crate::viewer::fills::PREBUILD_MAX_BYTES);
+            // The subpath rows count every fill, which only a full scene holds.
+            let full = Scene::build(board, &MEASURE);
             let views = if *name == "limits" {
                 vec![FIT, ZOOM_ON_ELEMENT]
             } else if *name == "extremes" || *name == "stacked" {
@@ -4269,7 +4273,7 @@ mod tests {
                     let mut counts = [0_usize; 5];
                     // One untimed plan warms the cache the hit column reuses across pans.
                     let mut warm = PriceCache::default();
-                    plan(&scene, board, view, None, &BTreeSet::new(), &mut warm);
+                    plan_built(&scene, board, view, &mut warm, &mut fills);
                     // The miss column re-keys one long-lived cache: its zoom alternates by one
                     // ulp, which changes the key and nothing a frame draws.
                     let mut cold = PriceCache::default();
@@ -4294,8 +4298,7 @@ mod tests {
                         assert_ne!(last, Some(bits), "each miss frame re-keys the cache");
                         last = Some(bits);
                         let start = Instant::now();
-                        let planned =
-                            plan(&scene, board, missed, None, &BTreeSet::new(), &mut cold);
+                        let planned = plan_built(&scene, board, missed, &mut cold, &mut fills).0;
                         t[0].push(ms(start));
                         let culls = cold.culls();
                         let painting = || {
@@ -4375,13 +4378,8 @@ mod tests {
                         let n = t[0].len() - 1;
                         t[5].push(t[0][n] + t[1][n] + t[3][n] + t[4][n]);
                         let start = Instant::now();
-                        std::hint::black_box(plan(
-                            &scene,
-                            board,
-                            view,
-                            None,
-                            &BTreeSet::new(),
-                            &mut warm,
+                        std::hint::black_box(plan_built(
+                            &scene, board, view, &mut warm, &mut fills,
                         ));
                         t[6].push(ms(start));
                         // The cull alone, its items kept and dropped as `plan` keeps them, so
@@ -4452,7 +4450,7 @@ mod tests {
                     // Subpaths per set over the whole board at this view, for the record memory bound.
                     let mut subpaths = Vec::new();
                     let mut parts = Vec::new();
-                    for v in scene.visible(scene.bounds().unwrap()) {
+                    for v in full.visible(full.bounds().unwrap()) {
                         let Some(e) = board.get(v.id) else { continue };
                         for set in v.geometry.rough.iter().chain(&v.geometry.outline) {
                             parts.clear();
@@ -4483,7 +4481,7 @@ mod tests {
                     );
                     // What the plan grants at this view, and for each culled set its whole-box
                     // shade beside the union price it was granted at.
-                    let planned = plan(&scene, board, view, None, &BTreeSet::new(), &mut warm);
+                    let planned = plan_built(&scene, board, view, &mut warm, &mut fills).0;
                     let dots = planned
                         .iter()
                         .filter(|p| matches!(p.grant.detail, Detail::Dot))
@@ -7531,6 +7529,120 @@ mod tests {
                     .rough),
                 "{name}: paints the full build's sets"
             );
+        }
+    }
+
+    /// Opening and the coldest frames of heavy and dense boards with fills built on demand, in
+    /// release: the outline scene, the prebuild, then the worst plan of a fit, zoomed or panned
+    /// view with an empty store.
+    #[test]
+    #[ignore = "a timing table, not a check; run in release"]
+    fn bench_fills_on_demand() {
+        use placemat_core::board::{Boxed, Kind, Point as At, Size as Side, ZKey};
+        let ms = |t: Instant| t.elapsed().as_secs_f64() * 1e3;
+        let restyled = |board: Board, edit: &dyn Fn(&mut BoardItem)| {
+            let mut out = Board::new();
+            for e in board.elements() {
+                let mut e = e.clone();
+                edit(&mut e);
+                out.insert(e).unwrap();
+            }
+            out
+        };
+        let thin = |e: &mut BoardItem| e.stroke.width = 1;
+        let ellipse = |e: &mut BoardItem| {
+            if let Kind::Rect(b) = &e.kind {
+                e.kind = Kind::Ellipse(b.clone());
+            }
+        };
+        // `count` cross-hatched boxes and ellipses of 100 to 400 units on a 450-unit pitch.
+        let dense = |count: usize| {
+            let mut board = Board::new();
+            let across = (count as f64).sqrt().ceil() as i32;
+            for (i, e) in (0..).zip(cross_hatched_boxes(count, 100).elements()) {
+                let mut e = e.clone();
+                let side = |k: i32| 100 + (i * k) % 301;
+                let mut b = Boxed::new(
+                    At::new(i % across * 450, i / across * 450),
+                    Side::new(side(37), side(91)),
+                );
+                if let Kind::Rect(old) = &e.kind {
+                    b.fill = old.fill;
+                }
+                e.z = ZKey::new("a1").unwrap();
+                e.kind = if i % 2 == 0 {
+                    Kind::Rect(b)
+                } else {
+                    Kind::Ellipse(b)
+                };
+                board.insert(e).unwrap();
+            }
+            board
+        };
+        let stack = |count| cross_hatched_boxes(count, 4000);
+        let boards = [
+            ("1,000 stack, stroke 1", stack(1_000)),
+            ("1,000 stack, stroke 0.1", restyled(stack(1_000), &thin)),
+            ("10,000 stack, stroke 1", stack(10_000)),
+            ("10,000 stack, stroke 0.1", restyled(stack(10_000), &thin)),
+            ("1,000 ellipses, stroke 1", restyled(stack(1_000), &ellipse)),
+            (
+                "10,000 ellipses, stroke 1",
+                restyled(stack(10_000), &ellipse),
+            ),
+            ("1,000 dense", dense(1_000)),
+            ("3,000 dense", dense(3_000)),
+            ("10,000 dense", dense(10_000)),
+            ("grid-10000", grid("grid-10000.board")),
+        ];
+        for (name, board) in &boards {
+            let start = Instant::now();
+            let scene = Scene::outline(board, &MEASURE);
+            let outline = ms(start);
+            let start = Instant::now();
+            let ready = FillStore::prebuilt(&scene, crate::viewer::fills::PREBUILD_MAX_BYTES);
+            let prebuild = ms(start);
+            let mut opened = ready.clone();
+            let start = Instant::now();
+            plan_built(
+                &scene,
+                board,
+                fitted(&scene),
+                &mut PriceCache::default(),
+                &mut opened,
+            );
+            let first = ms(start);
+            println!(
+                "FILLS {name} | outline {outline:.1} ms, prebuild {prebuild:.1} ms {:.1} MiB, \
+                 first plan {first:.1} ms building {}",
+                ready.bytes() as f64 / f64::from(1 << 20),
+                opened.built().1 - ready.built().1
+            );
+            for times in [1.0, 2.0, 4.0, 8.0, 1e3] {
+                let mut view = fit_times(&scene, times);
+                let mut frames = Vec::new();
+                for _ in 0..5 {
+                    let (mut prices, mut fills) = (PriceCache::default(), FillStore::default());
+                    let start = Instant::now();
+                    let (_, built) = plan_built(&scene, board, view, &mut prices, &mut fills);
+                    frames.push((ms(start), built.1));
+                }
+                frames.sort_by(|a, b| a.0.total_cmp(&b.0));
+                let (cold, built) = frames[2];
+                let (mut prices, mut fills) = (PriceCache::default(), FillStore::default());
+                let mut pan = 0.0_f64;
+                plan_built(&scene, board, view, &mut prices, &mut fills);
+                for _ in 0..8 {
+                    view.camera.pan(60.0, 0.0);
+                    let start = Instant::now();
+                    plan_built(&scene, board, view, &mut prices, &mut fills);
+                    pan = pan.max(ms(start));
+                }
+                println!(
+                    "FILLS {name} {times}x fit | cold {cold:.1} ms building {built}, worst pan \
+                     {pan:.1} ms"
+                );
+            }
         }
     }
 }

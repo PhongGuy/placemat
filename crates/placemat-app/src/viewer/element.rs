@@ -2147,7 +2147,10 @@ mod tests {
         let view = at_max_zoom(&scene);
         let clip = clip_of(view);
         let mut prices = PriceCache::default();
-        plan(&scene, &board, view, None, &BTreeSet::new(), &mut prices);
+        // The fills the frame skipped are priced too, so their entries are compared as well.
+        for p in plan(&scene, &board, view, None, &BTreeSet::new(), &mut prices) {
+            price_skipped(&p, &board, view, &mut prices);
+        }
         assert_eq!(prices.walked(), 0, "every crossing set walked at fill");
         let (mut compared, mut crossing) = (0, 0);
         for v in scene.visible(view.camera.view(view.viewport)) {
@@ -3770,6 +3773,37 @@ mod tests {
         (bytes, e1_of(&paints, &tiles))
     }
 
+    /// The prices of `p`'s rough sets when the frame skipped its fill, and the table their kept
+    /// lists sit in: `p` priced alone through `prices` against whole pools. None when the plan
+    /// priced every set itself.
+    fn price_skipped(
+        p: &Planned<'_>,
+        board: &Board,
+        view: View,
+        prices: &mut PriceCache,
+    ) -> Option<(Vec<Priced>, Culls)> {
+        if !matches!(p.fill, FillLook::Skipped { .. }) {
+            return None;
+        }
+        let (mut culls, mut pools) = (Culls::default(), Pools::default());
+        let lookup = || board.get(p.v.id);
+        let alone = price_sets(
+            &p.v,
+            p.cost.natural,
+            lookup,
+            view,
+            prices,
+            &mut culls,
+            &mut pools,
+        );
+        assert!(
+            matches!(alone.fill, FillLook::Looked { .. }),
+            "{}: its fill is skipped even alone",
+            p.v.id
+        );
+        Some((alone.rough, culls))
+    }
+
     /// Bins every set of `board` in `view` and checks its bytes and shade against GPUI's. A
     /// Full item is binned at Simple too, since the allocator can step it down to those sets.
     fn bin_frame(name: &str, scene: &Scene, board: &Board, view: View) -> Binned {
@@ -3783,14 +3817,23 @@ mod tests {
                 Detail::Full => Some(Detail::Simple),
                 Detail::Simple | Detail::Dot | _ => None,
             };
+            // A skipped fill could still be granted in another frame, so it is binned all the same.
+            let alone = price_skipped(&p, board, view, &mut PriceCache::default());
             let mut item_shade = 0.0;
             for detail in std::iter::once(p.cost.natural).chain(step_down) {
-                // Each detail's sets pair with the prices the plan cached for that detail.
-                let cached: &[Priced] = match detail {
-                    Detail::Full => &p.rough,
-                    Detail::Simple => &p.simple,
-                    Detail::Dot | _ => &[],
+                // Each detail's sets pair with the prices cached for that detail.
+                let (cached, culls): (&[Priced], &Culls) = match (detail, &alone) {
+                    (Detail::Full, Some((rough, culls))) => (rough, culls),
+                    (Detail::Full, None) => (&p.rough, prices.culls()),
+                    (Detail::Simple, _) => (&p.simple, prices.culls()),
+                    (Detail::Dot | _, _) => (&[], prices.culls()),
                 };
+                assert_eq!(
+                    cached.len(),
+                    paint::painted(p.v.geometry, detail).count(),
+                    "{name} {} {detail:?}: every set is binned",
+                    p.item.id
+                );
                 let granted = detail == p.grant.detail;
                 for (set, cached) in paint::painted(p.v.geometry, detail).zip(cached) {
                     let estimate = price(
@@ -3799,7 +3842,7 @@ mod tests {
                         &e.stroke,
                         p.v.origin,
                         view,
-                        prices.culls().kept(cached.culled),
+                        culls.kept(cached.culled),
                     );
                     let built = path_kept(
                         set,
@@ -3809,7 +3852,7 @@ mod tests {
                         view.camera,
                         (0.0, 0.0),
                         view.scale,
-                        prices.culls().kept(cached.culled),
+                        culls.kept(cached.culled),
                         None,
                         cached.pattern(),
                     );
@@ -4800,14 +4843,20 @@ mod tests {
                 for p in &planned {
                     let e = board.get(p.item.id).unwrap();
                     let spine = p.v.geometry.spine.as_ref();
-                    // Every priced set, whatever detail the item was granted.
-                    let rough = p.v.geometry.rough.iter().zip(&p.rough);
+                    let alone = price_skipped(p, board, view, &mut PriceCache::default());
+                    let (rough, rough_culls) = alone
+                        .as_ref()
+                        .map_or((&p.rough, culls), |(rough, culls)| (rough, culls));
+                    // Every set's price beside its table, whatever detail the item was granted.
+                    let rough = p.v.geometry.rough.iter().zip(rough);
+                    let rough = rough.map(|(s, c)| (s, c, rough_culls));
                     let outline =
                         p.v.geometry
                             .outline
                             .iter()
                             .filter(|s| paint::simple_paints(s.kind));
-                    for (set, priced) in rough.chain(outline.zip(&p.simple)) {
+                    let simple = outline.zip(&p.simple).map(|(s, c)| (s, c, culls));
+                    for (set, priced, culls) in rough.chain(simple) {
                         if !culls.kept(priced.culled).is_some_and(<[u32]>::is_empty) {
                             continue;
                         }

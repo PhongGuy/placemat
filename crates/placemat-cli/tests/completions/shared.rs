@@ -132,6 +132,10 @@ pub fn skip(test: &str, why: &str) {
     std::io::stderr().write_all(line.as_bytes()).unwrap();
 }
 
+/// How long a shell may run before it counts as hung. Windows PowerShell 5.1 can need most of
+/// a minute to start on a fresh CI machine, so this leaves it plenty of room.
+const HUNG_AFTER: Duration = Duration::from_secs(180);
+
 /// Runs `command` to its end and returns what it printed. A run that outlasts the limit
 /// is stopped and fails, so a shell that waits for input cannot hang the suite.
 #[cfg(unix)]
@@ -151,11 +155,11 @@ pub fn run(mut command: Command, dir: &Path) -> Result<String, String> {
         if let Some(status) = child.try_wait().unwrap() {
             break status;
         }
-        if started.elapsed() > Duration::from_secs(60) {
+        if started.elapsed() > HUNG_AFTER {
             child.kill().unwrap();
             child.wait().unwrap();
             return Err(format!(
-                "{command:?} did not end within a minute; it printed\n{}\nand on stderr\n{}",
+                "{command:?} did not end within {HUNG_AFTER:?}; it printed\n{}\nand on stderr\n{}",
                 printed(&out),
                 printed(&err)
             ));

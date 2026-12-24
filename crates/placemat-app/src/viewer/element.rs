@@ -7053,4 +7053,165 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn no_frame_of_a_pan_walks_more_than_the_fill_limit_and_one_fill() {
+        let most = FILL_SUBPATHS_MAX + BOX_SUBPATHS;
+        let boards = [
+            ("stack", cross_hatched_boxes(BOXES, 4000)),
+            ("stack under a small box", stack_under_a_small_box()),
+        ];
+        for (name, board) in &boards {
+            let scene = Scene::build(board, &MEASURE);
+            for times in [1.0, 4.0] {
+                // A store with no room keeps no records, so each set prices whole; the bounds must
+                // still hold.
+                for (store, mut prices) in [
+                    ("roomy", PriceCache::default()),
+                    ("full", PriceCache::with_cap(0)),
+                ] {
+                    let mut view = fit_times(&scene, times);
+                    plan(&scene, board, view, None, &BTreeSet::new(), &mut prices);
+                    for step in 1..=8 {
+                        view.camera.pan(60.0, 0.0);
+                        let (planned, walked) = plan_counted(&scene, board, view, &mut prices);
+                        let label = format!("{name} at {times}x fit, {store} store, step {step}");
+                        let total: u64 = looked(&planned).iter().sum();
+                        assert!(total < most, "{label}: looked at {total}");
+                        assert!(walked < most, "{label}: walked {walked}");
+                        assert_the_rule(&label, &planned);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn fills_priced_inside_the_canvas_walk_their_records_in_the_frame_they_cross() {
+        let board = stack_under_a_small_box();
+        let scene = Scene::build(&board, &MEASURE);
+        let mut view = fitted(&scene);
+        let mut prices = PriceCache::default();
+        let (planned, _) = plan_counted(&scene, &board, view, &mut prices);
+        let inside = looked(&planned);
+        assert_eq!(inside.iter().filter(|&&n| n == BOX_SUBPATHS).count(), 13);
+        assert_eq!(prices.records(), 0, "every set lies inside the canvas");
+        view.camera.pan(0.0, 60.0);
+        let (planned, walked) = plan_counted(&scene, &board, view, &mut prices);
+        // The small box stays inside, so its fill is looked at from its entry alone.
+        assert_eq!(looked(&planned), inside, "the pan looks at the same fills");
+        assert_eq!(walked, 13 * BOX_SUBPATHS, "each box's fill once more");
+        let (_, again) = plan_counted(&scene, &board, view, &mut prices);
+        assert_eq!(again, 0, "and never again under the key");
+    }
+
+    /// A small hatched box beside the corner of `frames` large cross-hatched ones on top of it.
+    fn hatched_under(frames: usize) -> Board {
+        use placemat_core::board::{Boxed, Kind, Point as At, Size as Side};
+        let mut board = cross_hatched_boxes(frames, 4000);
+        let low = hachured_box(40).elements().next().unwrap().clone();
+        let mut body = Boxed::new(At::new(-2110, -2060), Side::new(40, 40));
+        if let Kind::Rect(b) = &low.kind {
+            body.fill = b.fill;
+        }
+        // Equal z keys paint in id order, so "a" lies under every "c" box.
+        let id = placemat_core::board::ElementId::new("a").unwrap();
+        let low = placemat_core::board::Element::new(id, low.seed, low.z.clone(), Kind::Rect(body));
+        board.insert(low).unwrap();
+        board
+    }
+
+    /// The cut follows the view alone: a fill looked at in an earlier frame gets no pass.
+    #[test]
+    fn a_fill_cached_before_frames_cover_it_is_still_skipped() {
+        let board = hatched_under(13);
+        let scene = Scene::build(&board, &MEASURE);
+        let mut view = fitted(&scene);
+        let mut prices = PriceCache::default();
+        view.camera = Camera::new((-2150.0, -2072.0), 10.0);
+        let first = plan(&scene, &board, view, None, &BTreeSet::new(), &mut prices);
+        assert_eq!(first.len(), 1, "only the small box is in view");
+        assert_eq!(looked(&first).len(), 1);
+        view.camera = Camera::new((-2120.0, -2072.0), 10.0);
+        let warm = plan(&scene, &board, view, None, &BTreeSet::new(), &mut prices);
+        assert!(
+            matches!(warm[0].fill, FillLook::Skipped { .. }),
+            "{:?}",
+            warm[0].fill
+        );
+    }
+
+    /// The accepted difference: enough finely hatched frames on top use up the fill limit, and a
+    /// shape under them shows its plain outline where every fill priced would keep its hatching.
+    #[test]
+    fn a_shape_under_many_hatched_frames_loses_its_hatching() {
+        for (frames, want) in [(12, Detail::Full), (13, Detail::Simple)] {
+            let board = hatched_under(frames);
+            let scene = Scene::build(&board, &MEASURE);
+            let mut view = fitted(&scene);
+            // The whole small box and 8 units of the frames' corner, where few lines are priced.
+            view.camera = Camera::new((-2120.0, -2072.0), 10.0);
+            let mut prices = PriceCache::default();
+            let planned = plan(&scene, &board, view, None, &BTreeSet::new(), &mut prices);
+            let low = &planned[0];
+            assert_eq!(low.v.id.as_str(), "a", "the small box is the lowest");
+            assert_eq!(looked(&planned)[..frames], vec![BOX_SUBPATHS; frames]);
+            assert_eq!(low.grant.detail, want, "under {frames} frames");
+            assert_the_rule("hatched under frames", &planned);
+            // With every fill priced it keeps its hatching under either count.
+            let mut full = PriceCache::default();
+            full.begin(Key::new(scene.generation(), view.camera.zoom, view.scale));
+            let mut culls = Culls::default();
+            let costs: Vec<Cost> = planned
+                .iter()
+                .map(|p| full_cost(p, &every_set(p, &board, view, &mut full, &mut culls)))
+                .collect();
+            assert_eq!(allocate(&costs)[0].detail, Detail::Full, "{frames} frames");
+        }
+    }
+
+    /// The worst plan of large stacked fills, fresh and over a pan, in release.
+    #[test]
+    #[ignore = "a timing table, not a check; run in release"]
+    fn bench_stacked_plans() {
+        let ms = |t: Instant| t.elapsed().as_secs_f64() * 1e3;
+        for (count, tenths) in [(1_000, 10), (1_000, 1), (10_000, 10), (10_000, 1)] {
+            let mut board = Board::new();
+            for e in cross_hatched_boxes(count, 4000).elements() {
+                let mut e = e.clone();
+                e.stroke.width = tenths;
+                board.insert(e).unwrap();
+            }
+            let scene = Scene::build(&board, &MEASURE);
+            for scale in [1.0, 2.0] {
+                let mut at_max = at_max_zoom(&scene);
+                at_max.scale = scale;
+                let zooms = [1.0, 2.0, 4.0, 8.0].map(|times| {
+                    let mut view = fitted(&scene);
+                    view.scale = scale;
+                    view.camera
+                        .zoom_about((VIEWPORT.0 / 2.0, VIEWPORT.1 / 2.0), times);
+                    (format!("{times}x fit"), view)
+                });
+                for (at, mut view) in zooms.into_iter().chain([("zoom 30".to_owned(), at_max)]) {
+                    let mut prices = PriceCache::default();
+                    let start = Instant::now();
+                    plan(&scene, &board, view, None, &BTreeSet::new(), &mut prices);
+                    let fresh = ms(start);
+                    let mut worst = 0.0_f64;
+                    for _ in 0..8 {
+                        view.camera.pan(60.0, 0.0);
+                        let start = Instant::now();
+                        plan(&scene, &board, view, None, &BTreeSet::new(), &mut prices);
+                        worst = worst.max(ms(start));
+                    }
+                    println!(
+                        "STACK {count} stroke {:.1} {at} x{scale} | fresh {fresh:.1} ms, worst \
+                         60 px pan step {worst:.1} ms",
+                        f64::from(tenths) / 10.0
+                    );
+                }
+            }
+        }
+    }
 }

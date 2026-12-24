@@ -28,7 +28,7 @@ mod style;
 mod view;
 
 pub use freehand::SIZE_FACTOR as INK_SIZE_FACTOR;
-pub use rough::label_size;
+pub use rough::{FillKey, label_size};
 pub(crate) use rough::{resolve, tips};
 pub use settle::{SETTLE, Settle};
 pub use style::{

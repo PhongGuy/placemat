@@ -3,9 +3,10 @@
 use roughr::generator::Generator;
 
 use super::coord::{Coord, PRECISE_EXTENT, Precision, local_extent};
+use super::fill::guarded_set;
 use super::{
-    Built, Depth, Style, arrow, build, checked, guarded, hachure_gap, has_fill_lines, options,
-    path, points, resolve, tips,
+    Built, Depth, FillKey, Style, arrow, build, checked, guarded, hachure_gap, has_fill_lines,
+    options, path, points, resolve, tips,
 };
 use crate::board::{
     Anchor, Arrow, ArrowEnd, Board, Boxed, COORD_MAX, Colour, Dash, Element, ElementId, Fill,
@@ -2080,4 +2081,133 @@ fn a_fill_is_cut_in_f32_up_to_4096_units_and_in_f64_above() {
             assert!(got == want, "{style:?} {size:?}: cut in the wrong float");
         }
     }
+}
+
+const LINE_STYLES: [FillStyle; 3] = [FillStyle::Hachure, FillStyle::CrossHatch, FillStyle::Zigzag];
+
+/// `e`'s fill lines as a full build draws them, in the first set.
+fn drawn_fill(e: &Element) -> Option<OpSet> {
+    let rough = built(e).geometry.rough;
+    let sketches = rough.iter().filter(|s| s.kind == SetKind::Sketch);
+    assert!(sketches.count() <= 1, "one set holds every fill line");
+    rough
+        .into_iter()
+        .next()
+        .filter(|s| s.kind == SetKind::Sketch)
+}
+
+/// The rect, ellipse and diamond of `body`.
+fn closed_shapes(body: &Boxed) -> [Kind; 3] {
+    [
+        Kind::Rect(body.clone()),
+        Kind::Ellipse(body.clone()),
+        Kind::Diamond(body.clone()),
+    ]
+}
+
+#[test]
+fn a_fill_key_builds_the_full_builds_fill_bit_for_bit() {
+    // Each side of the cut to f64 fills and of the cut to f64 outlines, small boxes whose jitter
+    // is scaled down, both signs, and the largest box a board holds.
+    let sizes = [
+        (7, 5),
+        (200, 100),
+        (-30, 260),
+        (4096, 90),
+        (4097, -90),
+        (65_500, 300),
+        (70_000, 300),
+        (M, -M),
+    ];
+    let strokes = [
+        (20, 10, Dash::Solid),
+        (1, 0, Dash::Dashed),
+        (999, 25, Dash::Dotted),
+    ];
+    let mut lines = 0;
+    for style in LINE_STYLES {
+        for size in sizes {
+            for kind in closed_shapes(&boxed((-40, 9), size, Some(style))) {
+                for (width, roughness, dash) in strokes {
+                    let mut e = el(11, kind.clone());
+                    (e.stroke.width, e.stroke.roughness, e.stroke.dash) = (width, roughness, dash);
+                    let fill = FillKey::of(&e).unwrap().build();
+                    // Not `assert_eq`, which would print both sets.
+                    assert!(
+                        fill.is_some() && fill == drawn_fill(&e),
+                        "{:?} width {width} roughness {roughness} {dash:?}",
+                        e.kind
+                    );
+                    lines += fill.map_or(0, |s| s.ops().len() / 2);
+                }
+            }
+        }
+    }
+    assert!(lines > 100_000, "only {lines} subpaths compared");
+}
+
+#[test]
+fn a_fill_key_changes_with_what_its_lines_depend_on_and_nothing_else() {
+    let base = || {
+        el(
+            7,
+            Kind::Rect(boxed((5, 5), (200, 100), Some(FillStyle::Hachure))),
+        )
+    };
+    let edited = |edit: &dyn Fn(&mut Element)| {
+        let mut e = base();
+        edit(&mut e);
+        FillKey::of(&e).unwrap()
+    };
+    fn body(e: &mut Element) -> &mut Boxed {
+        let Kind::Rect(b) = &mut e.kind else {
+            panic!("not a rect");
+        };
+        b
+    }
+    let key = FillKey::of(&base()).unwrap();
+    let same: [&dyn Fn(&mut Element); 6] = [
+        &|e| body(e).at = Point::new(-900, 77),
+        &|e| body(e).size = Size::new(-200, -100),
+        &|e| body(e).label = Some("words".to_owned()),
+        &|e| e.stroke.colour = Colour::rgb(1, 2, 3),
+        &|e| e.z = ZKey::new("a7").unwrap(),
+        &|e| {
+            body(e).fill = Fill::Colour {
+                colour: Colour::rgb(9, 9, 9),
+                style: FillStyle::Hachure,
+            }
+        },
+    ];
+    for (i, edit) in same.iter().enumerate() {
+        assert_eq!(edited(*edit), key, "edit {i} leaves the lines alone");
+    }
+    let other: [&dyn Fn(&mut Element); 9] = [
+        &|e| e.kind = Kind::Ellipse(body(e).clone()),
+        &|e| e.kind = Kind::Diamond(body(e).clone()),
+        &|e| body(e).size = Size::new(201, 100),
+        &|e| body(e).size = Size::new(200, 101),
+        &|e| {
+            body(e).fill = Fill::Colour {
+                colour: Colour::rgb(0, 0, 0),
+                style: FillStyle::CrossHatch,
+            }
+        },
+        &|e| e.stroke.width += 1,
+        &|e| e.stroke.roughness += 1,
+        &|e| e.stroke.dash = Dash::Dashed,
+        &|e| e.seed = Seed::new(8).unwrap(),
+    ];
+    for (i, edit) in other.iter().enumerate() {
+        assert_ne!(edited(*edit), key, "edit {i} redraws the lines");
+    }
+}
+
+#[test]
+fn a_fill_that_panics_or_is_not_finite_builds_nothing() {
+    let lines = |x: f64| OpSet::new(SetKind::Sketch, vec![Op::Move(x, 0.0), Op::Line(1.0, 1.0)]);
+    assert_eq!(guarded_set(|| lines(3.0)), Some(lines(3.0)));
+    assert_eq!(guarded_set(|| panic!("a roughr bug")), None);
+    assert_eq!(guarded_set(|| lines(f64::NAN)), None);
+    assert_eq!(guarded_set(|| lines(f64::INFINITY)), None);
 }

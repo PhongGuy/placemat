@@ -5996,7 +5996,7 @@ mod tests {
                 &mut culls,
                 &mut Pools::default(),
             );
-            assert_eq!(lookups.get(), 1, "both lists of a miss share one lookup");
+            assert_eq!(lookups.get(), 1, "every list of a miss shares one lookup");
             let mut again = Culls::default();
             let hit = price_sets(
                 &v,
@@ -6905,16 +6905,17 @@ mod tests {
 
     /// `p`'s cost with the exact prices `every_set` gave.
     fn full_cost(p: &Planned<'_>, (rough, simple): &(Vec<Priced>, Vec<Priced>)) -> Cost {
-        let total = |sets: &[Priced], of: fn(&Priced) -> u64| {
+        // Kept apart from the planner's `total` on purpose, so a fault there shows.
+        let sum = |sets: &[Priced], of: fn(&Priced) -> u64| {
             sets.iter().map(of).fold(0, u64::saturating_add)
         };
         Cost::new(
             p.item.detail,
-            total(rough, |s| s.bytes),
-            total(simple, |s| s.bytes),
+            sum(rough, |s| s.bytes),
+            sum(simple, |s| s.bytes),
             p.cost.glyphs,
-            total(rough, |s| s.shade),
-            total(simple, |s| s.shade),
+            sum(rough, |s| s.shade),
+            sum(simple, |s| s.shade),
         )
     }
 
@@ -7187,10 +7188,8 @@ mod tests {
                 let mut at_max = at_max_zoom(&scene);
                 at_max.scale = scale;
                 let zooms = [1.0, 2.0, 4.0, 8.0].map(|times| {
-                    let mut view = fitted(&scene);
+                    let mut view = fit_times(&scene, times);
                     view.scale = scale;
-                    view.camera
-                        .zoom_about((VIEWPORT.0 / 2.0, VIEWPORT.1 / 2.0), times);
                     (format!("{times}x fit"), view)
                 });
                 for (at, mut view) in zooms.into_iter().chain([("zoom 30".to_owned(), at_max)]) {

@@ -649,13 +649,119 @@ fn a_restyle_that_leaves_every_element_equal_changes_nothing() {
     for op in [
         json!({"op": "restyle", "ids": ["a"], "width": 2, "roughness": 1, "dash": "solid", "stroke_colour": "#1e1e1e"}),
         json!({"op": "restyle", "ids": ["a"], "fill_colour": "none"}),
-        json!({"op": "restyle", "ids": ["a"], "fill_style": "solid"}),
         json!({"op": "restyle", "ids": ["b"], "fill_colour": "#a5d8ff", "fill_style": "solid"}),
-        // Fields the kind does not take are left out, not refused.
-        json!({"op": "restyle", "ids": ["t", "l"], "fill_colour": "#ffc9c9", "end_head": "dot"}),
     ] {
         assert!(!run(BOARD, json!([op.clone()])).unwrap().changed, "{op}");
     }
+}
+
+/// One `restyle` of `ids` with the fields of `style`.
+fn restyled(ids: &[&str], style: &Value) -> Value {
+    let mut op = style.clone();
+    op["op"] = json!("restyle");
+    op["ids"] = json!(ids);
+    json!([op])
+}
+
+#[test]
+fn restyle_refuses_a_field_that_suits_no_listed_element() {
+    let rows: [(&[&str], Value, &str); 14] = [
+        // A text takes a colour alone, a stroke of the pen a colour and a width.
+        (&["t"], json!({"width": 4}), "width"),
+        (&["t"], json!({"roughness": 2}), "roughness"),
+        (&["t"], json!({"dash": "dotted"}), "dash"),
+        (&["f"], json!({"roughness": 2}), "roughness"),
+        (&["f", "t"], json!({"dash": "dotted"}), "dash"),
+        // Only a box takes a fill, and only an arrow takes heads.
+        (&["r"], json!({"fill_colour": "none"}), "fill_colour"),
+        (&["l", "t"], json!({"fill_style": "solid"}), "fill_style"),
+        (&["a", "b"], json!({"start_head": "dot"}), "start_head"),
+        (&["l"], json!({"end_head": "dot"}), "end_head"),
+        // The value an element already shows is refused too: the field is what does not fit.
+        (&["a"], json!({"end_head": "none"}), "end_head"),
+        // A field that suits does not carry one that does not.
+        (
+            &["t"],
+            json!({"stroke_colour": "#e03131", "width": 4}),
+            "width",
+        ),
+        // Each of these fits one of the two, but the heads fit neither.
+        (
+            &["a", "f"],
+            json!({"width": 4, "fill_colour": "#ffc9c9", "start_head": "bar"}),
+            "start_head",
+        ),
+        // Of several, the first in the schema's order is named.
+        (
+            &["t", "l"],
+            json!({"fill_colour": "#ffc9c9", "end_head": "dot"}),
+            "fill_colour",
+        ),
+        (
+            &["t"],
+            json!({"end_head": "dot", "dash": "dotted", "roughness": 2}),
+            "roughness",
+        ),
+    ];
+    for (ids, style, field) in rows {
+        assert_eq!(
+            error(restyled(ids, &style)),
+            invalid("unexpected_field", field),
+            "{ids:?} {style}"
+        );
+    }
+}
+
+#[test]
+fn restyle_refuses_a_pattern_alone_when_no_listed_box_is_filled() {
+    // As `add` answers a pattern without a colour. `a` is unfilled and `b` is filled.
+    let pattern = json!({"fill_style": "zigzag"});
+    for ids in [&["a"][..], &["a", "t"]] {
+        assert_eq!(
+            error(restyled(ids, &pattern)),
+            invalid("missing_field", "fill_colour"),
+            "{ids:?}"
+        );
+    }
+    // It is found at the pattern's place in the schema: after the dash, before the heads.
+    assert_eq!(
+        error(restyled(
+            &["a"],
+            &json!({"fill_style": "zigzag", "end_head": "dot"})
+        )),
+        invalid("missing_field", "fill_colour")
+    );
+    // One filled box is enough, and an earlier op may be what filled it.
+    let edited = run(BOARD, restyled(&["a", "t", "b"], &pattern)).unwrap();
+    let mixed = shapes(&edited);
+    assert!(edited.changed && mixed["a"].get("fill").is_none());
+    assert_eq!(mixed["b"]["fill"]["style"], "zigzag");
+    let filled = json!([
+        {"op": "restyle", "ids": ["a"], "fill_colour": "#ffc9c9"},
+        {"op": "restyle", "ids": ["a"], "fill_style": "zigzag"},
+    ]);
+    let (shapes, _) = after(filled);
+    assert_eq!(
+        shapes["a"]["fill"],
+        json!({"colour": "#ffc9c9", "style": "zigzag"})
+    );
+}
+
+#[test]
+fn restyle_looks_at_the_ids_then_the_values_then_what_the_fields_suit() {
+    // A text takes neither a fill nor a width, so each of these is wrong in two ways.
+    assert_eq!(
+        error(restyled(&["t", "gone"], &json!({"fill_colour": "blue"}))),
+        json!({"code": "invalid_op", "index": 0, "reason": "unknown_id", "field": "ids", "id": "gone"})
+    );
+    assert_eq!(
+        error(restyled(&["t"], &json!({"fill_colour": "blue"}))),
+        invalid("bad_colour", "fill_colour")
+    );
+    assert_eq!(
+        error(restyled(&["t"], &json!({"width": 101, "dash": "solid"}))),
+        invalid("out_of_range", "width")
+    );
 }
 
 #[test]

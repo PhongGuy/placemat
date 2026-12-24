@@ -29,7 +29,7 @@ use history::{Change, Entry, History};
 pub use new_element::{
     BoxShape, LABEL_FIT_PAD, NewElement, NewElementError, fit_label, new_element,
 };
-pub use style::{FillSet, Mixed, StylePatch, StyleSummary, style_summary};
+pub use style::{FillSet, Mixed, StylePatch, StyleSummary, Takes, style_summary, takes};
 pub use text::{TextTarget, editable_text};
 pub use tool::*;
 pub use tools::{ToolKind, Tools};

@@ -8,7 +8,7 @@ use placemat_core::board::{
 };
 use placemat_core::edit::{
     Batch, BoxShape, Edit, EditError, FillSet, Geometry, NewElement, NewElementError, NewStyle,
-    StylePatch, facing_anchor, facing_anchors, new_element,
+    StylePatch, Takes, facing_anchor, facing_anchors, new_element, takes,
 };
 use placemat_core::font::BundledMeasure;
 use placemat_core::scene::Scene;
@@ -217,7 +217,8 @@ fn offset(to: i32, from: f64) -> Result<i32, Fault> {
         .ok_or_else(|| Refusal::new("out_of_range").into())
 }
 
-/// Writes the op's style fields into every element of `ids` whose kind takes them.
+/// Writes the op's style fields into every element of `ids` whose kind takes them. A field
+/// that suits none of them is refused, once the ids and the values have passed.
 fn restyle(batch: &mut Batch, op: &Op) -> Result<bool, Fault> {
     let ids = listed(batch.board(), op)?;
     let mut patch = StylePatch::default();
@@ -248,6 +249,7 @@ fn restyle(batch: &mut Batch, op: &Op) -> Result<bool, Fault> {
         }
         None => style.map(FillSet::Style),
     };
+    suits(batch.board(), &ids, op)?;
     let mut changed = batch.apply(
         Edit::Style {
             ids: ids.clone(),
@@ -261,6 +263,49 @@ fn restyle(batch: &mut Batch, op: &Op) -> Result<bool, Fault> {
         changed |= batch.apply(Edit::Style { ids, patch }, &BundledMeasure)?;
     }
     Ok(changed)
+}
+
+/// Checks that each style field of `op` has an element among `ids` to land on, in the schema's
+/// order: `unexpected_field` when no listed kind takes it, `missing_field` on `fill_colour` for
+/// a pattern alone when no listed box is filled.
+fn suits(board: &Board, ids: &[ElementId], op: &Op) -> Result<(), Refusal> {
+    /// A field's name, whether the op gives it, and whether a kind takes it.
+    type Row = (&'static str, bool, fn(Takes) -> bool);
+    let rows: [Row; 8] = [
+        ("stroke_colour", op.stroke_colour.is_some(), |t| {
+            t.stroke_colour
+        }),
+        ("fill_colour", op.fill_colour.is_some(), |t| t.fill),
+        ("width", op.width.is_some(), |t| t.stroke),
+        ("roughness", op.roughness.is_some(), |t| t.shape_stroke),
+        ("dash", op.dash.is_some(), |t| t.shape_stroke),
+        ("fill_style", op.fill_style.is_some(), |t| t.fill),
+        ("start_head", op.start_head.is_some(), |t| t.heads),
+        ("end_head", op.end_head.is_some(), |t| t.heads),
+    ];
+    let elements = || ids.iter().filter_map(|id| board.get(id));
+    for (field, given, suited) in rows {
+        if !given {
+            continue;
+        }
+        if !elements().any(|e| suited(takes(&e.kind))) {
+            return Err(Refusal::on("unexpected_field", field));
+        }
+        // A pattern needs a colour to draw in: the op's own, or one a listed box already has.
+        if field == "fill_style" && op.fill_colour.is_none() && !elements().any(is_filled) {
+            return Err(Refusal::on("missing_field", "fill_colour"));
+        }
+    }
+    Ok(())
+}
+
+/// Whether `element` is a box with a fill.
+fn is_filled(element: &Element) -> bool {
+    if let Kind::Rect(b) | Kind::Ellipse(b) | Kind::Diamond(b) = &element.kind {
+        matches!(b.fill, Fill::Colour { .. })
+    } else {
+        false
+    }
 }
 
 /// The op's `ids`, every one on the board, else `unknown_id` on `ids` for the first that is not.

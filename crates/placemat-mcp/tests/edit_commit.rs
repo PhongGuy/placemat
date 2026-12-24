@@ -259,6 +259,81 @@ async fn a_board_that_cannot_be_read_is_a_failed_write_and_not_a_failed_load() {
     assert_eq!(on_disk(&h), BOX);
 }
 
+/// Makes `file` read-only; false when this user can write it all the same, as root can.
+fn locked(file: &Path) -> bool {
+    std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o444)).unwrap();
+    std::fs::OpenOptions::new().write(true).open(file).is_err()
+}
+
+#[tokio::test]
+async fn a_read_only_board_is_a_denied_write_before_anything_else_is_looked_at() {
+    let h = Harness::start(&[("sub/a.board", BOX), ("sub/bad.board", "not a board")]).await;
+    let file = h.root().join("sub/a.board");
+    if !locked(&file) || !locked(&h.root().join("sub/bad.board")) {
+        return;
+    }
+    let nothing = json!([{"op": "move", "ids": ["a"], "dx": 0, "dy": 0}]);
+    let wrong = json!([{"op": "delete", "ids": ["gone"]}]);
+    let rows = [
+        ("an edit", edit(moved())),
+        ("no change", edit(nothing)),
+        ("a refused op", edit(wrong)),
+        (
+            "a stale revision",
+            json!({"path": "sub/a.board", "if_revision": "0000000000000000", "ops": moved()}),
+        ),
+        (
+            "a board that does not load",
+            json!({"path": "sub/bad.board", "ops": moved()}),
+        ),
+    ];
+    for (what, args) in rows {
+        assert_eq!(
+            h.error("edit_board", args).await,
+            json!({"code": "write_failed", "class": "denied"}),
+            "{what}"
+        );
+    }
+    assert_eq!(on_disk(&h), BOX);
+    assert_eq!(std::fs::metadata(&file).unwrap().mode() & 0o777, 0o444);
+    assert_eq!(names(&h.root().join("sub")), ["a.board", "bad.board"]);
+    // Reading it is no write.
+    h.ok("read_board", json!({"path": "sub/a.board"})).await;
+}
+
+#[tokio::test]
+async fn a_board_made_read_only_during_the_edit_is_a_denied_write() {
+    for step in [WriteStep::TempCreate, WriteStep::Reopen] {
+        let h = acting(step, |root| {
+            locked(&root.join("sub/a.board"));
+        })
+        .await;
+        let probe = h.root().join("probe");
+        std::fs::write(&probe, "").unwrap();
+        if !locked(&probe) {
+            return;
+        }
+        assert_eq!(
+            h.error("edit_board", edit(moved())).await,
+            json!({"code": "write_failed", "class": "denied"}),
+            "{step:?}"
+        );
+        assert_eq!(on_disk(&h), BOX, "{step:?}");
+        assert_eq!(names(&h.root().join("sub")), ["a.board"], "{step:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_folder_removed_before_the_walk_is_not_found_and_not_made_again() {
+    let removed = |root: &Path| std::fs::remove_dir_all(root.join("sub")).unwrap();
+    let h = acting(WriteStep::WalkOpen, removed).await;
+    assert_eq!(
+        h.error("edit_board", edit(moved())).await,
+        json!({"code": "not_found"})
+    );
+    assert!(!h.root().join("sub").exists(), "the folder was made again");
+}
+
 #[tokio::test]
 async fn a_path_that_names_no_board_is_refused_and_no_folder_is_made() {
     let h = Harness::start(&[("sub/a.board", BOX), ("sub/notes.txt", "x")]).await;

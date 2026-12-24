@@ -1,7 +1,7 @@
 //! `read` and `replace` against a real file system: an errno injected at every step, the board
 //! changed while a step is held, and a second thread swapping links in while replaces run.
 
-use std::os::unix::fs::{PermissionsExt as _, symlink};
+use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _, symlink};
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -82,6 +82,8 @@ fn a_replace_asks_twice_whether_its_folder_is_in_place_and_leaves_the_board_when
         assert_eq!(names(&sub), ["b.board"], "{no}: a file was left");
         let held = if no == 2 { NEW } else { OLD };
         assert_eq!(std::fs::read(sub.join("b.board")).unwrap(), held, "{no}");
+        let mode = std::fs::metadata(sub.join("b.board")).unwrap().mode();
+        assert_eq!(mode & 0o7777, 0o640, "{no}: the board's mode");
     }
 }
 

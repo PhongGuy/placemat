@@ -6,10 +6,11 @@ use std::io::Read as _;
 use std::os::fd::OwnedFd;
 
 use placemat_core::board::{self, OpenError};
-use rustix::fs::{AtFlags, FileType, Mode, fchmod, fstat, fsync, openat, renameat, unlinkat};
+use rustix::fs::{
+    AtFlags, FileType, Mode, OFlags, fchmod, fstat, fsync, openat, renameat, unlinkat,
+};
 use rustix::io::Errno;
 
-use super::super::FILE;
 use super::{CREATE, Class, Parent, Step, write_all};
 use crate::error::ToolError;
 
@@ -33,6 +34,14 @@ pub(crate) enum Outcome {
     Failed(Class),
 }
 
+/// How a board to be replaced is opened: for writing too, so one the server may not write to is
+/// refused, though nothing is ever written through the handle. Never waiting, as for a read.
+const BOARD: OFlags = OFlags::RDWR
+    .union(OFlags::NONBLOCK)
+    .union(OFlags::NOCTTY)
+    .union(OFlags::NOFOLLOW)
+    .union(OFlags::CLOEXEC);
+
 /// How many temporary names are tried before a replace gives up.
 const TEMP_TRIES: usize = 4;
 
@@ -41,10 +50,11 @@ const TEMP_MODE: Mode = Mode::from_raw_mode(0o600);
 
 /// Whether an open's errno means the name is gone or no longer a plain file.
 fn is_gone(errno: Errno) -> bool {
-    // The last two are a socket's answer to an open, on Linux and on macOS.
+    // A folder refuses an open for writing. The last two are a socket's answer to an open, on
+    // Linux and on macOS.
     matches!(
         errno,
-        Errno::NOENT | Errno::LOOP | Errno::NOTDIR | Errno::NXIO | Errno::OPNOTSUPP
+        Errno::NOENT | Errno::LOOP | Errno::NOTDIR | Errno::ISDIR | Errno::NXIO | Errno::OPNOTSUPP
     )
 }
 
@@ -61,9 +71,10 @@ fn unread(errno: Errno) -> ToolError {
 }
 
 impl Parent {
-    /// Reads the board `name` here, capped as every board read is, keeping its mode.
+    /// Reads the board `name` here, capped as every board read is, keeping its mode. A board the
+    /// server may not write to is a denied write.
     pub(crate) fn read(&self, name: &str) -> Result<Original, ToolError> {
-        let file = openat(&self.handle, name, FILE, Mode::empty()).map_err(unread)?;
+        let file = openat(&self.handle, name, BOARD, Mode::empty()).map_err(unread)?;
         let stat = fstat(&file).map_err(unread)?;
         let (bytes, _) = board::read_bytes(File::from(file)).map_err(|error| match error {
             OpenError::Io(io) => unread(Errno::from_io_error(&io).unwrap_or(Errno::IO)),
@@ -183,7 +194,7 @@ impl Parent {
         let opened = self
             .steps
             .at(Step::Reopen)
-            .and_then(|()| openat(&self.handle, name, FILE, Mode::empty()));
+            .and_then(|()| openat(&self.handle, name, BOARD, Mode::empty()));
         let board = match opened {
             Ok(board) => board,
             Err(errno) if is_gone(errno) => return Ok(false),

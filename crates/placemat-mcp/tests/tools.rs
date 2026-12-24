@@ -298,6 +298,14 @@ async fn edit_board_says_what_a_model_must_know_before_it_edits() {
         "`fill_colour`",
         "`start_head`",
         "`stroke`, `fill` and `heads`",
+        // What a style field may be given to.
+        "`stroke_colour` alone",
+        "`restyle` skips listed elements a field does not suit, and refuses a field that suits none.",
+        // A board that is read-only, and a folder that moved before or after the save.
+        "read-only",
+        "`write_failed`",
+        "without a `revision`",
+        "`root_unavailable`",
         // The revision, and what to do when the outcome is unknown.
         "`if_revision`",
         "`conflict`",

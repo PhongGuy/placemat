@@ -454,6 +454,46 @@ fn connect_refuses_what_the_board_cannot_hold() {
     );
 }
 
+#[test]
+fn connect_names_the_first_thing_wrong_in_a_fixed_order() {
+    // An op wrong in every way, put right one step at a time.
+    let mut op = json!({
+        "op": "connect", "x": 5, "id": "has space", "stroke_colour": "red", "label": "\u{7}",
+        "from": {"id": "gone"}, "to": {"id": "lost"},
+    });
+    let unknown = |field: &str, id: &str| json!({"code": "invalid_op", "index": 0, "reason": "unknown_id", "field": field, "id": id});
+    let steps = [
+        (json!({}), invalid("unexpected_field", "x")),
+        (json!({"x": null}), invalid("bad_id", "id")),
+        // `r` is on the board: its id is refused before either end is looked up.
+        (
+            json!({"id": "r"}),
+            json!({"code": "invalid_op", "index": 0, "reason": "id_taken", "field": "id", "id": "r"}),
+        ),
+        (json!({"id": "new"}), invalid("bad_colour", "stroke_colour")),
+        (
+            json!({"stroke_colour": "#e03131"}),
+            invalid("hidden_text", "label"),
+        ),
+        (json!({"label": "calls"}), unknown("from", "gone")),
+        (json!({"from": {"id": "a"}}), unknown("to", "lost")),
+        // A line holds no arrow, which only the whole arrow shows.
+        (
+            json!({"to": {"id": "l"}}),
+            json!({"code": "invalid_op", "index": 0, "reason": "unbindable"}),
+        ),
+    ];
+    for (fix, want) in steps {
+        op.as_object_mut()
+            .unwrap()
+            .extend(fix.as_object().unwrap().clone());
+        assert_eq!(error(json!([op])), want, "{op}");
+    }
+    op["to"] = json!({"id": "b"});
+    let (shapes, _) = after(json!([op]));
+    assert_eq!(shapes["new"]["label"], "calls");
+}
+
 /// The `x`, `y`, `w`, `h` of element `id`.
 fn frame(shapes: &BTreeMap<String, Value>, id: &str) -> [i64; 4] {
     ["x", "y", "w", "h"].map(|key| shapes[id][key].as_i64().unwrap())

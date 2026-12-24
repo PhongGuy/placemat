@@ -398,25 +398,32 @@ fn connect(batch: &mut Batch, rng: &mut Rng, op: &Op) -> Result<(Option<String>,
     let unbindable = || Fault::Op(Refusal::new("unbindable"));
     // Each end is worked out against the other as the caller gave it, so a given anchor on
     // one end does not change which side the other end faces.
-    let bound = |e: &Element, anchor: Option<Anchor>, facing: &dyn Fn() -> Option<Anchor>| {
-        let anchor = anchor.or_else(facing).ok_or_else(unbindable)?;
+    let bound = |e: &Element, anchor: Option<Anchor>| {
         Ok::<_, Fault>(ArrowEnd::Bound {
             target: e.id.clone(),
-            anchor,
+            anchor: anchor.ok_or_else(unbindable)?,
         })
     };
     let (start, end) = match (&from, &to) {
-        (Side::Bound(a, fa), Side::Bound(b, fb)) => (
-            bound(a, *fa, &|| facing_anchors(a, b, m).map(|pair| pair.0))?,
-            bound(b, *fb, &|| facing_anchors(a, b, m).map(|pair| pair.1))?,
-        ),
+        (Side::Bound(a, fa), Side::Bound(b, fb)) => {
+            // One pair answers for both ends; with both anchors given there is nothing to ask.
+            let pair = if fa.is_some() && fb.is_some() {
+                None
+            } else {
+                facing_anchors(a, b, m)
+            };
+            (
+                bound(a, fa.or(pair.map(|pair| pair.0)))?,
+                bound(b, fb.or(pair.map(|pair| pair.1)))?,
+            )
+        }
         (Side::Bound(a, fa), Side::Free(p)) => (
-            bound(a, *fa, &|| facing_anchor(a, *p, m))?,
+            bound(a, fa.or_else(|| facing_anchor(a, *p, m)))?,
             ArrowEnd::Free(*p),
         ),
         (Side::Free(p), Side::Bound(b, fb)) => (
             ArrowEnd::Free(*p),
-            bound(b, *fb, &|| facing_anchor(b, *p, m))?,
+            bound(b, fb.or_else(|| facing_anchor(b, *p, m)))?,
         ),
         (Side::Free(p), Side::Free(q)) => (ArrowEnd::Free(*p), ArrowEnd::Free(*q)),
     };
@@ -468,7 +475,8 @@ fn boxed(shape: BoxShape, at: Point, op: &Op) -> Result<NewElement, Fault> {
 }
 
 /// The caller's id for a new element: well formed, and held by nothing on the board, an
-/// element or a node this build does not understand.
+/// element or a node this build does not understand. The core checks again on insert, so that
+/// nothing is silently replaced; the check here puts `id_taken` ahead of the op's later errors.
 fn fresh_id(batch: &Batch, id: &str) -> Result<ElementId, Fault> {
     let parsed = ElementId::new(id).ok_or(Refusal::on("bad_id", "id"))?;
     if batch.board().contains_id(id) {

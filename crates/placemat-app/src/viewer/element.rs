@@ -22,13 +22,13 @@ use gpui_kit::{LineCap, LineJoin, PathBuilder, PathStyle, StrokeOptions};
 use placemat_core::board::{Align, Appearance, Board, Element as BoardItem, Fill, Stroke};
 use placemat_core::edit::{OUTLINE_GAP_PX, Selection};
 use placemat_core::scene::{
-    Camera, Detail, Draft, Label, LabelLine, Op, OpSet, Paint, Rect, Scene, SetKind, Visible,
-    dash_array, fill_of, label_px, round_caps, set_colour, set_paint, stroke_px,
+    Camera, Detail, Draft, Geometry, Label, LabelLine, Op, OpSet, Paint, Rect, Scene, SetKind,
+    Visible, dash_array, fill_of, label_px, round_caps, set_colour, set_paint, stroke_px,
 };
 
 use crate::console;
 use crate::viewer::budget::{
-    CULL_PX, Cost, Grant, allocate, label_cost, stroke_curves, stroke_l1, whole,
+    CULL_PX, Cost, Grant, PathCost, Pools, label_cost, stroke_curves, stroke_l1, whole,
 };
 use crate::viewer::editor::{BoardEditor, ViewState};
 use crate::viewer::frame::{self, Item, Leaf};
@@ -38,7 +38,7 @@ use crate::viewer::measure::{Faces, LINE_HEIGHT_EM};
 #[cfg(test)]
 use crate::viewer::outline::stroke_at;
 use crate::viewer::outline::{Measured, Outline, Placing, Seg, Sink, set_measured, stroke_part};
-use crate::viewer::outline_cache::{OutlineCache, Parts};
+use crate::viewer::outline_cache::{OutlineCache, Parts, Slot};
 use crate::viewer::paint;
 use crate::viewer::prices::{Culled, Culls, Entry, Key, List, PriceCache, Record, crosses, within};
 use crate::viewer::text_edit::Hidden;
@@ -445,13 +445,38 @@ impl Element for BoardElement {
     }
 }
 
+/// Whether the frame looked at an item's fill lines.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum FillLook {
+    /// None to look at, or the item is too small to paint them. Its costs are exact.
+    Absent,
+    /// Priced, and counted against the limit. Its costs are exact.
+    Looked { subpaths: u64 },
+    /// Not looked at: Full costs at least this, the rough sets without the fill.
+    Skipped { at_least: PathCost },
+}
+
+/// The prices of the sets one item could paint this frame.
+#[derive(Debug, PartialEq)]
+struct ItemPrices {
+    /// One price per rough set in paint order, empty when the item cannot paint at Full this
+    /// frame, a skipped fill included.
+    rough: Vec<Priced>,
+    /// One price per outline set in list order, empty for a dot.
+    outline: Vec<Priced>,
+    fill: FillLook,
+}
+
 /// A visible element with the detail and label the frame budget granted it.
 struct Planned<'a> {
     v: Visible<'a>,
     item: Item<'a>,
+    /// Its Full costs are a lower bound when `fill` was skipped, else exact.
     cost: Cost,
     grant: Grant,
-    /// Each of `v.geometry.rough`'s sets priced, empty when the item cannot paint at Full.
+    fill: FillLook,
+    /// Each of `v.geometry.rough`'s sets priced, empty when the item cannot paint at Full this
+    /// frame, a skipped fill included.
     rough: Vec<Priced>,
     /// Each of `v.geometry.outline`'s Stroke and Ink sets priced in outline order, empty when
     /// the item paints as a dot.
@@ -459,6 +484,16 @@ struct Planned<'a> {
 }
 
 impl Planned<'_> {
+    /// The cost it is granted on: `cost`, but with natural detail Simple when its fill was
+    /// skipped, so it is never offered Full on a lower bound.
+    fn offered(&self) -> Cost {
+        let mut cost = self.cost;
+        if matches!(self.fill, FillLook::Skipped { .. }) {
+            cost.natural = Detail::Simple;
+        }
+        cost
+    }
+
     /// The sets `paint::painted` chooses at the granted detail, as many as were priced.
     fn sets(&self) -> impl Iterator<Item = &OpSet> {
         let detail = self.grant.detail;
@@ -496,6 +531,43 @@ impl Planned<'_> {
         };
         priced.get(index)
     }
+
+    /// The outline cache slot of the `index`th set `sets()` yields: its rank, its own list and
+    /// its place there, counted at Simple among the outline sets Simple paints; None when that
+    /// passes u32.
+    fn slot(&self, index: usize) -> Option<Slot> {
+        let (list, index) = match self.grant.detail {
+            Detail::Simple => (List::Outline, index),
+            Detail::Full | Detail::Dot | _ => {
+                let fills = list_sets(self.v.geometry, List::Fill).len();
+                match index.checked_sub(fills) {
+                    Some(after) => (List::Rough, after),
+                    None => (List::Fill, index),
+                }
+            }
+        };
+        Some((self.v.rank, list, u32::try_from(index).ok()?))
+    }
+}
+
+/// `list`'s sets of `g`, in paint order: `Fill` is `rough`'s leading `SetKind::Sketch` sets,
+/// `Rough` the rest of it, `Outline` is `outline`.
+fn list_sets(g: &Geometry, list: List) -> &[OpSet] {
+    let fills = || {
+        let lines = g.rough.iter().take_while(|s| s.kind == SetKind::Sketch);
+        lines.count()
+    };
+    match list {
+        List::Fill => &g.rough[..fills()],
+        List::Rough => &g.rough[fills()..],
+        List::Outline => &g.outline,
+    }
+}
+
+/// `ops().len() / 2` over `lines`, saturating: each subpath is a move and a curve.
+fn subpaths_of(lines: &[OpSet]) -> u32 {
+    let counts = lines.iter().map(|s| s.ops().len() / 2);
+    u32::try_from(counts.fold(0, usize::saturating_add)).unwrap_or(u32::MAX)
 }
 
 /// One op set's estimated instance bytes and shade this frame.
@@ -515,6 +587,16 @@ impl Priced {
     fn pattern(&self) -> Option<[f32; 2]> {
         (self.dash != [0.0; 2]).then_some(self.dash)
     }
+}
+
+/// What `sets` cost together, saturating.
+fn total(sets: &[Priced]) -> PathCost {
+    sets.iter().fold(PathCost::new(0, 0), |sum, p| {
+        PathCost::new(
+            sum.bytes.saturating_add(p.bytes),
+            sum.shade.saturating_add(p.shade),
+        )
+    })
 }
 
 /// Where the frame paints: the canvas as the camera sees it, and the device scale.
@@ -558,11 +640,12 @@ struct TagColours {
     bg: Hsla,
 }
 
-/// Culls the scene through the camera, prices each visible element and grants it what the
-/// frame budget allows, in paint order. `drag` is a move preview: the offset in world units
-/// and the selection it shifts. `hidden` are elements left out, as the original of a resize
-/// or a following arrow, whose drafts paint in their place. Each set is priced through
-/// `prices`, which walks it only the first time it is seen at this zoom.
+/// Culls the scene through the camera, then prices each visible element and grants it what is
+/// left of the frame budget, topmost first; returns them in paint order. `drag` is a move
+/// preview: the offset in world units and the selection it shifts. `hidden` are elements left
+/// out, as the original of a resize or a following arrow, whose drafts paint in their place.
+/// Each set is priced through `prices`, which walks it only the first time it is seen at this
+/// zoom.
 fn plan<'a>(
     scene: &'a Scene,
     board: &Board,
@@ -579,21 +662,22 @@ fn plan<'a>(
     let culled = frame::cull_moved(scene, view.camera, view.viewport, offset, moved);
     // One table serves every item's culled sets; its buffers survive from frame to frame.
     let mut culls = prices.take_culls();
-    let mut seen: Vec<Planned<'a>> = culled
-        .filter(|(v, _)| !hidden.contains(v.id))
+    let shown: Vec<_> = culled.filter(|(v, _)| !hidden.contains(v.id)).collect();
+    // Granting as it prices tells each item what the ones above it left, so a fill that could
+    // not be granted anyway is never walked.
+    let mut pools = Pools::default();
+    let mut seen: Vec<Planned<'a>> = shown
+        .into_iter()
+        .rev()
         .map(|(v, item)| {
             let natural = item.detail;
-            let (rough, outline) =
-                price_sets(&v, natural, || board.get(v.id), view, prices, &mut culls);
-            let sum = |sets: &[Priced], of: fn(&Priced) -> u64| {
-                sets.iter().map(of).fold(0, u64::saturating_add)
-            };
-            let (bytes, shade) = (|p: &Priced| p.bytes, |p: &Priced| p.shade);
+            let lookup = || board.get(v.id);
+            let priced = price_sets(&v, natural, lookup, view, prices, &mut culls, &mut pools);
             let simple: Vec<Priced> = v
                 .geometry
                 .outline
                 .iter()
-                .zip(&outline)
+                .zip(&priced.outline)
                 .filter(|(s, _)| paint::simple_paints(s.kind))
                 .map(|(_, p)| *p)
                 .collect();
@@ -603,36 +687,43 @@ fn plan<'a>(
                 .as_ref()
                 .filter(|l| label_px(l.world_size, view.camera.zoom).is_some())
                 .map_or(0, label_cost);
+            let full = match priced.fill {
+                FillLook::Skipped { at_least } => at_least,
+                FillLook::Absent | FillLook::Looked { .. } => total(&priced.rough),
+            };
+            let least = total(&simple);
             let cost = Cost::new(
                 natural,
-                sum(&rough, bytes),
-                sum(&simple, bytes),
+                full.bytes,
+                least.bytes,
                 glyphs,
-                sum(&rough, shade),
-                sum(&simple, shade),
+                full.shade,
+                least.shade,
             );
-            Planned {
+            let mut planned = Planned {
                 v,
                 item,
                 cost,
                 grant: Grant::new(Detail::Dot, false),
-                rough,
+                fill: priced.fill,
+                rough: priced.rough,
                 simple,
-            }
+            };
+            planned.grant = pools.grant(&planned.offered());
+            planned
         })
         .collect();
+    seen.reverse();
     prices.hold_culls(culls);
-    let costs: Vec<Cost> = seen.iter().map(|p| p.cost).collect();
-    for (p, grant) in seen.iter_mut().zip(allocate(&costs)) {
-        p.grant = grant;
-    }
     seen
 }
 
-/// Prices the sets an item at `natural` detail could paint: `rough` for Full, `outline` for
-/// Full or Simple; a dot prices nothing. `lookup` finds the element on the board, called at
-/// most once per call, when a list misses or a set first walks its records; so a frame whose
-/// lists all hit may still call it. Each culled set's kept subpaths go to `culls`.
+/// Prices the sets an item at `natural` detail could paint with what `pools` has left: `rough`
+/// for Full, `outline` for Full or Simple; a dot prices nothing. Its fill lines are skipped when
+/// the rough sets alone no longer fit or the frame has looked at its limit of fills, else counted
+/// in `pools`. `lookup` finds the element on the board, called at most once per call, when a list
+/// misses or a set first walks its records; so a frame whose lists all hit may still call it.
+/// Each culled set's kept subpaths go to `culls`.
 fn price_sets<'b>(
     v: &Visible<'_>,
     natural: Detail,
@@ -640,23 +731,47 @@ fn price_sets<'b>(
     view: View,
     prices: &mut PriceCache,
     culls: &mut Culls,
-) -> (Vec<Priced>, Vec<Priced>) {
-    // Both lists of a Full item share the one lookup, which a hit on both never makes.
+    pools: &mut Pools,
+) -> ItemPrices {
+    let mut item = ItemPrices {
+        rough: Vec::new(),
+        outline: Vec::new(),
+        fill: FillLook::Absent,
+    };
+    if !matches!(natural, Detail::Full | Detail::Simple) {
+        return item;
+    }
+    // The lists of a Full item share the one lookup, which a hit on all of them never makes.
     let found = OnceCell::new();
     let element = || *found.get_or_init(&lookup);
-    let mut priced = |list, inside| cached_list(prices, list, v, element, view, inside, culls);
     // Whether the item lies inside the canvas is decided once here, so a dot pays nothing.
-    match natural {
-        Detail::Full => {
-            let inside = within(item_reach(v, view), clip_of(view));
-            (priced(List::Rough, inside), priced(List::Outline, inside))
-        }
-        Detail::Simple => (
-            Vec::new(),
-            priced(List::Outline, within(item_reach(v, view), clip_of(view))),
-        ),
-        Detail::Dot | _ => (Vec::new(), Vec::new()),
+    let inside = within(item_reach(v, view), clip_of(view));
+    let mut priced =
+        |prices: &mut PriceCache, list| cached_list(prices, list, v, element, view, inside, culls);
+    item.outline = priced(prices, List::Outline);
+    if natural != Detail::Full {
+        return item;
     }
+    let mut rough = priced(prices, List::Rough);
+    let lines = list_sets(v.geometry, List::Fill);
+    if lines.is_empty() {
+        item.rough = rough;
+        return item;
+    }
+    // Full costs at least its rough sets, so when they alone do not fit the fill cannot matter.
+    let at_least = total(&rough);
+    if !pools.fits(at_least.bytes, at_least.shade) || !pools.may_look() {
+        item.fill = FillLook::Skipped { at_least };
+        return item;
+    }
+    // A cached fill counts too, so what a frame cuts does not depend on the frames before it.
+    let subpaths = u64::from(prices.fill_subpaths(v.rank, || subpaths_of(lines)));
+    pools.look(subpaths);
+    item.fill = FillLook::Looked { subpaths };
+    // Fill lines paint first, so the joined prices pair with `geometry.rough` set for set.
+    item.rough = priced(prices, List::Fill);
+    item.rough.append(&mut rough);
+    item
 }
 
 /// Prices every set of `list` of `v` in list order through `prices`. A miss walks every set
@@ -674,10 +789,7 @@ fn cached_list<'b>(
     inside: bool,
     culls: &mut Culls,
 ) -> Vec<Priced> {
-    let sets = match list {
-        List::Rough => &v.geometry.rough,
-        List::Outline => &v.geometry.outline,
-    };
+    let sets = list_sets(v.geometry, list);
     // Walks are pan-invariant relative to the item origin, so entries are keyed to that
     // origin in device px and translated to wherever the item sits this frame.
     let (sx, sy) = view.camera.to_screen(v.origin);
@@ -838,6 +950,8 @@ fn shape(
     let step = thin_step_of(set, stroke, zoom, view.scale);
     let ops = paint::thinned(drawn.ops(), step);
     let w = paint::walk(ops, at, view.camera, view.scale);
+    #[cfg(test)]
+    count_fill(set, &w);
     let dash = dash_of(painted, stroke, zoom, || w.len as f32);
     shape_of(&w, w.subpaths, painted, dash, view.scale)
 }
@@ -859,6 +973,8 @@ fn shape_parts(
     let step = thin_step_of(set, stroke, zoom, view.scale);
     let mut walks = Vec::new();
     let w = paint::walk_runs(drawn.ops(), step, at, view.camera, view.scale, &mut walks);
+    #[cfg(test)]
+    count_fill(set, &w);
     let dash = dash_of(painted, stroke, zoom, || w.len as f32);
     let (first_part, first_start) = (parts.len(), starts.len());
     for (start, part) in &walks {
@@ -954,7 +1070,7 @@ fn price(
     view: View,
     kept: Option<&[u32]>,
 ) -> Priced {
-    use crate::viewer::budget::{PathCost, path_cost};
+    use crate::viewer::budget::path_cost;
     let clip = clip_of(view);
     let painted = painted_ops(set, spine, stroke, origin, view.camera.zoom);
     let dash = walked_dash(set, stroke, painted, view.camera, view.scale);
@@ -1076,16 +1192,11 @@ fn cached_path(
     if kept.is_some_and(<[u32]>::is_empty) {
         return None;
     }
-    let Ok(index) = u32::try_from(index) else {
+    let Some(slot) = p.slot(index) else {
         return prepared().place(offset, kept, starts);
     };
-    // Simple paints outline sets and Full rough ones, so each detail keeps its own slots.
-    let list = match p.grant.detail {
-        Detail::Simple => List::Outline,
-        Detail::Full | Detail::Dot | _ => List::Rough,
-    };
     outlines.path(
-        (v.rank, list, index),
+        slot,
         offset,
         kept,
         |parts| prepared().trace_parts(kept, parts),
@@ -1421,6 +1532,16 @@ thread_local! {
     static DASH_WALKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// How many ops traces and dash-length walks have read on this thread.
     static OPS_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// How many fill subpaths `shape` and `shape_parts` have walked on this thread.
+    static FILL_WALKED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Counts `w`, a walk of `set`, into `FILL_WALKED` when `set` is fill lines.
+#[cfg(test)]
+fn count_fill(set: &OpSet, w: &paint::Walk) {
+    if set.kind == SetKind::Sketch {
+        FILL_WALKED.with(|n| n.set(n.get() + w.subpaths));
+    }
 }
 
 /// `ops` as they are read, counted into `OPS_READ` under test.
@@ -1834,16 +1955,16 @@ mod tests {
     use placemat_core::scene::{HAIRLINE_PX, LabelLine, ink_thin};
 
     use super::board_util::{
-        all_kinds_board, extremes_board, hachured_box, limits_board, stacked_hachure_board,
-        stacked_hachure_boxes,
+        all_kinds_board, cross_hatched_boxes, extremes_board, hachured_box, limits_board,
+        stacked_hachure_board, stacked_hachure_boxes,
     };
     use super::*;
     use crate::theme::THEME_JSON;
     use crate::viewer::budget::{
-        GLYPHS_MAX, PATH_BYTES_MAX, SHADE_MAX, SHADE_SOLO_MAX, allocate_within, path_cost_near,
+        FILL_SUBPATHS_MAX, GLYPHS_MAX, PATH_BYTES_MAX, SHADE_MAX, SHADE_SOLO_MAX, allocate,
+        allocate_within, path_cost_near,
     };
     use crate::viewer::measure::{HAND_FACE, PLAIN_FACE};
-    use crate::viewer::outline_cache::Slot;
     use crate::viewer::prices::{L1_EPS, Record};
 
     const VIEWPORT: (f64, f64) = (1280.0, 800.0);
@@ -1924,9 +2045,10 @@ mod tests {
     }
 
     /// `planned` re-granted by the glyph and byte pools alone, so the byte-pool checks keep
-    /// measuring the byte price whatever the shade pool cuts.
+    /// measuring the byte price whatever the shade pool cuts. A skipped fill has no
+    /// byte price, so its item is offered what the frame offered it.
     fn byte_only(mut planned: Vec<Planned<'_>>) -> Vec<Planned<'_>> {
-        let costs: Vec<Cost> = planned.iter().map(|p| p.cost).collect();
+        let costs: Vec<Cost> = planned.iter().map(Planned::offered).collect();
         let grants = allocate_within(&costs, GLYPHS_MAX, PATH_BYTES_MAX, u64::MAX);
         for (p, g) in planned.iter_mut().zip(grants) {
             p.grant = g;
@@ -2026,7 +2148,10 @@ mod tests {
         let view = at_max_zoom(&scene);
         let clip = clip_of(view);
         let mut prices = PriceCache::default();
-        plan(&scene, &board, view, None, &BTreeSet::new(), &mut prices);
+        // The fills the frame skipped are priced too, so their entries are compared as well.
+        for p in plan(&scene, &board, view, None, &BTreeSet::new(), &mut prices) {
+            price_skipped(&p, &board, view, &mut prices);
+        }
         assert_eq!(prices.walked(), 0, "every crossing set walked at fill");
         let (mut compared, mut crossing) = (0, 0);
         for v in scene.visible(view.camera.view(view.viewport)) {
@@ -2034,10 +2159,8 @@ mod tests {
             let spine = v.geometry.spine.as_ref();
             let (sx, sy) = view.camera.to_screen(v.origin);
             let anchor = (sx * view.scale, sy * view.scale);
-            for (list, sets) in [
-                (List::Rough, &v.geometry.rough),
-                (List::Outline, &v.geometry.outline),
-            ] {
+            for list in [List::Fill, List::Rough, List::Outline] {
+                let sets = list_sets(v.geometry, list);
                 // A list the plan never priced fills empty here and is skipped.
                 let held = prices.list(v.rank, list, |_| {}).to_vec();
                 assert!(
@@ -3084,14 +3207,30 @@ mod tests {
             .sum();
         assert!(glyphs <= GLYPHS_MAX, "{name}: {glyphs} glyphs granted");
         let (mut bytes, mut shade) = (PATH_BYTES_MAX, SHADE_MAX);
-        let mut solo = true;
+        let (mut solo, mut looked) = (true, 0_u64);
         for p in planned.iter().rev() {
             let left = if solo {
                 shade.max(SHADE_SOLO_MAX)
             } else {
                 shade
             };
+            // Past the fill limit Full is not offered, so only then may it go though it fits.
+            let may_look = looked < FILL_SUBPATHS_MAX;
+            match p.fill {
+                FillLook::Absent => {}
+                FillLook::Looked { subpaths } => {
+                    assert!(may_look, "{name} {}: looked past the limit", p.item.id);
+                    looked += subpaths;
+                }
+                FillLook::Skipped { at_least } => assert!(
+                    !may_look || at_least.bytes > bytes || at_least.shade > left,
+                    "{name} {}: skipped a fill whose outline fits",
+                    p.item.id
+                ),
+            }
+            let limited = matches!(p.fill, FillLook::Skipped { .. }) && !may_look;
             let up = match (p.cost.natural, p.grant.detail) {
+                (Detail::Full, Detail::Simple) if limited => None,
                 (Detail::Full, Detail::Simple) => Some((p.cost.full, p.cost.full_shade)),
                 (Detail::Full | Detail::Simple, Detail::Dot) => {
                     Some((p.cost.simple, p.cost.simple_shade))
@@ -3635,6 +3774,22 @@ mod tests {
         (bytes, e1_of(&paints, &tiles))
     }
 
+    /// The prices of `p`'s rough sets when the frame skipped its fill, and the table their kept
+    /// lists sit in, through `prices`. None when the plan priced every set itself.
+    fn price_skipped(
+        p: &Planned<'_>,
+        board: &Board,
+        view: View,
+        prices: &mut PriceCache,
+    ) -> Option<(Vec<Priced>, Culls)> {
+        if !matches!(p.fill, FillLook::Skipped { .. }) {
+            return None;
+        }
+        let mut culls = Culls::default();
+        let (rough, _) = every_set(p, board, view, prices, &mut culls);
+        Some((rough, culls))
+    }
+
     /// Bins every set of `board` in `view` and checks its bytes and shade against GPUI's. A
     /// Full item is binned at Simple too, since the allocator can step it down to those sets.
     fn bin_frame(name: &str, scene: &Scene, board: &Board, view: View) -> Binned {
@@ -3648,14 +3803,23 @@ mod tests {
                 Detail::Full => Some(Detail::Simple),
                 Detail::Simple | Detail::Dot | _ => None,
             };
+            // A skipped fill could still be granted in another frame, so it is binned all the same.
+            let alone = price_skipped(&p, board, view, &mut PriceCache::default());
             let mut item_shade = 0.0;
             for detail in std::iter::once(p.cost.natural).chain(step_down) {
-                // Each detail's sets pair with the prices the plan cached for that detail.
-                let cached: &[Priced] = match detail {
-                    Detail::Full => &p.rough,
-                    Detail::Simple => &p.simple,
-                    Detail::Dot | _ => &[],
+                // Each detail's sets pair with the prices cached for that detail.
+                let (cached, culls): (&[Priced], &Culls) = match (detail, &alone) {
+                    (Detail::Full, Some((rough, culls))) => (rough, culls),
+                    (Detail::Full, None) => (&p.rough, prices.culls()),
+                    (Detail::Simple, _) => (&p.simple, prices.culls()),
+                    (Detail::Dot | _, _) => (&[], prices.culls()),
                 };
+                assert_eq!(
+                    cached.len(),
+                    paint::painted(p.v.geometry, detail).count(),
+                    "{name} {} {detail:?}: every set is binned",
+                    p.item.id
+                );
                 let granted = detail == p.grant.detail;
                 for (set, cached) in paint::painted(p.v.geometry, detail).zip(cached) {
                     let estimate = price(
@@ -3664,7 +3828,7 @@ mod tests {
                         &e.stroke,
                         p.v.origin,
                         view,
-                        prices.culls().kept(cached.culled),
+                        culls.kept(cached.culled),
                     );
                     let built = path_kept(
                         set,
@@ -3674,7 +3838,7 @@ mod tests {
                         view.camera,
                         (0.0, 0.0),
                         view.scale,
-                        prices.culls().kept(cached.culled),
+                        culls.kept(cached.culled),
                         None,
                         cached.pattern(),
                     );
@@ -4322,17 +4486,12 @@ mod tests {
             for p in &planned {
                 let e = board.get(p.item.id).unwrap();
                 let spine = p.v.geometry.spine.as_ref();
-                let list = if p.grant.detail == Detail::Simple {
-                    List::Outline
-                } else {
-                    List::Rough
-                };
                 for (index, set) in p.sets().enumerate() {
                     later_full += usize::from(index > 0 && p.grant.detail == Detail::Full);
                     let kept = p.kept(prices.culls(), index);
                     // A set with nothing kept paints no path, so it takes no slot.
                     if !kept.is_some_and(<[u32]>::is_empty) {
-                        slots.insert((p.v.rank, list, u32::try_from(index).unwrap()));
+                        slots.insert(p.slot(index).unwrap());
                     }
                     let culls = prices.culls();
                     let got = cached_path(&mut outlines, p, culls, index, set, e, view, corner);
@@ -4665,14 +4824,20 @@ mod tests {
                 for p in &planned {
                     let e = board.get(p.item.id).unwrap();
                     let spine = p.v.geometry.spine.as_ref();
-                    // Every priced set, whatever detail the item was granted.
-                    let rough = p.v.geometry.rough.iter().zip(&p.rough);
+                    let alone = price_skipped(p, board, view, &mut PriceCache::default());
+                    let (rough, rough_culls) = alone
+                        .as_ref()
+                        .map_or((&p.rough, culls), |(rough, culls)| (rough, culls));
+                    // Every set's price beside its table, whatever detail the item was granted.
+                    let rough = p.v.geometry.rough.iter().zip(rough);
+                    let rough = rough.map(|(s, c)| (s, c, rough_culls));
                     let outline =
                         p.v.geometry
                             .outline
                             .iter()
                             .filter(|s| paint::simple_paints(s.kind));
-                    for (set, priced) in rough.chain(outline.zip(&p.simple)) {
+                    let simple = outline.zip(&p.simple).map(|(s, c)| (s, c, culls));
+                    for (set, priced, culls) in rough.chain(simple) {
                         if !culls.kept(priced.culled).is_some_and(<[u32]>::is_empty) {
                             continue;
                         }
@@ -5670,11 +5835,8 @@ mod tests {
             for v in scene.visible(scene.bounds().unwrap()) {
                 let e = board.get(v.id).unwrap();
                 let spine = v.geometry.spine.as_ref();
-                let lists = [
-                    (List::Rough, &v.geometry.rough),
-                    (List::Outline, &v.geometry.outline),
-                ];
-                for (list, sets) in lists {
+                for list in [List::Fill, List::Rough, List::Outline] {
+                    let sets = list_sets(v.geometry, list);
                     for view in [before, after] {
                         let mut culls = Culls::default();
                         let cached = cached_list(
@@ -5825,20 +5987,36 @@ mod tests {
                 board.get(v.id)
             };
             let mut culls = Culls::default();
-            let miss = price_sets(&v, Detail::Full, lookup, view, &mut prices, &mut culls);
-            assert_eq!(lookups.get(), 1, "both lists of a miss share one lookup");
+            let miss = price_sets(
+                &v,
+                Detail::Full,
+                lookup,
+                view,
+                &mut prices,
+                &mut culls,
+                &mut Pools::default(),
+            );
+            assert_eq!(lookups.get(), 1, "every list of a miss shares one lookup");
             let mut again = Culls::default();
-            let hit = price_sets(&v, Detail::Full, lookup, view, &mut prices, &mut again);
+            let hit = price_sets(
+                &v,
+                Detail::Full,
+                lookup,
+                view,
+                &mut prices,
+                &mut again,
+                &mut Pools::default(),
+            );
             assert_eq!(lookups.get(), 1, "a hit does not look the element up");
             assert_eq!(hit, miss, "the hit reads back the miss");
             assert_eq!(again, culls, "the hit keeps what the miss kept");
             assert_eq!(
-                miss.0.len(),
+                miss.rough.len(),
                 v.geometry.rough.len(),
                 "every rough set priced"
             );
             assert_eq!(
-                miss.1.len(),
+                miss.outline.len(),
                 v.geometry.outline.len(),
                 "every outline set priced"
             );
@@ -6519,6 +6697,519 @@ mod tests {
                     "{}: set {i} paints its full path",
                     p.item.id
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn the_fill_list_holds_the_fill_lines_alone_and_rough_the_rest_in_order() {
+        let boards = [
+            ("all kinds", all_kinds_board()),
+            ("extremes", extremes_board()),
+            ("heads", heads_board()),
+        ];
+        let (mut hatched, mut solid) = (0, 0);
+        for (name, board) in &boards {
+            let scene = Scene::build(board, &MEASURE);
+            for v in scene.visible(scene.bounds().unwrap()) {
+                let g = v.geometry;
+                let (fill, rough) = (list_sets(g, List::Fill), list_sets(g, List::Rough));
+                assert!(
+                    fill.iter().all(|s| s.kind == SetKind::Sketch),
+                    "{name} {}: only fill lines in Fill",
+                    v.id
+                );
+                assert!(
+                    rough.iter().all(|s| s.kind != SetKind::Sketch),
+                    "{name} {}: no fill lines in Rough",
+                    v.id
+                );
+                assert!(
+                    fill.iter().chain(rough).eq(&g.rough),
+                    "{name} {}: Fill then Rough is the paint order",
+                    v.id
+                );
+                assert_eq!(list_sets(g, List::Outline), g.outline, "{name} {}", v.id);
+                hatched += usize::from(!fill.is_empty());
+                solid += usize::from(rough.iter().any(|s| s.kind == SetKind::Fill));
+            }
+        }
+        assert!(hatched > 0 && solid > 0, "{hatched} hatched, {solid} solid");
+    }
+
+    #[test]
+    fn each_painted_set_takes_its_slot_from_its_own_list() {
+        let board = hachured_box(1000);
+        let scene = Scene::build(&board, &MEASURE);
+        let view = fitted(&scene);
+        let mut prices = PriceCache::default();
+        let mut planned = plan(&scene, &board, view, None, &BTreeSet::new(), &mut prices);
+        let p = &mut planned[0];
+        let slots = |p: &Planned<'_>| -> Vec<(SetKind, Slot)> {
+            let sets = p.sets().enumerate();
+            sets.map(|(i, s)| (s.kind, p.slot(i).unwrap())).collect()
+        };
+        assert_eq!(p.grant.detail, Detail::Full);
+        assert_eq!(
+            slots(p),
+            [
+                (SetKind::Sketch, (0, List::Fill, 0)),
+                (SetKind::Stroke, (0, List::Rough, 0)),
+            ],
+            "the fill never shifts the outline's index"
+        );
+        p.grant.detail = Detail::Simple;
+        assert_eq!(slots(p), [(SetKind::Stroke, (0, List::Outline, 0))]);
+    }
+
+    /// The subpaths of each fill `planned` looked at, topmost first.
+    fn looked(planned: &[Planned<'_>]) -> Vec<u64> {
+        let fills = planned.iter().rev().filter_map(|p| match p.fill {
+            FillLook::Looked { subpaths } => Some(subpaths),
+            FillLook::Absent | FillLook::Skipped { .. } => None,
+        });
+        fills.collect()
+    }
+
+    /// Plans one frame and returns it with the fill subpaths it walked, record walks included.
+    fn plan_counted<'a>(
+        scene: &'a Scene,
+        board: &Board,
+        view: View,
+        prices: &mut PriceCache,
+    ) -> (Vec<Planned<'a>>, u64) {
+        let before = FILL_WALKED.with(std::cell::Cell::get);
+        let planned = plan(scene, board, view, None, &BTreeSet::new(), prices);
+        (planned, FILL_WALKED.with(std::cell::Cell::get) - before)
+    }
+
+    /// The fitted view zoomed in `times` about the canvas centre.
+    fn fit_times(scene: &Scene, times: f64) -> View {
+        let mut view = fitted(scene);
+        view.camera
+            .zoom_about((VIEWPORT.0 / 2.0, VIEWPORT.1 / 2.0), times);
+        view
+    }
+
+    /// The subpaths of one 4,000-unit cross-hatched box's fill.
+    const BOX_SUBPATHS: u64 = 5_644;
+    /// The fewest such boxes that tell a frame stopped at the limit from one that reads them all.
+    const BOXES: usize = 14;
+
+    #[test]
+    fn a_fills_subpaths_are_counted_without_a_walk() {
+        let boards = [
+            ("all kinds", all_kinds_board()),
+            ("extremes", extremes_board()),
+            ("stack", cross_hatched_boxes(1, 4000)),
+        ];
+        let mut counted = 0;
+        for (name, board) in &boards {
+            let scene = Scene::build(board, &MEASURE);
+            for v in scene.visible(scene.bounds().unwrap()) {
+                let lines = list_sets(v.geometry, List::Fill);
+                let moves = lines
+                    .iter()
+                    .flat_map(OpSet::ops)
+                    .filter(|op| matches!(op, Op::Move(..)))
+                    .count();
+                assert_eq!(subpaths_of(lines) as usize, moves, "{name} {}", v.id);
+                counted += moves;
+            }
+        }
+        assert!(counted as u64 > BOX_SUBPATHS, "some fill was counted");
+    }
+
+    #[test]
+    fn stacked_boxes_at_fit_look_at_one_fill() {
+        let board = cross_hatched_boxes(BOXES, 4000);
+        let scene = Scene::build(&board, &MEASURE);
+        let view = fitted(&scene);
+        let (planned, walked) = plan_counted(&scene, &board, view, &mut PriceCache::default());
+        assert_eq!(planned.len(), BOXES);
+        // The top box takes the solo slot, so no outline under it fits the shade left.
+        assert_eq!(looked(&planned), [BOX_SUBPATHS]);
+        assert_eq!(walked, BOX_SUBPATHS, "no other fill was walked");
+        let top = planned.last().unwrap();
+        assert!(whole(&top.cost, &top.grant), "{:?}", top.grant);
+        for p in &planned[..BOXES - 1] {
+            assert!(matches!(p.fill, FillLook::Skipped { .. }), "{:?}", p.fill);
+            assert!(p.rough.is_empty(), "nothing to paint at Full");
+        }
+        assert_the_rule("stack at fit", &planned);
+    }
+
+    #[test]
+    fn stacked_boxes_zoomed_in_stop_at_the_fill_limit() {
+        let board = cross_hatched_boxes(BOXES, 4000);
+        let scene = Scene::build(&board, &MEASURE);
+        let view = fit_times(&scene, 4.0);
+        let (planned, walked) = plan_counted(&scene, &board, view, &mut PriceCache::default());
+        // Twelve boxes stay under the limit, so the thirteenth is the last looked at.
+        assert_eq!(looked(&planned), [BOX_SUBPATHS; 13]);
+        assert_eq!(walked, 13 * BOX_SUBPATHS);
+        let bottom = &planned[0];
+        let FillLook::Skipped { at_least } = bottom.fill else {
+            panic!("the bottom fill was looked at");
+        };
+        assert_eq!(at_least, PathCost::new(0, 0), "its outline is off canvas");
+        assert_ne!(
+            bottom.grant.detail,
+            Detail::Full,
+            "a lower bound that fits is never granted Full"
+        );
+        assert_the_rule("stack at 4x fit", &planned);
+    }
+
+    /// One priced set without its place in a table: bytes, shade, dash, kept list and starts.
+    type PriceRow = (u64, u64, [f32; 2], Option<Vec<u32>>, Option<Vec<u32>>);
+
+    fn price_rows(priced: &[Priced], culls: &Culls) -> Vec<PriceRow> {
+        let list = |l: Option<&[u32]>| l.map(<[u32]>::to_vec);
+        priced
+            .iter()
+            .map(|p| {
+                let (kept, starts) = (culls.kept(p.culled), culls.starts(p.culled));
+                (p.bytes, p.shade, p.dash, list(kept), list(starts))
+            })
+            .collect()
+    }
+
+    /// `p`'s rough and simple sets, its fill among them whatever the frame looked at, priced
+    /// through `prices` into `culls`.
+    fn every_set(
+        p: &Planned<'_>,
+        board: &Board,
+        view: View,
+        prices: &mut PriceCache,
+        culls: &mut Culls,
+    ) -> (Vec<Priced>, Vec<Priced>) {
+        let inside = within(item_reach(&p.v, view), clip_of(view));
+        let lookup = || board.get(p.v.id);
+        let mut list = |list| cached_list(prices, list, &p.v, lookup, view, inside, culls);
+        let mut rough = Vec::new();
+        if p.item.detail == Detail::Full {
+            rough = list(List::Fill);
+            rough.extend(list(List::Rough));
+        }
+        if p.item.detail == Detail::Dot {
+            return (rough, Vec::new());
+        }
+        let kinds = p.v.geometry.outline.iter().map(|s| s.kind);
+        let simple = kinds
+            .zip(list(List::Outline))
+            .filter(|(kind, _)| paint::simple_paints(*kind))
+            .map(|(_, priced)| priced);
+        (rough, simple.collect())
+    }
+
+    /// `p`'s cost with the exact prices `every_set` gave.
+    fn full_cost(p: &Planned<'_>, (rough, simple): &(Vec<Priced>, Vec<Priced>)) -> Cost {
+        // Kept apart from the planner's `total` on purpose, so a fault there shows.
+        let sum = |sets: &[Priced], of: fn(&Priced) -> u64| {
+            sets.iter().map(of).fold(0, u64::saturating_add)
+        };
+        Cost::new(
+            p.item.detail,
+            sum(rough, |s| s.bytes),
+            sum(simple, |s| s.bytes),
+            p.cost.glyphs,
+            sum(rough, |s| s.shade),
+            sum(simple, |s| s.shade),
+        )
+    }
+
+    /// Asserts `planned` grants and paints what `allocate` does with every fill priced, through
+    /// `full`, a cache that has seen the same frames. `culls` is `planned`'s table.
+    fn assert_as_with_every_fill(
+        name: &str,
+        planned: &[Planned<'_>],
+        culls: &Culls,
+        board: &Board,
+        view: View,
+        full: &mut PriceCache,
+    ) {
+        let mut table = Culls::default();
+        let priced: Vec<_> = planned
+            .iter()
+            .map(|p| every_set(p, board, view, full, &mut table))
+            .collect();
+        let costs: Vec<Cost> = planned
+            .iter()
+            .zip(&priced)
+            .map(|(p, sets)| full_cost(p, sets))
+            .collect();
+        let grants = allocate(&costs);
+        for (((p, grant), cost), (rough, simple)) in
+            planned.iter().zip(grants).zip(&costs).zip(&priced)
+        {
+            let id = p.item.id;
+            assert_eq!(p.grant, grant, "{name} {id}: {:?} for {cost:?}", p.fill);
+            if let FillLook::Skipped { at_least } = p.fill {
+                assert!(
+                    at_least.bytes <= cost.full && at_least.shade <= cost.full_shade,
+                    "{name} {id}: {at_least:?} is no lower bound of {cost:?}"
+                );
+            } else {
+                assert_eq!(p.cost, *cost, "{name} {id}");
+                assert_eq!(
+                    price_rows(&p.rough, culls),
+                    price_rows(rough, &table),
+                    "{name} {id}"
+                );
+            }
+            assert_eq!(
+                price_rows(&p.simple, culls),
+                price_rows(simple, &table),
+                "{name} {id}"
+            );
+        }
+    }
+
+    /// The fixture boards; none reaches the fill limit at the views below.
+    fn fixtures() -> [(&'static str, Board); 7] {
+        [
+            ("grid-1000", grid("grid-1000.board")),
+            ("all kinds", all_kinds_board()),
+            ("heads", heads_board()),
+            ("freedraw", freedraw_board()),
+            ("small stacked", stacked_hachure_boxes(1000)),
+            ("limits", limits_board()),
+            ("extremes", extremes_board()),
+        ]
+    }
+
+    /// Pans in logical px, each from the view before it.
+    const STEPS: [(f64, f64); 4] = [(0.0, 0.0), (60.0, 0.0), (-37.5, 60.0), (-400.0, 250.0)];
+
+    #[test]
+    fn a_view_under_the_fill_limit_grants_and_paints_as_with_every_fill_priced() {
+        let (mut fills, mut skipped) = (0, 0);
+        for (name, board) in &fixtures() {
+            let scene = Scene::build(board, &MEASURE);
+            for (at, frame) in [FIT, ("zoom 30 on element", on_first_element), ZOOM] {
+                let mut view = frame(&scene);
+                let (mut prices, mut full) = (PriceCache::default(), PriceCache::default());
+                full.begin(Key::new(scene.generation(), view.camera.zoom, view.scale));
+                for (dx, dy) in STEPS {
+                    view.camera.pan(dx, dy);
+                    let planned = plan(&scene, board, view, None, &BTreeSet::new(), &mut prices);
+                    let label = format!("{name} at {at} panned ({dx}, {dy})");
+                    let total: u64 = looked(&planned).iter().sum();
+                    assert!(total < FILL_SUBPATHS_MAX, "{label} looked at {total}");
+                    let culls = prices.culls();
+                    assert_as_with_every_fill(&label, &planned, culls, board, view, &mut full);
+                    fills += looked(&planned).len();
+                    let skips = |p: &&Planned<'_>| matches!(p.fill, FillLook::Skipped { .. });
+                    skipped += planned.iter().filter(skips).count();
+                }
+            }
+        }
+        assert!(
+            fills > 0 && skipped > 0,
+            "{fills} looked at, {skipped} skipped"
+        );
+    }
+
+    /// `BOXES` stacked cross-hatched boxes under one small box, which takes the solo slot at fit
+    /// and leaves shade for the outlines below it.
+    fn stack_under_a_small_box() -> Board {
+        let mut board = cross_hatched_boxes(BOXES, 4000);
+        let small = hachured_box(200).elements().next().unwrap().clone();
+        let small = placemat_core::board::Element::new(
+            placemat_core::board::ElementId::new("top").unwrap(),
+            small.seed,
+            small.z.clone(),
+            small.kind.clone(),
+        );
+        board.insert(small).unwrap();
+        board
+    }
+
+    #[test]
+    fn a_warm_cache_looks_at_the_fills_a_fresh_one_does() {
+        let stack = ("stack under a small box", stack_under_a_small_box());
+        for (name, board) in fixtures().iter().chain([&stack]) {
+            let scene = Scene::build(board, &MEASURE);
+            for (at, frame) in [FIT, ZOOM_ON_ELEMENT] {
+                let mut view = frame(&scene);
+                let mut warm = PriceCache::default();
+                for (dx, dy) in STEPS {
+                    view.camera.pan(dx, dy);
+                    let fills = |prices: &mut PriceCache| -> Vec<(u32, FillLook)> {
+                        let planned = plan(&scene, board, view, None, &BTreeSet::new(), prices);
+                        planned.iter().map(|p| (p.v.rank, p.fill)).collect()
+                    };
+                    let (warmed, fresh) = (fills(&mut warm), fills(&mut PriceCache::default()));
+                    let looked = |fills: &[(u32, FillLook)]| -> Vec<u32> {
+                        let seen = |f: &&(u32, FillLook)| matches!(f.1, FillLook::Looked { .. });
+                        fills.iter().filter(seen).map(|f| f.0).collect()
+                    };
+                    assert_eq!(
+                        looked(&warmed),
+                        looked(&fresh),
+                        "{name} at {at} panned ({dx}, {dy})"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn no_frame_of_a_pan_walks_more_than_the_fill_limit_and_one_fill() {
+        let most = FILL_SUBPATHS_MAX + BOX_SUBPATHS;
+        let boards = [
+            ("stack", cross_hatched_boxes(BOXES, 4000)),
+            ("stack under a small box", stack_under_a_small_box()),
+        ];
+        for (name, board) in &boards {
+            let scene = Scene::build(board, &MEASURE);
+            for times in [1.0, 4.0] {
+                // A store with no room keeps no records, so each set prices whole; the bounds must
+                // still hold.
+                for (store, mut prices) in [
+                    ("roomy", PriceCache::default()),
+                    ("full", PriceCache::with_cap(0)),
+                ] {
+                    let mut view = fit_times(&scene, times);
+                    plan(&scene, board, view, None, &BTreeSet::new(), &mut prices);
+                    for step in 1..=8 {
+                        view.camera.pan(60.0, 0.0);
+                        let (planned, walked) = plan_counted(&scene, board, view, &mut prices);
+                        let label = format!("{name} at {times}x fit, {store} store, step {step}");
+                        let total: u64 = looked(&planned).iter().sum();
+                        assert!(total < most, "{label}: looked at {total}");
+                        assert!(walked < most, "{label}: walked {walked}");
+                        assert_the_rule(&label, &planned);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn fills_priced_inside_the_canvas_walk_their_records_in_the_frame_they_cross() {
+        let board = stack_under_a_small_box();
+        let scene = Scene::build(&board, &MEASURE);
+        let mut view = fitted(&scene);
+        let mut prices = PriceCache::default();
+        let (planned, _) = plan_counted(&scene, &board, view, &mut prices);
+        let inside = looked(&planned);
+        assert_eq!(inside.iter().filter(|&&n| n == BOX_SUBPATHS).count(), 13);
+        assert_eq!(prices.records(), 0, "every set lies inside the canvas");
+        view.camera.pan(0.0, 60.0);
+        let (planned, walked) = plan_counted(&scene, &board, view, &mut prices);
+        // The small box stays inside, so its fill is looked at from its entry alone.
+        assert_eq!(looked(&planned), inside, "the pan looks at the same fills");
+        assert_eq!(walked, 13 * BOX_SUBPATHS, "each box's fill once more");
+        let (_, again) = plan_counted(&scene, &board, view, &mut prices);
+        assert_eq!(again, 0, "and never again under the key");
+    }
+
+    /// A small hatched box beside the corner of `frames` large cross-hatched ones on top of it.
+    fn hatched_under(frames: usize) -> Board {
+        use placemat_core::board::{Boxed, Kind, Point as At, Size as Side};
+        let mut board = cross_hatched_boxes(frames, 4000);
+        let low = hachured_box(40).elements().next().unwrap().clone();
+        let mut body = Boxed::new(At::new(-2110, -2060), Side::new(40, 40));
+        if let Kind::Rect(b) = &low.kind {
+            body.fill = b.fill;
+        }
+        // Equal z keys paint in id order, so "a" lies under every "c" box.
+        let id = placemat_core::board::ElementId::new("a").unwrap();
+        let low = placemat_core::board::Element::new(id, low.seed, low.z.clone(), Kind::Rect(body));
+        board.insert(low).unwrap();
+        board
+    }
+
+    /// The cut follows the view alone: a fill looked at in an earlier frame gets no pass.
+    #[test]
+    fn a_fill_cached_before_frames_cover_it_is_still_skipped() {
+        let board = hatched_under(13);
+        let scene = Scene::build(&board, &MEASURE);
+        let mut view = fitted(&scene);
+        let mut prices = PriceCache::default();
+        view.camera = Camera::new((-2150.0, -2072.0), 10.0);
+        let first = plan(&scene, &board, view, None, &BTreeSet::new(), &mut prices);
+        assert_eq!(first.len(), 1, "only the small box is in view");
+        assert_eq!(looked(&first).len(), 1);
+        view.camera = Camera::new((-2120.0, -2072.0), 10.0);
+        let warm = plan(&scene, &board, view, None, &BTreeSet::new(), &mut prices);
+        assert!(
+            matches!(warm[0].fill, FillLook::Skipped { .. }),
+            "{:?}",
+            warm[0].fill
+        );
+    }
+
+    /// The accepted difference: enough finely hatched frames on top use up the fill limit, and a
+    /// shape under them shows its plain outline where every fill priced would keep its hatching.
+    #[test]
+    fn a_shape_under_many_hatched_frames_loses_its_hatching() {
+        for (frames, want) in [(12, Detail::Full), (13, Detail::Simple)] {
+            let board = hatched_under(frames);
+            let scene = Scene::build(&board, &MEASURE);
+            let mut view = fitted(&scene);
+            // The whole small box and 8 units of the frames' corner, where few lines are priced.
+            view.camera = Camera::new((-2120.0, -2072.0), 10.0);
+            let mut prices = PriceCache::default();
+            let planned = plan(&scene, &board, view, None, &BTreeSet::new(), &mut prices);
+            let low = &planned[0];
+            assert_eq!(low.v.id.as_str(), "a", "the small box is the lowest");
+            assert_eq!(looked(&planned)[..frames], vec![BOX_SUBPATHS; frames]);
+            assert_eq!(low.grant.detail, want, "under {frames} frames");
+            assert_the_rule("hatched under frames", &planned);
+            // With every fill priced it keeps its hatching under either count.
+            let mut full = PriceCache::default();
+            full.begin(Key::new(scene.generation(), view.camera.zoom, view.scale));
+            let mut culls = Culls::default();
+            let costs: Vec<Cost> = planned
+                .iter()
+                .map(|p| full_cost(p, &every_set(p, &board, view, &mut full, &mut culls)))
+                .collect();
+            assert_eq!(allocate(&costs)[0].detail, Detail::Full, "{frames} frames");
+        }
+    }
+
+    /// The worst plan of large stacked fills, fresh and over a pan, in release.
+    #[test]
+    #[ignore = "a timing table, not a check; run in release"]
+    fn bench_stacked_plans() {
+        let ms = |t: Instant| t.elapsed().as_secs_f64() * 1e3;
+        for (count, tenths) in [(1_000, 10), (1_000, 1), (10_000, 10), (10_000, 1)] {
+            let mut board = Board::new();
+            for e in cross_hatched_boxes(count, 4000).elements() {
+                let mut e = e.clone();
+                e.stroke.width = tenths;
+                board.insert(e).unwrap();
+            }
+            let scene = Scene::build(&board, &MEASURE);
+            for scale in [1.0, 2.0] {
+                let mut at_max = at_max_zoom(&scene);
+                at_max.scale = scale;
+                let zooms = [1.0, 2.0, 4.0, 8.0].map(|times| {
+                    let mut view = fit_times(&scene, times);
+                    view.scale = scale;
+                    (format!("{times}x fit"), view)
+                });
+                for (at, mut view) in zooms.into_iter().chain([("zoom 30".to_owned(), at_max)]) {
+                    let mut prices = PriceCache::default();
+                    let start = Instant::now();
+                    plan(&scene, &board, view, None, &BTreeSet::new(), &mut prices);
+                    let fresh = ms(start);
+                    let mut worst = 0.0_f64;
+                    for _ in 0..8 {
+                        view.camera.pan(60.0, 0.0);
+                        let start = Instant::now();
+                        plan(&scene, &board, view, None, &BTreeSet::new(), &mut prices);
+                        worst = worst.max(ms(start));
+                    }
+                    println!(
+                        "STACK {count} stroke {:.1} {at} x{scale} | fresh {fresh:.1} ms, worst \
+                         60 px pan step {worst:.1} ms",
+                        f64::from(tenths) / 10.0
+                    );
+                }
             }
         }
     }

@@ -6,8 +6,8 @@ use placemat_core::board::{
 
 use crate::boardgen;
 use crate::util::{
-    CANONICAL, STACKED_BOXES, all_kinds_board, el, extremes_board, fixture, hachured_box, id,
-    limit, limits_board, rect, stacked_hachure_board, stacked_hachure_boxes,
+    CANONICAL, STACKED_BOXES, all_kinds_board, cross_hatched_boxes, el, extremes_board, fixture,
+    hachured_box, id, limit, limits_board, rect, stacked_hachure_board, stacked_hachure_boxes,
 };
 
 /// The warnings a canonical fixture loads with: only `unknown` holds newer data.
@@ -209,4 +209,26 @@ fn over_every_budget_by_one(full: &Board) {
         "one byte over"
     );
     assert_eq!(limit(b.insert(with_blob(39))), Ok(()), "exactly full");
+}
+
+#[test]
+fn the_cross_hatched_stack_is_solid_stroke_one_boxes_and_reopens() {
+    use placemat_core::board::{Dash, Fill, FillStyle, Kind};
+    let b = cross_hatched_boxes(3, 4000);
+    assert_eq!(b.len(), 3, "every box went in");
+    for e in b.elements() {
+        assert_eq!((e.stroke.width, e.stroke.dash), (10, Dash::Solid));
+        let Kind::Rect(body) = &e.kind else {
+            panic!("not a rect: {:?}", e.kind);
+        };
+        assert!(matches!(
+            body.fill,
+            Fill::Colour {
+                style: FillStyle::CrossHatch,
+                ..
+            }
+        ));
+    }
+    let again = load(write(&b).unwrap().as_bytes()).unwrap();
+    assert_eq!(again.board, b, "it round-trips");
 }

@@ -23,6 +23,10 @@ pub const SHADE_MAX: u64 = 1 << 29;
 // The largest cap measured, not a limit: one-shape frames met the GPU target at it; see docs/research/2026-12-15-shade-calibration.md.
 pub const SHADE_SOLO_MAX: u64 = 1 << 33;
 
+/// The fill subpaths one frame looks at before it looks at no further fill.
+// Keeps the worst stacked boards interactive and cost no ordinary view a fill; see docs/research/2026-12-24-fill-limit-probe.md.
+pub const FILL_SUBPATHS_MAX: u64 = 70_000;
+
 /// Glyph slots one tag's background quad is charged: two 112-byte sprites hold a 160-byte quad.
 pub const QUAD_GLYPHS: usize = 2;
 
@@ -465,6 +469,92 @@ pub fn whole(cost: &Cost, grant: &Grant) -> bool {
     grant.detail == cost.natural && grant.label == label
 }
 
+/// What is left of a frame's budget while it is handed out, topmost item first.
+#[non_exhaustive]
+#[derive(Clone, Debug)]
+pub struct Pools {
+    glyphs: usize,
+    bytes: u64,
+    shade: u64,
+    solo_max: u64,
+    /// Whether no item has been granted shade yet, so the next may take up to `solo_max`.
+    solo: bool,
+    /// Subpaths of the fills looked at so far.
+    looked: u64,
+}
+
+impl Default for Pools {
+    /// A whole frame's budget.
+    fn default() -> Self {
+        Self::new(GLYPHS_MAX, PATH_BYTES_MAX, SHADE_MAX, SHADE_SOLO_MAX)
+    }
+}
+
+impl Pools {
+    /// Full pools of glyphs, path bytes and shade, where the first item granted any shade may
+    /// take up to `solo_max` of it alone.
+    pub fn new(glyphs_max: usize, path_bytes_max: u64, shade_max: u64, solo_max: u64) -> Self {
+        Self {
+            glyphs: glyphs_max,
+            bytes: path_bytes_max,
+            shade: shade_max,
+            solo_max,
+            solo: true,
+            looked: 0,
+        }
+    }
+
+    /// Whether `bytes` and `shade` both still fit.
+    pub fn fits(&self, bytes: u64, shade: u64) -> bool {
+        // Until some item is granted shade the limit is the solo cap, so one large shape keeps
+        // its detail; what it takes is then charged to the pool.
+        let limit = if self.solo {
+            self.shade.max(self.solo_max)
+        } else {
+            self.shade
+        };
+        bytes <= self.bytes && shade <= limit
+    }
+
+    /// Whether the fills looked at so far total less than [`FILL_SUBPATHS_MAX`].
+    pub fn may_look(&self) -> bool {
+        self.looked < FILL_SUBPATHS_MAX
+    }
+
+    /// Counts a fill of `subpaths` as looked at, granted or not, saturating.
+    pub fn look(&mut self, subpaths: u64) {
+        self.looked = self.looked.saturating_add(subpaths);
+    }
+
+    /// Grants the next item down and takes its cost from the pools.
+    pub fn grant(&mut self, cost: &Cost) -> Grant {
+        // The item takes the richest detail that still fits, dots being free, then its whole
+        // label if the glyph pool still holds it.
+        let steps = match cost.natural {
+            Detail::Full => [
+                Some((Detail::Full, cost.full, cost.full_shade)),
+                Some((Detail::Simple, cost.simple, cost.simple_shade)),
+            ],
+            Detail::Simple => [Some((Detail::Simple, cost.simple, cost.simple_shade)), None],
+            Detail::Dot | _ => [None, None],
+        };
+        let (detail, bytes, shade) = steps
+            .into_iter()
+            .flatten()
+            .find(|&(_, bytes, shade)| self.fits(bytes, shade))
+            .unwrap_or((Detail::Dot, 0, 0));
+        self.bytes -= bytes;
+        // A solo grant can exceed the pool.
+        self.shade = self.shade.saturating_sub(shade);
+        self.solo &= shade == 0;
+        let label = detail != Detail::Dot && cost.glyphs > 0 && cost.glyphs <= self.glyphs;
+        if label {
+            self.glyphs -= cost.glyphs;
+        }
+        Grant { detail, label }
+    }
+}
+
 /// One grant per cost, in the same (paint) order, handed out topmost first.
 pub fn allocate(costs: &[Cost]) -> Vec<Grant> {
     allocate_solo(costs, GLYPHS_MAX, PATH_BYTES_MAX, SHADE_MAX, SHADE_SOLO_MAX)
@@ -490,40 +580,8 @@ pub fn allocate_solo(
     shade_max: u64,
     solo_max: u64,
 ) -> Vec<Grant> {
-    // Walk from the top down: each item takes the richest detail whose path bytes and shade
-    // both still fit, dots being free, then its whole label if the glyph pool still holds it.
-    // Until some item is granted shade the limit is the solo cap, so one large shape keeps its
-    // detail; what it takes is then charged to the pool.
-    let (mut glyphs, mut bytes, mut shade) = (glyphs_max, path_bytes_max, shade_max);
-    let mut solo = true;
-    let mut grants: Vec<Grant> = costs
-        .iter()
-        .rev()
-        .map(|c| {
-            let steps = match c.natural {
-                Detail::Full => [
-                    Some((Detail::Full, c.full, c.full_shade)),
-                    Some((Detail::Simple, c.simple, c.simple_shade)),
-                ],
-                Detail::Simple => [Some((Detail::Simple, c.simple, c.simple_shade)), None],
-                Detail::Dot | _ => [None, None],
-            };
-            let limit = if solo { shade.max(solo_max) } else { shade };
-            let (detail, cost, painted) = steps
-                .into_iter()
-                .flatten()
-                .find(|&(_, cost, painted)| cost <= bytes && painted <= limit)
-                .unwrap_or((Detail::Dot, 0, 0));
-            bytes -= cost;
-            shade = shade.saturating_sub(painted);
-            solo &= painted == 0;
-            let label = detail != Detail::Dot && c.glyphs > 0 && c.glyphs <= glyphs;
-            if label {
-                glyphs -= c.glyphs;
-            }
-            Grant { detail, label }
-        })
-        .collect();
+    let mut pools = Pools::new(glyphs_max, path_bytes_max, shade_max, solo_max);
+    let mut grants: Vec<Grant> = costs.iter().rev().map(|c| pools.grant(c)).collect();
     grants.reverse();
     grants
 }
@@ -1339,6 +1397,64 @@ mod tests {
             shade(u64::MAX, clip, 0.0, clip, 0.0, br),
             u64::MAX,
             "saturates"
+        );
+    }
+
+    /// Pools of `bytes` and `shade`, with a solo cap of 1000 and no room for labels.
+    fn pools(bytes: u64, shade: u64) -> Pools {
+        Pools::new(0, bytes, shade, 1000)
+    }
+
+    #[test]
+    fn what_fits_shrinks_by_what_each_grant_took() {
+        let mut left = pools(100, 50);
+        assert!(left.fits(100, 0), "an exact fit is a fit");
+        assert!(!left.fits(101, 0), "one byte over is not");
+        let c = Cost::new(Detail::Full, 60, 1, 0, 10, 1);
+        assert_eq!(left.grant(&c), Grant::new(Detail::Full, false));
+        assert!(left.fits(40, 40), "60 bytes and 10 shade are gone");
+        assert!(!left.fits(41, 40), "bytes checked");
+        assert!(!left.fits(40, 41), "shade checked");
+    }
+
+    #[test]
+    fn the_solo_cap_is_what_fits_until_some_item_is_granted_shade() {
+        let mut left = pools(u64::MAX, 50);
+        assert!(left.fits(0, 1000), "the solo cap, not the pool");
+        assert!(!left.fits(0, 1001), "and no more than it");
+        left.grant(&Cost::new(Detail::Full, 1, 1, 0, 0, 0));
+        assert!(left.fits(0, 1000), "a grant without shade leaves it");
+        left.grant(&Cost::new(Detail::Full, 0, 0, 0, 1001, 1001));
+        assert!(left.fits(0, 1000), "so does an item cut to a dot");
+        left.grant(&Cost::new(Detail::Full, 0, 0, 0, 1, 1));
+        assert!(left.fits(0, 49), "the pool, less the one granted");
+        assert!(!left.fits(0, 50), "the solo cap is gone");
+    }
+
+    #[test]
+    fn the_frame_pools_are_the_ones_allocate_hands_out() {
+        let left = Pools::default();
+        assert!(left.fits(PATH_BYTES_MAX, SHADE_SOLO_MAX));
+        assert!(!left.fits(PATH_BYTES_MAX + 1, 0));
+        assert!(!left.fits(0, SHADE_SOLO_MAX + 1));
+        let label = |glyphs| Pools::default().grant(&Cost::new(Detail::Full, 0, 0, glyphs, 0, 0));
+        assert!(label(GLYPHS_MAX).label);
+        assert!(!label(GLYPHS_MAX + 1).label);
+    }
+
+    #[test]
+    fn a_frame_looks_at_fills_until_they_total_the_limit() {
+        let mut left = Pools::default();
+        assert!(left.may_look(), "a fresh frame may look");
+        left.look(FILL_SUBPATHS_MAX - 1);
+        assert!(left.may_look(), "one under the limit still looks");
+        left.look(1);
+        assert!(!left.may_look(), "at the limit it stops");
+        left.look(u64::MAX);
+        assert!(!left.may_look(), "the total saturates");
+        assert!(
+            left.fits(PATH_BYTES_MAX, SHADE_SOLO_MAX),
+            "looking takes nothing from the other pools"
         );
     }
 }

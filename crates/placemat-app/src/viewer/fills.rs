@@ -5,10 +5,13 @@ use std::collections::HashMap;
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use placemat_core::scene::{FillKey, OpSet};
+use placemat_core::scene::{FillKey, OpSet, Scene};
 
 /// The most bytes of fills a store holds between frames, unless one frame looks at more.
 pub(crate) const FILLS_MAX_BYTES: usize = 32 << 20;
+
+/// The bytes of fills built while a board opens, which every ordinary board stays under.
+pub(crate) const PREBUILD_MAX_BYTES: usize = 16 << 20;
 
 /// The fill subpaths a build that failed counts as in the frame that tried it.
 pub(crate) const FAILED_SUBPATHS: u64 = 5_000;
@@ -65,6 +68,24 @@ impl Default for FillStore {
 }
 
 impl FillStore {
+    /// A store of the fills `scene` left out, built topmost first until they take `max` bytes,
+    /// which the last one may pass.
+    pub(crate) fn prebuilt(scene: &Scene, max: usize) -> Self {
+        let mut store = FillStore::default();
+        let Some(all) = scene.bounds() else {
+            return store;
+        };
+        // A frame spends its fill limit from the top down, so the top is what it looks at first.
+        let keys: Vec<FillKey> = scene.visible(all).filter_map(|v| v.fill).collect();
+        for key in keys.iter().rev() {
+            if store.bytes >= max {
+                break;
+            }
+            store.look(key);
+        }
+        store
+    }
+
     /// Starts a frame: nothing looked at from here on is dropped by the next `trim`.
     pub(crate) fn begin(&mut self) {
         self.begun = self.looks;
@@ -177,7 +198,7 @@ impl FillStore {
 #[cfg(test)]
 mod tests {
     use placemat_core::board::{Board, load};
-    use placemat_core::scene::{FixedAdvance, Scene};
+    use placemat_core::scene::FixedAdvance;
 
     use super::*;
 
@@ -302,5 +323,18 @@ mod tests {
         assert!(!store.failed(&keys[0]));
         store.trim();
         assert!(!store.holds(&keys[0]));
+    }
+
+    #[test]
+    fn a_prebuild_takes_the_topmost_fills_until_its_bytes_are_spent() {
+        let scene = stack(5);
+        let keys = keys(&scene);
+        let one = HELD_BYTES + keys[4].build().unwrap().stored_bytes();
+        let store = FillStore::prebuilt(&scene, one + 1);
+        assert_eq!(held(&store, &keys), [false, false, false, true, true]);
+        assert_eq!(FillStore::prebuilt(&scene, 0).built().0, 0);
+        assert_eq!(PREBUILD_MAX_BYTES, 16 * 1024 * 1024);
+        let empty = Scene::outline(&Board::new(), &FixedAdvance::new(0.6, 1.25));
+        assert_eq!(FillStore::prebuilt(&empty, usize::MAX).bytes(), 0);
     }
 }

@@ -253,8 +253,8 @@ impl OpenRoot<'_> {
             .is_ok_and(|again| same(&again.stat, &parent.stat))
     }
 
-    /// Whether `..` from `parent` reaches the root in at most as many hops as `list_boards`
-    /// walks down. A failed open or `fstat` on the way counts as not.
+    /// Whether `..` from `parent` reaches the root in at most `Caps::DEFAULT.depth` hops. A
+    /// failed open or `fstat` on the way counts as not.
     pub(crate) fn holds(&self, parent: &Parent) -> bool {
         let Ok(root) = fstat(&self.handle) else {
             return false;

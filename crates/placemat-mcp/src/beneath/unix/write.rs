@@ -26,7 +26,7 @@ pub enum Step {
     Write,
     /// The sync of a new file's bytes.
     SyncFile,
-    /// The sync of one folder that gained an entry.
+    /// The sync of one folder: the board's own, then each one a create made a folder in.
     SyncFolder,
     /// The look at the name before a failed create's file is removed.
     Lookup,
@@ -178,9 +178,6 @@ const CREATE: OFlags = OFlags::WRONLY
     .union(OFlags::NOFOLLOW)
     .union(OFlags::CLOEXEC);
 
-/// How many `..` hops `holds` climbs looking for the root: as deep as `list_boards` reaches.
-const HOPS_MAX: usize = 16;
-
 /// Whether two stats name the same file. The field types differ by platform, so no cast.
 fn same(a: &Stat, b: &Stat) -> bool {
     a.st_dev == b.st_dev && a.st_ino == b.st_ino
@@ -256,8 +253,8 @@ impl OpenRoot<'_> {
             .is_ok_and(|again| same(&again.stat, &parent.stat))
     }
 
-    /// Whether `..` from `parent` reaches the root within `HOPS_MAX` hops. A failed open or
-    /// `fstat` on the way counts as not.
+    /// Whether `..` from `parent` reaches the root in at most as many hops as `list_boards`
+    /// walks down. A failed open or `fstat` on the way counts as not.
     pub(crate) fn holds(&self, parent: &Parent) -> bool {
         let Ok(root) = fstat(&self.handle) else {
             return false;
@@ -266,7 +263,7 @@ impl OpenRoot<'_> {
             return true;
         }
         let mut at = None::<OwnedFd>;
-        for _ in 0..HOPS_MAX {
+        for _ in 0..crate::walk::Caps::DEFAULT.depth {
             let from = at.as_ref().unwrap_or(&parent.handle);
             let Ok(up) = openat(from, "..", FOLDER, Mode::empty()) else {
                 return false;

@@ -68,6 +68,22 @@ fn the_session_config_builds_and_runs_the_optimised_app() {
     );
 }
 
+/// Debug checks make some code several times slower than it is in a release, so a time taken
+/// with them on can name the wrong cause.
+#[test]
+fn the_timing_profile_leaves_debug_checks_out() {
+    let text = std::fs::read_to_string(repo_root().join("Cargo.toml")).unwrap();
+    let manifest: toml::Table = toml::from_str(&text).unwrap();
+    let timing = manifest["profile"]["timing"].as_table().unwrap();
+    for check in ["debug-assertions", "overflow-checks"] {
+        assert_eq!(
+            timing.get(check).and_then(toml::Value::as_bool),
+            Some(false),
+            "{check}"
+        );
+    }
+}
+
 #[test]
 fn the_makefile_builds_the_binary_the_session_config_runs() {
     let text = std::fs::read_to_string(repo_root().join("Makefile")).unwrap();

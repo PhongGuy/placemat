@@ -26,7 +26,7 @@ env:
   LINUX_BUILD_DEPS: pkg-config libfontconfig-dev libfreetype-dev libwayland-dev libx11-xcb-dev libxkbcommon-x11-dev libvulkan1 libegl1
   # The mingw C compiler that ring needs for the gate's Windows cross-check.
   WINDOWS_CROSS_DEPS: gcc-mingw-w64-x86-64
-  # The shells the completion tests drive; bash is already on the runner.
+  # The shells the completion tests drive; bash and PowerShell are already on the runner.
   SHELL_TEST_DEPS: zsh fish
 
 jobs:
@@ -130,8 +130,9 @@ jobs:
       - name: placemat mcp tests
         run: cargo test --locked -p placemat-cli --test integration --no-fail-fast -- mcp_
       # zsh is the shell macOS starts with, and its pty and the stock bash 3.2 differ from Linux.
+      # The stock bash is too old to be required, so PowerShell is asked for by name.
       - name: Shell completion tests
-        run: cargo test --locked -p placemat-cli --test integration --no-fail-fast -- completions
+        run: command -v pwsh && cargo test --locked -p placemat-cli --test integration --no-fail-fast -- completions
 
   windows:
     runs-on: windows-latest
@@ -154,8 +155,11 @@ jobs:
       # Clippy fetched only this host's crates; the xtask graph test reads every target's offline.
       - name: Fetch every target's crates
         run: cargo fetch --locked
-      # The pilot host is its own workspace and is not run here.
+      # The pilot host is its own workspace and is not run here. The completion tests need
+      # Windows PowerShell and PowerShell 7, and fail here if either is missing.
       - name: Tests
+        env:
+          PLACEMAT_REQUIRE_SHELLS: "1"
         run: cargo test --locked --workspace --no-fail-fast
 
   pilot:

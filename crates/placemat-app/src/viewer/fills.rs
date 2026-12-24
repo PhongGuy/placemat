@@ -67,10 +67,14 @@ impl FillStore {
         self.begun = self.looks;
     }
 
-    /// Whether `key` was tried and failed to build. Asking counts as looking, so `trim` keeps a
-    /// known failure while frames still meet it.
+    /// Whether `key` was tried and failed to build. Asking about a known failure counts as
+    /// looking, so `trim` keeps it while frames still meet it; asking about a built fill does not.
     pub(crate) fn failed(&mut self, key: &FillKey) -> bool {
-        self.renew(key).is_some_and(|held| held.lines.is_none())
+        let failed = self.held.get(key).is_some_and(|held| held.lines.is_none());
+        if failed {
+            self.renew(key);
+        }
+        failed
     }
 
     /// `key`'s fill lines, built now unless held; None when they fail to build, which is
@@ -284,5 +288,16 @@ mod tests {
         store.begin();
         store.trim();
         assert!(!store.failed(&keys[0]));
+    }
+
+    #[test]
+    fn asking_whether_a_built_fill_failed_does_not_keep_it() {
+        let keys = keys(&stack(1));
+        let mut store = FillStore::with_cap(0);
+        store.look(&keys[0]).unwrap();
+        store.begin();
+        assert!(!store.failed(&keys[0]));
+        store.trim();
+        assert!(!store.holds(&keys[0]));
     }
 }

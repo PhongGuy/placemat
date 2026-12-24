@@ -1,6 +1,7 @@
 //! The swap race on Windows: the folder on a board's path is traded for a junction to outside
 //! by renames, as fast as they go, while the read tools run. No answer may carry outside content.
 
+use std::mem::ManuallyDrop;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -108,15 +109,16 @@ fn listing(body: &Value) -> Seen {
 
 #[test]
 fn no_answer_carries_outside_content_while_a_folder_is_swapped_for_a_junction() {
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .enable_all()
-        .build()
-        .unwrap();
+    // Dropping the runtime waits for its blocking workers, so a stuck one would keep a failure
+    // or a panic from ever being printed. It is never dropped; the process's end stops it.
+    let runtime = ManuallyDrop::new(
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap(),
+    );
     let failed = runtime.block_on(soak());
-    // Dropping the runtime waits for its blocking workers, so a stuck one would keep the
-    // failure from ever being printed.
-    runtime.shutdown_background();
     assert!(failed.is_empty(), "{failed:#?}");
 }
 
@@ -130,7 +132,13 @@ async fn soak() -> Vec<String> {
     let outside = tempfile::tempdir().unwrap();
     std::fs::write(outside.path().join("in.board"), &far).unwrap();
     std::fs::write(outside.path().join("outside_only.board"), BOX).unwrap();
-    let h = Harness::start(&[("sub/in.board", BOX)]).await;
+    // The render's own limits end a stuck one before `HANG` and hide it as an ordinary error.
+    let h = Harness::start_with(&[("sub/in.board", BOX)], |options| {
+        options
+            .render_deadline(2 * HANG)
+            .render_queue_wait(2 * HANG)
+    })
+    .await;
     junction(&h.root().join("sub_link"), outside.path());
     let region = h.render(json!({"path": "sub/in.board"})).await.body["region"].clone();
     let h = &h;

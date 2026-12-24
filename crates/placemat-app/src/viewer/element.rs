@@ -22,8 +22,8 @@ use gpui_kit::{LineCap, LineJoin, PathBuilder, PathStyle, StrokeOptions};
 use placemat_core::board::{Align, Appearance, Board, Element as BoardItem, Fill, Stroke};
 use placemat_core::edit::{OUTLINE_GAP_PX, Selection};
 use placemat_core::scene::{
-    Camera, Detail, Draft, Label, LabelLine, Op, OpSet, Paint, Rect, Scene, SetKind, Visible,
-    dash_array, fill_of, label_px, round_caps, set_colour, set_paint, stroke_px,
+    Camera, Detail, Draft, Geometry, Label, LabelLine, Op, OpSet, Paint, Rect, Scene, SetKind,
+    Visible, dash_array, fill_of, label_px, round_caps, set_colour, set_paint, stroke_px,
 };
 
 use crate::console;
@@ -38,7 +38,7 @@ use crate::viewer::measure::{Faces, LINE_HEIGHT_EM};
 #[cfg(test)]
 use crate::viewer::outline::stroke_at;
 use crate::viewer::outline::{Measured, Outline, Placing, Seg, Sink, set_measured, stroke_part};
-use crate::viewer::outline_cache::{OutlineCache, Parts};
+use crate::viewer::outline_cache::{OutlineCache, Parts, Slot};
 use crate::viewer::paint;
 use crate::viewer::prices::{Culled, Culls, Entry, Key, List, PriceCache, Record, crosses, within};
 use crate::viewer::text_edit::Hidden;
@@ -496,6 +496,36 @@ impl Planned<'_> {
         };
         priced.get(index)
     }
+
+    /// The outline cache slot of the `index`th set `sets()` yields: its rank, its own list and
+    /// its index in that list; None when the index passes u32.
+    fn slot(&self, index: usize) -> Option<Slot> {
+        let (list, index) = match self.grant.detail {
+            Detail::Simple => (List::Outline, index),
+            Detail::Full | Detail::Dot | _ => {
+                let fills = list_sets(self.v.geometry, List::Fill).len();
+                match index.checked_sub(fills) {
+                    Some(after) => (List::Rough, after),
+                    None => (List::Fill, index),
+                }
+            }
+        };
+        Some((self.v.rank, list, u32::try_from(index).ok()?))
+    }
+}
+
+/// `list`'s sets of `g`, in paint order: `Fill` is `rough`'s leading `SetKind::Sketch` sets,
+/// `Rough` the rest of it, `Outline` is `outline`.
+fn list_sets(g: &Geometry, list: List) -> &[OpSet] {
+    let fills = || {
+        let lines = g.rough.iter().take_while(|s| s.kind == SetKind::Sketch);
+        lines.count()
+    };
+    match list {
+        List::Fill => &g.rough[..fills()],
+        List::Rough => &g.rough[fills()..],
+        List::Outline => &g.outline,
+    }
 }
 
 /// One op set's estimated instance bytes and shade this frame.
@@ -641,7 +671,7 @@ fn price_sets<'b>(
     prices: &mut PriceCache,
     culls: &mut Culls,
 ) -> (Vec<Priced>, Vec<Priced>) {
-    // Both lists of a Full item share the one lookup, which a hit on both never makes.
+    // The lists of a Full item share the one lookup, which a hit on all of them never makes.
     let found = OnceCell::new();
     let element = || *found.get_or_init(&lookup);
     let mut priced = |list, inside| cached_list(prices, list, v, element, view, inside, culls);
@@ -649,7 +679,10 @@ fn price_sets<'b>(
     match natural {
         Detail::Full => {
             let inside = within(item_reach(v, view), clip_of(view));
-            (priced(List::Rough, inside), priced(List::Outline, inside))
+            // Fill lines paint first, so the joined prices pair with `geometry.rough` set for set.
+            let mut rough = priced(List::Fill, inside);
+            rough.extend(priced(List::Rough, inside));
+            (rough, priced(List::Outline, inside))
         }
         Detail::Simple => (
             Vec::new(),
@@ -674,10 +707,7 @@ fn cached_list<'b>(
     inside: bool,
     culls: &mut Culls,
 ) -> Vec<Priced> {
-    let sets = match list {
-        List::Rough => &v.geometry.rough,
-        List::Outline => &v.geometry.outline,
-    };
+    let sets = list_sets(v.geometry, list);
     // Walks are pan-invariant relative to the item origin, so entries are keyed to that
     // origin in device px and translated to wherever the item sits this frame.
     let (sx, sy) = view.camera.to_screen(v.origin);
@@ -1076,16 +1106,11 @@ fn cached_path(
     if kept.is_some_and(<[u32]>::is_empty) {
         return None;
     }
-    let Ok(index) = u32::try_from(index) else {
+    let Some(slot) = p.slot(index) else {
         return prepared().place(offset, kept, starts);
     };
-    // Simple paints outline sets and Full rough ones, so each detail keeps its own slots.
-    let list = match p.grant.detail {
-        Detail::Simple => List::Outline,
-        Detail::Full | Detail::Dot | _ => List::Rough,
-    };
     outlines.path(
-        (v.rank, list, index),
+        slot,
         offset,
         kept,
         |parts| prepared().trace_parts(kept, parts),
@@ -1843,7 +1868,6 @@ mod tests {
         GLYPHS_MAX, PATH_BYTES_MAX, SHADE_MAX, SHADE_SOLO_MAX, allocate_within, path_cost_near,
     };
     use crate::viewer::measure::{HAND_FACE, PLAIN_FACE};
-    use crate::viewer::outline_cache::Slot;
     use crate::viewer::prices::{L1_EPS, Record};
 
     const VIEWPORT: (f64, f64) = (1280.0, 800.0);
@@ -2034,10 +2058,8 @@ mod tests {
             let spine = v.geometry.spine.as_ref();
             let (sx, sy) = view.camera.to_screen(v.origin);
             let anchor = (sx * view.scale, sy * view.scale);
-            for (list, sets) in [
-                (List::Rough, &v.geometry.rough),
-                (List::Outline, &v.geometry.outline),
-            ] {
+            for list in [List::Fill, List::Rough, List::Outline] {
+                let sets = list_sets(v.geometry, list);
                 // A list the plan never priced fills empty here and is skipped.
                 let held = prices.list(v.rank, list, |_| {}).to_vec();
                 assert!(
@@ -5670,11 +5692,8 @@ mod tests {
             for v in scene.visible(scene.bounds().unwrap()) {
                 let e = board.get(v.id).unwrap();
                 let spine = v.geometry.spine.as_ref();
-                let lists = [
-                    (List::Rough, &v.geometry.rough),
-                    (List::Outline, &v.geometry.outline),
-                ];
-                for (list, sets) in lists {
+                for list in [List::Fill, List::Rough, List::Outline] {
+                    let sets = list_sets(v.geometry, list);
                     for view in [before, after] {
                         let mut culls = Culls::default();
                         let cached = cached_list(
@@ -6521,5 +6540,66 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn the_fill_list_holds_the_fill_lines_alone_and_rough_the_rest_in_order() {
+        let boards = [
+            ("all kinds", all_kinds_board()),
+            ("extremes", extremes_board()),
+            ("heads", heads_board()),
+        ];
+        let (mut hatched, mut solid) = (0, 0);
+        for (name, board) in &boards {
+            let scene = Scene::build(board, &MEASURE);
+            for v in scene.visible(scene.bounds().unwrap()) {
+                let g = v.geometry;
+                let (fill, rough) = (list_sets(g, List::Fill), list_sets(g, List::Rough));
+                assert!(
+                    fill.iter().all(|s| s.kind == SetKind::Sketch),
+                    "{name} {}: only fill lines in Fill",
+                    v.id
+                );
+                assert!(
+                    rough.iter().all(|s| s.kind != SetKind::Sketch),
+                    "{name} {}: no fill lines in Rough",
+                    v.id
+                );
+                assert!(
+                    fill.iter().chain(rough).eq(&g.rough),
+                    "{name} {}: Fill then Rough is the paint order",
+                    v.id
+                );
+                assert_eq!(list_sets(g, List::Outline), g.outline, "{name} {}", v.id);
+                hatched += usize::from(!fill.is_empty());
+                solid += usize::from(rough.iter().any(|s| s.kind == SetKind::Fill));
+            }
+        }
+        assert!(hatched > 0 && solid > 0, "{hatched} hatched, {solid} solid");
+    }
+
+    #[test]
+    fn each_painted_set_takes_its_slot_from_its_own_list() {
+        let board = hachured_box(1000);
+        let scene = Scene::build(&board, &MEASURE);
+        let view = fitted(&scene);
+        let mut prices = PriceCache::default();
+        let mut planned = plan(&scene, &board, view, None, &BTreeSet::new(), &mut prices);
+        let p = &mut planned[0];
+        let slots = |p: &Planned<'_>| -> Vec<(SetKind, Slot)> {
+            let sets = p.sets().enumerate();
+            sets.map(|(i, s)| (s.kind, p.slot(i).unwrap())).collect()
+        };
+        assert_eq!(p.grant.detail, Detail::Full);
+        assert_eq!(
+            slots(p),
+            [
+                (SetKind::Sketch, (0, List::Fill, 0)),
+                (SetKind::Stroke, (0, List::Rough, 0)),
+            ],
+            "the fill never shifts the outline's index"
+        );
+        p.grant.detail = Detail::Simple;
+        assert_eq!(slots(p), [(SetKind::Stroke, (0, List::Outline, 0))]);
     }
 }

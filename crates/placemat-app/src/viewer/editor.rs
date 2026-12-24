@@ -33,6 +33,7 @@ use crate::viewer::clipboard::{
     Pastes, READ_ONLY, copy_notice, duplicate_step, paste_notice, paste_offset,
 };
 use crate::viewer::element::{BoardElement, appearance};
+use crate::viewer::fills::FillStore;
 use crate::viewer::findings::{Findings, reveal_camera};
 use crate::viewer::input::{Wheel, move_pointer, no_bind, tool_button, wheel, window_px, world_at};
 use crate::viewer::measure::Faces;
@@ -131,6 +132,8 @@ pub(crate) struct ViewState {
     pub(crate) budget_hit: Cell<bool>,
     /// Each priced set's walk at the current zoom, borrowed by the canvas while it plans.
     pub(crate) prices: RefCell<PriceCache>,
+    /// The fill lines the scene leaves out, borrowed by the canvas while it plans.
+    pub(crate) fills: RefCell<FillStore>,
     /// Each set painted last frame as an outline under the same key, borrowed while it paints.
     pub(crate) outlines: RefCell<OutlineCache>,
 }

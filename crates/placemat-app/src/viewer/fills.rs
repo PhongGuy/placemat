@@ -10,6 +10,9 @@ use placemat_core::scene::{FillKey, OpSet};
 /// The most bytes of fills a store holds between frames, unless one frame looks at more.
 pub(crate) const FILLS_MAX_BYTES: usize = 32 << 20;
 
+/// The fill subpaths a build that failed counts as in the frame that tried it.
+pub(crate) const FAILED_SUBPATHS: u64 = 5_000;
+
 /// What each held fill is charged beside its ops, so fills without lines are bounded too.
 const HELD_BYTES: usize = size_of::<(FillKey, Held)>() + size_of::<OpSet>();
 

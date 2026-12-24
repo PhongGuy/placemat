@@ -13,7 +13,6 @@ pub mod budget;
 pub mod clipboard;
 pub mod editor;
 pub mod element;
-#[cfg_attr(not(test), expect(dead_code, reason = "the planner reads it next"))]
 mod fills;
 pub(crate) mod findings;
 pub mod frame;

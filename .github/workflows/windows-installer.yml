@@ -1,0 +1,45 @@
+# Builds the Windows installer around stand-in programs and runs it, so a change to the
+# installer or the updater cannot close a window that holds unsaved work. It needs
+# cargo-packager, which is slow to install, so it runs only when something it covers changes.
+name: Windows installer
+
+on:
+  push:
+    branches: [master]
+    paths: &paths
+      - .github/workflows/windows-installer.yml
+      - scripts/tests/windows-installer.sh
+      - crates/placemat-app/Cargo.toml
+      - crates/placemat-app/src/updates/**
+      - crates/placemat-core/src/update/**
+  pull_request:
+    paths: *paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-installer-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  installer:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # The version the release workflow packages with.
+      - name: Install cargo-packager
+        run: cargo install --locked cargo-packager --version 0.11.8
+      - name: Installer against open windows
+        run: bash scripts/tests/windows-installer.sh

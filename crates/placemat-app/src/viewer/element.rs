@@ -1961,8 +1961,8 @@ mod tests {
     use super::*;
     use crate::theme::THEME_JSON;
     use crate::viewer::budget::{
-        FILL_SUBPATHS_MAX, GLYPHS_MAX, PATH_BYTES_MAX, SHADE_MAX, SHADE_SOLO_MAX, allocate_within,
-        path_cost_near,
+        FILL_SUBPATHS_MAX, GLYPHS_MAX, PATH_BYTES_MAX, SHADE_MAX, SHADE_SOLO_MAX, allocate,
+        allocate_within, path_cost_near,
     };
     use crate::viewer::measure::{HAND_FACE, PLAIN_FACE};
     use crate::viewer::prices::{L1_EPS, Record};
@@ -6874,5 +6874,198 @@ mod tests {
             "a lower bound that fits is never granted Full"
         );
         assert_the_rule("stack at 4x fit", &planned);
+    }
+
+    /// One priced set without its place in a table: bytes, shade, dash, kept list and starts.
+    type PriceRow = (u64, u64, [f32; 2], Option<Vec<u32>>, Option<Vec<u32>>);
+
+    fn price_rows(priced: &[Priced], culls: &Culls) -> Vec<PriceRow> {
+        let list = |l: Option<&[u32]>| l.map(<[u32]>::to_vec);
+        priced
+            .iter()
+            .map(|p| {
+                let (kept, starts) = (culls.kept(p.culled), culls.starts(p.culled));
+                (p.bytes, p.shade, p.dash, list(kept), list(starts))
+            })
+            .collect()
+    }
+
+    /// `p`'s rough and simple sets, its fill among them whatever the frame looked at, priced
+    /// through `prices` into `culls`.
+    fn every_set(
+        p: &Planned<'_>,
+        board: &Board,
+        view: View,
+        prices: &mut PriceCache,
+        culls: &mut Culls,
+    ) -> (Vec<Priced>, Vec<Priced>) {
+        let inside = within(item_reach(&p.v, view), clip_of(view));
+        let lookup = || board.get(p.v.id);
+        let mut list = |list| cached_list(prices, list, &p.v, lookup, view, inside, culls);
+        let mut rough = Vec::new();
+        if p.cost.natural == Detail::Full {
+            rough = list(List::Fill);
+            rough.extend(list(List::Rough));
+        }
+        if p.cost.natural == Detail::Dot {
+            return (rough, Vec::new());
+        }
+        let kinds = p.v.geometry.outline.iter().map(|s| s.kind);
+        let simple = kinds
+            .zip(list(List::Outline))
+            .filter(|(kind, _)| paint::simple_paints(*kind))
+            .map(|(_, priced)| priced);
+        (rough, simple.collect())
+    }
+
+    /// `p`'s cost with the exact prices `every_set` gave.
+    fn full_cost(p: &Planned<'_>, (rough, simple): &(Vec<Priced>, Vec<Priced>)) -> Cost {
+        let total = |sets: &[Priced], of: fn(&Priced) -> u64| {
+            sets.iter().map(of).fold(0, u64::saturating_add)
+        };
+        Cost::new(
+            p.cost.natural,
+            total(rough, |s| s.bytes),
+            total(simple, |s| s.bytes),
+            p.cost.glyphs,
+            total(rough, |s| s.shade),
+            total(simple, |s| s.shade),
+        )
+    }
+
+    /// Asserts `planned` grants and paints what `allocate` does with every fill priced, through
+    /// `full`, a cache that has seen the same frames. `culls` is `planned`'s table.
+    fn assert_as_with_every_fill(
+        name: &str,
+        planned: &[Planned<'_>],
+        culls: &Culls,
+        board: &Board,
+        view: View,
+        full: &mut PriceCache,
+    ) {
+        let mut table = Culls::default();
+        let priced: Vec<_> = planned
+            .iter()
+            .map(|p| every_set(p, board, view, full, &mut table))
+            .collect();
+        let costs: Vec<Cost> = planned
+            .iter()
+            .zip(&priced)
+            .map(|(p, sets)| full_cost(p, sets))
+            .collect();
+        let grants = allocate(&costs);
+        for (((p, grant), cost), (rough, simple)) in
+            planned.iter().zip(grants).zip(&costs).zip(&priced)
+        {
+            let id = p.item.id;
+            assert_eq!(p.grant, grant, "{name} {id}: {:?} for {cost:?}", p.fill);
+            if let FillLook::Skipped { at_least } = p.fill {
+                assert!(
+                    at_least.bytes <= cost.full && at_least.shade <= cost.full_shade,
+                    "{name} {id}: {at_least:?} is no lower bound of {cost:?}"
+                );
+            } else {
+                assert_eq!(p.cost, *cost, "{name} {id}");
+                assert_eq!(
+                    price_rows(&p.rough, culls),
+                    price_rows(rough, &table),
+                    "{name} {id}"
+                );
+            }
+            assert_eq!(
+                price_rows(&p.simple, culls),
+                price_rows(simple, &table),
+                "{name} {id}"
+            );
+        }
+    }
+
+    /// The fixture boards; none reaches the fill limit at the views below.
+    fn fixtures() -> [(&'static str, Board); 7] {
+        [
+            ("grid-1000", grid("grid-1000.board")),
+            ("all kinds", all_kinds_board()),
+            ("heads", heads_board()),
+            ("freedraw", freedraw_board()),
+            ("small stacked", stacked_hachure_boxes(1000)),
+            ("limits", limits_board()),
+            ("extremes", extremes_board()),
+        ]
+    }
+
+    /// Pans in logical px, each from the view before it.
+    const STEPS: [(f64, f64); 4] = [(0.0, 0.0), (60.0, 0.0), (-37.5, 60.0), (-400.0, 250.0)];
+
+    #[test]
+    fn a_view_under_the_fill_limit_grants_and_paints_as_with_every_fill_priced() {
+        let (mut fills, mut skipped) = (0, 0);
+        for (name, board) in &fixtures() {
+            let scene = Scene::build(board, &MEASURE);
+            for (at, frame) in [FIT, ("zoom 30 on element", on_first_element), ZOOM] {
+                let mut view = frame(&scene);
+                let (mut prices, mut full) = (PriceCache::default(), PriceCache::default());
+                full.begin(Key::new(scene.generation(), view.camera.zoom, view.scale));
+                for (dx, dy) in STEPS {
+                    view.camera.pan(dx, dy);
+                    let planned = plan(&scene, board, view, None, &BTreeSet::new(), &mut prices);
+                    let label = format!("{name} at {at} panned ({dx}, {dy})");
+                    let total: u64 = looked(&planned).iter().sum();
+                    assert!(total < FILL_SUBPATHS_MAX, "{label} looked at {total}");
+                    let culls = prices.culls();
+                    assert_as_with_every_fill(&label, &planned, culls, board, view, &mut full);
+                    fills += looked(&planned).len();
+                    let skips = |p: &&Planned<'_>| matches!(p.fill, FillLook::Skipped { .. });
+                    skipped += planned.iter().filter(skips).count();
+                }
+            }
+        }
+        assert!(
+            fills > 0 && skipped > 0,
+            "{fills} looked at, {skipped} skipped"
+        );
+    }
+
+    /// `BOXES` stacked cross-hatched boxes under one small box, which takes the solo slot at fit
+    /// and leaves shade for the outlines below it.
+    fn stack_under_a_small_box() -> Board {
+        let mut board = cross_hatched_boxes(BOXES, 4000);
+        let small = hachured_box(200).elements().next().unwrap().clone();
+        let small = placemat_core::board::Element::new(
+            placemat_core::board::ElementId::new("top").unwrap(),
+            small.seed,
+            small.z.clone(),
+            small.kind.clone(),
+        );
+        board.insert(small).unwrap();
+        board
+    }
+
+    #[test]
+    fn a_warm_cache_looks_at_the_fills_a_fresh_one_does() {
+        let stack = ("stack under a small box", stack_under_a_small_box());
+        for (name, board) in fixtures().iter().chain([&stack]) {
+            let scene = Scene::build(board, &MEASURE);
+            for (at, frame) in [FIT, ZOOM_ON_ELEMENT] {
+                let mut view = frame(&scene);
+                let mut warm = PriceCache::default();
+                for (dx, dy) in STEPS {
+                    view.camera.pan(dx, dy);
+                    let fills = |prices: &mut PriceCache| -> Vec<(u32, FillLook)> {
+                        let planned = plan(&scene, board, view, None, &BTreeSet::new(), prices);
+                        planned.iter().map(|p| (p.v.rank, p.fill)).collect()
+                    };
+                    let (warmed, fresh) = (fills(&mut warm), fills(&mut PriceCache::default()));
+                    let looked = |fills: &[(u32, FillLook)]| -> Vec<u32> {
+                        let seen = |f: &&(u32, FillLook)| matches!(f.1, FillLook::Looked { .. });
+                        fills.iter().filter(seen).map(|f| f.0).collect()
+                    };
+                    assert_eq!(
+                        looked(&warmed),
+                        looked(&fresh),
+                        "{name} at {at} panned ({dx}, {dy})"
+                    );
+                }
+            }
+        }
     }
 }

@@ -82,7 +82,8 @@ pub(crate) fn edit_board(
         WriteError::ReadOnly { .. } => ToolError::BoardReadOnly,
         _ => ToolError::Internal,
     })?;
-    let in_place = || open.still_at(folders, &parent, WriteStep::InPlace);
+    // Both checks start from the root's path, not from `open`, so they see the root move too.
+    let in_place = || root.still_at(folders, &parent, WriteStep::InPlace);
     let replaced = parent.replace(
         name,
         &original.bytes,
@@ -101,7 +102,7 @@ pub(crate) fn edit_board(
         }
     };
     // The board is replaced and stays so; the path just no longer names it once its folder moved.
-    if !open.still_at(folders, &parent, WriteStep::Confirm) {
+    if !root.still_at(folders, &parent, WriteStep::Confirm) {
         return Err(ToolError::RootUnavailable.into());
     }
     let mut body = answer(read::revision(text.as_bytes()), warnings);

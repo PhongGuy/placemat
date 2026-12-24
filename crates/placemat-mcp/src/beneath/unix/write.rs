@@ -10,7 +10,7 @@ use rustix::fs::{
 };
 use rustix::io::Errno;
 
-use super::{FOLDER, OpenRoot};
+use super::{FOLDER, OpenRoot, Root};
 
 /// One system call of the write half, as a test hook names it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -42,7 +42,8 @@ pub enum Step {
     TempSync,
     /// The open of the board again, to compare it with what was read.
     Reopen,
-    /// The walk that confirms a replace's folder is still where the first one ended.
+    /// The walk from the root's path that confirms a replace's folder is still where the first
+    /// one ended.
     InPlace,
     /// The rename of the temporary file over the board.
     Rename,
@@ -194,6 +195,16 @@ fn walk_refused(errno: Errno) -> Refused {
     }
 }
 
+impl Root {
+    /// Whether `folders`, walked from the root's path opened anew, end at the folder `parent`
+    /// holds. A root that moved, was replaced or cannot be opened means they do not, as does an
+    /// errno the hook answers for `step`.
+    pub(crate) fn still_at(&self, folders: &[&str], parent: &Parent, step: Step) -> bool {
+        // The hook runs before the open, so a root that moves at `step` is seen.
+        parent.steps.at(step).is_ok() && self.open().is_ok_and(|root| root.reaches(folders, parent))
+    }
+}
+
 impl OpenRoot<'_> {
     /// Walks `folders` down from a fresh handle on the root, one open per component, following
     /// no link. With `Missing::Make` a folder that is not there is made and opened. Each
@@ -239,14 +250,17 @@ impl OpenRoot<'_> {
         })
     }
 
-    /// Whether a second walk of `folders` from the root ends at the folder `parent` holds. An
-    /// errno the hook answers for `step` means it does not: `Step::InPlace` before a rename,
-    /// `Step::Confirm` after a write.
+    /// Whether a second walk of `folders` from this handle ends at the folder `parent` holds; a
+    /// move of the root itself is not seen. An errno the hook answers for `step` means it does
+    /// not.
     pub(crate) fn still_at(&self, folders: &[&str], parent: &Parent, step: Step) -> bool {
-        parent.steps.at(step).is_ok()
-            && self
-                .parent(folders, Missing::Refuse, &Steps::default())
-                .is_ok_and(|again| same(&again.stat, &parent.stat))
+        parent.steps.at(step).is_ok() && self.reaches(folders, parent)
+    }
+
+    /// Whether `folders`, walked from this handle, end at the folder `parent` holds.
+    fn reaches(&self, folders: &[&str], parent: &Parent) -> bool {
+        self.parent(folders, Missing::Refuse, &Steps::default())
+            .is_ok_and(|again| same(&again.stat, &parent.stat))
     }
 
     /// Whether `..` from `parent` reaches the root within `HOPS_MAX` hops. A failed open or

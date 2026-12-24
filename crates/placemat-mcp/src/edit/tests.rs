@@ -160,7 +160,7 @@ fn a_new_element_takes_the_style_fields_over_the_default() {
         {"op": "add", "kind": "ellipse", "id": "solid", "x": 0, "y": 1300, "fill_colour": "#a5d8ff",
          "fill_style": "cross-hatch"},
         {"op": "add", "kind": "rect", "id": "unfilled", "x": 0, "y": 1500, "fill_colour": "none"},
-        {"op": "add", "kind": "text", "id": "note", "x": 0, "y": 1700, "content": "x", "width": 100},
+        {"op": "add", "kind": "text", "id": "note", "x": 0, "y": 1700, "content": "x", "stroke_colour": "#e03131"},
     ]));
     assert!(edited.changed);
     assert!(
@@ -183,7 +183,7 @@ fn a_new_element_takes_the_style_fields_over_the_default() {
         json!({"colour": "#a5d8ff", "style": "cross-hatch"})
     );
     assert!(shapes["unfilled"].get("fill").is_none());
-    assert_eq!(shapes["note"]["stroke"], json!({"width": 100.0}));
+    assert_eq!(shapes["note"]["stroke"], json!({"colour": "#e03131"}));
 }
 
 #[test]
@@ -352,6 +352,9 @@ fn connect_binds_each_end_by_the_side_that_faces_the_other() {
         {"op": "connect", "id": "down", "from": {"id": "a"}, "to": {"x": 100, "y": 400}},
         {"op": "connect", "id": "into", "from": {"x": 500, "y": -200}, "to": {"id": "b"}},
         {"op": "connect", "id": "given", "from": {"id": "a", "anchor": [0.25, 0.75]}, "to": {"id": "t"}},
+        {"op": "connect", "id": "given_to", "from": {"id": "a"}, "to": {"id": "b", "anchor": [0.25, 0.75]}},
+        {"op": "connect", "id": "given_both", "from": {"id": "a", "anchor": [0.75, 0.25]},
+         "to": {"id": "b", "anchor": [0.25, 0.75]}},
         {"op": "connect", "id": "loose", "from": {"x": 0, "y": 800}, "to": {"x": 50, "y": 850}},
     ]));
     assert_eq!(
@@ -380,6 +383,16 @@ fn connect_binds_each_end_by_the_side_that_faces_the_other() {
     assert_eq!(
         shapes["given"]["to"],
         json!({"id": "t", "anchor": [0.5, 0.0]})
+    );
+    // The same holds for an anchor on `to`, and for one on each end.
+    let ends = |id: &str| json!([shapes[id]["from"], shapes[id]["to"]]);
+    let to = json!({"id": "b", "anchor": [0.25, 0.75]});
+    assert_eq!(
+        [ends("given_to"), ends("given_both")],
+        [
+            json!([{"id": "a", "anchor": [1.0, 0.5]}, to]),
+            json!([{"id": "a", "anchor": [0.75, 0.25]}, to]),
+        ]
     );
     assert_eq!(shapes["loose"]["from"], json!({"x": 0, "y": 800}));
     assert!(shapes["loose"].get("heads").is_none());
@@ -452,6 +465,46 @@ fn connect_refuses_what_the_board_cannot_hold() {
         error(connect(free, json!({"id": "no pe"}))),
         invalid("unknown_id", "to")
     );
+}
+
+#[test]
+fn connect_names_the_first_thing_wrong_in_a_fixed_order() {
+    // An op wrong in every way, put right one step at a time.
+    let mut op = json!({
+        "op": "connect", "x": 5, "id": "has space", "stroke_colour": "red", "label": "\u{7}",
+        "from": {"id": "gone"}, "to": {"id": "lost"},
+    });
+    let unknown = |field: &str, id: &str| json!({"code": "invalid_op", "index": 0, "reason": "unknown_id", "field": field, "id": id});
+    let steps = [
+        (json!({}), invalid("unexpected_field", "x")),
+        (json!({"x": null}), invalid("bad_id", "id")),
+        // `r` is on the board: its id is refused before either end is looked up.
+        (
+            json!({"id": "r"}),
+            json!({"code": "invalid_op", "index": 0, "reason": "id_taken", "field": "id", "id": "r"}),
+        ),
+        (json!({"id": "new"}), invalid("bad_colour", "stroke_colour")),
+        (
+            json!({"stroke_colour": "#e03131"}),
+            invalid("hidden_text", "label"),
+        ),
+        (json!({"label": "calls"}), unknown("from", "gone")),
+        (json!({"from": {"id": "a"}}), unknown("to", "lost")),
+        // A line holds no arrow, which only the whole arrow shows.
+        (
+            json!({"to": {"id": "l"}}),
+            json!({"code": "invalid_op", "index": 0, "reason": "unbindable"}),
+        ),
+    ];
+    for (fix, want) in steps {
+        op.as_object_mut()
+            .unwrap()
+            .extend(fix.as_object().unwrap().clone());
+        assert_eq!(error(json!([op])), want, "{op}");
+    }
+    op["to"] = json!({"id": "b"});
+    let (shapes, _) = after(json!([op]));
+    assert_eq!(shapes["new"]["label"], "calls");
 }
 
 /// The `x`, `y`, `w`, `h` of element `id`.
@@ -649,13 +702,130 @@ fn a_restyle_that_leaves_every_element_equal_changes_nothing() {
     for op in [
         json!({"op": "restyle", "ids": ["a"], "width": 2, "roughness": 1, "dash": "solid", "stroke_colour": "#1e1e1e"}),
         json!({"op": "restyle", "ids": ["a"], "fill_colour": "none"}),
-        json!({"op": "restyle", "ids": ["a"], "fill_style": "solid"}),
         json!({"op": "restyle", "ids": ["b"], "fill_colour": "#a5d8ff", "fill_style": "solid"}),
-        // Fields the kind does not take are left out, not refused.
-        json!({"op": "restyle", "ids": ["t", "l"], "fill_colour": "#ffc9c9", "end_head": "dot"}),
     ] {
         assert!(!run(BOARD, json!([op.clone()])).unwrap().changed, "{op}");
     }
+}
+
+/// One `restyle` of `ids` with the fields of `style`.
+fn restyled(ids: &[&str], style: &Value) -> Value {
+    let mut op = style.clone();
+    op["op"] = json!("restyle");
+    op["ids"] = json!(ids);
+    json!([op])
+}
+
+#[test]
+fn restyle_refuses_a_field_that_suits_no_listed_element() {
+    let rows: [(&[&str], Value, &str); 14] = [
+        // A text takes a colour alone, a stroke of the pen a colour and a width.
+        (&["t"], json!({"width": 4}), "width"),
+        (&["t"], json!({"roughness": 2}), "roughness"),
+        (&["t"], json!({"dash": "dotted"}), "dash"),
+        (&["f"], json!({"roughness": 2}), "roughness"),
+        (&["f", "t"], json!({"dash": "dotted"}), "dash"),
+        // Only a box takes a fill, and only an arrow takes heads.
+        (&["r"], json!({"fill_colour": "none"}), "fill_colour"),
+        (&["l", "t"], json!({"fill_style": "solid"}), "fill_style"),
+        (&["a", "b"], json!({"start_head": "dot"}), "start_head"),
+        (&["l"], json!({"end_head": "dot"}), "end_head"),
+        // The value an element already shows is refused too: the field is what does not fit.
+        (&["a"], json!({"end_head": "none"}), "end_head"),
+        // A field that suits does not carry one that does not.
+        (
+            &["t"],
+            json!({"stroke_colour": "#e03131", "width": 4}),
+            "width",
+        ),
+        // Each of these fits one of the two, but the heads fit neither.
+        (
+            &["a", "f"],
+            json!({"width": 4, "fill_colour": "#ffc9c9", "start_head": "bar"}),
+            "start_head",
+        ),
+        // Of several, the first in the schema's order is named.
+        (
+            &["t", "l"],
+            json!({"fill_colour": "#ffc9c9", "end_head": "dot"}),
+            "fill_colour",
+        ),
+        (
+            &["t"],
+            json!({"end_head": "dot", "dash": "dotted", "roughness": 2}),
+            "roughness",
+        ),
+    ];
+    for (ids, style, field) in rows {
+        assert_eq!(
+            error(restyled(ids, &style)),
+            invalid("unexpected_field", field),
+            "{ids:?} {style}"
+        );
+    }
+}
+
+#[test]
+fn restyle_refuses_a_pattern_alone_when_no_listed_box_is_filled() {
+    // As `add` answers a pattern without a colour. `a` is unfilled and `b` is filled.
+    let pattern = json!({"fill_style": "zigzag"});
+    for ids in [&["a"][..], &["a", "t"]] {
+        assert_eq!(
+            error(restyled(ids, &pattern)),
+            invalid("missing_field", "fill_colour"),
+            "{ids:?}"
+        );
+    }
+    // It is found at the pattern's place in the schema: after the dash, before the heads.
+    assert_eq!(
+        error(restyled(
+            &["a"],
+            &json!({"fill_style": "zigzag", "end_head": "dot"})
+        )),
+        invalid("missing_field", "fill_colour")
+    );
+    // One filled box is enough, and an earlier op may be what filled it.
+    let edited = run(BOARD, restyled(&["a", "t", "b"], &pattern)).unwrap();
+    let mixed = shapes(&edited);
+    assert!(edited.changed && mixed["a"].get("fill").is_none());
+    assert_eq!(mixed["b"]["fill"]["style"], "zigzag");
+    // Every kind of box counts, not only a rect.
+    let styles = ["ellipse", "diamond"].map(|kind| {
+        let ops = json!([
+            {"op": "add", "kind": kind, "id": "n", "x": 0, "y": 900, "fill_colour": "#ffc9c9"},
+            {"op": "restyle", "ids": ["n"], "fill_style": "zigzag"},
+        ]);
+        run(BOARD, ops)
+            .map(|edited| shapes(&edited)["n"]["fill"]["style"].clone())
+            .map_err(|refused| format!("{kind}: {refused:?}"))
+    });
+    assert_eq!(styles, [Ok(json!("zigzag")), Ok(json!("zigzag"))]);
+    let filled = json!([
+        {"op": "restyle", "ids": ["a"], "fill_colour": "#ffc9c9"},
+        {"op": "restyle", "ids": ["a"], "fill_style": "zigzag"},
+    ]);
+    let (shapes, _) = after(filled);
+    assert_eq!(
+        shapes["a"]["fill"],
+        json!({"colour": "#ffc9c9", "style": "zigzag"})
+    );
+}
+
+#[test]
+fn restyle_looks_at_the_ids_then_the_values_then_what_the_fields_suit() {
+    // A text takes neither a fill nor a width, so each of these is wrong in two ways.
+    assert_eq!(
+        error(restyled(&["t", "gone"], &json!({"fill_colour": "blue"}))),
+        json!({"code": "invalid_op", "index": 0, "reason": "unknown_id", "field": "ids", "id": "gone"})
+    );
+    assert_eq!(
+        error(restyled(&["t"], &json!({"fill_colour": "blue"}))),
+        invalid("bad_colour", "fill_colour")
+    );
+    assert_eq!(
+        error(restyled(&["t"], &json!({"width": 101, "dash": "solid"}))),
+        invalid("out_of_range", "width")
+    );
 }
 
 #[test]
@@ -880,14 +1050,21 @@ fn an_edit_never_writes_through_a_link_swapped_in_for_the_boards_folder() {
                 }
             }
         });
-        // Two seconds of edits, and 200 at least however slow the disk.
+        // Two seconds of edits, and 200 at least however slow the disk. Few rounds land on a real
+        // one, so with none landed yet it goes on for up to a minute.
         let mut round = 0;
-        while round < 200 || started.elapsed() < Duration::from_secs(2) {
+        while round < 200
+            || started.elapsed() < Duration::from_secs(2)
+            || (landed == 0 && started.elapsed() < Duration::from_secs(60))
+        {
             round += 1;
             match edit_board(&served, &args, &Steps::default(), &|| false) {
                 // A folder seen as moved after the rename has the edit all the same.
                 Ok(_) | Err(Failed::Tool(ToolError::RootUnavailable)) => landed += 1,
-                Err(Failed::Tool(ToolError::NotFound)) => refused += 1,
+                // One seen as moved before the rename has not.
+                Err(Failed::Tool(ToolError::NotFound | ToolError::Conflict { revision: None })) => {
+                    refused += 1;
+                }
                 other => {
                     done.store(true, Ordering::SeqCst);
                     panic!("round {round}: {other:?}");
@@ -896,7 +1073,8 @@ fn an_edit_never_writes_through_a_link_swapped_in_for_the_boards_folder() {
         }
         done.store(true, Ordering::SeqCst);
     });
-    println!("{landed} landed, {refused} not_found");
+    println!("{landed} landed, {refused} refused");
+    assert!(landed > 0, "no edit landed, so nothing was raced");
     // Nothing outside was written or made, and every edit that landed is in the real board.
     assert_eq!(
         std::fs::read_to_string(outside.join("b.board")).unwrap(),

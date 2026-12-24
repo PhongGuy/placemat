@@ -6,10 +6,11 @@ use std::io::Read as _;
 use std::os::fd::OwnedFd;
 
 use placemat_core::board::{self, OpenError};
-use rustix::fs::{AtFlags, FileType, Mode, fchmod, fstat, fsync, openat, renameat, unlinkat};
+use rustix::fs::{
+    AtFlags, FileType, Mode, OFlags, fchmod, fstat, fsync, openat, renameat, unlinkat,
+};
 use rustix::io::Errno;
 
-use super::super::FILE;
 use super::{CREATE, Class, Parent, Step, write_all};
 use crate::error::ToolError;
 
@@ -33,6 +34,14 @@ pub(crate) enum Outcome {
     Failed(Class),
 }
 
+/// How a board to be replaced is opened: for writing too, so one the server may not write to is
+/// refused, though nothing is ever written through the handle. Never waiting, as for a read.
+const BOARD: OFlags = OFlags::RDWR
+    .union(OFlags::NONBLOCK)
+    .union(OFlags::NOCTTY)
+    .union(OFlags::NOFOLLOW)
+    .union(OFlags::CLOEXEC);
+
 /// How many temporary names are tried before a replace gives up.
 const TEMP_TRIES: usize = 4;
 
@@ -41,10 +50,11 @@ const TEMP_MODE: Mode = Mode::from_raw_mode(0o600);
 
 /// Whether an open's errno means the name is gone or no longer a plain file.
 fn is_gone(errno: Errno) -> bool {
-    // The last two are a socket's answer to an open, on Linux and on macOS.
+    // A folder refuses an open for writing. The last two are a socket's answer to an open, on
+    // Linux and on macOS.
     matches!(
         errno,
-        Errno::NOENT | Errno::LOOP | Errno::NOTDIR | Errno::NXIO | Errno::OPNOTSUPP
+        Errno::NOENT | Errno::LOOP | Errno::NOTDIR | Errno::ISDIR | Errno::NXIO | Errno::OPNOTSUPP
     )
 }
 
@@ -61,9 +71,10 @@ fn unread(errno: Errno) -> ToolError {
 }
 
 impl Parent {
-    /// Reads the board `name` here, capped as every board read is, keeping its mode.
+    /// Reads the board `name` here, capped as every board read is, keeping its mode. A board the
+    /// server may not write to is a denied write.
     pub(crate) fn read(&self, name: &str) -> Result<Original, ToolError> {
-        let file = openat(&self.handle, name, FILE, Mode::empty()).map_err(unread)?;
+        let file = openat(&self.handle, name, BOARD, Mode::empty()).map_err(unread)?;
         let stat = fstat(&file).map_err(unread)?;
         let (bytes, _) = board::read_bytes(File::from(file)).map_err(|error| match error {
             OpenError::Io(io) => unread(Errno::from_io_error(&io).unwrap_or(Errno::IO)),
@@ -79,8 +90,9 @@ impl Parent {
     }
 
     /// Replaces the board `name` with `bytes` and `mode` only while it still holds `expected`.
-    /// `stop` is asked once, after the temporary file is whole; every end but `Replaced`
-    /// removes the temporary file again.
+    /// `stop` is asked once, after the temporary file is whole. `in_place` is asked whether this
+    /// folder is still where the path leads, before the temporary file is made and again once it
+    /// is synced; a no is `Changed`. Every end but `Replaced` removes the temporary file again.
     pub(crate) fn replace(
         &self,
         name: &str,
@@ -88,7 +100,11 @@ impl Parent {
         mode: Mode,
         bytes: &[u8],
         stop: &dyn Fn() -> bool,
+        in_place: &dyn Fn() -> bool,
     ) -> Outcome {
+        if !in_place() {
+            return Outcome::Changed;
+        }
         let (temp, file) = match self.temp(name) {
             Ok(made) => made,
             Err(outcome) => return outcome,
@@ -105,7 +121,7 @@ impl Parent {
         let outcome = match filled {
             Err(errno) => Outcome::Failed(Class::of(errno)),
             Ok(()) if stop() => Outcome::Stopped,
-            Ok(()) => self.rename_over(name, &temp, expected),
+            Ok(()) => self.rename_over(name, &temp, expected, in_place),
         };
         if !matches!(outcome, Outcome::Replaced { .. }) {
             let _ = unlinkat(&self.handle, temp.as_str(), AtFlags::empty());
@@ -134,9 +150,20 @@ impl Parent {
         Err(Outcome::Failed(Class::Io))
     }
 
-    /// Renames the whole temporary file over `name` once the board is seen to still hold
-    /// `expected`, then syncs the folder.
-    fn rename_over(&self, name: &str, temp: &str, expected: &[u8]) -> Outcome {
+    /// Renames the whole temporary file over `name` once the folder is seen to be `in_place` and
+    /// the board to still hold `expected`, then syncs the folder.
+    fn rename_over(
+        &self,
+        name: &str,
+        temp: &str,
+        expected: &[u8],
+        in_place: &dyn Fn() -> bool,
+    ) -> Outcome {
+        // Asked before the comparison: a walk after it would widen the gap in which another
+        // program's save is lost unseen.
+        if !in_place() {
+            return Outcome::Changed;
+        }
         match self.unchanged(name, expected) {
             Ok(true) => {}
             Ok(false) => return Outcome::Changed,
@@ -167,7 +194,7 @@ impl Parent {
         let opened = self
             .steps
             .at(Step::Reopen)
-            .and_then(|()| openat(&self.handle, name, FILE, Mode::empty()));
+            .and_then(|()| openat(&self.handle, name, BOARD, Mode::empty()));
         let board = match opened {
             Ok(board) => board,
             Err(errno) if is_gone(errno) => return Ok(false),

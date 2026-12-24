@@ -119,7 +119,7 @@ pub(crate) struct Op {
     pub(crate) end_head: Option<HeadWord>,
 }
 
-/// One end of an arrow, or the far end of a line: an element to follow (`id`, and optionally where on it), or a free point (`x` and `y`), never both.
+/// One end of an arrow: an element to follow (`id`, and optionally where on it) or a free point (`x` and `y`), never both. A line's far end is always a point.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[schemars(inline, transform = no_null_defaults)]

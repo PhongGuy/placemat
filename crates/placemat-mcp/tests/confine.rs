@@ -4,6 +4,8 @@
 use placemat_core::board::{LIMITS, read_file_stamped};
 use serde_json::json;
 
+#[cfg(unix)]
+use crate::common::HANG;
 use crate::common::{BOX, Harness};
 
 async fn fixture() -> Harness {
@@ -203,6 +205,53 @@ async fn a_socket_named_like_a_board_is_not_found() {
     let h = fixture().await;
     let _socket = std::os::unix::net::UnixListener::bind(h.root().join("s.board")).unwrap();
     assert_eq!(code(&h, "s.board").await, "not_found");
+}
+
+/// Asks `edit_board` to change the node `name`, which is no file: it must be `not_found`, as for
+/// `read_board`, with the node as it was and nothing left beside it.
+#[cfg(unix)]
+async fn assert_an_edit_refuses_the_node(h: &Harness, name: &str) {
+    use std::os::unix::fs::MetadataExt as _;
+    let node = h.root().join(name);
+    let look = || {
+        let stat = std::fs::symlink_metadata(&node).unwrap();
+        let mut names: Vec<_> = std::fs::read_dir(h.root())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        names.sort();
+        // The mode holds the node's type too.
+        (stat.ino(), stat.mode(), names)
+    };
+    let before = look();
+    let ops = json!([{"op": "add", "kind": "rect", "x": 0, "y": 0}]);
+    let call = h.code("edit_board", json!({"path": name, "ops": ops}));
+    let answered = tokio::time::timeout(HANG, call).await;
+    // Opening a FIFO for both ends frees a worker stuck on it, so a hang fails and does not stay.
+    let _freed = std::fs::File::options().read(true).write(true).open(&node);
+    assert_eq!(answered.expect("edit_board hung"), "not_found");
+    assert_eq!(look(), before);
+}
+
+// Two workers, as for `read_board` on a FIFO.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_edit_of_a_fifo_named_like_a_board_is_refused_without_hanging() {
+    let h = fixture().await;
+    let made = std::process::Command::new("mkfifo")
+        .arg(h.root().join("pipe.board"))
+        .status()
+        .unwrap();
+    assert!(made.success(), "mkfifo failed");
+    assert_an_edit_refuses_the_node(&h, "pipe.board").await;
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_edit_of_a_socket_named_like_a_board_is_refused_without_hanging() {
+    let h = fixture().await;
+    let _socket = std::os::unix::net::UnixListener::bind(h.root().join("s.board")).unwrap();
+    assert_an_edit_refuses_the_node(&h, "s.board").await;
 }
 
 /// What both tools answer, `list_boards` with and without a folder.

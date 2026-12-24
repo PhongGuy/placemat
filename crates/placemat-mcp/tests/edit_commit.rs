@@ -6,7 +6,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use placemat_mcp::WriteStep;
+use placemat_mcp::{McpOptions, WriteStep};
 use rustix::io::Errno;
 use serde_json::{Value, json};
 
@@ -259,6 +259,81 @@ async fn a_board_that_cannot_be_read_is_a_failed_write_and_not_a_failed_load() {
     assert_eq!(on_disk(&h), BOX);
 }
 
+/// Makes `file` read-only; false when this user can write it all the same, as root can.
+fn locked(file: &Path) -> bool {
+    std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o444)).unwrap();
+    std::fs::OpenOptions::new().write(true).open(file).is_err()
+}
+
+#[tokio::test]
+async fn a_read_only_board_is_a_denied_write_before_anything_else_is_looked_at() {
+    let h = Harness::start(&[("sub/a.board", BOX), ("sub/bad.board", "not a board")]).await;
+    let file = h.root().join("sub/a.board");
+    if !locked(&file) || !locked(&h.root().join("sub/bad.board")) {
+        return;
+    }
+    let nothing = json!([{"op": "move", "ids": ["a"], "dx": 0, "dy": 0}]);
+    let wrong = json!([{"op": "delete", "ids": ["gone"]}]);
+    let rows = [
+        ("an edit", edit(moved())),
+        ("no change", edit(nothing)),
+        ("a refused op", edit(wrong)),
+        (
+            "a stale revision",
+            json!({"path": "sub/a.board", "if_revision": "0000000000000000", "ops": moved()}),
+        ),
+        (
+            "a board that does not load",
+            json!({"path": "sub/bad.board", "ops": moved()}),
+        ),
+    ];
+    for (what, args) in rows {
+        assert_eq!(
+            h.error("edit_board", args).await,
+            json!({"code": "write_failed", "class": "denied"}),
+            "{what}"
+        );
+    }
+    assert_eq!(on_disk(&h), BOX);
+    assert_eq!(std::fs::metadata(&file).unwrap().mode() & 0o777, 0o444);
+    assert_eq!(names(&h.root().join("sub")), ["a.board", "bad.board"]);
+    // Reading it is no write.
+    h.ok("read_board", json!({"path": "sub/a.board"})).await;
+}
+
+#[tokio::test]
+async fn a_board_made_read_only_during_the_edit_is_a_denied_write() {
+    for step in [WriteStep::TempCreate, WriteStep::Reopen] {
+        let h = acting(step, |root| {
+            locked(&root.join("sub/a.board"));
+        })
+        .await;
+        let probe = h.root().join("probe");
+        std::fs::write(&probe, "").unwrap();
+        if !locked(&probe) {
+            return;
+        }
+        assert_eq!(
+            h.error("edit_board", edit(moved())).await,
+            json!({"code": "write_failed", "class": "denied"}),
+            "{step:?}"
+        );
+        assert_eq!(on_disk(&h), BOX, "{step:?}");
+        assert_eq!(names(&h.root().join("sub")), ["a.board"], "{step:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_folder_removed_before_the_walk_is_not_found_and_not_made_again() {
+    let removed = |root: &Path| std::fs::remove_dir_all(root.join("sub")).unwrap();
+    let h = acting(WriteStep::WalkOpen, removed).await;
+    assert_eq!(
+        h.error("edit_board", edit(moved())).await,
+        json!({"code": "not_found"})
+    );
+    assert!(!h.root().join("sub").exists(), "the folder was made again");
+}
+
 #[tokio::test]
 async fn a_path_that_names_no_board_is_refused_and_no_folder_is_made() {
     let h = Harness::start(&[("sub/a.board", BOX), ("sub/notes.txt", "x")]).await;
@@ -424,20 +499,237 @@ async fn a_save_between_the_rename_check_and_the_rename_is_replaced() {
 }
 
 #[tokio::test]
-async fn a_folder_that_moved_during_the_edit_answers_root_unavailable_and_keeps_the_edit() {
-    let moved_away =
-        |root: &Path| std::fs::rename(root.join("sub"), root.join("elsewhere")).unwrap();
-    let h = acting(WriteStep::Confirm, moved_away).await;
-    assert_eq!(
-        h.error("edit_board", edit(moved())).await,
-        json!({"code": "root_unavailable"})
-    );
-    // Nothing is taken back: the board went with its folder, edited.
-    let read = h
-        .ok("read_board", json!({"path": "elsewhere/a.board"}))
+async fn a_folder_that_moved_before_the_last_check_is_a_conflict_and_its_board_is_left_alone() {
+    // The first is caught before a temporary file is made, the others before the comparison.
+    for step in [
+        WriteStep::InPlace,
+        WriteStep::TempCreate,
+        WriteStep::TempSync,
+    ] {
+        for how in ["within the root", "out of the root", "and was replaced"] {
+            let outside = tempfile::tempdir().unwrap();
+            let out = outside.path().join("sub");
+            let to = {
+                let out = out.clone();
+                move |root: &Path| {
+                    if how == "out of the root" {
+                        out.clone()
+                    } else {
+                        root.join("elsewhere")
+                    }
+                }
+            };
+            let went = to.clone();
+            let h = acting(step, move |root| {
+                std::fs::rename(root.join("sub"), to(root)).unwrap();
+                if how == "and was replaced" {
+                    std::fs::create_dir(root.join("sub")).unwrap();
+                    std::fs::write(root.join("sub/a.board"), BOX).unwrap();
+                }
+            })
+            .await;
+            // Nothing was written, so there is no revision to answer.
+            let error = h.error("edit_board", edit(moved())).await;
+            assert_eq!(error, json!({"code": "conflict"}), "{step:?} {how}");
+            let mut folders = vec![went(h.root())];
+            if how == "and was replaced" {
+                folders.push(h.root().join("sub"));
+            } else {
+                assert!(!h.root().join("sub").exists(), "{step:?} {how}");
+            }
+            for folder in folders {
+                let board = std::fs::read_to_string(folder.join("a.board")).unwrap();
+                assert_eq!(board, BOX, "{step:?} {how}");
+                assert_eq!(names(&folder), ["a.board"], "{step:?} {how}");
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_folder_that_moved_after_the_last_check_answers_root_unavailable_and_keeps_the_edit() {
+    // Moved between the check and the rename, which only the check after the rename sees, or
+    // after the rename.
+    for step in [WriteStep::Reopen, WriteStep::Rename, WriteStep::Confirm] {
+        let moved_away =
+            |root: &Path| std::fs::rename(root.join("sub"), root.join("elsewhere")).unwrap();
+        let h = acting(step, moved_away).await;
+        assert_eq!(
+            h.error("edit_board", edit(moved())).await,
+            json!({"code": "root_unavailable"}),
+            "{step:?}"
+        );
+        // Nothing is taken back: the board went with its folder, edited.
+        let read = h
+            .ok("read_board", json!({"path": "elsewhere/a.board"}))
+            .await;
+        assert_eq!(read["elements"][0]["x"], 10, "{step:?}");
+        assert_eq!(names(&h.root().join("elsewhere")), ["a.board"], "{step:?}");
+    }
+}
+
+/// The two places a board can be: in a folder of the root, and directly in it.
+const PLACES: [&str; 2] = ["sub/a.board", "a.board"];
+
+/// Every step at which a test moves the served folder.
+const MOVES: [WriteStep; 6] = [
+    WriteStep::InPlace,
+    WriteStep::TempCreate,
+    WriteStep::TempSync,
+    WriteStep::Reopen,
+    WriteStep::Rename,
+    WriteStep::Confirm,
+];
+
+/// Makes the folder `root` with `BOX` at `board` beneath it.
+fn served_folder(root: &Path, board: &str) {
+    let file = root.join(board);
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(file, BOX).unwrap();
+}
+
+/// What stands under `root`: the text of `board`, when nothing else is in its folder.
+fn alone(root: &Path, board: &str) -> String {
+    let file = root.join(board);
+    assert_eq!(names(file.parent().unwrap()), ["a.board"], "{board}");
+    std::fs::read_to_string(file).unwrap()
+}
+
+/// Serves `up/served` of a temporary folder and edits `board` there, running `act` the first
+/// time the write reaches `step`. `act` gets that temporary folder and a second, empty one to
+/// move things to. Both come back with the answer.
+async fn edit_while(
+    board: &str,
+    step: WriteStep,
+    act: impl Fn(&Path, &Path) + Send + Sync + 'static,
+) -> ([tempfile::TempDir; 2], Value) {
+    let dirs = [(); 2].map(|()| tempfile::tempdir().unwrap());
+    let [home, away] = [0, 1].map(|i| std::fs::canonicalize(dirs[i].path()).unwrap());
+    let root = home.join("up/served");
+    served_folder(&root, board);
+    let done = AtomicBool::new(false);
+    let h = Harness::start_with(&[], move |_| {
+        McpOptions::new(root).write_step_hook(move |at| {
+            if at == step && !done.swap(true, Ordering::SeqCst) {
+                act(&home, &away);
+            }
+            None
+        })
+    })
+    .await;
+    let args = json!({"path": board, "ops": moved()});
+    let answer = h.call("edit_board", args).await;
+    (dirs, answer.body)
+}
+
+/// What is put at the served folder's path once that folder was moved away.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Left {
+    Nothing,
+    Folder,
+    LinkToFolder,
+}
+
+/// Moves the served folder to `served` in `away` and leaves `left` at its path; a new folder,
+/// linked to or not, holds a board equal to the one that was read.
+fn move_root(home: &Path, away: &Path, board: &str, left: Left) {
+    let root = home.join("up/served");
+    std::fs::rename(&root, away.join("served")).unwrap();
+    match left {
+        Left::Nothing => {}
+        Left::Folder => served_folder(&root, board),
+        Left::LinkToFolder => {
+            served_folder(&home.join("other"), board);
+            symlink(home.join("other"), &root).unwrap();
+        }
+    }
+}
+
+/// Checks that what `move_root` left at the served folder's path is as it was put there.
+fn left_alone(home: &Path, board: &str, left: Left) {
+    let root = home.join("up/served");
+    if left == Left::Nothing {
+        assert!(!root.exists(), "the served folder was made again");
+    } else {
+        assert_eq!(alone(&root, board), BOX, "the replacement was written to");
+    }
+}
+
+#[tokio::test]
+async fn a_served_folder_that_moved_before_the_last_check_is_a_conflict_and_nothing_is_saved() {
+    for board in PLACES {
+        for step in &MOVES[..3] {
+            for left in [Left::Nothing, Left::Folder, Left::LinkToFolder] {
+                let case = format!("{board} {step:?} {left:?}");
+                let act = move |home: &Path, away: &Path| move_root(home, away, board, left);
+                let ([home, away], body) = edit_while(board, *step, act).await;
+                assert_eq!(body, json!({"error": {"code": "conflict"}}), "{case}");
+                assert_eq!(alone(&away.path().join("served"), board), BOX, "{case}");
+                left_alone(home.path(), board, left);
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_served_folder_that_moved_after_the_last_check_is_root_unavailable_and_keeps_the_edit() {
+    for board in PLACES {
+        for step in &MOVES[3..] {
+            for left in [Left::Nothing, Left::Folder, Left::LinkToFolder] {
+                let case = format!("{board} {step:?} {left:?}");
+                let act = move |home: &Path, away: &Path| move_root(home, away, board, left);
+                let ([home, away], body) = edit_while(board, *step, act).await;
+                let want = json!({"error": {"code": "root_unavailable"}});
+                assert_eq!(body, want, "{case}");
+                let text = alone(&away.path().join("served"), board);
+                assert!(text.contains("at 10 0"), "{case}: {text}");
+                left_alone(home.path(), board, left);
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_served_folder_moved_with_a_link_to_it_left_at_its_path_is_a_conflict() {
+    for board in PLACES {
+        for step in &MOVES[..3] {
+            let act = |home: &Path, away: &Path| {
+                std::fs::rename(home.join("up/served"), away.join("served")).unwrap();
+                symlink(away.join("served"), home.join("up/served")).unwrap();
+            };
+            let ([_home, away], body) = edit_while(board, *step, act).await;
+            let want = json!({"error": {"code": "conflict"}});
+            assert_eq!(body, want, "{board} {step:?}");
+            let text = alone(&away.path().join("served"), board);
+            assert_eq!(text, BOX, "{board} {step:?}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_served_folder_still_reached_through_a_link_in_a_parents_place_is_edited() {
+    for board in PLACES {
+        for step in MOVES {
+            let act = |home: &Path, away: &Path| {
+                std::fs::rename(home.join("up"), away.join("up")).unwrap();
+                symlink(away.join("up"), home.join("up")).unwrap();
+            };
+            let ([_home, away], body) = edit_while(board, step, act).await;
+            assert_eq!(body["changed"], true, "{board} {step:?}: {body}");
+            let text = alone(&away.path().join("up/served"), board);
+            assert!(text.contains("at 10 0"), "{board} {step:?}: {text}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_board_nested_deeper_than_a_listing_reaches_is_edited() {
+    let path = format!("{}a.board", "d/".repeat(20));
+    let h = Harness::start(&[(&path, BOX)]).await;
+    let done = h
+        .ok("edit_board", json!({"path": path, "ops": moved()}))
         .await;
-    assert_eq!(read["elements"][0]["x"], 10);
-    assert_eq!(names(&h.root().join("elsewhere")), ["a.board"]);
+    assert_eq!(done["changed"], true);
 }
 
 #[tokio::test]
@@ -460,6 +752,8 @@ async fn a_failed_write_names_its_class_and_a_failed_folder_sync_is_unconfirmed(
         // The open that starts the rename check: a failure there is not a changed board.
         (WriteStep::Reopen, Errno::IO, failed("io")),
         (WriteStep::Reopen, Errno::ACCESS, failed("denied")),
+        // A folder that cannot be looked for is not known to be in place.
+        (WriteStep::InPlace, Errno::IO, json!({"code": "conflict"})),
         (WriteStep::Rename, Errno::IO, failed("io")),
         (
             WriteStep::Confirm,

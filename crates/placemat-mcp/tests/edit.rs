@@ -136,7 +136,7 @@ async fn a_field_from_outside_an_ops_row_is_unexpected_and_named() {
             "ids",
         ),
         (json!({"op": "delete", "ids": ["a"], "id": "a"}), "id"),
-        // An end is an element or a point, never both, and an anchor needs its element.
+        // An end is an element or a point, never both, and a point has no anchor.
         (
             json!({"op": "connect", "from": {"id": "a", "x": 0}, "to": free}),
             "from",
@@ -148,6 +148,32 @@ async fn a_field_from_outside_an_ops_row_is_unexpected_and_named() {
         (
             json!({"op": "connect", "from": free, "to": {"anchor": [0.5, 0.5], "x": 9, "y": 9}}),
             "to",
+        ),
+        (
+            json!({"op": "connect", "from": free, "to": {"anchor": [0.5, 0.5], "x": 9}}),
+            "to",
+        ),
+        // A line ends at a point, so no part of an element belongs there.
+        (
+            json!({"op": "add", "kind": "line", "x": 0, "y": 0, "to": {"anchor": [0.5, 0.5]}}),
+            "to",
+        ),
+        (
+            json!({"op": "add", "kind": "line", "x": 0, "y": 0, "to": {"anchor": [0.5, 0.5], "x": 9, "y": 9}}),
+            "to",
+        ),
+        // A text takes a colour and no other stroke field, as `restyle` has it.
+        (
+            json!({"op": "add", "kind": "text", "x": 0, "y": 0, "content": "hi", "width": 2}),
+            "width",
+        ),
+        (
+            json!({"op": "add", "kind": "text", "x": 0, "y": 0, "content": "hi", "roughness": 1}),
+            "roughness",
+        ),
+        (
+            json!({"op": "add", "kind": "text", "x": 0, "y": 0, "content": "hi", "stroke_colour": "#ff0000", "dash": "solid"}),
+            "dash",
         ),
         // No fill has no pattern.
         (
@@ -210,6 +236,15 @@ async fn a_required_field_that_is_absent_is_missing_and_named() {
         // An end with neither an element nor a whole point.
         (json!({"op": "connect", "from": {}, "to": free}), "from"),
         (json!({"op": "connect", "from": free, "to": {"x": 4}}), "to"),
+        // An anchor says where on an element, and names none.
+        (
+            json!({"op": "connect", "from": {"anchor": [0.5, 0.5]}, "to": free}),
+            "from",
+        ),
+        (
+            json!({"op": "connect", "from": free, "to": {"anchor": [0.5, 0.5]}}),
+            "to",
+        ),
         // What is missing is named before what is stray.
         (json!({"op": "move", "ids": ["a"], "x": 5, "y": 5}), "dx"),
     ];

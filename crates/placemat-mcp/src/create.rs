@@ -4,7 +4,7 @@
 use placemat_core::board::{self, Board};
 use serde_json::{Value, json};
 
-use crate::beneath::{Missing, Refused, Removal, Root, Steps};
+use crate::beneath::{Missing, Refused, Removal, Root, Steps, WriteStep};
 use crate::confine::board_form;
 use crate::error::ToolError;
 use crate::read;
@@ -69,7 +69,7 @@ pub(crate) fn create_board(
     })?;
     // A folder moved within the root keeps its board; one that left the root, or climbed too
     // far to tell, has the board taken back. Either way the path no longer names it.
-    if !open.still_at(folders, &parent) {
+    if !open.still_at(folders, &parent, WriteStep::Confirm) {
         if !open.holds(&parent) {
             // Taken back first, so a note that fails cannot leave the board outside the root.
             let removal = parent.remove_made(name, &made);

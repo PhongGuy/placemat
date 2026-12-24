@@ -67,9 +67,10 @@ pub(crate) fn create_board(
         }
         refused(not_made.why)
     })?;
-    // A folder moved within the root keeps its board; one that left the root, or climbed too
-    // far to tell, has the board taken back. Either way the path no longer names it.
-    if !open.still_at(folders, &parent, WriteStep::Confirm) {
+    // The check starts from the root's path, so it sees the root move too. A board still under
+    // the root, wherever that is now, is kept; one that left it, or is too deep to tell, is
+    // taken back. Either way the path no longer names it.
+    if !root.still_at(folders, &parent, WriteStep::Confirm) {
         if !open.holds(&parent) {
             // Taken back first, so a note that fails cannot leave the board outside the root.
             let removal = parent.remove_made(name, &made);

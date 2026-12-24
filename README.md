@@ -88,6 +88,7 @@ What `create_board` can leave behind:
 - If the server is killed in the middle of a create, an empty `.board` file can be left. `read_board` refuses it and `create_board` answers `exists` until you delete it.
 - A create that answered `timed_out`, was cancelled, or whose answer was lost can still happen afterwards. Calling again then answers `exists`.
 - A program that moves the new board's folder out of the served folder during a create takes the empty board with it. The server notices, removes the board and answers `root_unavailable`. If that program moves the folder again first, the board stays where it went; if it puts another file at the board's name first, that file can be the one removed.
+- When the served folder itself is moved or replaced during a create, or the new board's folder is moved to another place inside it, no more than 16 folders down, the call answers `root_unavailable` and the empty board stays in the folder that was moved. Nothing is made in a folder put in its place.
 - On macOS the board is written with `fsync`, which does not force the drive's own cache.
 - Writing is tested on Linux and macOS. On Windows there are no tools that write.
 

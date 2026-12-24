@@ -174,6 +174,7 @@ async fn create_board_takes_one_path_and_says_what_to_do_after_a_lost_answer() {
         "unconfirmed",
         "write_failed",
         "root_unavailable",
+        "or in the served folder itself",
         "invalid_path",
         "hidden character",
         "direction mark",

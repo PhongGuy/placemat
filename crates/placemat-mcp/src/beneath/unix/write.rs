@@ -250,13 +250,6 @@ impl OpenRoot<'_> {
         })
     }
 
-    /// Whether a second walk of `folders` from this handle ends at the folder `parent` holds; a
-    /// move of the root itself is not seen. An errno the hook answers for `step` means it does
-    /// not.
-    pub(crate) fn still_at(&self, folders: &[&str], parent: &Parent, step: Step) -> bool {
-        parent.steps.at(step).is_ok() && self.reaches(folders, parent)
-    }
-
     /// Whether `folders`, walked from this handle, end at the folder `parent` holds.
     fn reaches(&self, folders: &[&str], parent: &Parent) -> bool {
         self.parent(folders, Missing::Refuse, &Steps::default())

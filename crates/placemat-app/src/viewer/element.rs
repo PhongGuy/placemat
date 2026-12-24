@@ -7398,4 +7398,139 @@ mod tests {
         let slot = Some((top.v.rank, List::Rough, 0));
         assert_eq!(painted, [(SetKind::Stroke, slot)], "its rough outline");
     }
+
+    /// Asserts an outline scene's frame grants, prices and paints what the full scene's does.
+    fn assert_as_the_full_scene(
+        name: &str,
+        (outline, culls): (&[Planned<'_>], &Culls),
+        (full, table): (&[Planned<'_>], &Culls),
+    ) {
+        assert_eq!(outline.len(), full.len(), "{name}");
+        for (a, b) in outline.iter().zip(full) {
+            let id = a.v.id;
+            assert_eq!((id, a.grant, a.fill), (b.v.id, b.grant, b.fill), "{name}");
+            assert_eq!(a.cost, b.cost, "{name} {id}");
+            for (a, b) in [(&a.rough, &b.rough), (&a.simple, &b.simple)] {
+                assert_eq!(price_rows(a, culls), price_rows(b, table), "{name} {id}");
+            }
+            // Not `assert_eq`, which would print every op.
+            assert!(a.sets().eq(b.sets()), "{name} {id}: other sets painted");
+            let slots = |p: &Planned<'_>| -> Vec<Option<Slot>> {
+                (0..p.sets().count()).map(|i| p.slot(i)).collect()
+            };
+            assert_eq!(slots(a), slots(b), "{name} {id}");
+        }
+    }
+
+    #[test]
+    fn an_outline_scene_paints_what_the_full_scene_does() {
+        let stacks = [
+            ("stack", cross_hatched_boxes(BOXES, 4000)),
+            ("stack under a small box", stack_under_a_small_box()),
+        ];
+        let mut fills = 0;
+        for (name, board) in fixtures().iter().chain(&stacks) {
+            let (outline, full) = (
+                Scene::outline(board, &MEASURE),
+                Scene::build(board, &MEASURE),
+            );
+            let mut store = FillStore::default();
+            for (at, frame) in [FIT, ("zoom 30 on element", on_first_element), ZOOM] {
+                let mut view = frame(&full);
+                let (mut prices, mut every) = (PriceCache::default(), PriceCache::default());
+                for (dx, dy) in STEPS {
+                    view.camera.pan(dx, dy);
+                    let (a, _) = plan_built(&outline, board, view, &mut prices, &mut store);
+                    let b = plan(&full, board, view, None, &BTreeSet::new(), &mut every);
+                    let label = format!("{name} at {at} panned ({dx}, {dy})");
+                    assert_as_the_full_scene(&label, (&a, prices.culls()), (&b, every.culls()));
+                    fills += a.iter().filter(|p| p.lines.is_some()).count();
+                }
+            }
+        }
+        assert!(fills > 500, "only {fills} fills came from the store");
+    }
+
+    #[test]
+    fn a_dropped_fill_is_built_again_before_its_records_are_walked() {
+        let board = hachured_box(1000);
+        let scene = Scene::outline(&board, &MEASURE);
+        let full = Scene::build(&board, &MEASURE);
+        let key = scene.visible(scene.bounds().unwrap()).next().unwrap().fill;
+        let key = key.unwrap();
+        let mut view = fitted(&scene);
+        let (mut prices, mut fills) = (PriceCache::default(), FillStore::with_cap(0));
+        let (_, built) = plan_built(&scene, &board, view, &mut prices, &mut fills);
+        assert_eq!(built.0, 1);
+        assert!(
+            fills.holds(&key),
+            "a fill the frame looked at stays, cap or not"
+        );
+        assert_eq!(prices.records(), 0, "the box lies inside the canvas");
+        view.camera.pan(1.0e5, 0.0);
+        let (planned, _) = plan_built(&scene, &board, view, &mut prices, &mut fills);
+        assert!(planned.is_empty(), "nothing in view");
+        assert!(!fills.holds(&key), "the next frame drops it");
+        // Its price is still cached, and the box now crosses the edge for the first time.
+        view.camera.pan(-1.0e5 + 500.0, 0.0);
+        let (again, built) = plan_built(&scene, &board, view, &mut prices, &mut fills);
+        assert_eq!(built.0, 1, "built again");
+        assert!(prices.records() > 0, "and walked for its records");
+        let mut every = PriceCache::default();
+        let want = plan(&full, &board, view, None, &BTreeSet::new(), &mut every);
+        assert_as_the_full_scene("back", (&again, prices.culls()), (&want, every.culls()));
+    }
+
+    #[test]
+    fn a_move_a_recolour_and_an_undo_build_no_fill_and_a_restyle_does() {
+        use placemat_core::board::Kind;
+        let before = hachured_box(1000);
+        let id = before.elements().next().unwrap().id.clone();
+        let edited = |edit: &dyn Fn(&mut BoardItem)| {
+            let mut e = before.get(&id).unwrap().clone();
+            edit(&mut e);
+            let mut board = Board::new();
+            board.insert(e).unwrap();
+            board
+        };
+        let moved = edited(&|e| {
+            if let Kind::Rect(b) = &mut e.kind {
+                b.at.x += 90;
+            }
+        });
+        let recoloured = edited(&|e| {
+            if let Kind::Rect(b) = &mut e.kind {
+                b.fill = Fill::Colour {
+                    colour: Colour::rgb(1, 2, 3),
+                    style: FillStyle::Hachure,
+                };
+            }
+        });
+        let restyled = edited(&|e| e.stroke.width += 10);
+        let mut scene = Scene::outline(&before, &MEASURE);
+        let view = fitted(&scene);
+        let (mut prices, mut fills) = (PriceCache::default(), FillStore::default());
+        for (name, board, builds) in [
+            ("opened", &before, 1),
+            ("moved", &moved, 0),
+            ("undone", &before, 0),
+            ("recoloured", &recoloured, 0),
+            ("restyled", &restyled, 1),
+            ("undone again", &before, 0),
+        ] {
+            scene.invalidate(board, &MEASURE, &id);
+            let (planned, (built, _)) = plan_built(&scene, board, view, &mut prices, &mut fills);
+            assert_eq!(built, builds, "{name}");
+            let full = Scene::build(board, &MEASURE);
+            assert!(
+                planned[0].sets().eq(&full
+                    .visible(full.bounds().unwrap())
+                    .next()
+                    .unwrap()
+                    .geometry
+                    .rough),
+                "{name}: paints the full build's sets"
+            );
+        }
+    }
 }

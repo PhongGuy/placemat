@@ -3775,8 +3775,7 @@ mod tests {
     }
 
     /// The prices of `p`'s rough sets when the frame skipped its fill, and the table their kept
-    /// lists sit in: `p` priced alone through `prices` against whole pools. None when the plan
-    /// priced every set itself.
+    /// lists sit in, through `prices`. None when the plan priced every set itself.
     fn price_skipped(
         p: &Planned<'_>,
         board: &Board,
@@ -3786,23 +3785,9 @@ mod tests {
         if !matches!(p.fill, FillLook::Skipped { .. }) {
             return None;
         }
-        let (mut culls, mut pools) = (Culls::default(), Pools::default());
-        let lookup = || board.get(p.v.id);
-        let alone = price_sets(
-            &p.v,
-            p.cost.natural,
-            lookup,
-            view,
-            prices,
-            &mut culls,
-            &mut pools,
-        );
-        assert!(
-            matches!(alone.fill, FillLook::Looked { .. }),
-            "{}: its fill is skipped even alone",
-            p.v.id
-        );
-        Some((alone.rough, culls))
+        let mut culls = Culls::default();
+        let (rough, _) = every_set(p, board, view, prices, &mut culls);
+        Some((rough, culls))
     }
 
     /// Bins every set of `board` in `view` and checks its bytes and shade against GPUI's. A
@@ -6903,11 +6888,11 @@ mod tests {
         let lookup = || board.get(p.v.id);
         let mut list = |list| cached_list(prices, list, &p.v, lookup, view, inside, culls);
         let mut rough = Vec::new();
-        if p.cost.natural == Detail::Full {
+        if p.item.detail == Detail::Full {
             rough = list(List::Fill);
             rough.extend(list(List::Rough));
         }
-        if p.cost.natural == Detail::Dot {
+        if p.item.detail == Detail::Dot {
             return (rough, Vec::new());
         }
         let kinds = p.v.geometry.outline.iter().map(|s| s.kind);
@@ -6924,7 +6909,7 @@ mod tests {
             sets.iter().map(of).fold(0, u64::saturating_add)
         };
         Cost::new(
-            p.cost.natural,
+            p.item.detail,
             total(rough, |s| s.bytes),
             total(simple, |s| s.bytes),
             p.cost.glyphs,

@@ -134,6 +134,8 @@ pub enum Shell {
     Bash,
     /// fish.
     Fish,
+    /// Windows PowerShell 5.1 and PowerShell 7.
+    Powershell,
     /// zsh.
     Zsh,
 }
@@ -144,6 +146,7 @@ pub fn completion_script(shell: Shell) -> String {
     let template = match shell {
         Shell::Bash => include_str!("../completions/placemat.bash"),
         Shell::Fish => include_str!("../completions/placemat.fish"),
+        Shell::Powershell => include_str!("../completions/placemat.ps1"),
         Shell::Zsh => include_str!("../completions/_placemat"),
     };
     // The words come from the grammar, so the script offers what the help lists and never a

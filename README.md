@@ -40,7 +40,7 @@ Open a board from a terminal with `placemat board.board` or `placemat open board
 
 `placemat export board.board` writes a board as an image. It opens no window, needs no display and makes no network request, so it also runs in scripts. `-f svg` or `-f png` picks the format, `-o <file>` names the output and `-o -` writes to standard output, and `--scale 1` or `--scale 2` sets the pixels per board unit of a PNG (2 when not given). Without `-f`, the format comes from the output's extension, and `-o -` gives an SVG. Without `-o`, the image is an SVG, or a PNG with `-f png`, named after the board in the current folder, such as `board.svg`. An existing image is replaced, unless it is read-only. A board is never replaced, by name or through a link: the output is checked before rendering and again just before the image is written, and if another program moved the output's folder or pointed a link at the output in between, the export stops and replaces nothing. A hidden `.<name>.<8 characters>.tmp` file holding the image can then be left in that folder; it is safe to delete. An output that is a folder or has no folder to be written in is refused, and so is a PNG to a terminal. Exit status 0 means the image was written, 1 that the board could not be exported or the image could not be written, 2 that the command line was refused. Repairs made while loading, a board written by a newer Placemat, and characters with no glyph in the bundled fonts are warned about on standard error; a warning does not fail the export, which still exits 0. A PNG of a very large board can take about an hour, or longer on a slow machine, so a script should wrap the command in `timeout`. Ctrl-C during an export can leave a `.<name>.<8 characters>.tmp` file beside the output, which is safe to delete.
 
-`placemat completions <shell>` prints a completion script for bash, zsh or fish. With it, Tab offers the subcommands, `.board` files and folders where a board goes, `export`'s flags and their values, and folders after `mcp`. Load it once per shell:
+`placemat completions <shell>` prints a completion script for bash, zsh, fish or PowerShell. With it, Tab offers the subcommands, `.board` files and folders where a board goes, `export`'s flags and their values, and folders after `mcp`. Load it once per shell:
 
 - bash (4 or newer): `mkdir -p ~/.local/share/bash-completion/completions && placemat completions bash > ~/.local/share/bash-completion/completions/placemat`. That needs the bash-completion package; without it, add `source <(placemat completions bash)` to `~/.bashrc`. On macOS the stock bash is 3.2, where the script loads nothing: use zsh or a newer bash.
 - zsh: add `source <(placemat completions zsh)` to `~/.zshrc`, after the line that runs `compinit`. A fresh account has no such line; these two do it:
@@ -50,6 +50,15 @@ Open a board from a terminal with `placemat board.board` or `placemat open board
 
   Or save it where zsh loads completions from on demand: `mkdir -p ~/.zfunc && placemat completions zsh > ~/.zfunc/_placemat`, with `fpath=(~/.zfunc $fpath)` in `~/.zshrc` before the line that runs `compinit`.
 - fish: `mkdir -p ~/.config/fish/completions && placemat completions fish > ~/.config/fish/completions/placemat.fish`
+- PowerShell 7 and Windows PowerShell 5.1: add this line to your profile, the file `$PROFILE` names. The two have separate profiles. If the file is missing, `New-Item -ItemType File -Force $PROFILE` creates it.
+
+      placemat completions powershell | Out-String | Invoke-Expression
+
+  On Windows `placemat.exe` is not on `PATH`, so give its full path in the install folder there:
+
+      & 'C:\path\to\Placemat\placemat.exe' completions powershell | Out-String | Invoke-Expression
+
+  Windows PowerShell 5.1 blocks profiles by default on Windows clients; `Set-ExecutionPolicy RemoteSigned -Scope CurrentUser` allows yours. It also cannot complete a word that is only one or two dashes, or one dash and letters, such as `-f`; type two dashes and a letter, as in `--f`, and Tab works.
 
 ### MCP server
 

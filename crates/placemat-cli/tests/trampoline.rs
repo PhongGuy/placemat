@@ -221,7 +221,7 @@ fn usage_errors_exit_2() {
         &["open", "a.board", "b.board"],
         &["completions"],
         &["completions", "tcsh"],
-        &["completions", "powershell"],
+        &["completions", "pwsh"],
         &["export"],
     ];
     for row in rows {
@@ -274,6 +274,7 @@ fn completions_prints_a_script_and_starts_nothing() {
     let heads = [
         ("bash", "# bash completion for placemat"),
         ("fish", "# fish completion for placemat"),
+        ("powershell", "# PowerShell completion for placemat"),
         ("zsh", "#compdef placemat\n"),
     ];
     for (shell, head) in heads {

@@ -4,7 +4,9 @@
 mod common;
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc;
+use std::time::Duration;
 
 use common::{Pilot, find_node, fixture, launch_args, launch_with, leaves, node, rect};
 use placemat_core::board::{
@@ -377,38 +379,79 @@ fn placemat_bin() -> PathBuf {
     target.join("debug/placemat")
 }
 
+/// How long the server gets to answer one edit: it may wait 10 s for its turn and run for 10 s.
+#[cfg(unix)]
+const ANSWER_WITHIN: Duration = Duration::from_secs(30);
+
+/// A child process, killed and reaped when dropped, so a failed test leaves none behind.
+#[cfg(unix)]
+struct Running(Child);
+
+#[cfg(unix)]
+impl Drop for Running {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// Starts `command`, sends it `requests` one to a line, and returns the answer to the request
+/// with the id 2. Panics when that takes longer than `within`. Its standard error is the test's.
+#[cfg(unix)]
+fn answer_from(command: &mut Command, requests: &[Value], within: Duration) -> Value {
+    use std::io::{BufRead as _, BufReader, Write as _};
+    let child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .unwrap_or_else(|e| panic!("cannot start {command:?}: {e}"));
+    let mut running = Running(child);
+    let mut stdin = running.0.stdin.take().unwrap();
+    for line in requests {
+        writeln!(stdin, "{line}").unwrap();
+    }
+    // Read on a thread, since a read from a pipe cannot be given a deadline. Killing the child
+    // closes the pipe, which ends the thread.
+    let lines = BufReader::new(running.0.stdout.take().unwrap()).lines();
+    let (tell, answered) = mpsc::channel();
+    std::thread::spawn(move || {
+        let answer = lines
+            .map(|line| serde_json::from_str::<Value>(&line.unwrap()).unwrap())
+            .find(|line| line["id"] == 2);
+        let _ = tell.send(answer);
+    });
+    match answered.recv_timeout(within) {
+        Ok(Some(answer)) => answer,
+        Ok(None) => panic!("the server closed before it answered"),
+        Err(mpsc::RecvTimeoutError::Timeout) => panic!("no answer within {within:?}"),
+        Err(mpsc::RecvTimeoutError::Disconnected) => panic!("the server wrote no JSON line"),
+    }
+}
+
 /// One `edit_board` call on `a.board` through `placemat mcp root`, as an AI client makes it:
 /// the handshake, the call, and the call's answer line.
 #[cfg(unix)]
 fn edit_through_mcp(root: &Path, ops: Value) -> Value {
-    use std::io::{BufRead as _, BufReader, Write as _};
-    let mut child = Command::new(placemat_bin())
-        .arg("mcp")
-        .arg(root)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("no placemat binary: `make pilot-check-ci` builds it");
     let hello = json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
         "protocolVersion": "2025-06-18", "capabilities": {},
         "clientInfo": {"name": "pilot", "version": "0"}}});
     let ready = json!({"jsonrpc": "2.0", "method": "notifications/initialized"});
     let call = json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {
         "name": "edit_board", "arguments": {"path": "a.board", "ops": ops}}});
-    let mut stdin = child.stdin.take().unwrap();
-    for line in [hello, ready, call] {
-        writeln!(stdin, "{line}").unwrap();
-    }
-    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
-    let answer = lines
-        .by_ref()
-        .map(|line| serde_json::from_str::<Value>(&line.unwrap()).unwrap())
-        .find(|line| line["id"] == 2)
-        .expect("the server closed before it answered the edit");
-    drop(stdin);
-    child.wait().unwrap();
-    answer
+    // `make pilot-check-ci` builds the binary.
+    let mut server = Command::new(placemat_bin());
+    server.arg("mcp").arg(root);
+    answer_from(&mut server, &[hello, ready, call], ANSWER_WITHIN)
+}
+
+#[cfg(unix)]
+#[test]
+#[should_panic(expected = "no answer within 200ms")]
+fn a_server_that_never_answers_fails_the_call_in_time() {
+    // `sleep` reads nothing and writes nothing.
+    let within = Duration::from_millis(200);
+    answer_from(Command::new("sleep").arg("5"), &[json!({"id": 2})], within);
 }
 
 #[cfg(unix)]

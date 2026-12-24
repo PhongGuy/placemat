@@ -22,7 +22,7 @@ Download Placemat for Linux, macOS or Windows from the [latest release](https://
 
 ## Build and run
 
-You need Rust 1.100 or newer, a C compiler, and on Linux the system libraries listed in [CONTRIBUTING.md](CONTRIBUTING.md#requirements). From a checkout:
+You need Rust 1.101 or newer, a C compiler, and on Linux the system libraries listed in [CONTRIBUTING.md](CONTRIBUTING.md#requirements). From a checkout:
 
     make
 

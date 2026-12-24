@@ -4,7 +4,7 @@
 //! one entry per set holds until the scene, the zoom or the device scale changes. Beside each
 //! entry sit its subpaths' records, walked only once the set crosses the canvas edge, so a set
 //! far larger than the canvas prices only the subpaths that reach it. The arenas are indexed by
-//! paint rank: 72 B per set plus 56 B per subpath plus 16 B per rank, with at most 32 MiB of
+//! paint rank: 72 B per set plus 56 B per subpath plus 32 B per rank, with at most 32 MiB of
 //! records per cache.
 
 use placemat_core::scene::Rect;
@@ -40,13 +40,15 @@ impl Key {
     }
 }
 
-/// Which of an item's two set lists is priced; the discriminant is its column in the index.
+/// Which of an item's three set lists is priced; the discriminant is its column in the index.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum List {
-    /// The rough sets, painted at Full.
+    /// The rough sets but the fill lines, painted at Full.
     Rough = 0,
     /// The outline sets, painted at Full or Simple.
     Outline = 1,
+    /// The fill lines, painted at Full under the rough sets.
+    Fill = 2,
 }
 
 /// Where one list's entries, or one entry's records, sit in the arena. `EMPTY` marks a list not
@@ -74,6 +76,22 @@ impl Span {
         let len = u32::try_from(len).ok()?;
         Some(Span { start, len })
     }
+}
+
+/// What the cache holds for the item at one paint rank.
+#[derive(Clone, Copy, Debug)]
+struct Row {
+    /// Each list's entries, by `List` discriminant.
+    lists: [Span; 3],
+    /// The subpaths of the item's fill lines; None until a frame asks.
+    fill_subpaths: Option<u32>,
+}
+
+impl Row {
+    const EMPTY: Row = Row {
+        lists: [Span::EMPTY; 3],
+        fill_subpaths: None,
+    };
 }
 
 /// One set's walk: curves, device L1 length, device box relative to `anchor`, the cell
@@ -356,7 +374,7 @@ impl Culls {
 #[derive(Debug)]
 pub(crate) struct PriceCache {
     key: Option<Key>,
-    index: Vec<[Span; 2]>,
+    index: Vec<Row>,
     entries: Vec<Entry>,
     records: Vec<Record>,
     /// The most records the arena holds under one key.
@@ -558,7 +576,7 @@ impl PriceCache {
         let held = self
             .index
             .get(r)
-            .map(|s| s[l])
+            .map(|row| row.lists[l])
             .filter(|s| s.start != u32::MAX);
         if held.is_some() {
             return held;
@@ -580,12 +598,23 @@ impl PriceCache {
                 }));
             return None;
         };
-        // Ranks are dense paint indices, so the index grows to at most the item count.
-        if self.index.len() <= r {
-            self.index.resize(r + 1, [Span::EMPTY; 2]);
-        }
-        self.index[r][l] = span;
+        self.row(r).lists[l] = span;
         Some(span)
+    }
+
+    /// The index row at `rank`, added empty when the index does not reach it yet.
+    fn row(&mut self, rank: usize) -> &mut Row {
+        // Ranks are dense paint indices, so the index grows to at most the item count.
+        if self.index.len() <= rank {
+            self.index.resize(rank + 1, Row::EMPTY);
+        }
+        &mut self.index[rank]
+    }
+
+    /// The subpath count of the fill of the item at `rank`, asked of `count` once per key.
+    pub(crate) fn fill_subpaths(&mut self, rank: u32, count: impl FnOnce() -> u32) -> u32 {
+        let row = self.row(rank as usize);
+        *row.fill_subpaths.get_or_insert_with(count)
     }
 
     /// How many sets hold an entry.
@@ -1238,5 +1267,46 @@ mod tests {
         );
         assert_eq!(got, [(crossing.cost(at, clip()), false)]);
         assert_eq!(cache.summed(), 0, "an inside item reads no record");
+    }
+
+    #[test]
+    fn the_fill_list_fills_apart_from_the_other_two() {
+        // A fill may be looked at frames after its outline was priced, under the same key.
+        let mut cache = PriceCache::default();
+        cache.begin(Key::new(1, 1.0, 1.0));
+        cache.list(0, List::Rough, |out| out.push(entry(1), []));
+        cache.list(0, List::Outline, |out| out.push(entry(2), []));
+        let mut fills = 0;
+        for _ in 0..2 {
+            let got = cache.list(0, List::Fill, |out| {
+                fills += 1;
+                out.push(entry(3), []);
+            });
+            assert_eq!(got, [entry(3)], "Fill holds its own set");
+        }
+        assert_eq!(fills, 1, "filled once, although both others were held");
+        let rough = cache.list(0, List::Rough, |_| panic!("held"));
+        assert_eq!(rough, [entry(1)], "Rough is unchanged");
+        let outline = cache.list(0, List::Outline, |_| panic!("held"));
+        assert_eq!(outline, [entry(2)], "Outline is unchanged");
+    }
+
+    #[test]
+    fn a_fill_is_counted_once_per_key_and_apart_from_its_entries() {
+        let mut cache = PriceCache::default();
+        cache.begin(Key::new(1, 1.0, 1.0));
+        assert_eq!(cache.fill_subpaths(3, || 40), 40);
+        assert_eq!(cache.fill_subpaths(3, || panic!("held")), 40);
+        assert_eq!(cache.fill_subpaths(1, || 7), 7, "each rank its own");
+        assert_eq!(cache.len(), 0, "counting prices nothing");
+        cache.list(3, List::Fill, |out| out.push(entry(1), []));
+        assert_eq!(cache.fill_subpaths(3, || panic!("held")), 40);
+        cache.begin(Key::new(1, 2.0, 1.0));
+        assert_eq!(cache.fill_subpaths(3, || 41), 41, "a new key forgets it");
+    }
+
+    #[test]
+    fn an_index_row_is_32_bytes() {
+        assert_eq!(size_of::<Row>(), 32, "the memory bound assumes it");
     }
 }

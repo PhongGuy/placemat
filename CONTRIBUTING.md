@@ -69,7 +69,7 @@ Every push to `master` and every pull request runs the gate, macos-clippy and pi
 - **pilot:** `make pilot-check` against gpui-pilot on software Vulkan.
 - **windows** (manual): run the workflow from the Actions tab with `windows` ticked for clippy and the whole test suite of the workspace on `windows-latest`.
 
-`zizmor.yml` audits the workflows on every push to `master` and every pull request, and `attribution.yml` fails a pull request whose title, body or commits credit an AI agent. On a schedule, `advisories.yml` scans both lockfiles daily and `weekly.yml` runs clippy on beta and a check after `cargo update`.
+`zizmor.yml` audits the workflows on every push to `master` and every pull request, and `attribution.yml` fails a pull request whose title, body or commits credit an AI agent. `windows-installer.yml` runs the Windows installer against open windows on `windows-latest` when a push to `master` or a pull request changes its test, the app's `Cargo.toml`, the updater or `release.yml`, and it can be run by hand. On a schedule, `advisories.yml` scans both lockfiles daily and `weekly.yml` runs clippy on beta and a check after `cargo update`.
 
 ## Filing an issue
 

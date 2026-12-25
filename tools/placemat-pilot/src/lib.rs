@@ -8,11 +8,12 @@ use anyhow::{Context as _, bail};
 use gpui_kit::{AnyWindowHandle, App, AssetSource, Task};
 use gpui_pilot_host::{Launch as PilotLaunch, PilotApp};
 use placemat_app::launch::{self, Launch};
-use placemat_app::updates;
+use placemat_app::updates::{self, OtherWindows, Windows};
 use placemat_core::update::InstallKind;
 
 /// Names how the launch's updater sees this process: unset or empty runs it as from source,
-/// `appimage` as an AppImage install at the stand-in.
+/// `appimage` as an AppImage install at the stand-in, `appimage-beside-a-window` as the same
+/// with another window open until a file named `others-closed` is in the launch's data dir.
 pub const INSTALL_VAR: &str = "PLACEMAT_PILOT_INSTALL";
 
 /// The stand-in's placeholder bytes; never executed.
@@ -20,6 +21,9 @@ pub const STAND_IN: &[u8] = b"placemat pilot stand-in, never run\n";
 
 /// The stand-in's file name inside the launch's data dir.
 const STAND_IN_NAME: &str = "Placemat.AppImage";
+
+/// The file inside the launch's data dir that closes the pretended other window.
+const OTHERS_CLOSED: &str = "others-closed";
 
 /// Placemat's own startup, run inside the host; the launch's size and scale come from the pilot.
 pub struct Placemat;
@@ -55,18 +59,18 @@ fn prepare(launch: &PilotLaunch, cx: &mut App) -> anyhow::Result<Option<PathBuf>
         other => bail!("the pilot host only opens the window, not {other:?}"),
     };
     // The updater starts before the window, so its sweep of leftovers runs before `Hello`.
-    match parse_install(std::env::var_os(INSTALL_VAR).as_deref())? {
-        PilotInstall::Source => updates::init(cx),
-        PilotInstall::AppImage => {
-            let kind = stand_in(&launch.data_dir, &std::env::current_exe()?)?;
-            updates::init_as(
-                cx,
-                kind,
-                Arc::new(NoRelaunch),
-                Arc::new(updates::SystemWindows),
-            );
+    let windows: Arc<dyn Windows> = match parse_install(std::env::var_os(INSTALL_VAR).as_deref())? {
+        PilotInstall::Source => {
+            updates::init(cx);
+            return Ok(path);
         }
-    }
+        PilotInstall::AppImage => Arc::new(updates::SystemWindows),
+        PilotInstall::AppImageBesideAWindow => Arc::new(AnotherWindow {
+            closed: launch.data_dir.join(OTHERS_CLOSED),
+        }),
+    };
+    let kind = stand_in(&launch.data_dir, &std::env::current_exe()?)?;
+    updates::init_as(cx, kind, Arc::new(NoRelaunch), windows);
     Ok(path)
 }
 
@@ -75,10 +79,12 @@ fn prepare(launch: &PilotLaunch, cx: &mut App) -> anyhow::Result<Option<PathBuf>
 enum PilotInstall {
     Source,
     AppImage,
+    AppImageBesideAWindow,
 }
 
-/// Reads [`INSTALL_VAR`]: unset or empty is `Source`, `appimage` is `AppImage`; any other
-/// value, or one that is not UTF-8, errs naming the variable.
+/// Reads [`INSTALL_VAR`]: unset or empty is `Source`, `appimage` is `AppImage` and
+/// `appimage-beside-a-window` is `AppImageBesideAWindow`; any other value, or one that is not
+/// UTF-8, errs naming the variable.
 fn parse_install(value: Option<&OsStr>) -> anyhow::Result<PilotInstall> {
     let Some(value) = value else {
         return Ok(PilotInstall::Source);
@@ -86,7 +92,10 @@ fn parse_install(value: Option<&OsStr>) -> anyhow::Result<PilotInstall> {
     match value.to_str() {
         Some("") => Ok(PilotInstall::Source),
         Some("appimage") => Ok(PilotInstall::AppImage),
-        Some(other) => bail!("{INSTALL_VAR}={other:?} is neither empty nor \"appimage\""),
+        Some("appimage-beside-a-window") => Ok(PilotInstall::AppImageBesideAWindow),
+        Some(other) => bail!(
+            "{INSTALL_VAR}={other:?} is neither empty, \"appimage\" nor \"appimage-beside-a-window\""
+        ),
         None => bail!("{INSTALL_VAR}={value:?} is not UTF-8"),
     }
 }
@@ -140,6 +149,21 @@ impl updates::Launcher for NoRelaunch {
             "the pilot never starts the installer {}",
             program.display()
         )))
+    }
+}
+
+/// Another Placemat window, open until the file `closed` exists.
+struct AnotherWindow {
+    closed: PathBuf,
+}
+
+impl Windows for AnotherWindow {
+    fn others(&self) -> OtherWindows {
+        if self.closed.exists() {
+            OtherWindows::None
+        } else {
+            OtherWindows::Some
+        }
     }
 }
 
@@ -241,15 +265,31 @@ mod tests {
             parse_install(Some(OsStr::new("appimage"))).unwrap(),
             PilotInstall::AppImage
         );
+        assert_eq!(
+            parse_install(Some(OsStr::new("appimage-beside-a-window"))).unwrap(),
+            PilotInstall::AppImageBesideAWindow
+        );
+    }
+
+    #[test]
+    fn another_window_is_open_until_the_file_appears() {
+        let (_tmp, data, _) = data_dir();
+        let window = AnotherWindow {
+            closed: data.join(OTHERS_CLOSED),
+        };
+        assert_eq!(window.others(), OtherWindows::Some);
+        std::fs::write(data.join("others-closed"), b"").unwrap();
+        assert_eq!(window.others(), OtherWindows::None);
     }
 
     #[test]
     fn an_unknown_install_variable_fails_naming_the_value() {
-        for bad in ["AppImage", "dmg", " appimage"] {
+        for bad in ["AppImage", "dmg", " appimage", "appimage-beside"] {
             let err = parse_install(Some(OsStr::new(bad)))
                 .unwrap_err()
                 .to_string();
             assert!(err.contains(&format!("{INSTALL_VAR}={bad:?}")), "{err}");
+            assert!(err.contains("\"appimage-beside-a-window\""), "{err}");
         }
         let err = parse_install(Some(OsStr::from_bytes(b"\xffappimage")))
             .unwrap_err()

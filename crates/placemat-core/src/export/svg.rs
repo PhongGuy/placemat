@@ -254,6 +254,7 @@ fn document<W: Write>(
         let geometry = scene.full(&v, board, &M);
         let full = Visible {
             geometry: &geometry,
+            fill: None,
             ..v
         };
         missing += element(w, board, &full, &glyphs)?;
@@ -318,6 +319,7 @@ pub(super) fn drafted(
         let geometry = scene.full(&v, board, &M);
         let full = Visible {
             geometry: &geometry,
+            fill: None,
             ..v
         };
         batch.add(board, &full)?;

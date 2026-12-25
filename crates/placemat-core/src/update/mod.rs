@@ -37,7 +37,7 @@ pub use notes::{
     Between, Group, Item, NOTES_CAP, NotesAsset, NotesKind, ReleaseEntry, ReleaseNotes,
     release_notes,
 };
-pub use pending::hold;
+pub use pending::{candidates, discard_staged, has_pending, hold, sweep_pending};
 #[cfg(target_os = "linux")]
 pub use relaunch::{own_appdirs, relaunch_folder, without_appimage};
 pub use sign::{Verified, verify_manifest};

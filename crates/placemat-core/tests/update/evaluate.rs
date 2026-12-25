@@ -1,7 +1,7 @@
 //! `evaluate`: the manifest rules on bytes whose signature already verified.
 
-use crate::support::{KEY_LINE, SHA, TARGET, manifest, signed_evaluate};
-use placemat_core::update::{CheckError, Format, UpdateConfig, build_config_with};
+use crate::support::{KEY_LINE, SHA, TARGET, TestKey, manifest, signed_evaluate};
+use placemat_core::update::{CheckError, Format, UpdateConfig, build_config_with, verify_manifest};
 
 const ART: &str = "https://example.com/Placemat.AppImage";
 
@@ -18,6 +18,16 @@ fn local(current: &str) -> UpdateConfig {
 
 fn own(version: &str) -> String {
     manifest(version, "appimage", ART, SHA)
+}
+
+#[test]
+fn a_verified_manifest_keeps_the_signature_it_was_checked_with() {
+    let k = TestKey::generate();
+    let m = manifest("99.0.0", "nsis", "https://example.com/a", SHA);
+    let sig = k.sign(m.as_bytes());
+    let v = verify_manifest(m.as_bytes(), sig.as_bytes(), &[k.key_line()]).unwrap();
+    assert_eq!(v.as_bytes(), m.as_bytes());
+    assert_eq!(v.signature(), sig.as_bytes());
 }
 
 #[test]

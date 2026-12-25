@@ -7,9 +7,9 @@ use minisign_verify::{Error, PublicKey, Signature};
 
 use super::CheckError;
 
-/// Manifest bytes whose signature [`verify_manifest`] accepted, borrowed from the buffer it
-/// checked. Only `verify_manifest` builds one, so [`evaluate`](super::evaluate) never parses
-/// unverified bytes.
+/// Manifest bytes and the signature file [`verify_manifest`] accepted for them, borrowed from
+/// the buffers it checked. Only `verify_manifest` builds one, so
+/// [`evaluate`](super::evaluate) never parses unverified bytes.
 ///
 /// ```
 /// use placemat_core::update::Verified;
@@ -17,12 +17,13 @@ use super::CheckError;
 /// ```
 ///
 /// ```compile_fail
-/// let forged = placemat_core::update::Verified { bytes: b"{}" };
+/// let forged = placemat_core::update::Verified { bytes: b"{}", signature: b"" };
 /// ```
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Verified<'a> {
     bytes: &'a [u8],
+    signature: &'a [u8],
 }
 
 impl Verified<'_> {
@@ -30,16 +31,21 @@ impl Verified<'_> {
     pub fn as_bytes(&self) -> &[u8] {
         self.bytes
     }
+
+    /// The signature file that covers them, exactly as it was given.
+    pub fn signature(&self) -> &[u8] {
+        self.signature
+    }
 }
 
 /// Verifies `manifest` against the `latest.json.sig` body (base64 of a minisign signature box,
 /// surrounding whitespace ignored) with each key line (base64 of a minisign public key box).
 /// A malformed, legacy or failing signature is [`CheckError::ManifestSignature`]; one whose
-/// key id matches no decodable key is [`CheckError::UnknownKey`]. On success the same bytes
+/// key id matches no decodable key is [`CheckError::UnknownKey`]. On success both buffers
 /// come back as [`Verified`].
 pub fn verify_manifest<'a>(
     manifest: &'a [u8],
-    sig_file: &[u8],
+    sig_file: &'a [u8],
     keys: &[String],
 ) -> Result<Verified<'a>, CheckError> {
     let signature = unbox(sig_file)
@@ -55,7 +61,12 @@ pub fn verify_manifest<'a>(
             continue;
         };
         match key.verify(manifest, &signature, false) {
-            Ok(()) => return Ok(Verified { bytes: manifest }),
+            Ok(()) => {
+                return Ok(Verified {
+                    bytes: manifest,
+                    signature: sig_file,
+                });
+            }
             Err(Error::UnexpectedKeyId) => continue,
             Err(e) => return Err(CheckError::ManifestSignature(mid_sentence(&e.to_string()))),
         }

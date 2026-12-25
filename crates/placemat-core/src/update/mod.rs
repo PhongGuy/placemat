@@ -4,6 +4,7 @@
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use base64::Engine as _;
@@ -19,6 +20,7 @@ mod fetch;
 mod install;
 mod manifest;
 mod notes;
+mod pending;
 #[cfg(target_os = "linux")]
 mod relaunch;
 mod sign;
@@ -35,6 +37,7 @@ pub use notes::{
     Between, Group, Item, NOTES_CAP, NotesAsset, NotesKind, ReleaseEntry, ReleaseNotes,
     release_notes,
 };
+pub use pending::{candidates, discard_staged, has_pending, hold, sweep_pending};
 #[cfg(target_os = "linux")]
 pub use relaunch::{own_appdirs, relaunch_folder, without_appimage};
 pub use sign::{Verified, verify_manifest};
@@ -235,6 +238,24 @@ impl UpdateConfig {
     }
 }
 
+/// A verified manifest as downloaded and the signature file that covers it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Signed {
+    pub(crate) manifest: Vec<u8>,
+    pub(crate) signature: Vec<u8>,
+}
+
+#[cfg(test)]
+impl Signed {
+    /// For fixtures built by hand, which no test verifies again.
+    pub(crate) fn empty() -> Arc<Signed> {
+        Arc::new(Signed {
+            manifest: Vec::new(),
+            signature: Vec::new(),
+        })
+    }
+}
+
 /// A newer stable release with an artifact for this build's target.
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -249,6 +270,8 @@ pub struct Available {
     pub(crate) timeouts: Timeouts,
     pub(crate) allow_loopback_http: bool,
     pub(crate) notes_asset: Option<Result<NotesAsset, String>>,
+    // The bytes the offer was read from, so a staged file can be verified again from disk.
+    pub(crate) signed: Arc<Signed>,
 }
 
 impl Available {
@@ -301,6 +324,8 @@ pub struct Staged {
     sha256: String,
     size: u64,
     nonce: String,
+    // Kept so the file can be held on disk with its proof.
+    pub(crate) signed: Arc<Signed>,
 }
 
 impl Staged {

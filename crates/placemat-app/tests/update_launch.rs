@@ -1,7 +1,7 @@
 //! What the updater does at launch before any check: which install this is, and the sweep of
 //! leftovers beside it.
 
-use placemat_app::updates::{local_kind, staging_claim, sweep_at_launch};
+use placemat_app::updates::{local_kind, staging_claim, sweep_at_launch, sweep_in};
 use placemat_core::update::{InstallKind, Reason};
 use std::sync::Arc;
 
@@ -32,6 +32,22 @@ fn launch_sweeps_leftovers_beside_the_install() {
         .collect();
     left.sort();
     assert_eq!(left, ["Placemat.AppImage", "notes.txt"]);
+}
+
+// Through the folder, because a Windows install stages in the real temp directory.
+#[test]
+fn a_windows_launch_keeps_only_a_held_update_newer_than_itself() {
+    let dir = tempfile::tempdir().unwrap();
+    let held = |version: &str| dir.path().join(format!("placemat-pending-{version}"));
+    let versions = ["0.0.1", env!("CARGO_PKG_VERSION"), "99.0.0"];
+    for version in versions {
+        std::fs::create_dir(held(version)).unwrap();
+    }
+    let left = || versions.map(|version| held(version).exists());
+    sweep_in(dir.path(), &InstallKind::AppImage(dir.path().join("app")));
+    assert_eq!(left(), [true; 3], "only a Windows install holds updates");
+    sweep_in(dir.path(), &InstallKind::WindowsNsis);
+    assert_eq!(left(), [false, false, true]);
 }
 
 fn lock_files(dir: &std::path::Path) -> usize {

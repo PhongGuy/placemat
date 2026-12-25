@@ -6,24 +6,32 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use placemat_app::updates::{
-    Launcher, Notice, Offer, OtherWindows, QuitInstall, UpdateModel, Windows, ask_restart,
-    install_at_quit, installer_command, relaunch_command,
+    Handoff, Launcher, NoHandoff, Notice, Offer, OtherWindows, QuitInstall, StagedHandoff,
+    UpdateModel, Windows, ask_restart, handoff_for, install_at_quit, installer_command,
+    relaunch_command,
 };
-use placemat_core::update::{Format, InstallError, InstallKind, Os, Relaunch};
+use placemat_core::update::{
+    Format, InstallError, InstallKind, Os, Relaunch, UpdateConfig, build_config_with,
+};
+use sha2::Digest as _;
 
 type Model = UpdateModel<&'static str, &'static str>;
 
 #[derive(Debug, PartialEq, Eq)]
-enum Call {
+pub enum Call {
     Restart(PathBuf),
     Installer(PathBuf, Vec<OsString>),
 }
 
 #[derive(Default)]
-struct FakeLauncher {
-    calls: RefCell<Vec<Call>>,
+pub struct FakeLauncher {
+    pub calls: RefCell<Vec<Call>>,
     fail: bool,
+    /// Programs that do not start.
+    refuses: Vec<&'static str>,
 }
 
 impl Launcher for FakeLauncher {
@@ -40,16 +48,63 @@ impl Launcher for FakeLauncher {
     fn start_installer(&self, program: &Path, args: &[OsString]) -> std::io::Result<()> {
         let call = Call::Installer(program.to_path_buf(), args.to_vec());
         self.calls.borrow_mut().push(call);
+        if self.refuses.iter().any(|p| Path::new(p) == program) {
+            return Err(std::io::Error::other("cannot start"));
+        }
         Ok(())
     }
 }
 
-struct Others(OtherWindows);
+pub struct Others(pub OtherWindows);
 
 impl Windows for Others {
     fn others(&self) -> OtherWindows {
         self.0
     }
+}
+
+/// Records holds; `left` are pending updates from other windows.
+#[derive(Default)]
+struct Left {
+    left: RefCell<Vec<&'static str>>,
+    held: RefCell<Vec<&'static str>>,
+    discarded: RefCell<Vec<&'static str>>,
+    refuses: bool,
+}
+
+impl Handoff<&'static str> for Left {
+    fn waiting(&self) -> bool {
+        !self.left.borrow().is_empty()
+    }
+    fn hold(&self, staged: &'static str) -> Result<(), InstallError> {
+        if self.refuses {
+            return Err(InstallError::HashMismatch);
+        }
+        self.held.borrow_mut().push(staged);
+        self.left.borrow_mut().push(staged);
+        Ok(())
+    }
+    fn candidates(&self, own: Option<&'static str>) -> Vec<&'static str> {
+        self.left.borrow_mut().drain(..).chain(own).collect()
+    }
+    fn discard(&self, staged: &'static str) {
+        self.discarded.borrow_mut().push(staged);
+    }
+}
+
+/// Answers each look with the next entry.
+struct Looks(RefCell<Vec<OtherWindows>>);
+impl Windows for Looks {
+    fn others(&self) -> OtherWindows {
+        self.0.borrow_mut().remove(0)
+    }
+}
+
+fn setup(name: &str) -> Result<Relaunch, InstallError> {
+    Ok(Relaunch::Installer {
+        program: PathBuf::from(name),
+        args: vec![OsString::from("/P")],
+    })
 }
 
 const TARGET: &str = "/opt/Placemat.AppImage";
@@ -94,6 +149,7 @@ fn quit_installs_synchronously_when_staged() {
         install,
         &launcher,
         &Others(OtherWindows::None),
+        &NoHandoff,
     );
     assert!(ran.get(), "the install ran before install_at_quit returned");
     assert_eq!(got, QuitInstall::Installed);
@@ -118,6 +174,7 @@ fn quit_without_staged_does_nothing() {
             |_, _| panic!("nothing is staged"),
             &launcher,
             &Others(OtherWindows::None),
+            &NoHandoff,
         );
         assert_eq!(got, QuitInstall::Nothing);
     }
@@ -132,6 +189,7 @@ fn quit_without_global_does_nothing() {
         |_, _| panic!("no updater"),
         &launcher,
         &Others(OtherWindows::None),
+        &NoHandoff,
     );
     assert_eq!(got, QuitInstall::Nothing);
     assert!(launcher.calls.borrow().is_empty(), "something was launched");
@@ -147,6 +205,7 @@ fn quit_relaunches_only_on_restart_and_success() {
             |_, _| restarts(),
             &launcher,
             &Others(OtherWindows::None),
+            &NoHandoff,
         );
         assert_eq!(got, QuitInstall::Installed);
         let want = if restart {
@@ -167,6 +226,7 @@ fn quit_install_failure_launches_nothing() {
         |_, _| Err(InstallError::HashMismatch),
         &launcher,
         &Others(OtherWindows::None),
+        &NoHandoff,
     );
     assert_eq!(
         got,
@@ -190,6 +250,7 @@ fn a_failed_relaunch_is_reported_after_the_install() {
         |_, _| restarts(),
         &launcher,
         &Others(OtherWindows::None),
+        &NoHandoff,
     );
     assert!(matches!(got, QuitInstall::RelaunchFailed(_)), "{got:?}");
     assert_eq!(
@@ -207,7 +268,7 @@ fn nsis_restart_appends_r_plain_quit_does_not() {
         let p = program.clone();
         let install = move |_: &InstallKind, _: &str| {
             Ok(Relaunch::Installer {
-                program: p,
+                program: p.clone(),
                 args: vec![OsString::from("/P")],
             })
         };
@@ -216,7 +277,8 @@ fn nsis_restart_appends_r_plain_quit_does_not() {
                 Some(&mut m),
                 install,
                 &launcher,
-                &Others(OtherWindows::None)
+                &Others(OtherWindows::None),
+                &NoHandoff,
             ),
             QuitInstall::Installed
         );
@@ -231,15 +293,17 @@ fn an_update_is_held_while_another_window_is_open() {
     for restart in [false, true] {
         let mut m = staged(InstallKind::WindowsNsis, Format::Nsis, restart);
         let launcher = FakeLauncher::default();
+        let left = Left::default();
         let got = install_at_quit(
             Some(&mut m),
             |_, _| panic!("a held update was installed"),
             &launcher,
             &Others(OtherWindows::Some),
+            &left,
         );
         assert_eq!(got, QuitInstall::Held);
         assert!(launcher.calls.borrow().is_empty(), "something was launched");
-        assert!(m.is_ready(), "the update is no longer armed");
+        assert_eq!(*left.held.borrow(), ["staged-file"]);
     }
 }
 
@@ -249,7 +313,13 @@ fn an_unknown_answer_installs() {
     let mut m = staged(appimage(), Format::AppImage, false);
     let launcher = FakeLauncher::default();
     let windows = Others(OtherWindows::Unknown);
-    let got = install_at_quit(Some(&mut m), |_, _| restarts(), &launcher, &windows);
+    let got = install_at_quit(
+        Some(&mut m),
+        |_, _| restarts(),
+        &launcher,
+        &windows,
+        &NoHandoff,
+    );
     assert_eq!(got, QuitInstall::Installed);
 }
 
@@ -267,6 +337,7 @@ fn a_quit_with_nothing_staged_does_not_look_for_windows() {
         |_, _| panic!("nothing is staged"),
         &FakeLauncher::default(),
         &Never,
+        &NoHandoff,
     );
     assert_eq!(got, QuitInstall::Nothing);
 }
@@ -279,7 +350,13 @@ fn a_refused_restart_then_a_plain_quit_does_not_relaunch() {
     assert_eq!(m.notice(), Some(Notice::OthersOpen("1.2.0")));
     let launcher = FakeLauncher::default();
     let windows = Others(OtherWindows::None);
-    let got = install_at_quit(Some(&mut m), |_, _| restarts(), &launcher, &windows);
+    let got = install_at_quit(
+        Some(&mut m),
+        |_, _| restarts(),
+        &launcher,
+        &windows,
+        &NoHandoff,
+    );
     assert_eq!(got, QuitInstall::Installed);
     assert!(
         launcher.calls.borrow().is_empty(),
@@ -296,6 +373,245 @@ fn a_restart_goes_ahead_once_no_other_window_is_known() {
         assert_eq!(m.notice(), Some(Notice::Ready("1.2.0")), "{answer:?}");
         assert!(m.take_armed().is_some_and(|a| a.restart), "{answer:?}");
     }
+}
+
+#[test]
+fn the_last_window_installs_what_another_left() {
+    let mut m = Model::new(InstallKind::WindowsNsis);
+    let left = Left {
+        left: RefCell::new(vec!["from another"]),
+        ..Left::default()
+    };
+    let launcher = FakeLauncher::default();
+    let looks = Looks(RefCell::new(vec![OtherWindows::None]));
+    let got = install_at_quit(Some(&mut m), |_, s| setup(s), &launcher, &looks, &left);
+    assert_eq!(got, QuitInstall::Installed);
+    assert_eq!(
+        *launcher.calls.borrow(),
+        [Call::Installer(
+            PathBuf::from("from another"),
+            vec![OsString::from("/P")]
+        )]
+    );
+}
+
+#[test]
+fn the_other_window_closing_during_the_hold_installs_the_held_update_once() {
+    let mut m = staged(InstallKind::WindowsNsis, Format::Nsis, false);
+    let left = Left::default();
+    let launcher = FakeLauncher::default();
+    let looks = Looks(RefCell::new(vec![OtherWindows::Some, OtherWindows::None]));
+    let got = install_at_quit(Some(&mut m), |_, s| setup(s), &launcher, &looks, &left);
+    assert_eq!(got, QuitInstall::Installed);
+    assert_eq!(*left.held.borrow(), ["staged-file"]);
+    assert_eq!(launcher.calls.borrow().len(), 1);
+}
+
+// The update is safe on disk by then, and a window was open a moment before.
+#[test]
+fn a_failed_look_after_the_hold_leaves_the_update_held() {
+    let mut m = staged(InstallKind::WindowsNsis, Format::Nsis, false);
+    let left = Left::default();
+    let launcher = FakeLauncher::default();
+    let looks = Looks(RefCell::new(vec![
+        OtherWindows::Some,
+        OtherWindows::Unknown,
+    ]));
+    let got = install_at_quit(Some(&mut m), |_, s| setup(s), &launcher, &looks, &left);
+    assert_eq!(got, QuitInstall::Held);
+    assert_eq!(*left.held.borrow(), ["staged-file"]);
+    assert!(launcher.calls.borrow().is_empty(), "something was launched");
+}
+
+#[test]
+fn a_candidate_that_fails_gives_way_to_the_next() {
+    let mut m = staged(InstallKind::WindowsNsis, Format::Nsis, true);
+    let left = Left {
+        left: RefCell::new(vec!["damaged"]),
+        ..Left::default()
+    };
+    let launcher = FakeLauncher::default();
+    let looks = Looks(RefCell::new(vec![OtherWindows::None]));
+    let install = |_: &InstallKind, s: &'static str| match s {
+        "damaged" => Err(InstallError::HashMismatch),
+        good => setup(good),
+    };
+    let got = install_at_quit(Some(&mut m), install, &launcher, &looks, &left);
+    assert_eq!(got, QuitInstall::Installed);
+    let args = vec![OsString::from("/P"), OsString::from("/R")];
+    assert_eq!(
+        *launcher.calls.borrow(),
+        [Call::Installer(PathBuf::from("staged-file"), args)]
+    );
+}
+
+#[test]
+fn a_hold_that_fails_is_reported_and_starts_nothing() {
+    let mut m = staged(InstallKind::WindowsNsis, Format::Nsis, false);
+    let left = Left {
+        refuses: true,
+        ..Left::default()
+    };
+    let launcher = FakeLauncher::default();
+    let looks = Looks(RefCell::new(vec![OtherWindows::Some]));
+    let got = install_at_quit(
+        Some(&mut m),
+        |_, _| panic!("installed"),
+        &launcher,
+        &looks,
+        &left,
+    );
+    assert_eq!(
+        got,
+        QuitInstall::HoldFailed(InstallError::HashMismatch.to_string())
+    );
+    assert!(launcher.calls.borrow().is_empty());
+}
+
+fn quit(left: &Left, launcher: &FakeLauncher, look: OtherWindows) -> QuitInstall {
+    let mut m = Model::new(InstallKind::WindowsNsis);
+    let looks = Looks(RefCell::new(vec![look]));
+    install_at_quit(Some(&mut m), |_, s| setup(s), launcher, &looks, left)
+}
+
+fn left(names: &[&'static str]) -> Left {
+    Left {
+        left: RefCell::new(names.to_vec()),
+        ..Left::default()
+    }
+}
+
+#[test]
+fn a_setup_that_does_not_start_gives_way_and_the_rest_are_discarded() {
+    let left = left(&["first", "second", "third"]);
+    let launcher = FakeLauncher {
+        refuses: vec!["first"],
+        ..FakeLauncher::default()
+    };
+    assert_eq!(
+        quit(&left, &launcher, OtherWindows::None),
+        QuitInstall::Installed
+    );
+    assert_eq!(launcher.calls.borrow().len(), 2, "first, then second");
+    assert_eq!(*left.discarded.borrow(), ["third"]);
+}
+
+#[test]
+fn when_every_candidate_fails_the_last_failure_is_the_answer() {
+    let left = left(&["first", "second"]);
+    let launcher = FakeLauncher {
+        refuses: vec!["first", "second"],
+        ..FakeLauncher::default()
+    };
+    let got = quit(&left, &launcher, OtherWindows::None);
+    assert_eq!(got, QuitInstall::RelaunchFailed("cannot start".into()));
+}
+
+#[test]
+fn nothing_that_verifies_is_nothing_to_install() {
+    /// Something waits, but none of it may be installed.
+    struct Junk;
+    impl Handoff<&'static str> for Junk {
+        fn waiting(&self) -> bool {
+            true
+        }
+        fn hold(&self, _: &'static str) -> Result<(), InstallError> {
+            panic!("held")
+        }
+        fn candidates(&self, _: Option<&'static str>) -> Vec<&'static str> {
+            Vec::new()
+        }
+        fn discard(&self, _: &'static str) {
+            panic!("discarded")
+        }
+    }
+    let mut m = Model::new(InstallKind::WindowsNsis);
+    let looks = Looks(RefCell::new(vec![OtherWindows::None]));
+    let launcher = FakeLauncher::default();
+    let got = install_at_quit(
+        Some(&mut m),
+        |_, _| panic!("installed"),
+        &launcher,
+        &looks,
+        &Junk,
+    );
+    assert_eq!(got, QuitInstall::Nothing);
+}
+
+#[test]
+fn a_window_without_an_update_leaves_the_waiting_one_alone() {
+    let left = left(&["from another"]);
+    let launcher = FakeLauncher::default();
+    assert_eq!(
+        quit(&left, &launcher, OtherWindows::Some),
+        QuitInstall::Held
+    );
+    assert!(left.held.borrow().is_empty());
+    assert_eq!(*left.left.borrow(), ["from another"]);
+    assert!(launcher.calls.borrow().is_empty());
+}
+
+/// A well-formed public key line, with nothing signed by it here.
+const KEY_LINE: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDQwNzg2RTk3RUEyNjRCQzUKUldURlN5YnFsMjU0UUNFdy9pcDlBaWEyaGQ5WFd2L0tsckE2KzhQd0RFa0ZVMTJaVTllbDhMVngK";
+
+#[test]
+fn only_a_windows_install_leaves_its_update_for_another_window() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("placemat-pending-99.0.0")).unwrap();
+    let feed = Some("http://127.0.0.1:1/latest.json");
+    let target = Some("app-windows-x86_64");
+    let cfg = build_config_with(false, None, feed, Some(KEY_LINE), "", "1.0.0", target).unwrap();
+    let waits = |kind| handoff_for(&kind, dir.path().to_path_buf(), &cfg).waiting();
+    assert!(waits(InstallKind::WindowsNsis));
+    assert!(!waits(appimage()));
+}
+
+/// What the updates of the tests over real files hold.
+pub const BODY: &[u8] = b"a setup program";
+
+/// The configuration of a 1.0.0 on Windows that reads `feed` and trusts `pair`.
+pub fn config(feed: &str, pair: &minisign::KeyPair) -> UpdateConfig {
+    let key = STANDARD.encode(pair.pk.to_box().unwrap().to_string());
+    let target = Some("app-windows-x86_64");
+    build_config_with(false, None, Some(feed), Some(&key), "", "1.0.0", target).unwrap()
+}
+
+/// A manifest offering `BODY` at `url` as the setup of `version`, and its signature by `pair`.
+pub fn signed(version: &str, url: &str, pair: &minisign::KeyPair) -> (Vec<u8>, Vec<u8>) {
+    let manifest = format!(
+        r#"{{"version":"{version}","targets":{{"app-windows-x86_64":{{"url":"{url}","format":"nsis","size":{},"sha256":"{}"}}}}}}"#,
+        BODY.len(),
+        hex::encode(sha2::Sha256::digest(BODY))
+    );
+    let signature =
+        minisign::sign(Some(&pair.pk), &pair.sk, manifest.as_bytes(), None, None).unwrap();
+    let signature = STANDARD.encode(signature.to_string());
+    (manifest.into_bytes(), signature.into_bytes())
+}
+
+#[test]
+fn a_discarded_update_leaves_no_folder_for_a_later_window() {
+    let pair = minisign::KeyPair::generate_unencrypted_keypair().unwrap();
+    let cfg = config("http://127.0.0.1:1/latest.json", &pair);
+    let dir = tempfile::tempdir().unwrap();
+    let folder = |version: &str| dir.path().join(format!("placemat-pending-{version}"));
+    for version in ["2.0.0", "3.0.0"] {
+        let (manifest, signature) = signed(version, "http://127.0.0.1:1/a", &pair);
+        std::fs::create_dir(folder(version)).unwrap();
+        for (name, bytes) in [
+            ("artifact.exe", BODY.to_vec()),
+            ("latest.json", manifest),
+            ("latest.json.sig", signature),
+        ] {
+            std::fs::write(folder(version).join(name), bytes).unwrap();
+        }
+    }
+    let handoff = StagedHandoff::new(dir.path().to_path_buf(), cfg);
+    let older = handoff.candidates(None).pop().unwrap();
+    assert_eq!(older.version(), "2.0.0");
+    handoff.discard(older);
+    assert!(!folder("2.0.0").exists());
+    assert!(folder("3.0.0").join("artifact.exe").exists());
 }
 
 #[test]

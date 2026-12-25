@@ -5,7 +5,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-use placemat_core::update::{InstallError, InstallKind, Os, Relaunch};
+use placemat_core::update::{
+    self, Available, InstallError, InstallKind, Os, Relaunch, Staged, UpdateConfig,
+};
 
 use super::model::UpdateModel;
 use super::windows::{OtherWindows, Windows};
@@ -16,6 +18,85 @@ pub trait Launcher {
     fn restart(&self, path: &Path) -> std::io::Result<()>;
     /// Starts the installer `program` with `args` now.
     fn start_installer(&self, program: &Path, args: &[OsString]) -> std::io::Result<()>;
+}
+
+/// Where a held update goes and what a quit may install; tests pass a fake.
+pub trait Handoff<S> {
+    /// Whether another window may have left an update.
+    fn waiting(&self) -> bool;
+    /// Leaves `staged` for a later window.
+    fn hold(&self, staged: S) -> Result<(), InstallError>;
+    /// What may be installed, best first, `own` included.
+    fn candidates(&self, own: Option<S>) -> Vec<S>;
+    /// Removes a candidate that another one has made needless.
+    fn discard(&self, staged: S);
+}
+
+/// For installs that leave nothing to another window: only a window's own update counts.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NoHandoff;
+
+impl<S> Handoff<S> for NoHandoff {
+    fn waiting(&self) -> bool {
+        false
+    }
+
+    fn hold(&self, _staged: S) -> Result<(), InstallError> {
+        Err(InstallError::WrongFormat)
+    }
+
+    fn candidates(&self, own: Option<S>) -> Vec<S> {
+        own.into_iter().collect()
+    }
+
+    fn discard(&self, _staged: S) {}
+}
+
+/// Keeps held updates as signed folders in the staging directory, each checked again before it
+/// may be installed.
+#[derive(Debug, Clone)]
+pub struct StagedHandoff {
+    dir: PathBuf,
+    cfg: UpdateConfig,
+}
+
+impl StagedHandoff {
+    /// A handoff through `dir`, where updates are staged, accepting what `cfg` accepts.
+    pub fn new(dir: PathBuf, cfg: UpdateConfig) -> Self {
+        Self { dir, cfg }
+    }
+}
+
+impl Handoff<Staged> for StagedHandoff {
+    fn waiting(&self) -> bool {
+        update::has_pending(&self.dir)
+    }
+
+    fn hold(&self, staged: Staged) -> Result<(), InstallError> {
+        update::hold(staged, &self.cfg)
+    }
+
+    fn candidates(&self, own: Option<Staged>) -> Vec<Staged> {
+        update::candidates(own, &self.dir, &self.cfg)
+    }
+
+    fn discard(&self, staged: Staged) {
+        update::discard_staged(staged);
+    }
+}
+
+/// The handoff `quit` uses for an install of `kind`: the real one for a Windows install,
+/// staging in `dir`, else none.
+pub fn handoff_for(
+    kind: &InstallKind,
+    dir: PathBuf,
+    cfg: &UpdateConfig,
+) -> Box<dyn Handoff<Staged>> {
+    if *kind == InstallKind::WindowsNsis {
+        Box::new(StagedHandoff::new(dir, cfg.clone()))
+    } else {
+        Box::new(NoHandoff)
+    }
 }
 
 // Long enough for a normal quit; a pid that never exits (or was reused) must not keep the
@@ -138,15 +219,18 @@ pub fn relaunch_command(
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum QuitInstall {
-    /// No update was staged, or no updater runs.
+    /// There was no update to install, or no updater runs.
     Nothing,
-    /// Other windows are open, so nothing was installed or started and the update stays armed.
+    /// Other windows are open, so nothing was installed or started and the update is left to them.
     Held,
-    /// The staged update was installed, and relaunched if asked.
+    /// Other windows are open and the update could not be kept for them; it is offered again.
+    HoldFailed(String),
+    /// An update was installed, and relaunched if asked; on Windows, its setup was started.
     Installed,
     /// The install failed with this message; nothing was launched.
     InstallFailed(String),
-    /// The install succeeded but starting the next process failed with this message.
+    /// The next process did not start, with this message: the new version of an AppImage or a
+    /// macOS app, which is installed, or the Windows setup, so nothing is installed.
     RelaunchFailed(String),
 }
 
@@ -169,42 +253,95 @@ pub fn ask_restart<A, S>(model: &mut UpdateModel<A, S>, windows: &dyn Windows) -
     clear_to_restart(model, windows) && model.restart_now()
 }
 
-/// Installs the update `model` holds armed, synchronously through `install`, then starts
-/// what follows through `launcher`: the restart only when the user pressed Restart now, the
-/// installer always (it is the install), given `/R` only to relaunch. `None` means no
-/// updater runs, so nothing happens. While `windows` finds others open the update is held; it
-/// is asked only when an update is staged.
+/// Installs the best update there is, this window's own or one another window left, through
+/// `install`, then starts what follows through `launcher`: the restart only when the user
+/// pressed Restart now, the installer always (it is the install), given `/R` only to relaunch.
+/// One that fails gives way to the next, and the last failure is the answer. While `windows`
+/// finds others open nothing is installed and `handoff` keeps this window's update for them.
+/// `None` means no updater runs, so nothing happens. An update whose install fails, or whose setup
+/// does not start, is used up and downloaded again by a later session.
 pub fn install_at_quit<A, S>(
     model: Option<&mut UpdateModel<A, S>>,
-    install: impl FnOnce(&InstallKind, S) -> Result<Relaunch, InstallError>,
+    mut install: impl FnMut(&InstallKind, S) -> Result<Relaunch, InstallError>,
     launcher: &dyn Launcher,
     windows: &dyn Windows,
+    handoff: &dyn Handoff<S>,
 ) -> QuitInstall {
     let Some(model) = model else {
         return QuitInstall::Nothing;
     };
-    // Looked at before the update is taken, so a held one stays armed.
-    if model.is_ready() && windows.others() == OtherWindows::Some {
-        return QuitInstall::Held;
-    }
-    let Some(armed) = model.take_armed() else {
+    // Listing the windows costs time, so a quit with nothing to install skips it.
+    if !model.is_ready() && !handoff.waiting() {
         return QuitInstall::Nothing;
+    }
+    let (mut own, restart) = match model.take_armed() {
+        Some(armed) => (Some(armed.staged), armed.restart),
+        None => (None, false),
     };
-    let relaunch = match install(model.kind(), armed.staged) {
-        Ok(relaunch) => relaunch,
-        Err(e) => return QuitInstall::InstallFailed(e.to_string()),
+    if windows.others() == OtherWindows::Some {
+        let Some(staged) = own.take() else {
+            return QuitInstall::Held;
+        };
+        if let Err(e) = handoff.hold(staged) {
+            return QuitInstall::HoldFailed(e.to_string());
+        }
+        // The others may have quit during the hold, before they could see the update. A failed
+        // look goes no further: one was open a moment ago, and the update is safe on disk.
+        if windows.others() != OtherWindows::None {
+            return QuitInstall::Held;
+        }
+    }
+    let mut outcome = QuitInstall::Nothing;
+    let mut candidates = handoff.candidates(own).into_iter();
+    while let Some(staged) = candidates.next() {
+        outcome = match install(model.kind(), staged) {
+            Ok(relaunch) => start(relaunch, restart, launcher),
+            Err(e) => QuitInstall::InstallFailed(e.to_string()),
+        };
+        if outcome == QuitInstall::Installed {
+            // A window opened and closed while the installer waits must not start an older one.
+            candidates.for_each(|needless| handoff.discard(needless));
+            break;
+        }
+    }
+    outcome
+}
+
+/// [`install_at_quit`] with the real install and the handoff for the model's kind, staging in
+/// `dir`; without a `dir` nothing is left to another window.
+pub fn install_from(
+    dir: Option<PathBuf>,
+    cfg: &UpdateConfig,
+    model: &mut UpdateModel<Available, Staged>,
+    launcher: &dyn Launcher,
+    windows: &dyn Windows,
+) -> QuitInstall {
+    let handoff = match dir {
+        Some(dir) => handoff_for(model.kind(), dir, cfg),
+        None => Box::new(NoHandoff),
     };
-    let launched = match relaunch {
-        Relaunch::Restart(path) if armed.restart => launcher.restart(&path),
+    install_at_quit(
+        Some(model),
+        update::install,
+        launcher,
+        windows,
+        handoff.as_ref(),
+    )
+}
+
+/// Starts what follows an install, relaunching the app only when `restart`.
+fn start(relaunch: Relaunch, restart: bool, launcher: &dyn Launcher) -> QuitInstall {
+    let started = match relaunch {
+        Relaunch::Restart(path) if restart => launcher.restart(&path),
         Relaunch::Installer { program, mut args } => {
-            if armed.restart {
+            if restart {
                 args.push(OsString::from("/R"));
             }
             launcher.start_installer(&program, &args)
         }
         Relaunch::Restart(_) | _ => Ok(()),
     };
-    match launched {
+    match started {
         Ok(()) => QuitInstall::Installed,
         Err(e) => QuitInstall::RelaunchFailed(e.to_string()),
     }

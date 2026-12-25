@@ -4,6 +4,7 @@
 use std::fs::File;
 use std::io::{ErrorKind, Read as _, Write as _};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use sha2::{Digest as _, Sha256};
 
@@ -53,6 +54,7 @@ pub fn download(
         sha256: a.sha256.clone(),
         size: a.size,
         nonce: claim.nonce().to_owned(),
+        signed: Arc::clone(&a.signed),
     })
 }
 
@@ -146,8 +148,9 @@ fn transport(e: ureq::Error) -> DownloadError {
 #[cfg(test)]
 mod tests {
     use super::download;
-    use crate::update::{Available, DownloadError, Format, Timeouts};
+    use crate::update::{Available, DownloadError, Format, Signed, Timeouts};
     use std::net::TcpListener;
+    use std::sync::Arc;
     use std::time::Duration;
 
     // Built by hand: no release manifest can list this URL, so this proves the agent's https
@@ -172,6 +175,7 @@ mod tests {
             },
             allow_loopback_http: false,
             notes_asset: None,
+            signed: Signed::empty(),
         };
         let claim = crate::update::Claim::new(dir.path()).unwrap();
         let got = download(&a, &claim, |_, _| {});
@@ -213,6 +217,7 @@ mod tests {
             },
             allow_loopback_http: false,
             notes_asset: None,
+            signed: Signed::empty(),
         };
         let claim = crate::update::Claim::new(dir.path()).unwrap();
         let text = download(&a, &claim, |_, _| {}).unwrap_err().to_string();
@@ -223,9 +228,10 @@ mod tests {
         );
     }
 
-    // The staged file carries its claim's nonce, so the install can name its work after it.
+    // The staged file carries its claim's nonce, so the install can name its work after it, and
+    // the offer's signed bytes, so it can be verified again later.
     #[test]
-    fn download_records_the_claim_nonce() {
+    fn download_records_the_claim_nonce_and_the_signed_bytes() {
         use sha2::{Digest as _, Sha256};
         use std::io::{Read as _, Write as _};
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -257,10 +263,12 @@ mod tests {
             },
             allow_loopback_http: true,
             notes_asset: None,
+            signed: Signed::empty(),
         };
         let claim = crate::update::Claim::new(dir.path()).unwrap();
         let staged = download(&a, &claim, |_, _| {}).unwrap();
         server.join().unwrap();
         assert_eq!(staged.nonce(), claim.nonce());
+        assert!(Arc::ptr_eq(&staged.signed, &a.signed));
     }
 }

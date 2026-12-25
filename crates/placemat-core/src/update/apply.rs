@@ -48,7 +48,7 @@ fn discard(staged: &Staged, e: InstallError) -> InstallError {
 
 // lstat first, so a link swapped in after the download is refused, never followed; then the
 // size and digest the download verified, read again from the bytes about to be installed.
-fn rehash(staged: &Staged) -> Result<(), InstallError> {
+pub(super) fn rehash(staged: &Staged) -> Result<(), InstallError> {
     let path = staged.path();
     let io = |message: String| InstallError::Io {
         path: path.to_path_buf(),
@@ -147,7 +147,7 @@ fn hand_off_installer(staged: &Staged) -> Result<Relaunch, InstallError> {
 #[cfg(unix)]
 mod tests {
     use super::rehash;
-    use crate::update::{Format, InstallError, Staged};
+    use crate::update::{Format, InstallError, Signed, Staged};
     use sha2::{Digest as _, Sha256};
     use std::path::PathBuf;
     use std::time::Duration;
@@ -162,6 +162,7 @@ mod tests {
             sha256: hex::encode(Sha256::digest(NEW)),
             size: NEW.len() as u64,
             nonce: "n".into(),
+            signed: Signed::empty(),
         }
     }
 

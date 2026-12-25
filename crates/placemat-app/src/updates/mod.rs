@@ -8,13 +8,14 @@ mod quit;
 mod text;
 mod windows;
 
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
 use gpui_kit::{App, AppContext as _, BorrowAppContext as _, Global, Task};
 use placemat_core::update::{
     self, Available, Claim, InstallKind, Os, Reason, ReleaseNotes, Staged, UpdateConfig,
-    install_kind, staging_dir, sweep_staged,
+    install_kind, staging_dir, sweep_pending, sweep_staged,
 };
 
 use crate::console;
@@ -23,8 +24,8 @@ pub use dialog::open_notes;
 pub use model::{Armed, Failed, Notice, Offer, UpdateModel};
 pub use notes::{Notes, NotesView};
 pub use quit::{
-    Launcher, QuitInstall, SystemLauncher, ask_restart, install_at_quit, installer_command,
-    relaunch_command,
+    Handoff, Launcher, NoHandoff, QuitInstall, StagedHandoff, SystemLauncher, ask_restart,
+    handoff_for, install_at_quit, install_from, installer_command, relaunch_command,
 };
 pub use text::{
     GroupLines, NotesBody, NoticeButton, ReleaseLines, notes_body, notice_buttons, notice_text,
@@ -94,10 +95,19 @@ pub fn local_kind() -> InstallKind {
 }
 
 /// Removes staged downloads and `.part` files left beside the install `kind` by an earlier
-/// session; nothing for an install the updater does not own.
+/// session, and on Windows the updates held for a later window that are not newer than this
+/// build; nothing for an install the updater does not own.
 pub fn sweep_at_launch(kind: &InstallKind) {
     if let Ok(dir) = staging_dir(kind) {
-        sweep_staged(&dir);
+        sweep_in(&dir, kind);
+    }
+}
+
+/// The body of [`sweep_at_launch`], for an install `kind` that stages in `dir`.
+pub fn sweep_in(dir: &Path, kind: &InstallKind) {
+    sweep_staged(dir);
+    if *kind == InstallKind::WindowsNsis {
+        sweep_pending(dir, env!("CARGO_PKG_VERSION"));
     }
 }
 
@@ -200,28 +210,37 @@ fn start(cx: &mut App, kind: InstallKind, launcher: Arc<dyn Launcher>, windows: 
     cx.global_mut::<Updater>()._ticks = ticks;
 }
 
-/// Installs a staged update synchronously, relaunching when asked; nothing without the
-/// global or while other windows are open. Runs from the quit hook's body.
+/// Installs a staged update, or on Windows one another window left, synchronously, relaunching
+/// when asked; nothing without the global. While other windows are open it installs nothing and
+/// on Windows keeps the update for them. Runs from the quit hook's body.
 pub fn quit(cx: &mut App) {
-    // Both are cloned out first, so the model below can be borrowed mutably.
-    let (launcher, windows) = cx
-        .try_global::<Updater>()
-        .map(|u| (Arc::clone(&u.launcher), Arc::clone(&u.windows)))
-        .unwrap_or_else(|| (Arc::new(SystemLauncher), Arc::new(SystemWindows)));
-    // `global_mut` panics without the global, so a disabled updater passes no model.
-    let model = if cx.has_global::<Updater>() {
-        Some(&mut cx.global_mut::<Updater>().model)
-    } else {
-        None
-    };
-    match install_at_quit(model, update::install, launcher.as_ref(), windows.as_ref()) {
+    if !cx.has_global::<Updater>() {
+        return;
+    }
+    // The global keeps the claim, so a window starting meanwhile cannot sweep the staged file.
+    let updater = cx.global_mut::<Updater>();
+    let kind = updater.model.kind();
+    let by_setup = *kind == InstallKind::WindowsNsis;
+    match install_from(
+        staging_dir(kind).ok(),
+        &updater.cfg,
+        &mut updater.model,
+        updater.launcher.as_ref(),
+        updater.windows.as_ref(),
+    ) {
         QuitInstall::Nothing | QuitInstall::Installed => {}
         QuitInstall::Held => console::err(format_args!(
             "placemat: the update waits for the other windows"
         )),
+        QuitInstall::HoldFailed(e) => console::err(format_args!(
+            "placemat: could not keep the update for the other windows: {e}"
+        )),
         QuitInstall::InstallFailed(e) => {
             console::err(format_args!("placemat: update install failed: {e}"))
         }
+        QuitInstall::RelaunchFailed(e) if by_setup => console::err(format_args!(
+            "placemat: the update's setup did not start: {e}"
+        )),
         QuitInstall::RelaunchFailed(e) => {
             console::err(format_args!("placemat: relaunch after update failed: {e}"))
         }

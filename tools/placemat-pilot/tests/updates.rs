@@ -661,7 +661,10 @@ async fn a_plain_quit_beside_a_window_installs_nothing() {
     let closed = pilot.ok("close", json!({"keep_data": true})).await;
     let log = closed["log_tail"].as_str().unwrap_or("");
     assert!(
-        log.contains("placemat: the update waits for the other windows"),
+        log.contains(
+            "placemat: could not keep the update for the other windows: the update is packaged \
+             for another kind of install"
+        ),
         "{log}"
     );
     assert_eq!(std::fs::read(&target).unwrap(), placemat_pilot::STAND_IN);

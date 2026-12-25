@@ -195,3 +195,24 @@ fn hidden_code_points_reach_the_body_as_visible_tags() {
         ["\u{2022} evil<U+202E>txt"]
     );
 }
+
+#[test]
+fn a_windows_update_names_the_last_window_and_the_open_ones() {
+    assert_eq!(
+        notice_text(&Notice::ReadyAtLast("1.2.0")),
+        "Placemat 1.2.0 installs when you quit your last window."
+    );
+    assert_eq!(
+        notice_text(&Notice::OthersOpen("1.2.0")),
+        "Placemat 1.2.0 is ready. Close your other Placemat windows, then choose Restart now. \
+         If you see none, someone else signed in to this computer may have one open, or one \
+         has stopped responding."
+    );
+    for notice in [Notice::ReadyAtLast("1.2.0"), Notice::OthersOpen("1.2.0")] {
+        assert_eq!(notice.version(), "1.2.0");
+        assert_eq!(
+            notice_buttons(&notice),
+            [NoticeButton::Restart, NoticeButton::Later]
+        );
+    }
+}

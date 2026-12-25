@@ -28,7 +28,7 @@ mod style;
 mod view;
 
 pub use freehand::SIZE_FACTOR as INK_SIZE_FACTOR;
-pub use rough::label_size;
+pub use rough::{FillKey, label_size};
 pub(crate) use rough::{resolve, tips};
 pub use settle::{SETTLE, Settle};
 pub use style::{
@@ -436,6 +436,9 @@ pub struct Visible<'a> {
     pub origin: (f64, f64),
     /// The cached geometry.
     pub geometry: &'a Geometry,
+    /// What builds the fill lines `geometry` lacks, which paint under its rough sets; None when
+    /// it lacks none, as always in a full scene.
+    pub fill: Option<FillKey>,
 }
 
 /// A shape not yet on the board, built the way the scene builds a committed one.
@@ -660,6 +663,7 @@ impl Scene {
                 bounds: e.built.bounds,
                 origin: e.built.origin,
                 geometry: &e.built.geometry,
+                fill: e.built.fill,
             })
         })
     }
@@ -687,6 +691,7 @@ impl Scene {
                 bounds,
                 origin: (e.built.origin.0 + dx, e.built.origin.1 + dy),
                 geometry: &e.built.geometry,
+                fill: e.built.fill,
             })
         })
     }

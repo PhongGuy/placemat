@@ -309,10 +309,10 @@ fn start(app: &Path, args: &[OsString]) -> io::Result<()> {
     use std::os::windows::process::CommandExt as _;
     const DETACHED_PROCESS: u32 = 0x0000_0008;
     const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-    // Known gap (#348): the app still inherits a caller's pipe handles, so a caller that
-    // captures this output waits until the app exits. Fixed by
-    // CommandExt::inherit_handles(false) once rust-version reaches 1.101.
+    // Without inheritance the app holds no pipe of a caller that captures this output. Windows
+    // then gives it no usable streams either, so nothing it writes there may matter.
     detached(app, args)
+        .inherit_handles(false)
         .creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP)
         .spawn()
         .map(drop)

@@ -13,6 +13,7 @@ pub mod budget;
 pub mod clipboard;
 pub mod editor;
 pub mod element;
+mod fills;
 pub(crate) mod findings;
 pub mod frame;
 pub mod glyphs;

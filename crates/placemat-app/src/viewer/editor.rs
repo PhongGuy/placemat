@@ -33,6 +33,7 @@ use crate::viewer::clipboard::{
     Pastes, READ_ONLY, copy_notice, duplicate_step, paste_notice, paste_offset,
 };
 use crate::viewer::element::{BoardElement, appearance};
+use crate::viewer::fills::FillStore;
 use crate::viewer::findings::{Findings, reveal_camera};
 use crate::viewer::input::{Wheel, move_pointer, no_bind, tool_button, wheel, window_px, world_at};
 use crate::viewer::measure::Faces;
@@ -131,6 +132,8 @@ pub(crate) struct ViewState {
     pub(crate) budget_hit: Cell<bool>,
     /// Each priced set's walk at the current zoom, borrowed by the canvas while it plans.
     pub(crate) prices: RefCell<PriceCache>,
+    /// The fill lines the scene leaves out, borrowed by the canvas while it plans.
+    pub(crate) fills: RefCell<FillStore>,
     /// Each set painted last frame as an outline under the same key, borrowed while it paints.
     pub(crate) outlines: RefCell<OutlineCache>,
 }
@@ -176,8 +179,12 @@ impl BoardEditor {
     /// An editor over `opened` with no camera yet: the first frame fits the board. `measure`
     /// is the one the board was opened with, so edited labels lay out alike.
     pub fn new(opened: OpenedBoard, measure: Arc<dyn TextMeasure>, cx: &mut Context<Self>) -> Self {
+        let view = ViewState {
+            fills: RefCell::new(opened.fills),
+            ..ViewState::default()
+        };
         Self {
-            view: Rc::new(ViewState::default()),
+            view: Rc::new(view),
             focus: cx.focus_handle(),
             doc: Document::new(opened.loaded, opened.scene),
             tools: Tools::new(Rng::from_entropy()),
@@ -1703,5 +1710,51 @@ mod tests {
             Effect::Redraw
         );
         assert_eq!(tools.bind_hint(), None);
+    }
+
+    /// The canvas plans with the store the open task filled, and builds what that lacks.
+    #[gpui_kit::test]
+    fn the_canvas_paints_the_fills_the_board_was_opened_with(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::AppContext as _;
+        use gpui_kit::test::TestWindowExt as _;
+
+        use super::{BoardEditor, FillStore, Rc, TextMeasure};
+        cx.update(|cx| {
+            crate::theme::init_kit(cx);
+            crate::theme::install(cx);
+            crate::viewer::init(cx);
+        });
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../placemat-core/tests/fixtures/boards/perf/grid-1000.board");
+        let measure: Arc<dyn TextMeasure> = Arc::new(MEASURE);
+        let opened = crate::viewer::open::open_board(path, Arc::clone(&measure)).unwrap();
+        let ready = opened.fills.built();
+        assert_eq!(ready.0, 201, "every fill was built while opening");
+        let editor = cx.new(|cx| BoardEditor::new(opened, measure, cx));
+        let view = editor.read_with(cx, |e, _| Rc::clone(&e.view));
+        assert_eq!(view.fills.borrow().built(), ready, "the store came along");
+        let shown = editor.clone();
+        let opening = cx.update(|cx| {
+            gpui_kit::open_window(gpui_kit::WindowOptions::default(), cx, |_, _| shown)
+        });
+        cx.run_until_parked();
+        drop(opening);
+        let win = cx.windows()[0];
+        let frame = |cx: &mut gpui_kit::TestAppContext| {
+            cx.update_window(win, |_, w, cx| w.render_frame(cx))
+                .unwrap();
+            cx.run_until_parked();
+        };
+        frame(cx);
+        assert!(view.canvas.get().is_some(), "a frame was drawn");
+        assert_eq!(view.fills.borrow().built(), ready, "it built nothing more");
+        view.fills.replace(FillStore::default());
+        editor.update(cx, |_, cx| cx.notify());
+        frame(cx);
+        assert_eq!(
+            view.fills.borrow().built(),
+            ready,
+            "an empty store fills again"
+        );
     }
 }

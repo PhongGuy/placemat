@@ -667,6 +667,39 @@ async fn a_plain_quit_beside_a_window_installs_nothing() {
     assert_eq!(std::fs::read(&target).unwrap(), placemat_pilot::STAND_IN);
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cancelled_restart_then_a_plain_quit_does_not_relaunch() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let board = dir.path().join("a.board");
+    std::fs::write(&board, shapes(&["a", "b"])).unwrap();
+    let artifact = b"placemat 99.0.0 pilot artifact\n".to_vec();
+    let (server, key_line) = feed(&artifact, vec![Reply::Body(artifact.clone())]);
+    let pilot = Pilot::start().await;
+    let mut args = owned_launch(&server, &key_line);
+    args["args"] = json!([&board]);
+    let launched = pilot.ok("launch", args).await;
+    let target = data_dir(&launched).join("Placemat.AppImage");
+
+    // The banner moves the canvas, so the shape is clicked only once it shows.
+    notice_reads(&pilot, &server, VERSION_AVAILABLE).await;
+    dirty(&pilot).await;
+    title_is(&pilot, "*a.board - Placemat").await;
+    click(&pilot, "update-install").await;
+    notice_reads(&pilot, &server, READY).await;
+
+    click(&pilot, "update-restart").await;
+    asks_to_save(&pilot).await;
+    pilot.ok("dialog", json!({"button": "Cancel"})).await;
+    title_is(&pilot, "*a.board - Placemat").await;
+    assert_eq!(std::fs::read(&target).unwrap(), placemat_pilot::STAND_IN);
+
+    // The pilot's launcher refuses and logs every relaunch, so a silent log means none was tried.
+    let closed = pilot.ok("close", json!({"keep_data": true})).await;
+    let log = closed["log_tail"].as_str().expect("close reports the log");
+    assert_eq!(std::fs::read(&target).unwrap(), artifact, "{log}");
+    assert!(!log.contains("relaunch after update failed"), "{log}");
+}
+
 /// The file names in `dir`, sorted.
 fn names(dir: &Path) -> Vec<String> {
     let mut names: Vec<String> = std::fs::read_dir(dir)

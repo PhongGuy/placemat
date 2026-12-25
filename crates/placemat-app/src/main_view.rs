@@ -925,10 +925,13 @@ impl MainView {
                 .label(which.label())
                 .text_color(fg);
             let click: fn(&mut App) = match which {
-                // Restarting quits, so it asks about unsaved changes first.
+                // Restarting quits, so it asks about unsaved changes first, but not when other
+                // windows would refuse it anyway.
                 NoticeButton::Restart => {
                     return button.on_click(cx.listener(|view, _, window, cx| {
-                        view.guard(Then::Restart, window, cx);
+                        if updates::may_restart(cx) {
+                            view.guard(Then::Restart, window, cx);
+                        }
                     }));
                 }
                 NoticeButton::Install | NoticeButton::Retry => updates::start_install,

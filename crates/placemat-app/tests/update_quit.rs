@@ -7,7 +7,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use placemat_app::updates::{
-    Launcher, Offer, QuitInstall, UpdateModel, install_at_quit, installer_command, relaunch_command,
+    Launcher, Notice, Offer, OtherWindows, QuitInstall, UpdateModel, Windows, ask_restart,
+    install_at_quit, installer_command, relaunch_command,
 };
 use placemat_core::update::{Format, InstallError, InstallKind, Os, Relaunch};
 
@@ -40,6 +41,14 @@ impl Launcher for FakeLauncher {
         let call = Call::Installer(program.to_path_buf(), args.to_vec());
         self.calls.borrow_mut().push(call);
         Ok(())
+    }
+}
+
+struct Others(OtherWindows);
+
+impl Windows for Others {
+    fn others(&self) -> OtherWindows {
+        self.0
     }
 }
 
@@ -80,7 +89,12 @@ fn quit_installs_synchronously_when_staged() {
         ran.set(true);
         restarts()
     };
-    let got = install_at_quit(Some(&mut m), install, &launcher);
+    let got = install_at_quit(
+        Some(&mut m),
+        install,
+        &launcher,
+        &Others(OtherWindows::None),
+    );
     assert!(ran.get(), "the install ran before install_at_quit returned");
     assert_eq!(got, QuitInstall::Installed);
     assert!(m.take_armed().is_none(), "the install is consumed");
@@ -99,7 +113,12 @@ fn quit_without_staged_does_nothing() {
     );
     let launcher = FakeLauncher::default();
     for m in [&mut fresh, &mut offered, &mut downloading] {
-        let got = install_at_quit(Some(m), |_, _| panic!("nothing is staged"), &launcher);
+        let got = install_at_quit(
+            Some(m),
+            |_, _| panic!("nothing is staged"),
+            &launcher,
+            &Others(OtherWindows::None),
+        );
         assert_eq!(got, QuitInstall::Nothing);
     }
     assert!(launcher.calls.borrow().is_empty(), "something was launched");
@@ -108,7 +127,12 @@ fn quit_without_staged_does_nothing() {
 #[test]
 fn quit_without_global_does_nothing() {
     let launcher = FakeLauncher::default();
-    let got = install_at_quit(None::<&mut Model>, |_, _| panic!("no updater"), &launcher);
+    let got = install_at_quit(
+        None::<&mut Model>,
+        |_, _| panic!("no updater"),
+        &launcher,
+        &Others(OtherWindows::None),
+    );
     assert_eq!(got, QuitInstall::Nothing);
     assert!(launcher.calls.borrow().is_empty(), "something was launched");
 }
@@ -118,7 +142,12 @@ fn quit_relaunches_only_on_restart_and_success() {
     for restart in [false, true] {
         let mut m = staged(appimage(), Format::AppImage, restart);
         let launcher = FakeLauncher::default();
-        let got = install_at_quit(Some(&mut m), |_, _| restarts(), &launcher);
+        let got = install_at_quit(
+            Some(&mut m),
+            |_, _| restarts(),
+            &launcher,
+            &Others(OtherWindows::None),
+        );
         assert_eq!(got, QuitInstall::Installed);
         let want = if restart {
             vec![Call::Restart(PathBuf::from(TARGET))]
@@ -137,6 +166,7 @@ fn quit_install_failure_launches_nothing() {
         Some(&mut m),
         |_, _| Err(InstallError::HashMismatch),
         &launcher,
+        &Others(OtherWindows::None),
     );
     assert_eq!(
         got,
@@ -155,7 +185,12 @@ fn a_failed_relaunch_is_reported_after_the_install() {
         fail: true,
         ..FakeLauncher::default()
     };
-    let got = install_at_quit(Some(&mut m), |_, _| restarts(), &launcher);
+    let got = install_at_quit(
+        Some(&mut m),
+        |_, _| restarts(),
+        &launcher,
+        &Others(OtherWindows::None),
+    );
     assert!(matches!(got, QuitInstall::RelaunchFailed(_)), "{got:?}");
     assert_eq!(
         *launcher.calls.borrow(),
@@ -177,12 +212,89 @@ fn nsis_restart_appends_r_plain_quit_does_not() {
             })
         };
         assert_eq!(
-            install_at_quit(Some(&mut m), install, &launcher),
+            install_at_quit(
+                Some(&mut m),
+                install,
+                &launcher,
+                &Others(OtherWindows::None)
+            ),
             QuitInstall::Installed
         );
         let want = want.into_iter().map(OsString::from).collect();
         let calls = vec![Call::Installer(program.clone(), want)];
         assert_eq!(*launcher.calls.borrow(), calls, "restart = {restart}");
+    }
+}
+
+#[test]
+fn an_update_is_held_while_another_window_is_open() {
+    for restart in [false, true] {
+        let mut m = staged(InstallKind::WindowsNsis, Format::Nsis, restart);
+        let launcher = FakeLauncher::default();
+        let got = install_at_quit(
+            Some(&mut m),
+            |_, _| panic!("a held update was installed"),
+            &launcher,
+            &Others(OtherWindows::Some),
+        );
+        assert_eq!(got, QuitInstall::Held);
+        assert!(launcher.calls.borrow().is_empty(), "something was launched");
+        assert!(m.is_ready(), "the update is no longer armed");
+    }
+}
+
+// The installer looks again itself, so a listing that failed must not block updates for good.
+#[test]
+fn an_unknown_answer_installs() {
+    let mut m = staged(appimage(), Format::AppImage, false);
+    let launcher = FakeLauncher::default();
+    let windows = Others(OtherWindows::Unknown);
+    let got = install_at_quit(Some(&mut m), |_, _| restarts(), &launcher, &windows);
+    assert_eq!(got, QuitInstall::Installed);
+}
+
+#[test]
+fn a_quit_with_nothing_staged_does_not_look_for_windows() {
+    struct Never;
+    impl Windows for Never {
+        fn others(&self) -> OtherWindows {
+            panic!("looked for windows")
+        }
+    }
+    let mut m = Model::new(InstallKind::WindowsNsis);
+    let got = install_at_quit(
+        Some(&mut m),
+        |_, _| panic!("nothing is staged"),
+        &FakeLauncher::default(),
+        &Never,
+    );
+    assert_eq!(got, QuitInstall::Nothing);
+}
+
+// The refusal must come before the relaunch is recorded: nothing takes that record back.
+#[test]
+fn a_refused_restart_then_a_plain_quit_does_not_relaunch() {
+    let mut m = staged(appimage(), Format::AppImage, false);
+    assert!(!ask_restart(&mut m, &Others(OtherWindows::Some)));
+    assert_eq!(m.notice(), Some(Notice::OthersOpen("1.2.0")));
+    let launcher = FakeLauncher::default();
+    let windows = Others(OtherWindows::None);
+    let got = install_at_quit(Some(&mut m), |_, _| restarts(), &launcher, &windows);
+    assert_eq!(got, QuitInstall::Installed);
+    assert!(
+        launcher.calls.borrow().is_empty(),
+        "a plain quit relaunched"
+    );
+}
+
+#[test]
+fn a_restart_goes_ahead_once_no_other_window_is_known() {
+    for answer in [OtherWindows::None, OtherWindows::Unknown] {
+        let mut m = staged(appimage(), Format::AppImage, false);
+        assert!(!ask_restart(&mut m, &Others(OtherWindows::Some)));
+        assert!(ask_restart(&mut m, &Others(answer)), "{answer:?}");
+        assert_eq!(m.notice(), Some(Notice::Ready("1.2.0")), "{answer:?}");
+        assert!(m.take_armed().is_some_and(|a| a.restart), "{answer:?}");
     }
 }
 

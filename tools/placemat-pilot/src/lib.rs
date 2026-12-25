@@ -59,7 +59,12 @@ fn prepare(launch: &PilotLaunch, cx: &mut App) -> anyhow::Result<Option<PathBuf>
         PilotInstall::Source => updates::init(cx),
         PilotInstall::AppImage => {
             let kind = stand_in(&launch.data_dir, &std::env::current_exe()?)?;
-            updates::init_as(cx, kind, Arc::new(NoRelaunch));
+            updates::init_as(
+                cx,
+                kind,
+                Arc::new(NoRelaunch),
+                Arc::new(updates::SystemWindows),
+            );
         }
     }
     Ok(path)

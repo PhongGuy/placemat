@@ -45,6 +45,10 @@ pub enum Notice<'a> {
     Downloading(&'a str),
     /// This version is staged and installs at quit.
     Ready(&'a str),
+    /// This version is staged and installs when the last window quits.
+    ReadyAtLast(&'a str),
+    /// Restart now was refused: this version waits for the other windows.
+    OthersOpen(&'a str),
     /// This version failed to download.
     DownloadFailed {
         /// The offered version.
@@ -66,7 +70,11 @@ impl<'a> Notice<'a> {
     /// The version this notice is about.
     pub fn version(&self) -> &'a str {
         match *self {
-            Self::Offered(v) | Self::Downloading(v) | Self::Ready(v) => v,
+            Self::Offered(v)
+            | Self::Downloading(v)
+            | Self::Ready(v)
+            | Self::ReadyAtLast(v)
+            | Self::OthersOpen(v) => v,
             Self::DownloadFailed { version, .. } | Self::HowTo { version, .. } => version,
         }
     }
@@ -103,6 +111,7 @@ enum State<A, S> {
         version: String,
         staged: S,
         restart: bool,
+        others_open: bool,
     },
     DownloadFailed {
         offer: Offer<A>,
@@ -173,6 +182,15 @@ impl<A, S> UpdateModel<A, S> {
                 reason: self.reason(),
             }),
             State::Downloading(offer) => Some(Notice::Downloading(&offer.version)),
+            State::Ready {
+                version,
+                others_open: true,
+                ..
+            } => Some(Notice::OthersOpen(version)),
+            // The Windows installer does not run beside an open window, so the last one starts it.
+            State::Ready { version, .. } if self.kind == InstallKind::WindowsNsis => {
+                Some(Notice::ReadyAtLast(version))
+            }
             State::Ready { version, .. } => Some(Notice::Ready(version)),
             State::DownloadFailed { offer, retry } => Some(Notice::DownloadFailed {
                 version: &offer.version,
@@ -235,12 +253,25 @@ impl<A, S> UpdateModel<A, S> {
                 version: offer.version,
                 staged,
                 restart: false,
+                others_open: false,
             },
             Err(how) => State::DownloadFailed {
                 offer,
                 retry: how == Failed::Retryable,
             },
         };
+    }
+
+    /// Whether an update is staged.
+    pub fn is_ready(&self) -> bool {
+        matches!(self.state, State::Ready { .. })
+    }
+
+    /// Records whether Restart now found other windows open; nothing unless an update is staged.
+    pub fn others_open(&mut self, open: bool) {
+        if let State::Ready { others_open, .. } = &mut self.state {
+            *others_open = open;
+        }
     }
 
     /// Asks quit to relaunch after the install; false unless an update is staged.

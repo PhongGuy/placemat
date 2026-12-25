@@ -13,6 +13,16 @@ pub fn notice_text(notice: &Notice<'_>) -> String {
         Notice::Offered(v) => format!("Placemat {} is available.", clean(v)),
         Notice::Downloading(v) => format!("Downloading Placemat {}\u{2026}", clean(v)),
         Notice::Ready(v) => format!("Placemat {} installs when you quit.", clean(v)),
+        Notice::ReadyAtLast(v) => format!(
+            "Placemat {} installs when you quit your last window.",
+            clean(v)
+        ),
+        Notice::OthersOpen(v) => format!(
+            "Placemat {} is ready. Close your other Placemat windows, then choose Restart now. \
+             If you see none, someone else signed in to this computer may have one open, or one \
+             has stopped responding.",
+            clean(v)
+        ),
         Notice::DownloadFailed {
             version,
             retry: true,
@@ -84,7 +94,7 @@ pub fn notice_buttons(notice: &Notice<'_>) -> &'static [NoticeButton] {
     match notice {
         Notice::Offered(_) => &[Install, Later],
         Notice::Downloading(_) => &[],
-        Notice::Ready(_) => &[Restart, Later],
+        Notice::Ready(_) | Notice::ReadyAtLast(_) | Notice::OthersOpen(_) => &[Restart, Later],
         Notice::DownloadFailed { retry: true, .. } => &[Retry, DownloadPage, Later],
         Notice::DownloadFailed { retry: false, .. } | Notice::HowTo { .. } => {
             &[DownloadPage, Later]

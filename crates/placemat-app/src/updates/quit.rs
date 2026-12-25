@@ -8,6 +8,7 @@ use std::time::Duration;
 use placemat_core::update::{InstallError, InstallKind, Os, Relaunch};
 
 use super::model::UpdateModel;
+use super::windows::{OtherWindows, Windows};
 
 /// Starts the processes that follow an install; tests pass a fake.
 pub trait Launcher {
@@ -139,6 +140,8 @@ pub fn relaunch_command(
 pub enum QuitInstall {
     /// No update was staged, or no updater runs.
     Nothing,
+    /// Other windows are open, so nothing was installed or started and the update stays armed.
+    Held,
     /// The staged update was installed, and relaunched if asked.
     Installed,
     /// The install failed with this message; nothing was launched.
@@ -147,18 +150,43 @@ pub enum QuitInstall {
     RelaunchFailed(String),
 }
 
+/// Whether Restart now may go ahead: an update is staged and `windows` finds no others open.
+/// `model` records the answer for its notice, and is not marked for relaunch.
+pub(super) fn clear_to_restart<A, S>(model: &mut UpdateModel<A, S>, windows: &dyn Windows) -> bool {
+    if !model.is_ready() {
+        return false;
+    }
+    // A failed look does not refuse: the installer looks again before it writes anything.
+    let open = windows.others() == OtherWindows::Some;
+    model.others_open(open);
+    !open
+}
+
+/// Marks the staged update for relaunch when no other window is open; false, with the notice
+/// saying why and no mark left for a later plain quit, when one is.
+pub fn ask_restart<A, S>(model: &mut UpdateModel<A, S>, windows: &dyn Windows) -> bool {
+    // The look comes first, because nothing takes the relaunch mark back.
+    clear_to_restart(model, windows) && model.restart_now()
+}
+
 /// Installs the update `model` holds armed, synchronously through `install`, then starts
 /// what follows through `launcher`: the restart only when the user pressed Restart now, the
 /// installer always (it is the install), given `/R` only to relaunch. `None` means no
-/// updater runs, so nothing happens.
+/// updater runs, so nothing happens. While `windows` finds others open the update is held; it
+/// is asked only when an update is staged.
 pub fn install_at_quit<A, S>(
     model: Option<&mut UpdateModel<A, S>>,
     install: impl FnOnce(&InstallKind, S) -> Result<Relaunch, InstallError>,
     launcher: &dyn Launcher,
+    windows: &dyn Windows,
 ) -> QuitInstall {
     let Some(model) = model else {
         return QuitInstall::Nothing;
     };
+    // Looked at before the update is taken, so a held one stays armed.
+    if model.is_ready() && windows.others() == OtherWindows::Some {
+        return QuitInstall::Held;
+    }
     let Some(armed) = model.take_armed() else {
         return QuitInstall::Nothing;
     };

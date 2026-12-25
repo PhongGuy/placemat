@@ -8,6 +8,7 @@ on:
     branches: [master]
     paths: &paths
       - .github/workflows/windows-installer.yml
+      - .github/workflows/release.yml
       - scripts/tests/windows-installer.sh
       - crates/placemat-app/Cargo.toml
       - crates/placemat-app/src/updates/**

@@ -6,6 +6,7 @@ mod model;
 mod notes;
 mod quit;
 mod text;
+mod windows;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -28,6 +29,9 @@ pub use text::{
     GroupLines, NotesBody, NoticeButton, ReleaseLines, notes_body, notice_buttons, notice_text,
     release_id,
 };
+#[cfg(windows)]
+pub use windows::others_named;
+pub use windows::{OtherWindows, SystemWindows, Windows, others_in};
 
 /// How long the checker waits between feed checks.
 const CHECK_EVERY: Duration = Duration::from_secs(24 * 60 * 60);

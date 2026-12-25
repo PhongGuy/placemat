@@ -10,7 +10,8 @@ use placemat_core::scene::{FillKey, OpSet, Scene};
 /// The most bytes of fills a store holds between frames, unless one frame looks at more.
 pub(crate) const FILLS_MAX_BYTES: usize = 32 << 20;
 
-/// The bytes of fills built while a board opens, which every ordinary board stays under.
+/// The bytes of fills built while a board opens. A board with more dense fills than this opens
+/// with its topmost ones, and frames build the rest as they look at them.
 pub(crate) const PREBUILD_MAX_BYTES: usize = 16 << 20;
 
 /// The fill subpaths a build that failed counts as in the frame that tried it.

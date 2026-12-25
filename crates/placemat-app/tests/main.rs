@@ -24,11 +24,13 @@ mod refusals;
 mod repaint;
 mod text_edit;
 mod text_session;
+mod update_handoff;
 mod update_launch;
 mod update_model;
 mod update_notes;
 mod update_quit;
 mod update_text;
+mod update_windows;
 mod window;
 
 /// The output of a task the test has already run to completion, such as an `open_window`

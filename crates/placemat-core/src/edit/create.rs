@@ -1,6 +1,7 @@
 //! Drawing a new shape. A press draws the shape's id, seed and paint key at once, a drag
 //! reshapes the draft, and the release commits that same draft as one insert.
 
+use super::new_element::mint;
 use super::tool::past_threshold;
 use super::{Document, Edit, Effect, ToolKind, bind_target, snapped};
 use crate::board::{
@@ -10,8 +11,9 @@ use crate::board::{
 use crate::scene::TextMeasure;
 
 /// What a newly drawn shape looks like.
+#[non_exhaustive]
 #[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct Style {
+pub struct Style {
     /// The outline.
     pub stroke: Stroke,
     /// The interior of a box.
@@ -20,8 +22,8 @@ pub(crate) struct Style {
     pub heads: Heads,
 }
 
-/// The side of the box a click makes, centred on the press.
-const CLICK_SIDE: i32 = 100;
+/// The side of the box a click draws, and of a box built without a size or a label.
+pub const DEFAULT_BOX_SIDE: i32 = 100;
 
 /// The shape an arrow end binds to, and where on its outline.
 type Binding = (ElementId, Anchor);
@@ -95,15 +97,10 @@ impl CreateTool {
         let Some(body) = shape(kind, at, style) else {
             return Effect::None;
         };
-        let board = doc.board();
-        // The key is checked first so a refused press leaves the rng where it was.
-        let z = match board.next_z() {
-            Ok(z) => z,
+        let draft = match mint(doc.board(), rng, body, style.stroke) {
+            Ok(draft) => draft,
             Err(limit) => return Effect::Refused(limit),
         };
-        let (id, seed) = (rng.element_id(board), rng.seed());
-        let mut draft = Element::new(id, seed, z, body);
-        draft.stroke = style.stroke;
         let from = if kind == ToolKind::Arrow {
             r.target(at, no_bind, None)
         } else {
@@ -282,9 +279,9 @@ fn click_box(draft: &mut Element, start: (f64, f64)) -> bool {
     let c = snapped(start);
     match &mut draft.kind {
         Kind::Rect(body) | Kind::Ellipse(body) | Kind::Diamond(body) => {
-            let half = CLICK_SIDE / 2;
+            let half = DEFAULT_BOX_SIDE / 2;
             body.at = Point::new(c.x - half, c.y - half);
-            body.size = Size::new(CLICK_SIDE, CLICK_SIDE);
+            body.size = Size::new(DEFAULT_BOX_SIDE, DEFAULT_BOX_SIDE);
             true
         }
         Kind::Line(_) | Kind::Arrow(_) | Kind::Text(_) | Kind::Freedraw(_) => false,

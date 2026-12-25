@@ -129,7 +129,7 @@ pub fn export_text(
         }
         // Core reports the pixel size for every PNG cap; inside the pixel limits it was the
         // node or byte cap that stopped it, so the size is not the reason.
-        Err(Failure::Export(ExportError::TooLarge { width, height })) => match format {
+        Err(Failure::Export(ExportError::TooLarge { width, height, .. })) => match format {
             Format::Png if over_pixel_limits(*width, *height) => format!(
                 "Could not export {name}: {width} x {height} px is too large for a PNG. \
                  Export it as SVG instead."
@@ -140,6 +140,9 @@ pub fn export_text(
                  Export it as SVG instead."
             ),
         },
+        Err(Failure::TooLargeForAny(_)) => {
+            format!("Could not export {name}: the board is too large for a PNG or an SVG.")
+        }
         Err(Failure::Export(ExportError::Render)) => {
             format!("Could not export {name}: the image could not be drawn.")
         }

@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use placemat_core::board::{
     Board, Boxed, Dash, Element, ElementId, Kind, Path, Point, Seed, Size, ZKey,
 };
-use placemat_core::export::{self, ExportError, Options, PNG_PIXELS_MAX, PNG_SIDE_MAX};
+use placemat_core::export::{self, Cap, ExportError, Options, PNG_PIXELS_MAX, PNG_SIDE_MAX};
 use resvg::tiny_skia::Pixmap;
 
 use crate::util::{svg_of, view_box};
@@ -72,19 +72,29 @@ fn a_side_past_the_limit_is_too_large_and_never_downscaled() {
     let side = i32::try_from(PNG_SIDE_MAX).unwrap();
     let r = export::png(&square(side), 1, &Options::default());
     assert!(
-        matches!(r, Err(ExportError::TooLarge { width, .. }) if width > PNG_SIDE_MAX),
+        matches!(r, Err(ExportError::TooLarge { width, cap: Cap::Pixels, .. }) if width > PNG_SIDE_MAX),
         "{r:?}"
     );
     let r = export::png(&square(side / 2 + 100), 2, &Options::default());
-    assert!(matches!(r, Err(ExportError::TooLarge { .. })), "{r:?}");
+    assert!(
+        matches!(
+            r,
+            Err(ExportError::TooLarge {
+                cap: Cap::Pixels,
+                ..
+            })
+        ),
+        "{r:?}"
+    );
 }
 
 #[test]
 fn an_area_past_the_pixel_budget_is_too_large() {
     let r = export::png(&square(9000), 1, &Options::default());
-    let Err(ExportError::TooLarge { width, height }) = r else {
+    let Err(ExportError::TooLarge { width, height, cap }) = r else {
         panic!("{r:?}")
     };
+    assert_eq!(cap, Cap::Pixels);
     assert!(width <= PNG_SIDE_MAX && u64::from(width) * u64::from(height) > PNG_PIXELS_MAX);
 }
 

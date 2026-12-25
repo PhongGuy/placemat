@@ -68,6 +68,22 @@ fn the_session_config_builds_and_runs_the_optimised_app() {
     );
 }
 
+/// Debug checks make some code several times slower than it is in a release, so a time taken
+/// with them on can name the wrong cause.
+#[test]
+fn the_timing_profile_leaves_debug_checks_out() {
+    let text = std::fs::read_to_string(repo_root().join("Cargo.toml")).unwrap();
+    let manifest: toml::Table = toml::from_str(&text).unwrap();
+    let timing = manifest["profile"]["timing"].as_table().unwrap();
+    for check in ["debug-assertions", "overflow-checks"] {
+        assert_eq!(
+            timing.get(check).and_then(toml::Value::as_bool),
+            Some(false),
+            "{check}"
+        );
+    }
+}
+
 #[test]
 fn the_makefile_builds_the_binary_the_session_config_runs() {
     let text = std::fs::read_to_string(repo_root().join("Makefile")).unwrap();
@@ -100,7 +116,7 @@ fn the_pilot_workspace_pins_its_host_tag_and_optimises_its_dependencies() {
     let manifest: toml::Table = toml::from_str(&text).unwrap();
     assert_eq!(
         manifest["dependencies"]["gpui-pilot-host"]["tag"].as_str(),
-        Some("v0.16.2")
+        Some("v0.17.0")
     );
     assert_eq!(
         manifest["profile"]["dev"]["package"]["*"]["opt-level"].as_integer(),
@@ -122,11 +138,11 @@ fn ci_installs_the_server_at_the_commit_the_host_is_locked_to() {
         .trim_end_matches('"')
         .split_once('#')
         .unwrap();
-    assert_eq!(tag, "v0.16.2");
-    assert_eq!(rev, "bdc1e68ed765e275688f6ebf2b3bf788f47f7edd");
+    assert_eq!(tag, "v0.17.0");
+    assert_eq!(rev, "9620fed25feb3a1064466b81f615b1e2cfb5bc03");
     let ci = std::fs::read_to_string(repo_root().join(".github/workflows/ci.yml")).unwrap();
     assert!(
-        ci.contains(&format!("# gpui-pilot {tag} (gpui-kit 1.0.0)")),
+        ci.contains(&format!("# gpui-pilot {tag} (gpui-kit 1.1.0)")),
         "the CI comment names {tag}"
     );
     assert!(ci.contains(&format!("--rev {rev}")), "CI installs {rev}");

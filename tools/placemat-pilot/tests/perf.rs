@@ -77,7 +77,8 @@ async fn session_pan(pilot: &Pilot, board: &Path, scale: f64) -> Result<Value, S
     try_ok(pilot, "frames", json!({"action": "stop"})).await
 }
 
-/// The gate: median frame work for a 1,000-visible pan, headless, scale 1, a11y off.
+/// The gate: p95 frame work for a 1,000-visible pan, headless, scale 1, a11y off. Most frames of
+/// that pan draw nothing, so its median says nothing about the ones that do.
 const GATE_MS: f64 = 16.7;
 
 /// The gate: median frame work for the 10,000-shape board's pan from its fitted view, headless,
@@ -140,6 +141,10 @@ async fn zoom_out(pilot: &Pilot, (cx, cy): (f64, f64)) -> Value {
 
 fn median(report: &Value) -> f64 {
     report["work"]["median_ms"].as_f64().unwrap_or(f64::NAN)
+}
+
+fn p95(report: &Value) -> f64 {
+    report["work"]["p95_ms"].as_f64().unwrap_or(f64::NAN)
 }
 
 fn rss_kib(pid: u64) -> Option<u64> {
@@ -220,10 +225,7 @@ async fn board_render_perf() {
     );
     let with_leaves = pan(&pilot, at, Some(true)).await;
     println!("PERF pan-1000-a11y {with_leaves}");
-    println!(
-        "PERF a11y-delta-ms {}",
-        median(&with_leaves) - median(&gate)
-    );
+    println!("PERF a11y-delta-ms {}", p95(&with_leaves) - p95(&gate));
     println!("PERF zoom-out-1000 {}", zoom_out(&pilot, at).await);
 
     let rss_before = rss_kib(pid);
@@ -265,9 +267,9 @@ async fn board_render_perf() {
     }
 
     assert!(
-        median(&gate) <= GATE_MS,
-        "median work {} ms over the {GATE_MS} ms gate: {gate}",
-        median(&gate)
+        p95(&gate) <= GATE_MS,
+        "p95 work {} ms over the {GATE_MS} ms gate: {gate}",
+        p95(&gate)
     );
     assert!(
         median(&large_pan) <= LARGE_GATE_MS,

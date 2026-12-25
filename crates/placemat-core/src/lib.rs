@@ -1,6 +1,10 @@
 //! Placemat's UI-free core: everything the desktop app does that needs no window.
 
 #![deny(missing_docs)]
+#![cfg_attr(
+    not(test),
+    deny(clippy::print_stdout, clippy::print_stderr, clippy::dbg_macro)
+)]
 
 pub mod board;
 pub mod edit;

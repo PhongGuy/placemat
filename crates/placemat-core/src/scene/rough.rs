@@ -3,6 +3,7 @@
 //! generation that panics or produces a non-finite value.
 
 mod coord;
+mod fill;
 mod hachure;
 
 use std::collections::BTreeMap;
@@ -17,13 +18,14 @@ use roughr::renderer;
 use roughr::{Point2D, Srgba};
 
 use self::coord::{Coord, Precision, local_extent};
+pub use self::fill::FillKey;
 use super::freehand::{self, SIZE_FACTOR, StrokeOptions};
 use super::label::layout;
 use super::style::drawn_tenths;
-use super::{Geometry, Label, Op, OpSet, Rect, SetKind, TextMeasure};
+use super::{Geometry, Label, LabelLine, Op, OpSet, Rect, SetKind, TextMeasure};
 use crate::board::{
     Arrow, ArrowEnd, Board, Boxed, Dash, Element, ElementId, Fill, FillStyle, Head, Kind,
-    LABEL_FONT, Path, Text,
+    LABEL_FONT, Path, Seed, Text,
 };
 
 /// Where arrow ends find their targets: the board itself, or edits not yet committed to it.
@@ -73,6 +75,8 @@ pub(crate) struct Built {
     pub(crate) origin: (f64, f64),
     pub(crate) bounds: Rect,
     pub(crate) geometry: Geometry,
+    /// What builds the fill lines `geometry` lacks; None when it lacks none.
+    pub(crate) fill: Option<FillKey>,
 }
 
 /// The most hachure lines a fill may hold across its extent.
@@ -88,7 +92,8 @@ pub(crate) fn hachure_gap(stroke_width: f32, extent: f32) -> f32 {
 
 /// How far a rough line bows from its chord, as a multiple of its offset: rough.js's default.
 const BOWING: f32 = 1.0;
-/// The most a rough line's ends and bow stray, in world units: rough.js's default.
+/// The most a rough line's points are displaced per unit of roughness, in world units: rough.js's
+/// default. The bow of its control points also scales with the line's length.
 const MAX_RANDOMNESS_OFFSET: f32 = 2.0;
 
 /// Stored roughness below this keeps every vertex exact, as Excalidraw does.
@@ -130,14 +135,24 @@ impl Style {
     /// The element's stored style: roughness unadjusted, vertices kept below
     /// [`PRESERVE_VERTICES_BELOW`], one pass for a dashed or dotted stroke as Excalidraw draws it.
     fn of(e: &Element) -> Style {
-        let roughness = f32::from(e.stroke.roughness) / 10.0;
+        let stroke = &e.stroke;
         Style {
-            seed: u64::from(e.seed.get()),
-            width: f32::from(e.stroke.width) / 10.0,
-            drawn: f32::from(drawn_tenths(&e.stroke)) / 10.0,
+            drawn: f32::from(drawn_tenths(stroke)) / 10.0,
+            ..Style::stored(e.seed, stroke.width, stroke.roughness, stroke.dash)
+        }
+    }
+
+    /// The style of a stroke `width` tenths wide and `roughness` tenths rough, `drawn` left at
+    /// the stored width: generation never reads it, only the bounds do.
+    fn stored(seed: Seed, width: u16, roughness: u16, dash: Dash) -> Style {
+        let (width, roughness) = (f32::from(width) / 10.0, f32::from(roughness) / 10.0);
+        Style {
+            seed: u64::from(seed.get()),
+            width,
+            drawn: width,
             roughness,
             preserve_vertices: roughness < PRESERVE_VERTICES_BELOW,
-            one_pass: e.stroke.dash != Dash::Solid,
+            one_pass: dash != Dash::Solid,
         }
     }
 
@@ -151,14 +166,29 @@ impl Style {
     }
 }
 
-/// Builds the element's geometry; `board` resolves an arrow's bound ends and `measure` lays
-/// out text and labels.
-pub(crate) fn build(e: &Element, board: &dyn Lookup, measure: &dyn TextMeasure) -> Built {
+/// How much of an element a build generates. Bounds never depend on it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Depth {
+    /// Everything the element paints.
+    #[default]
+    Full,
+    /// Everything but a line-filled box's fill lines.
+    Outline,
+}
+
+/// Builds the element's geometry at `depth`; `board` resolves an arrow's bound ends and
+/// `measure` lays out text and labels.
+pub(crate) fn build(
+    e: &Element,
+    board: &dyn Lookup,
+    measure: &dyn TextMeasure,
+    depth: Depth,
+) -> Built {
     let style = Style::of(e);
     let (origin, geometry, block) = match &e.kind {
-        Kind::Rect(b) => boxed(b, Shape::Rect, &style, measure),
-        Kind::Ellipse(b) => boxed(b, Shape::Ellipse, &style, measure),
-        Kind::Diamond(b) => boxed(b, Shape::Diamond, &style, measure),
+        Kind::Rect(b) => boxed(b, Shape::Rect, &style, measure, depth),
+        Kind::Ellipse(b) => boxed(b, Shape::Ellipse, &style, measure, depth),
+        Kind::Diamond(b) => boxed(b, Shape::Diamond, &style, measure, depth),
         Kind::Line(p) => with_no_label(path(p, &style, |v, p| {
             // A line jitters by the span of its drawn vertices, the same at either precision.
             let (x0, y0, x1, y1) = vertex_box(v);
@@ -190,12 +220,72 @@ pub(crate) fn build(e: &Element, board: &dyn Lookup, measure: &dyn TextMeasure) 
         | Kind::Arrow(_)
         | Kind::Text(_) => style.drawn,
     };
-    let bounds = bounds(origin, &geometry, pad, block);
+    let bounds = bounds(origin, &geometry, pad, fill_margin(e), block);
     Built {
         origin,
         bounds,
+        fill: left_out(e, &geometry, depth),
         geometry,
     }
+}
+
+/// The key of the fill lines a build of `e` at `depth` left out of `geometry`. A fallback box
+/// stands in for the whole shape, so it left none out.
+fn left_out(e: &Element, geometry: &Geometry, depth: Depth) -> Option<FillKey> {
+    if depth == Depth::Full || geometry.fallback {
+        return None;
+    }
+    FillKey::of(e)
+}
+
+/// The size share of the fill-line margin, per unit of the box's larger side: room for the
+/// rounding of a fill cut in f32, and at any size for a zigzag's tilted rows, which bow past the
+/// roughness term.
+const FILL_SLACK: f64 = 1.0 / 8192.0;
+
+/// [`FILL_SLACK`] for a hachure or cross-hatch cut in f64: room for the cut's own rounding.
+/// Storing the lines in f32 needs next to none, as the outline they follow is held in f32 too.
+const FILL_F64_SLACK: f64 = 1.0 / 4_294_967_296.0;
+
+/// Whether a full build of `e` draws fill lines, which an outline build leaves out.
+pub(crate) fn has_fill_lines(e: &Element) -> bool {
+    FillKey::of(e).is_some()
+}
+
+/// The shape and box `e` draws fill lines in and their style: one with a hachure, cross-hatch
+/// or zigzag fill and neither side zero.
+fn line_fill(e: &Element) -> Option<(Shape, &Boxed, FillStyle)> {
+    let (shape, b) = match &e.kind {
+        Kind::Rect(b) => (Shape::Rect, b),
+        Kind::Ellipse(b) => (Shape::Ellipse, b),
+        Kind::Diamond(b) => (Shape::Diamond, b),
+        Kind::Line(_) | Kind::Freedraw(_) | Kind::Arrow(_) | Kind::Text(_) => return None,
+    };
+    let Fill::Colour { style, .. } = b.fill else {
+        return None;
+    };
+    let lines = matches!(
+        style,
+        FillStyle::Hachure | FillStyle::CrossHatch | FillStyle::Zigzag
+    );
+    (lines && b.size.w != 0 && b.size.h != 0).then_some((shape, b, style))
+}
+
+/// How far a line-filled box's fill lines may reach past its outline's op bound, beyond the
+/// half-width every outline pads by: their points' displacement plus the size share. 0 for
+/// anything else. A hachure line's bow scales with its chord, so the box's own room holds it.
+fn fill_margin(e: &Element) -> f64 {
+    let Some((_, b, style)) = line_fill(e) else {
+        return 0.0;
+    };
+    let (w, h) = (f64::from(b.size.w).abs(), f64::from(b.size.h).abs());
+    let r = adjusted_roughness(f32::from(e.stroke.roughness) / 10.0, w, h, false);
+    let share = if fills_in_double(w, h) && style != FillStyle::Zigzag {
+        FILL_F64_SLACK
+    } else {
+        FILL_SLACK
+    };
+    f64::from(MAX_RANDOMNESS_OFFSET) * f64::from(r) + w.max(h) * share
 }
 
 /// `generate` under `catch_unwind`, so a roughr bug costs one element its jitter rather than
@@ -210,19 +300,26 @@ pub(crate) fn guarded(generate: impl FnOnce() -> Geometry, w: f64, h: f64) -> Ge
 /// `g` when every op value and set origin is finite, else the plain `w` x `h` box marked as a
 /// fallback.
 pub(crate) fn checked(g: Geometry, w: f64, h: f64) -> Geometry {
-    let finite = g.rough.iter().chain(&g.outline).chain(&g.spine).all(|s| {
-        s.at.0.is_finite()
-            && s.at.1.is_finite()
-            && s.ops().all(|op| {
-                points(op)
-                    .iter()
-                    .all(|(x, y)| x.is_finite() && y.is_finite())
-            })
-    });
-    if finite { g } else { plain_box(w, h, g.label) }
+    let mut sets = g.rough.iter().chain(&g.outline).chain(&g.spine);
+    if sets.all(finite) {
+        g
+    } else {
+        plain_box(w, h, g.label)
+    }
 }
 
-#[derive(Clone, Copy)]
+/// Whether every op value of `s` and its origin are finite.
+fn finite(s: &OpSet) -> bool {
+    s.at.0.is_finite()
+        && s.at.1.is_finite()
+        && s.ops().all(|op| {
+            points(op)
+                .iter()
+                .all(|(x, y)| x.is_finite() && y.is_finite())
+        })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Shape {
     Rect,
     Ellipse,
@@ -259,7 +356,21 @@ fn text(t: &Text, measure: &dyn TextMeasure) -> Built {
             )),
             ..Geometry::default()
         },
+        fill: None,
     }
+}
+
+/// The one layout rule for a box or arrow label: its lines and block size in [`LABEL_FONT`].
+fn label_layout(text: &str, measure: &dyn TextMeasure) -> (Vec<LabelLine>, f32, f32) {
+    let world_size = f32::from(LABEL_FONT.size) / 10.0;
+    layout(text, world_size, LABEL_FONT.family, measure)
+}
+
+/// The width and height of the block a box or arrow label lays out to, in world units: the
+/// size the scene centres on the box.
+pub fn label_size(text: &str, m: &dyn TextMeasure) -> (f32, f32) {
+    let (_, w, h) = label_layout(text, m);
+    (w, h)
 }
 
 /// A box or arrow label laid out in [`LABEL_FONT`] and centred on `centre`, its corner held at
@@ -272,7 +383,7 @@ fn centred(
 ) -> Option<(Label, (f32, f32))> {
     let text = text.filter(|t| !t.is_empty())?;
     let world_size = f32::from(LABEL_FONT.size) / 10.0;
-    let (lines, w, h) = layout(text, world_size, LABEL_FONT.family, measure);
+    let (lines, w, h) = label_layout(text, measure);
     let at = (
         p.round(centre.0 - f64::from(w) / 2.0),
         p.round(centre.1 - f64::from(h) / 2.0),
@@ -293,7 +404,13 @@ fn labelled(mut g: Geometry, label: Option<(Label, (f32, f32))>) -> (Geometry, (
 
 /// A box drawn from its normalised corner: the full shape when both sides are positive, a
 /// single unfilled line when one side is zero, and a dot when both are. A label is centred.
-fn boxed(b: &Boxed, shape: Shape, style: &Style, measure: &dyn TextMeasure) -> Shaped {
+fn boxed(
+    b: &Boxed,
+    shape: Shape,
+    style: &Style,
+    measure: &dyn TextMeasure,
+    depth: Depth,
+) -> Shaped {
     let (x, y) = (f64::from(b.at.x), f64::from(b.at.y));
     let (sw, sh) = (f64::from(b.size.w), f64::from(b.size.h));
     let origin = (x.min(x + sw), y.min(y + sh));
@@ -306,8 +423,8 @@ fn boxed(b: &Boxed, shape: Shape, style: &Style, measure: &dyn TextMeasure) -> S
     };
     let p = Precision::of(local_extent([(w, h)], f64::from(style.width)));
     let geometry = match p {
-        Precision::Single => box_geometry(shape, w as f32, h as f32, fill, style),
-        Precision::Double => box_geometry(shape, w, h, fill, style),
+        Precision::Single => box_geometry(shape, w as f32, h as f32, fill, style, depth),
+        Precision::Double => box_geometry(shape, w, h, fill, style, depth),
     };
     let label = centred(b.label.as_deref(), (w / 2.0, h / 2.0), p, measure);
     let (geometry, block) = labelled(geometry, label);
@@ -321,12 +438,13 @@ fn box_geometry<F: Coord>(
     h: F,
     fill: Option<FillStyle>,
     style: &Style,
+    depth: Depth,
 ) -> Geometry {
     let zero = F::zero();
     let (wide, high): (f64, f64) = (w.into(), h.into());
     if w > zero && h > zero {
         let options = options(style, fill, wide.max(high) as f32);
-        guarded(|| full_box(shape, w, h, options), wide, high)
+        guarded(|| full_box(shape, w, h, options, depth), wide, high)
     } else if w > zero || h > zero {
         let options = options(style, None, 0.0);
         guarded(
@@ -567,17 +685,16 @@ pub(crate) fn nominal(kind: &Kind, measure: &dyn TextMeasure) -> Option<(f64, f6
 }
 
 /// A full `w` x `h` box generated in `F`: roughr's shape, or its outline around the ported
-/// hachure fill, and the plain outline.
-fn full_box<F: Coord>(shape: Shape, w: F, h: F, options: Options) -> Geometry {
+/// hachure fill (left out at [`Depth::Outline`]), and the plain outline.
+fn full_box<F: Coord>(shape: Shape, w: F, h: F, options: Options, depth: Depth) -> Geometry {
     let (zero, two) = (F::zero(), F::of(2.0));
-    let corners = [(w / two, zero), (w, h / two), (w / two, h), (zero, h / two)];
-    let diamond: Vec<Point2D<F>> = corners.iter().map(|&(x, y)| Point2D::new(x, y)).collect();
+    let diamond = diamond(w, h);
     let line_fill = matches!(
         options.fill_style,
         Some(RoughFill::Hachure | RoughFill::CrossHatch | RoughFill::ZigZag)
     );
     let rough = if line_fill && options.fill.is_some() {
-        line_filled(shape, w, h, &diamond, options)
+        line_filled(shape, w, h, &diamond, options, depth)
     } else {
         let generator = Generator::default();
         let options = Some(options);
@@ -594,10 +711,10 @@ fn full_box<F: Coord>(shape: Shape, w: F, h: F, options: Options) -> Geometry {
             let mid: f64 = (w / two).into();
             let mut ops = vec![Op::Move(mid, 0.0)];
             ops.extend(
-                corners
+                diamond
                     .iter()
                     .skip(1)
-                    .map(|&(x, y)| Op::Line(x.into(), y.into())),
+                    .map(|p| Op::Line(p.x.into(), p.y.into())),
             );
             ops.push(Op::Line(mid, 0.0));
             ops
@@ -610,33 +727,84 @@ fn full_box<F: Coord>(shape: Shape, w: F, h: F, options: Options) -> Geometry {
     }
 }
 
+/// The corners of the diamond in a `w` x `h` box, clockwise from the top.
+fn diamond<F: Coord>(w: F, h: F) -> [Point2D<F>; 4] {
+    let (zero, two) = (F::zero(), F::of(2.0));
+    [
+        Point2D::new(w / two, zero),
+        Point2D::new(w, h / two),
+        Point2D::new(w / two, h),
+        Point2D::new(zero, h / two),
+    ]
+}
+
+/// The largest box side whose fill lines are cut in f32. Past it, rounding while the lines are
+/// rotated and walked carries them visibly out of the outline.
+const FILL_SINGLE_MAX: f64 = 4096.0;
+
+/// Whether a `w` x `h` box's fill lines are cut in f64, whatever float its outline is drawn in.
+fn fills_in_double(w: f64, h: f64) -> bool {
+    w.max(h) > FILL_SINGLE_MAX
+}
+
 /// A line-filled box in the generator's set order, fill then outline. The outline is drawn first
 /// on the one random stream, as the generator does, so it matches the generator's exactly and
-/// only the fill, cut by [`hachure::fill`], differs.
+/// only the fill, cut by [`hachure::fill`], differs. At [`Depth::Outline`] the fill is skipped.
 fn line_filled<F: Coord>(
     shape: Shape,
     w: F,
     h: F,
     diamond: &[Point2D<F>],
     mut o: Options,
+    depth: Depth,
 ) -> Vec<OpSet> {
+    let (outline, polygon) = outlined(shape, w, h, diamond, &mut o);
+    let stroked = o.stroke.is_some().then_some(outline);
+    if depth == Depth::Outline {
+        return op_sets(stroked);
+    }
+    let mut sets = vec![fill_set(w, h, &polygon, &mut o)];
+    sets.extend(op_sets(stroked));
+    sets
+}
+
+/// The rough outline of a line-filled box and the polygon its fill is cut from. It advances the
+/// random stream in `o`, which [`fill_set`] must then carry on from.
+fn outlined<F: Coord>(
+    shape: Shape,
+    w: F,
+    h: F,
+    diamond: &[Point2D<F>],
+    o: &mut Options,
+) -> (RoughOpSet<F>, Vec<Point2D<F>>) {
     let (zero, two) = (F::zero(), F::of(2.0));
-    let (outline, polygon) = match shape {
+    match shape {
         Shape::Rect => {
             let corners = [(zero, zero), (w, zero), (w, h), (zero, h)];
             let polygon = corners.iter().map(|&(x, y)| Point2D::new(x, y)).collect();
-            (renderer::rectangle(zero, zero, w, h, &mut o), polygon)
+            (renderer::rectangle(zero, zero, w, h, o), polygon)
         }
         Shape::Ellipse => {
-            let params = renderer::generate_ellipse_params(w, h, &mut o);
-            let drawn = renderer::ellipse_with_params(w / two, h / two, &mut o, &params);
+            let params = renderer::generate_ellipse_params(w, h, o);
+            let drawn = renderer::ellipse_with_params(w / two, h / two, o, &params);
             (drawn.opset, drawn.estimated_points)
         }
-        Shape::Diamond => (renderer::polygon(diamond, &mut o), diamond.to_vec()),
-    };
-    let fill = hachure::fill(&polygon, &mut o);
-    let stroked = o.stroke.is_some().then_some(outline);
-    op_sets(std::iter::once(fill).chain(stroked))
+        Shape::Diamond => (renderer::polygon(diamond, o), diamond.to_vec()),
+    }
+}
+
+/// The fill lines of a `w` x `h` box cut from `polygon`, on the options its outline was drawn
+/// with. A fill cut in f64 is rounded back to `F`, so it is stored no wider than its outline.
+fn fill_set<F: Coord>(w: F, h: F, polygon: &[Point2D<F>], o: &mut Options) -> OpSet {
+    if fills_in_double(w.into(), h.into()) {
+        let wide: Vec<Point2D<f64>> = polygon
+            .iter()
+            .map(|p| Point2D::new(p.x.into(), p.y.into()))
+            .collect();
+        op_set(&hachure::fill(&wide, o), |v| F::of(v).into())
+    } else {
+        op_set(&hachure::fill(polygon, o), |v| v)
+    }
 }
 
 /// The path's world origin, its precision, and its vertices in world units local to it,
@@ -790,16 +958,22 @@ fn sets<F: Coord>(d: Drawable<F>) -> Vec<OpSet> {
 }
 
 fn op_sets<F: Coord>(sets: impl IntoIterator<Item = RoughOpSet<F>>) -> Vec<OpSet> {
-    sets.into_iter()
-        .map(|s| {
-            let kind = match s.op_set_type {
-                OpSetType::Path => SetKind::Stroke,
-                OpSetType::FillPath => SetKind::Fill,
-                OpSetType::FillSketch => SetKind::Sketch,
-            };
-            OpSet::new(kind, s.ops.iter().map(op).collect())
-        })
-        .collect()
+    sets.into_iter().map(|s| op_set(&s, |v| v)).collect()
+}
+
+/// One roughr set as an [`OpSet`], every value passed through `held`.
+fn op_set<F: Coord>(s: &RoughOpSet<F>, held: impl Fn(f64) -> f64) -> OpSet {
+    let kind = match s.op_set_type {
+        OpSetType::Path => SetKind::Stroke,
+        OpSetType::FillPath => SetKind::Fill,
+        OpSetType::FillSketch => SetKind::Sketch,
+    };
+    let ops = s.ops.iter().map(|o| match op(o) {
+        Op::Move(x, y) => Op::Move(held(x), held(y)),
+        Op::Line(x, y) => Op::Line(held(x), held(y)),
+        Op::Cubic(c) => Op::Cubic(c.map(&held)),
+    });
+    OpSet::new(kind, ops.collect())
 }
 
 /// One roughr op by its data's shape; a malformed one becomes NaN so [`checked`] rejects it.
@@ -895,14 +1069,20 @@ fn shifted(mut g: Geometry, dx: f64, dy: f64, p: Precision) -> Geometry {
     g
 }
 
-/// The world AABB of every op coordinate, padded by half the stroke width, unioned with the
-/// label's `block`.
-fn bounds(origin: (f64, f64), g: &Geometry, stroke_width: f32, block: (f32, f32)) -> Rect {
+/// The world AABB of every op coordinate outside the fill sketch, padded by half the stroke
+/// width plus `widen`, unioned with the label's `block`.
+fn bounds(
+    origin: (f64, f64),
+    g: &Geometry,
+    stroke_width: f32,
+    widen: f64,
+    block: (f32, f32),
+) -> Rect {
     let label = g.label.as_ref().map(|l| {
         let (x, y) = (origin.0 + l.at.0, origin.1 + l.at.1);
         Rect::new(x, y, x + f64::from(block.0), y + f64::from(block.1))
     });
-    let ops = ops_bounds(origin, g, stroke_width);
+    let ops = ops_bounds(origin, g, stroke_width, widen);
     match (ops, label) {
         (Some(a), Some(b)) => a.union(&b),
         (Some(r), None) | (None, Some(r)) => r,
@@ -910,9 +1090,11 @@ fn bounds(origin: (f64, f64), g: &Geometry, stroke_width: f32, block: (f32, f32)
     }
 }
 
-fn ops_bounds(origin: (f64, f64), g: &Geometry, stroke_width: f32) -> Option<Rect> {
+fn ops_bounds(origin: (f64, f64), g: &Geometry, stroke_width: f32, widen: f64) -> Option<Rect> {
     // Each set's points are local to its own origin, so place them in world space before folding.
-    let all = g.rough.iter().chain(&g.outline).flat_map(|s| {
+    // Fill lines are left out: `widen` stands in for them, so a build without them bounds the same.
+    let sets = g.rough.iter().chain(&g.outline);
+    let all = sets.filter(|s| s.kind != SetKind::Sketch).flat_map(|s| {
         let o = s.origin_in(origin);
         s.ops()
             .flat_map(points)
@@ -930,7 +1112,7 @@ fn ops_bounds(origin: (f64, f64), g: &Geometry, stroke_width: f32) -> Option<Rec
     if x0 > x1 {
         return None;
     }
-    let pad = f64::from(stroke_width) / 2.0;
+    let pad = f64::from(stroke_width) / 2.0 + widen;
     Some(Rect::new(x0 - pad, y0 - pad, x1 + pad, y1 + pad))
 }
 

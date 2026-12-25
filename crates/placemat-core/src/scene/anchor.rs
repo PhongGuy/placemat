@@ -84,6 +84,76 @@ fn radial(f: (f64, f64), ellipse: bool) -> ((f64, f64), bool) {
     (on, norm <= 1.0)
 }
 
+/// The anchors for an arrow from `from` to `to`: the midpoints of the two sides that face each
+/// other. Boxes apart on an axis face along the axis with the larger gap; touching, overlapping
+/// or nested boxes face along the larger centre offset; a tie goes horizontal, `from` leaving
+/// by its right. None for a line, arrow or freehand, or a box or text with a zero side.
+pub(crate) fn facing(from: &Kind, to: &Kind, m: &dyn TextMeasure) -> Option<(Anchor, Anchor)> {
+    let (a, b) = (Span::of(from, m)?, Span::of(to, m)?);
+    let gap = (
+        (b.low.0 - a.high.0).max(a.low.0 - b.high.0),
+        (b.low.1 - a.high.1).max(a.low.1 - b.high.1),
+    );
+    let (ca, cb) = (a.centre(), b.centre());
+    let horizontal = if gap.0 > 0.0 || gap.1 > 0.0 {
+        gap.0 >= gap.1
+    } else {
+        (cb.0 - ca.0).abs() >= (cb.1 - ca.1).abs()
+    };
+    // `from` leaves by its far side (right or bottom) when `to` lies that way, and `to` is
+    // entered by the opposite one.
+    let far = if horizontal {
+        ca.0 <= cb.0
+    } else {
+        ca.1 <= cb.1
+    };
+    Some((a.side(horizontal, far), b.side(horizontal, !far)))
+}
+
+/// A bindable shape's nominal box: its world extent, and the signs of its stored size, which
+/// set the frame anchors are fractions of.
+struct Span {
+    low: (f64, f64),
+    high: (f64, f64),
+    positive: (bool, bool),
+}
+
+impl Span {
+    /// The box of `kind`, under the guards [`snap`] applies.
+    fn of(kind: &Kind, m: &dyn TextMeasure) -> Option<Self> {
+        if matches!(kind, Kind::Line(_) | Kind::Freedraw(_) | Kind::Arrow(_)) {
+            return None;
+        }
+        let (x, y, w, h) = nominal(kind, m)?;
+        if w == 0.0 || h == 0.0 || !(w.is_finite() && h.is_finite()) {
+            return None;
+        }
+        Some(Self {
+            low: (x.min(x + w), y.min(y + h)),
+            high: (x.max(x + w), y.max(y + h)),
+            positive: (w > 0.0, h > 0.0),
+        })
+    }
+
+    fn centre(&self) -> (f64, f64) {
+        (
+            (self.low.0 + self.high.0) / 2.0,
+            (self.low.1 + self.high.1) / 2.0,
+        )
+    }
+
+    /// The midpoint of a world side: left or right when `horizontal`, else top or bottom, the
+    /// `far` one being right or bottom. A negative stored size mirrors the fraction.
+    fn side(&self, horizontal: bool, far: bool) -> Anchor {
+        let along = |positive: bool| if far == positive { 10_000 } else { 0 };
+        if horizontal {
+            Anchor::new(along(self.positive.0), 5_000)
+        } else {
+            Anchor::new(5_000, along(self.positive.1))
+        }
+    }
+}
+
 /// Per axis, whether writing `after` over `before` normalises a stored negative side.
 pub(crate) fn flips(before: &Kind, after: &Kind) -> (bool, bool) {
     let size = |k: &Kind| match k {

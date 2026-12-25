@@ -66,11 +66,8 @@ fn verify_skips_malformed_key_line() {
 #[test]
 fn verify_refuses_edited_manifest_in_one_sentence() {
     let k = TestKey::generate();
-    let got = verify_manifest(
-        b"{\"version\":\"9.0.0\"}",
-        k.sign(M).as_bytes(),
-        &[k.key_line()],
-    );
+    let sig = k.sign(M);
+    let got = verify_manifest(b"{\"version\":\"9.0.0\"}", sig.as_bytes(), &[k.key_line()]);
     assert_eq!(
         got.map_err(|e| e.to_string()),
         Err(

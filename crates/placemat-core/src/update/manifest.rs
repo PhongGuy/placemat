@@ -1,13 +1,14 @@
 //! The rules applied to a manifest whose signature has already been verified.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use semver::Version;
 use serde::Deserialize;
 
 use super::config::{refused_url, url_allowed};
 use super::notes::{NOTES_CAP, NotesAsset};
-use super::{Available, CheckError, Format, UpdateConfig, Verified};
+use super::{Available, CheckError, Format, Signed, UpdateConfig, Verified};
 
 // Unknown fields are ignored so later manifests can add to the format.
 #[derive(Deserialize)]
@@ -88,6 +89,10 @@ pub fn evaluate(
         timeouts: cfg.timeouts(),
         allow_loopback_http: cfg.allow_loopback_http(),
         notes_asset,
+        signed: Arc::new(Signed {
+            manifest: manifest.as_bytes().to_vec(),
+            signature: manifest.signature().to_vec(),
+        }),
     }))
 }
 
@@ -139,4 +144,31 @@ fn checked_notes_asset(
 fn is_sha256(s: &str) -> bool {
     let lower_hex = |c: char| c.is_ascii_digit() || ('a'..='f').contains(&c);
     s.len() == 64 && s.chars().all(lower_hex)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::evaluate;
+    use crate::update::{build_config_with, verify_manifest};
+    use base64::Engine as _;
+    use base64::engine::general_purpose::STANDARD;
+
+    #[test]
+    fn an_offer_keeps_the_signed_bytes_exactly() {
+        let sha = "0".repeat(64);
+        let m = format!(
+            r#"{{ "version":"99.0.0", "targets":{{"app-windows-x86_64":{{"url":"https://example.com/a","format":"nsis","size":3,"sha256":"{sha}"}}}}}}"#
+        );
+        let pair = minisign::KeyPair::generate_unencrypted_keypair().unwrap();
+        let key = STANDARD.encode(pair.pk.to_box().unwrap().to_string());
+        let signature = minisign::sign(None, &pair.sk, m.as_bytes(), None, None).unwrap();
+        // The trailing newline shows that the file is kept as downloaded, not as trimmed.
+        let sig = format!("{}\n", STANDARD.encode(signature.to_string()));
+        let target = Some("app-windows-x86_64");
+        let cfg = build_config_with(true, None, None, None, &key, "1.0.0", target).unwrap();
+        let verified = verify_manifest(m.as_bytes(), sig.as_bytes(), &[key]).unwrap();
+        let offer = evaluate(verified, &cfg).unwrap().unwrap();
+        assert_eq!(offer.signed.manifest, m.as_bytes());
+        assert_eq!(offer.signed.signature, sig.as_bytes());
+    }
 }

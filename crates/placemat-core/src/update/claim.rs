@@ -81,10 +81,7 @@ fn owner(name: &str) -> Owner<'_> {
     let Some((nonce, tail)) = rest.split_at_checked(NONCE_LEN) else {
         return Owner::None;
     };
-    if !nonce
-        .bytes()
-        .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-    {
+    if !is_nonce(nonce) {
         return Owner::None;
     }
     match tail {
@@ -94,7 +91,13 @@ fn owner(name: &str) -> Owner<'_> {
     }
 }
 
-fn lock_name(nonce: &str) -> String {
+/// Whether `text` is a nonce a claim could carry: 16 lowercase hex characters.
+pub(super) fn is_nonce(text: &str) -> bool {
+    text.len() == NONCE_LEN && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// The name of the lock file of the claim under `nonce`.
+pub(super) fn lock_name(nonce: &str) -> String {
     format!("{PREFIX}{nonce}{LOCK_SUFFIX}")
 }
 
@@ -160,7 +163,7 @@ fn sweep_work_dir(dir: &Path, name: &str, path: &Path) {
 }
 
 /// What probing a lock path found.
-enum Probe {
+pub(super) enum Probe {
     /// Nothing at the path: no owner is left.
     Missing,
     /// A regular file whose lock this handle now holds.
@@ -170,7 +173,7 @@ enum Probe {
 }
 
 // lstat first, so a link, FIFO or directory at a lock path is never opened or followed.
-fn probe(lock: &Path) -> Probe {
+pub(super) fn probe(lock: &Path) -> Probe {
     match std::fs::symlink_metadata(lock) {
         Err(e) if e.kind() == ErrorKind::NotFound => return Probe::Missing,
         Ok(meta) if meta.is_file() => {}

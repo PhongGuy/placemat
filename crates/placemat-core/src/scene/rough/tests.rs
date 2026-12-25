@@ -2,9 +2,11 @@
 
 use roughr::generator::Generator;
 
-use super::coord::{PRECISE_EXTENT, Precision, local_extent};
+use super::coord::{Coord, PRECISE_EXTENT, Precision, local_extent};
+use super::fill::guarded_set;
 use super::{
-    Built, Style, arrow, build, checked, guarded, hachure_gap, options, path, points, resolve, tips,
+    Built, Depth, FillKey, Style, arrow, build, checked, guarded, hachure_gap, has_fill_lines,
+    left_out, options, path, points, resolve, tips,
 };
 use crate::board::{
     Anchor, Arrow, ArrowEnd, Board, Boxed, COORD_MAX, Colour, Dash, Element, ElementId, Fill,
@@ -43,7 +45,7 @@ fn boxed(at: (i32, i32), size: (i32, i32), style: Option<FillStyle>) -> Boxed {
 }
 
 fn built(e: &Element) -> Built {
-    build(e, &Board::new(), &STUB)
+    build(e, &Board::new(), &STUB, Depth::Full)
 }
 
 fn values(g: &Geometry) -> Vec<f64> {
@@ -506,6 +508,7 @@ fn bound_ends_sit_on_their_targets_at_the_anchor() {
         &straight(bound("a", 10_000, 5_000), bound("b", 0, 5_000)),
         &board,
         &STUB,
+        Depth::Full,
     );
     assert_eq!(
         (ab.origin, ab.geometry.outline),
@@ -526,7 +529,7 @@ fn a_bound_end_stops_a_gap_short_unless_the_shaft_is_short() {
         board.insert(named(id, body)).unwrap();
     }
     let at = |e: &Element| {
-        let b = build(e, &board, &STUB);
+        let b = build(e, &board, &STUB, Depth::Full);
         (b.origin, b.geometry.outline)
     };
     // Width 2 gives a gap of 4 + 20 / 20 = 5 at each bound end.
@@ -548,7 +551,7 @@ fn a_missing_target_resolves_to_the_board_origin() {
         ArrowEnd::Free(Point::new(100, 100)),
         bound("gone", 5_000, 5_000),
     );
-    let b = build(&e, &Board::new(), &STUB);
+    let b = build(&e, &Board::new(), &STUB, Depth::Full);
     assert_eq!(
         (b.origin, b.geometry.outline),
         ((100.0, 100.0), shaft(-100.0, -100.0))
@@ -915,7 +918,7 @@ fn the_widest_arrow_a_board_holds_spans_both_extreme_corners() {
     board.insert(far("lo", -1)).unwrap();
     board.insert(far("hi", 1)).unwrap();
     let e = straight(bound("lo", 10_000, 10_000), bound("hi", 10_000, 10_000));
-    let b = build(&e, &board, &STUB);
+    let b = build(&e, &board, &STUB, Depth::Full);
     let widest = f64::from(extreme_spans()[3]);
     let inset = 5.0 / 2f64.sqrt();
     let o = -widest / 2.0 + inset;
@@ -1073,7 +1076,7 @@ fn bounds_place_each_set_at_its_own_origin() {
         ..Geometry::default()
     };
     assert_eq!(
-        super::ops_bounds((1.0, 1.0), &g, 2.0),
+        super::ops_bounds((1.0, 1.0), &g, 2.0, 0.0),
         Some(Rect::new(1000.0, 2000.0, 1012.0, 2007.0)),
         "origin + at + op, padded by half the stroke width"
     );
@@ -1095,7 +1098,7 @@ fn bounds_place_a_cubic_set_at_its_own_origin() {
         ..Geometry::default()
     };
     assert_eq!(
-        super::ops_bounds((1.0, 1.0), &g, 2.0),
+        super::ops_bounds((1.0, 1.0), &g, 2.0, 0.0),
         Some(Rect::new(500.0, -300.0, 522.0, -288.0))
     );
 }
@@ -1112,7 +1115,7 @@ fn bounds_place_an_outline_set_at_its_own_origin() {
         ..Geometry::default()
     };
     assert_eq!(
-        super::ops_bounds((1.0, 1.0), &g, 2.0),
+        super::ops_bounds((1.0, 1.0), &g, 2.0, 0.0),
         Some(Rect::new(-40.0, 70.0, -28.0, 77.0))
     );
 }
@@ -1184,6 +1187,7 @@ fn a_box_wider_than_f32_holds_keeps_its_corners_exact() {
         s,
         s,
         super::options(&flat(0.0), None, 0.0),
+        Depth::Full,
     );
     let ends: Vec<(f64, f64)> = g
         .rough
@@ -1205,7 +1209,7 @@ fn a_box_wider_than_f32_holds_keeps_its_corners_exact() {
 fn a_far_box_corner_matches_the_box_drawn_around_it() {
     let s = 16_777_216.0_f64;
     let o = super::options(&flat(1.0), None, 0.0);
-    let g = super::full_box::<f64>(super::Shape::Rect, s, s, o.clone());
+    let g = super::full_box::<f64>(super::Shape::Rect, s, s, o.clone(), Depth::Full);
     let reference = Generator::default().rectangle(-s, -s, s, s, &Some(o));
     let ours: Vec<(f64, f64)> = g
         .rough
@@ -1255,8 +1259,8 @@ fn every_box_draws_the_same_ops_in_f32_and_f64_to_within_a_hair() {
     for (name, shape) in shapes {
         for fill in fills {
             let o = super::options(&flat(1.0), fill, 200.0);
-            let narrow = super::full_box::<f32>(shape, 200.0, 100.0, o.clone());
-            let broad = super::full_box::<f64>(shape, 200.0, 100.0, o);
+            let narrow = super::full_box::<f32>(shape, 200.0, 100.0, o.clone(), Depth::Full);
+            let broad = super::full_box::<f64>(shape, 200.0, 100.0, o, Depth::Full);
             let case = format!("{name} {fill:?}");
             assert_eq!(
                 kinds(&narrow.rough),
@@ -1310,7 +1314,7 @@ fn a_far_bound_arrow_ends_exactly_where_its_tip_resolves() {
         panic!("not an arrow")
     };
     let (start, end) = tips(a, e.stroke.width, &board, &STUB);
-    let b = build(&e, &board, &STUB);
+    let b = build(&e, &board, &STUB, Depth::Full);
     assert_eq!(b.origin, start, "an arrow's origin is its start");
     let shaft_sets = b
         .geometry
@@ -1833,7 +1837,7 @@ fn an_arrow_draws_at_the_roughness_of_its_painted_span() {
     // The anchors are 54 apart, but each bound end stops 5 short, so the shaft paints 44.
     let mut e = straight(bound("a", 10_000, 5_000), bound("c", 0, 5_000));
     e.stroke.roughness = 10;
-    let b = build(&e, &board, &STUB);
+    let b = build(&e, &board, &STUB, Depth::Full);
     assert_eq!(
         (b.origin, b.geometry.outline.clone()),
         ((205.0, 50.0), shaft(44.0, 0.0))
@@ -1920,4 +1924,306 @@ fn filled_heads_keep_their_own_roughness_caps() {
             assert_eq!(got, want, "{kind:?} at roughness {r}");
         }
     }
+}
+
+#[test]
+fn has_fill_lines_says_exactly_when_a_full_build_draws_them() {
+    let styles = [
+        None,
+        Some(FillStyle::Solid),
+        Some(FillStyle::Hachure),
+        Some(FillStyle::CrossHatch),
+        Some(FillStyle::Zigzag),
+    ];
+    let sizes = [(200, 100), (-200, 100), (1, 1), (200, 0), (0, -100), (0, 0)];
+    let (mut with, mut without) = (0, 0);
+    for style in styles {
+        for size in sizes {
+            let body = boxed((5, 5), size, style);
+            for kind in [
+                Kind::Rect(body.clone()),
+                Kind::Ellipse(body.clone()),
+                Kind::Diamond(body.clone()),
+            ] {
+                let e = el(7, kind);
+                let drawn = built(&e)
+                    .geometry
+                    .rough
+                    .iter()
+                    .any(|s| s.kind == SetKind::Sketch);
+                assert_eq!(has_fill_lines(&e), drawn, "{style:?} {size:?}");
+                with += usize::from(drawn);
+                without += usize::from(!drawn);
+            }
+        }
+    }
+    // Three shapes in three line styles at the three sizes with area.
+    assert_eq!((with, without), (27, 63));
+    for e in [
+        el(7, text((0, 0), "t", 200)),
+        headed(Head::None, Head::Triangle),
+        far_path((0, 0), &[(0, 0), (500, 300)], 10, false),
+        far_path((0, 0), &[(0, 0), (500, 300)], 10, true),
+    ] {
+        assert!(!has_fill_lines(&e), "{:?}", e.kind);
+    }
+}
+
+/// The world-free op bound of `g` outside its fill lines, as `[x0, y0, x1, y1]`.
+fn outline_box(g: &Geometry) -> [f64; 4] {
+    g.rough
+        .iter()
+        .filter(|s| s.kind != SetKind::Sketch)
+        .chain(&g.outline)
+        .flat_map(OpSet::ops)
+        .flat_map(points)
+        .fold(
+            [f64::MAX, f64::MAX, f64::MIN, f64::MIN],
+            |[a, b, c, d], (x, y)| [a.min(x), b.min(y), c.max(x), d.max(y)],
+        )
+}
+
+/// The ops of `g`'s fill lines, checked to be there.
+fn sketch_ops(g: &Geometry) -> Vec<Op> {
+    let sketch = g.rough.iter().filter(|s| s.kind == SetKind::Sketch);
+    let ops: Vec<Op> = sketch.flat_map(OpSet::ops).collect();
+    assert!(!ops.is_empty(), "no fill lines");
+    ops
+}
+
+#[test]
+fn a_large_box_keeps_its_fill_lines_inside_its_outline() {
+    const SIDE: i32 = 65_000;
+    // The thinnest stroke a board draws, so half of it hides next to nothing.
+    const WIDTH: u16 = 1;
+    let half = f64::from(WIDTH) / 20.0;
+    for style in [FillStyle::Hachure, FillStyle::CrossHatch] {
+        for roughness in [0, 10] {
+            let body = boxed((0, 0), (SIDE, SIDE), Some(style));
+            for kind in [
+                Kind::Rect(body.clone()),
+                Kind::Ellipse(body.clone()),
+                Kind::Diamond(body),
+            ] {
+                let mut e = el(7919, kind);
+                (e.stroke.width, e.stroke.roughness) = (WIDTH, roughness);
+                let g = built(&e).geometry;
+                // A rough side bows far past the box and would hide a stray line, so a rectangle
+                // is held to its plain corners.
+                let [x0, y0, x1, y1] = if matches!(e.kind, Kind::Rect(_)) {
+                    [0.0, 0.0, f64::from(SIDE), f64::from(SIDE)]
+                } else {
+                    outline_box(&g)
+                };
+                let ops = sketch_ops(&g);
+                let past = ops
+                    .iter()
+                    .flat_map(|&op| points(op))
+                    .map(|(x, y)| (x0 - x).max(x - x1).max(y0 - y).max(y - y1))
+                    .fold(f64::MIN, f64::max);
+                let case = format!("{style:?} roughness {roughness} {:?}", e.kind);
+                assert!(past <= half, "{case}: a fill line reaches {past} past");
+                // A diamond's slanted sides sit inside that box, so its line ends meet them too.
+                if matches!(e.kind, Kind::Diamond(_)) {
+                    let mid = f64::from(SIDE) / 2.0;
+                    let past = ops
+                        .iter()
+                        .map(|&op| end_of(op))
+                        .map(|(x, y)| ((x - mid).abs() + (y - mid).abs() - mid) / 2f64.sqrt())
+                        .fold(f64::MIN, f64::max);
+                    assert!(past <= half, "{case}: a fill line ends {past} outside");
+                }
+            }
+        }
+    }
+}
+
+/// The fill lines of the `w` x `h` rectangle `e`, cut in `F` after its outline took its draws,
+/// each value held in f32.
+fn rect_fill_cut_in<F: Coord>(e: &Element, (w, h): (f32, f32), style: FillStyle) -> Vec<Op> {
+    let sized = Style::of(e).sized(f64::from(w), f64::from(h), false);
+    let mut o = options(&sized, Some(style), w.max(h));
+    roughr::renderer::rectangle(0.0, 0.0, w, h, &mut o);
+    let corners = [(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)];
+    let polygon: Vec<roughr::Point2D<F>> = corners
+        .iter()
+        .map(|&(x, y)| roughr::Point2D::new(F::of(f64::from(x)), F::of(f64::from(y))))
+        .collect();
+    let held = |v: f64| Precision::Single.round(v);
+    super::hachure::fill(&polygon, &mut o)
+        .ops
+        .iter()
+        .map(|o| match super::op(o) {
+            Op::Move(x, y) => Op::Move(held(x), held(y)),
+            Op::Line(x, y) => Op::Line(held(x), held(y)),
+            Op::Cubic(c) => Op::Cubic(c.map(held)),
+        })
+        .collect()
+}
+
+#[test]
+fn a_fill_is_cut_in_f32_up_to_4096_units_and_in_f64_above() {
+    for style in [FillStyle::Hachure, FillStyle::CrossHatch, FillStyle::Zigzag] {
+        for (size, double) in [
+            ((4_096, 4_096), false),
+            ((4_096, 700), false),
+            ((4_097, 4_097), true),
+            ((4_097, 700), true),
+            ((700, 4_097), true),
+        ] {
+            let e = el(7, Kind::Rect(boxed((0, 0), size, Some(style))));
+            let sides = (size.0 as f32, size.1 as f32);
+            let narrow = rect_fill_cut_in::<f32>(&e, sides, style);
+            let wide = rect_fill_cut_in::<f64>(&e, sides, style);
+            assert_ne!(narrow, wide, "{style:?} {size:?}: the two cuts agree");
+            let want = if double { wide } else { narrow };
+            let got = sketch_ops(&built(&e).geometry);
+            assert!(got == want, "{style:?} {size:?}: cut in the wrong float");
+        }
+    }
+}
+
+const LINE_STYLES: [FillStyle; 3] = [FillStyle::Hachure, FillStyle::CrossHatch, FillStyle::Zigzag];
+
+/// `e`'s fill lines as a full build draws them, in the first set.
+fn drawn_fill(e: &Element) -> Option<OpSet> {
+    let rough = built(e).geometry.rough;
+    let sketches = rough.iter().filter(|s| s.kind == SetKind::Sketch);
+    assert!(sketches.count() <= 1, "one set holds every fill line");
+    rough
+        .into_iter()
+        .next()
+        .filter(|s| s.kind == SetKind::Sketch)
+}
+
+/// The rect, ellipse and diamond of `body`.
+fn closed_shapes(body: &Boxed) -> [Kind; 3] {
+    [
+        Kind::Rect(body.clone()),
+        Kind::Ellipse(body.clone()),
+        Kind::Diamond(body.clone()),
+    ]
+}
+
+#[test]
+fn a_fill_key_builds_the_full_builds_fill_bit_for_bit() {
+    // Each side of the cut to f64 fills and of the cut to f64 outlines, small boxes whose jitter
+    // is scaled down, both signs, and the largest box a board holds.
+    let sizes = [
+        (7, 5),
+        (200, 100),
+        (-30, 260),
+        (4096, 90),
+        (4097, -90),
+        (65_500, 300),
+        (70_000, 300),
+        (M, -M),
+    ];
+    let strokes = [
+        (20, 10, Dash::Solid),
+        (1, 0, Dash::Dashed),
+        (999, 25, Dash::Dotted),
+    ];
+    let mut lines = 0;
+    for style in LINE_STYLES {
+        for size in sizes {
+            for kind in closed_shapes(&boxed((-40, 9), size, Some(style))) {
+                for (width, roughness, dash) in strokes {
+                    let mut e = el(11, kind.clone());
+                    (e.stroke.width, e.stroke.roughness, e.stroke.dash) = (width, roughness, dash);
+                    let fill = FillKey::of(&e).unwrap().build();
+                    // Not `assert_eq`, which would print both sets.
+                    assert!(
+                        fill.is_some() && fill == drawn_fill(&e),
+                        "{:?} width {width} roughness {roughness} {dash:?}",
+                        e.kind
+                    );
+                    lines += fill.map_or(0, |s| s.ops().len() / 2);
+                }
+            }
+        }
+    }
+    assert!(lines > 100_000, "only {lines} subpaths compared");
+}
+
+#[test]
+fn a_fill_key_changes_with_what_its_lines_depend_on_and_nothing_else() {
+    let base = || {
+        el(
+            7,
+            Kind::Rect(boxed((5, 5), (200, 100), Some(FillStyle::Hachure))),
+        )
+    };
+    let edited = |edit: &dyn Fn(&mut Element)| {
+        let mut e = base();
+        edit(&mut e);
+        FillKey::of(&e).unwrap()
+    };
+    fn body(e: &mut Element) -> &mut Boxed {
+        let Kind::Rect(b) = &mut e.kind else {
+            panic!("not a rect");
+        };
+        b
+    }
+    let key = FillKey::of(&base()).unwrap();
+    let same: [&dyn Fn(&mut Element); 6] = [
+        &|e| body(e).at = Point::new(-900, 77),
+        &|e| body(e).size = Size::new(-200, -100),
+        &|e| body(e).label = Some("words".to_owned()),
+        &|e| e.stroke.colour = Colour::rgb(1, 2, 3),
+        &|e| e.z = ZKey::new("a7").unwrap(),
+        &|e| {
+            body(e).fill = Fill::Colour {
+                colour: Colour::rgb(9, 9, 9),
+                style: FillStyle::Hachure,
+            }
+        },
+    ];
+    for (i, edit) in same.iter().enumerate() {
+        assert_eq!(edited(*edit), key, "edit {i} leaves the lines alone");
+    }
+    let other: [&dyn Fn(&mut Element); 9] = [
+        &|e| e.kind = Kind::Ellipse(body(e).clone()),
+        &|e| e.kind = Kind::Diamond(body(e).clone()),
+        &|e| body(e).size = Size::new(201, 100),
+        &|e| body(e).size = Size::new(200, 101),
+        &|e| {
+            body(e).fill = Fill::Colour {
+                colour: Colour::rgb(0, 0, 0),
+                style: FillStyle::CrossHatch,
+            }
+        },
+        &|e| e.stroke.width += 1,
+        &|e| e.stroke.roughness += 1,
+        &|e| e.stroke.dash = Dash::Dashed,
+        &|e| e.seed = Seed::new(8).unwrap(),
+    ];
+    for (i, edit) in other.iter().enumerate() {
+        assert_ne!(edited(*edit), key, "edit {i} redraws the lines");
+    }
+}
+
+#[test]
+fn a_fill_that_panics_or_is_not_finite_builds_nothing() {
+    let lines = |x: f64| OpSet::new(SetKind::Sketch, vec![Op::Move(x, 0.0), Op::Line(1.0, 1.0)]);
+    assert_eq!(guarded_set(|| lines(3.0)), Some(lines(3.0)));
+    assert_eq!(guarded_set(|| panic!("a roughr bug")), None);
+    assert_eq!(guarded_set(|| lines(f64::NAN)), None);
+    assert_eq!(guarded_set(|| lines(f64::INFINITY)), None);
+}
+
+#[test]
+fn a_fallback_box_left_no_fill_out_though_its_key_still_builds_lines() {
+    let e = el(
+        7,
+        Kind::Rect(boxed((0, 0), (200, 100), Some(FillStyle::Hachure))),
+    );
+    let key = FillKey::of(&e).unwrap();
+    assert!(key.build().is_some());
+    let drawn = build(&e, &Board::new(), &STUB, Depth::Outline).geometry;
+    let fallback = guarded(|| panic!("a roughr bug"), 200.0, 100.0);
+    assert!(fallback.fallback);
+    assert_eq!(left_out(&e, &drawn, Depth::Outline), Some(key));
+    assert_eq!(left_out(&e, &fallback, Depth::Outline), None);
+    assert_eq!(left_out(&e, &drawn, Depth::Full), None);
 }

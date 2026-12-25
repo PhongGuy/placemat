@@ -1,0 +1,48 @@
+[package]
+name = "placemat-mcp"
+version.workspace = true
+description = "The Placemat MCP server: serves the boards in one folder to an AI client"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+autotests = false
+
+[lints]
+workspace = true
+
+[dependencies]
+base64.workspace = true
+futures-util.workspace = true
+getrandom.workspace = true
+hex.workspace = true
+placemat-core = { path = "../placemat-core" }
+rmcp.workspace = true
+schemars.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["rt", "sync", "time", "macros"] }
+tokio-util.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+rustix.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+winapi-util.workspace = true
+windows-sys.workspace = true
+
+[[test]]
+name = "integration"
+path = "tests/main.rs"
+
+[dev-dependencies]
+resvg.workspace = true
+rmcp = { workspace = true, features = ["client"] }
+tempfile.workspace = true
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "io-util", "time"] }
+
+# The reparse-tag fixture in the Windows unit tests.
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { workspace = true, features = ["Win32_System_Ioctl", "Win32_System_SystemServices"] }

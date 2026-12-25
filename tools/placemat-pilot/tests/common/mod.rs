@@ -2,6 +2,7 @@
 //! plus helpers that read the element tree.
 #![allow(dead_code)]
 
+pub mod dirty;
 pub mod text;
 
 #[path = "../../../../crates/placemat-app/tests/refusals.rs"]

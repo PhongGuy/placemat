@@ -1,8 +1,8 @@
 //! Choosing the shape an arrow end binds to.
 
 use super::Document;
-use crate::board::{Anchor, ArrowEnd, Element, ElementId, Kind};
-use crate::scene::anchor::snap;
+use crate::board::{Anchor, ArrowEnd, Boxed, Element, ElementId, Kind, Point, Size};
+use crate::scene::anchor::{facing, snap};
 use crate::scene::{Rect, TextMeasure};
 
 /// How near, in screen pixels, an outline must be for an arrow end to bind to it.
@@ -29,6 +29,26 @@ pub fn bind_target(
             (s.distance <= reach).then(|| (v.id.clone(), s.anchor))
         })
         .last()
+}
+
+/// The anchors for an arrow from `from` to `to`: the midpoints of the two sides that face each
+/// other, as the fractions `ArrowEnd::Bound` stores. `None` when either element cannot be bound
+/// to (a line, arrow or freehand stroke) or has a zero side (an empty text included).
+pub fn facing_anchors(
+    from: &Element,
+    to: &Element,
+    m: &dyn TextMeasure,
+) -> Option<(Anchor, Anchor)> {
+    facing(&from.kind, &to.kind, m)
+}
+
+/// The anchor for an arrow between `target` and the free point `at`: the midpoint of the side
+/// of `target` that faces `at`. `None` as in [`facing_anchors`].
+pub fn facing_anchor(target: &Element, at: Point, m: &dyn TextMeasure) -> Option<Anchor> {
+    // The point stands in as a unit box. The target goes first because `facing` breaks a tie
+    // toward the first shape's right side.
+    let point = Kind::Rect(Boxed::new(at, Size::new(1, 1)));
+    facing(&target.kind, &point, m).map(|(anchor, _)| anchor)
 }
 
 /// Whether every bound end of `e` passes [`end_bindable`] against its other end. Anything

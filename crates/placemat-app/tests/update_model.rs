@@ -350,3 +350,47 @@ fn a_check_that_is_not_taken_reports_false() {
         assert_eq!(format!("{:?}", m.notice()), before, "{name} notice moved");
     }
 }
+
+/// A model whose 1.2.0 download for `kind`, packaged as `format`, is staged.
+fn staged_as(kind: InstallKind, format: Format) -> Model {
+    let mut m = Model::new(kind);
+    m.checked(found("1.2.0", format));
+    assert!(m.start_download().is_some(), "the kind accepts its format");
+    m.downloaded(Ok("staged"));
+    m
+}
+
+#[test]
+fn a_windows_install_waits_for_the_last_window() {
+    let m = staged_as(InstallKind::WindowsNsis, Format::Nsis);
+    assert_eq!(m.notice(), Some(Notice::ReadyAtLast("1.2.0")));
+    let m = staged_as(appimage(), Format::AppImage);
+    assert_eq!(m.notice(), Some(Notice::Ready("1.2.0")));
+}
+
+#[test]
+fn a_refused_restart_says_so_and_leaves_the_update_armed_without_a_relaunch() {
+    let mut m = staged_as(InstallKind::WindowsNsis, Format::Nsis);
+    m.others_open(true);
+    assert_eq!(m.notice(), Some(Notice::OthersOpen("1.2.0")));
+    assert!(m.is_ready());
+    let armed = m.take_armed().unwrap();
+    assert!(!armed.restart);
+    assert!(!m.is_ready());
+}
+
+#[test]
+fn others_open_means_nothing_without_a_staged_update() {
+    let mut m = Model::new(InstallKind::WindowsNsis);
+    m.others_open(true);
+    assert!(!m.is_ready());
+    assert_eq!(m.notice(), None);
+}
+
+#[test]
+fn a_look_that_finds_no_other_window_ends_the_refusal() {
+    let mut m = staged_as(InstallKind::WindowsNsis, Format::Nsis);
+    m.others_open(true);
+    m.others_open(false);
+    assert_eq!(m.notice(), Some(Notice::ReadyAtLast("1.2.0")));
+}

@@ -26,8 +26,15 @@ rust-embed = { version = "=8.14.0", features = ["debug-embed"] }
 # Same version gpui links, so `RgbaImage` is the type `WindowOptions.icon` takes.
 image = { version = "=0.25.10", default-features = false, features = ["png", "gif", "jpeg", "webp", "bmp"] }
 
+[target.'cfg(windows)'.dependencies]
+sysinfo.workspace = true
+
 [dev-dependencies]
+base64.workspace = true
 gpui-kit = { workspace = true, features = ["test-support"] }
+hex.workspace = true
+minisign.workspace = true
+sha2.workspace = true
 tempfile.workspace = true
 ttf-parser.workspace = true
 object = { version = "=0.41.0", default-features = false, features = ["read_core", "pe", "std"] }
@@ -63,6 +70,25 @@ desktopTemplate = "packaging/placemat.desktop"
 [package.metadata.packager.nsis]
 # Rendered before `Section Install`, so it runs before any file is written.
 preinstallSection = '''
+; An update must never end a window that holds work, and the template's own check ends every
+; one. So wait for the quitting window with the same lookup, then ask; nothing is written yet.
+Section PlacematWaitForWindows
+  StrCpy $1 0
+  placemat_look:
+  nsis_tauri_utils::FindProcess "${MAINBINARYNAME}.exe"
+  Pop $0
+  ${If} $0 = 0
+    ${If} $1 < 40
+      IntOp $1 $1 + 1
+      Sleep 250
+      Goto placemat_look
+    ${EndIf}
+    MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "Placemat is still open. Save your boards and close every Placemat window, then choose Retry. If you see none, someone else signed in to this computer may have one open." /SD IDCANCEL IDRETRY placemat_look
+    SetErrorLevel 2
+    Quit
+  ${EndIf}
+SectionEnd
+
 ; v0.2.0 kept its GUI at placemat.exe, and that process may still be exiting when this
 ; installer writes the command line to the same name. A locked file is moved aside, never
 ; deleted in place, and the next update sweeps it.
@@ -77,6 +103,31 @@ Section PlacematMoveOldGui
       FileClose $0
     ${EndIf}
   ${EndIf}
+  ClearErrors
+SectionEnd
+
+; The uninstaller has the same check, so it gets the same wait.
+Section un.PlacematWaitForWindows
+  StrCpy $1 0
+  placemat_look:
+  nsis_tauri_utils::FindProcess "${MAINBINARYNAME}.exe"
+  Pop $0
+  ${If} $0 = 0
+    ${If} $1 < 40
+      IntOp $1 $1 + 1
+      Sleep 250
+      Goto placemat_look
+    ${EndIf}
+    MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "Placemat is still open. Save your boards and close every Placemat window, then choose Retry. If you see none, someone else signed in to this computer may have one open." /SD IDCANCEL IDRETRY placemat_look
+    SetErrorLevel 2
+    Quit
+  ${EndIf}
+SectionEnd
+
+; NSIS runs an "un." section when uninstalling. This one is defined before the template's own
+; Uninstall section, so the moved file is gone when that one removes the empty folder.
+Section un.PlacematSweepOldGui
+  Delete "$INSTDIR\placemat.exe.old"
   ClearErrors
 SectionEnd
 '''

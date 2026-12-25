@@ -10,6 +10,7 @@
 )]
 
 use std::ffi::{OsStr, OsString};
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::time::{Duration, Instant};
@@ -37,6 +38,10 @@ fn stand_in(record: &OsStr) -> ! {
         arg0.as_encoded_bytes(),
     )
     .unwrap();
+    // An app may log to streams that lead nowhere: a write there may fail, but must neither end
+    // the process nor reach the caller.
+    let _ = writeln!(std::io::stdout(), "stand-in stdout");
+    let _ = writeln!(std::io::stderr(), "stand-in stderr");
     let mut bytes = Vec::new();
     for arg in std::env::args_os().skip(1) {
         bytes.extend_from_slice(arg.as_encoded_bytes());
@@ -230,7 +235,7 @@ fn usage_errors_exit_2() {
         &["open", "a.board", "b.board"],
         &["completions"],
         &["completions", "tcsh"],
-        &["completions", "powershell"],
+        &["completions", "pwsh"],
         &["export"],
     ];
     for row in rows {
@@ -249,7 +254,7 @@ fn usage_errors_exit_2() {
 
 fn words_kept_for_later_exit_2() {
     let install = Install::new(true);
-    for word in ["mcp", "update"] {
+    for word in ["update"] {
         for rest in [&[][..], &["--help"], &["x", "-y"]] {
             let mut line = vec![word];
             line.extend_from_slice(rest);
@@ -283,6 +288,7 @@ fn completions_prints_a_script_and_starts_nothing() {
     let heads = [
         ("bash", "# bash completion for placemat"),
         ("fish", "# fish completion for placemat"),
+        ("powershell", "# PowerShell completion for placemat"),
         ("zsh", "#compdef placemat\n"),
     ];
     for (shell, head) in heads {
@@ -495,8 +501,8 @@ fn stop(pid: &str) {
     );
 }
 
-// Null streams here, never `output()`: on Windows the app still inherits a caller's pipes
-// (#348). The app is the stand-in, asleep for a minute, and is stopped at the end.
+// Null streams here, so this holds whatever the app inherits; the captured case is the next
+// check. The app is the stand-in, asleep for a minute, and is stopped at the end.
 fn the_cli_returns_while_the_app_runs() {
     use std::process::Stdio;
     let install = Install::new(true);
@@ -537,22 +543,30 @@ fn the_cli_returns_while_the_app_runs() {
     assert_eq!(group, pid, "the app shares the caller's process group");
 }
 
-// With the app's streams closed to the terminal, a caller that captures the command line's
-// output is not held by the app. Windows waits for #348.
-#[cfg(unix)]
+// A caller that captures the command line's output is not held by the app. An app that held the
+// pipe would keep `output()` waiting until its minute was over, so finding it alive is the proof.
 fn captured_output_does_not_wait_for_the_app() {
     let install = Install::new(true);
-    install.board("a.board");
-    let began = Instant::now();
+    let want = install.board("a.board");
     let out = install
         .command(&install.cli, &os(&["a.board"]))
         .env(LINGER, "60000")
         .output()
         .unwrap();
-    let took = began.elapsed();
-    stop(&stand_in_pid(&install));
+    // The command line may return before the app has written its pid.
+    let recorded = install.recorded(STARTED);
+    let pid = stand_in_pid(&install);
+    let alive = is_alive(&pid);
+    if alive {
+        stop(&pid);
+    }
+    assert!(alive, "the caller was held until the app exited");
+    assert_eq!(recorded, Some(want), "the app did not start as asked");
     assert_eq!(out.status.code(), Some(0), "{out:?}");
-    assert!(took < Duration::from_secs(20), "held for {took:?}");
+    assert!(
+        out.stdout.is_empty() && out.stderr.is_empty(),
+        "the app wrote to the caller: {out:?}"
+    );
 }
 
 type Check = (&'static str, fn());
@@ -653,7 +667,6 @@ fn checks() -> Vec<Check> {
             "the_cli_returns_while_the_app_runs",
             the_cli_returns_while_the_app_runs,
         ),
-        #[cfg(unix)]
         (
             "captured_output_does_not_wait_for_the_app",
             captured_output_does_not_wait_for_the_app,

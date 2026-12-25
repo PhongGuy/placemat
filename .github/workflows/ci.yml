@@ -26,8 +26,8 @@ env:
   LINUX_BUILD_DEPS: pkg-config libfontconfig-dev libfreetype-dev libwayland-dev libx11-xcb-dev libxkbcommon-x11-dev libvulkan1 libegl1
   # The mingw C compiler that ring needs for the gate's Windows cross-check.
   WINDOWS_CROSS_DEPS: gcc-mingw-w64-x86-64
-  # The shells the completion tests drive, bash being on the runner already; dash and
-  # shellcheck are for the AppRun suite.
+  # The shells the completion tests drive, bash and PowerShell being on the runner already;
+  # dash and shellcheck are for the AppRun suite.
   SHELL_TEST_DEPS: zsh fish dash shellcheck
 
 jobs:
@@ -51,6 +51,8 @@ jobs:
         id: apt-plan
         timeout-minutes: 5
         run: |
+          # The runner's Microsoft source has failed with 403; nothing here needs it.
+          { grep -rlZ 'packages.microsoft.com' /etc/apt/sources.list.d || true; } | xargs -0r sudo rm -f
           sudo apt-get update
           prefix="apt-debs-$ImageOS-$RUNNER_ARCH-"
           plan=$(apt-get install -s --no-install-recommends $LINUX_BUILD_DEPS $WINDOWS_CROSS_DEPS $SHELL_TEST_DEPS | { grep '^Inst ' || true; } | sha256sum | cut -c1-16)
@@ -122,6 +124,16 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Clippy
         run: cargo clippy --workspace --all-targets --all-features --locked -- -Dwarnings
+      # The server opens beneath a handle through openat, which macOS answers differently from
+      # Linux, so its tests and those of `placemat mcp` run here too.
+      - name: MCP server tests
+        run: cargo test --locked -p placemat-mcp --no-fail-fast
+      - name: placemat mcp tests
+        run: cargo test --locked -p placemat-cli --test integration --no-fail-fast -- mcp_
+      # zsh is the shell macOS starts with, and its pty and the stock bash 3.2 differ from Linux.
+      # The stock bash is too old to be required, so PowerShell is asked for by name.
+      - name: Shell completion tests
+        run: command -v pwsh && cargo test --locked -p placemat-cli --test integration --no-fail-fast -- completions
 
   windows:
     runs-on: windows-latest
@@ -144,8 +156,11 @@ jobs:
       # Clippy fetched only this host's crates; the xtask graph test reads every target's offline.
       - name: Fetch every target's crates
         run: cargo fetch --locked
-      # The pilot host is its own workspace and is not run here.
+      # The pilot host is its own workspace and is not run here. The completion tests need
+      # Windows PowerShell and PowerShell 7, and fail here if either is missing.
       - name: Tests
+        env:
+          PLACEMAT_REQUIRE_SHELLS: "1"
         run: cargo test --locked --workspace --no-fail-fast
 
   pilot:
@@ -173,6 +188,8 @@ jobs:
         id: apt-plan
         timeout-minutes: 5
         run: |
+          # The runner's Microsoft source has failed with 403; nothing here needs it.
+          { grep -rlZ 'packages.microsoft.com' /etc/apt/sources.list.d || true; } | xargs -0r sudo rm -f
           sudo apt-get update
           prefix="apt-debs-$ImageOS-$RUNNER_ARCH-"
           plan=$(apt-get install -s --no-install-recommends $LINUX_BUILD_DEPS mesa-vulkan-drivers | { grep '^Inst ' || true; } | sha256sum | cut -c1-16)
@@ -224,11 +241,11 @@ jobs:
         run: |
           ls /usr/share/vulkan/icd.d/
           test -n "$(find /usr/share/vulkan/icd.d -name 'lvp_icd*.json' | head -n 1)"
-      # gpui-pilot v0.16.2 (gpui-kit 1.0.0), pinned to the tag's commit; rust-cache keeps ~/.cargo/bin.
+      # gpui-pilot v0.17.0 (gpui-kit 1.1.0), pinned to the tag's commit; rust-cache keeps ~/.cargo/bin.
       - name: Install gpui-pilot
         run: >-
           cargo install --locked gpui-pilot
           --git https://github.com/PhongGuy/gpui-pilot
-          --rev bdc1e68ed765e275688f6ebf2b3bf788f47f7edd
+          --rev 9620fed25feb3a1064466b81f615b1e2cfb5bc03
       - name: Pilot scenarios
         run: make LOCKED=--locked pilot-check-ci

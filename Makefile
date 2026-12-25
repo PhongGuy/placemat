@@ -55,6 +55,7 @@ pilot-check-ci:
 	$(CARGO) fmt --check $(PILOT)
 	$(CARGO) clippy $(LOCKED) $(PILOT) --all-targets -- -Dwarnings
 	$(CARGO) build $(LOCKED) -p placemat-app --bin placemat-app --profile timing
+	$(CARGO) build $(LOCKED) -p placemat-cli --bin placemat
 	env -u WAYLAND_DISPLAY -u DISPLAY $(CARGO) test $(LOCKED) $(PILOT) -- --show-output
 
 pilot-check: pilot-check-ci
@@ -107,4 +108,4 @@ workflows-lint:
 # mingw's windres, so CI's Windows job, which runs on every push and pull request, compiles and
 # tests them. Needs the x86_64-pc-windows-gnu target and a mingw C compiler for ring.
 windows-check:
-	$(CARGO) clippy $(LOCKED) -p placemat-core -p placemat-cli --all-targets --all-features --target x86_64-pc-windows-gnu -- -Dwarnings
+	$(CARGO) clippy $(LOCKED) -p placemat-core -p placemat-cli -p placemat-mcp --all-targets --all-features --target x86_64-pc-windows-gnu -- -Dwarnings

@@ -236,7 +236,7 @@ pub enum Appearance {
 }
 
 /// A stroke's dash pattern.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Dash {
     /// A continuous line.
@@ -274,7 +274,7 @@ impl Default for Stroke {
 }
 
 /// The pattern a fill is drawn with.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum FillStyle {
     /// Parallel diagonal strokes.

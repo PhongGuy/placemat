@@ -925,10 +925,13 @@ impl MainView {
                 .label(which.label())
                 .text_color(fg);
             let click: fn(&mut App) = match which {
-                // Restarting quits, so it asks about unsaved changes first.
+                // Restarting quits, so it asks about unsaved changes first, but not when other
+                // windows would refuse it anyway.
                 NoticeButton::Restart => {
                     return button.on_click(cx.listener(|view, _, window, cx| {
-                        view.guard(Then::Restart, window, cx);
+                        if updates::may_restart(cx) {
+                            view.guard(Then::Restart, window, cx);
+                        }
                     }));
                 }
                 NoticeButton::Install | NoticeButton::Retry => updates::start_install,
@@ -1037,8 +1040,8 @@ impl MainView {
         Some(row.test_support().into_any_element())
     }
 
-    /// Asks the PNG render in flight to stop at its next batch; the banner says so until the
-    /// worker returns. Does nothing unless a cancellable export is writing.
+    /// Asks the PNG render in flight to stop before its next element; the banner says so until
+    /// the worker returns. Does nothing unless a cancellable export is writing.
     fn cancel_export(&mut self, cx: &mut Context<Self>) {
         let Some(Exporting::Writing {
             cancel: Some(flag), ..

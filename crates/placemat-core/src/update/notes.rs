@@ -460,7 +460,7 @@ fn notes_transport(e: ureq::Error) -> NotesError {
 #[cfg(test)]
 mod tests {
     use super::{NOTES_CAP, NotesAsset, clean, release_notes};
-    use crate::update::{Available, Format, NotesError, Timeouts};
+    use crate::update::{Available, Format, NotesError, Signed, Timeouts};
     use std::net::TcpListener;
     use std::time::Duration;
 
@@ -552,6 +552,7 @@ mod tests {
                 size,
                 sha256: "0".repeat(64),
             })),
+            signed: Signed::empty(),
         }
     }
 

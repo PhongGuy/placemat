@@ -1,28 +1,33 @@
-//! The completion scripts: the words each one holds, and what bash, zsh and fish offer once
-//! they have loaded theirs.
+//! The completion scripts: the words each one holds, and what bash, zsh, fish and
+//! PowerShell offer once they have loaded theirs.
+
+mod powershell;
+mod shared;
 
 use clap::{CommandFactory as _, ValueEnum as _};
 use placemat_cli::{Cli, Shell, completion_script};
 
 /// The subcommands kept for a later version; no script may offer them.
-const HIDDEN: [&str; 2] = ["mcp", "update"];
+const HIDDEN: [&str; 1] = ["update"];
 
 /// What a script offers after a subcommand word.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Slot {
     Board,
+    Folder,
     Path,
     Shell,
     Subcommands,
 }
 
-/// The slot each visible subcommand has in the three scripts. A new subcommand gets a row
+/// The slot each visible subcommand has in the scripts. A new subcommand gets a row
 /// here and an arm in every script, or `every_visible_subcommand_has_a_slot` fails.
 fn slot(word: &str) -> Option<Slot> {
     match word {
         "open" => Some(Slot::Path),
         "completions" => Some(Slot::Shell),
         "export" => Some(Slot::Board),
+        "mcp" => Some(Slot::Folder),
         "help" => Some(Slot::Subcommands),
         _ => None,
     }
@@ -56,9 +61,9 @@ fn words(text: &str) -> Vec<&str> {
 }
 
 #[test]
-fn there_is_a_script_for_bash_fish_and_zsh() {
-    assert_eq!(shell_names(), ["bash", "fish", "zsh"]);
-    assert_eq!(visible(), ["open", "completions", "export", "help"]);
+fn there_is_a_script_for_bash_fish_powershell_and_zsh() {
+    assert_eq!(shell_names(), ["bash", "fish", "powershell", "zsh"]);
+    assert_eq!(visible(), ["open", "completions", "export", "mcp", "help"]);
 }
 
 #[test]
@@ -92,6 +97,14 @@ fn every_script_is_filled_in_and_ends_each_line_with_a_line_feed() {
     }
 }
 
+// Windows PowerShell 5.1 reads a file with no byte order mark in the machine's own code page.
+#[test]
+fn the_powershell_script_is_ascii() {
+    let text = completion_script(Shell::Powershell);
+    let other: Vec<char> = text.chars().filter(|c| !c.is_ascii()).collect();
+    assert!(other.is_empty(), "{other:?}");
+}
+
 #[test]
 fn every_visible_subcommand_has_a_slot() {
     for word in visible() {
@@ -100,6 +113,7 @@ fn every_visible_subcommand_has_a_slot() {
         });
         let state = match kind {
             Slot::Board => "board",
+            Slot::Folder => "root",
             Slot::Path => "path",
             Slot::Shell => "shell",
             Slot::Subcommands => "topic",
@@ -110,6 +124,10 @@ fn every_visible_subcommand_has_a_slot() {
             (
                 Shell::Fish,
                 format!("case top:{word}\n                set slot {state}\n"),
+            ),
+            (
+                Shell::Powershell,
+                format!("'top:{word}' {{ $slot = '{state}' }}\n"),
             ),
         ];
         for (shell, arm) in arms {
@@ -124,69 +142,14 @@ fn every_visible_subcommand_has_a_slot() {
 #[cfg(unix)]
 mod driven {
     use std::ffi::OsStr;
-    use std::io::Write as _;
     use std::path::{Path, PathBuf};
     use std::process::{Command, Stdio};
-    use std::time::{Duration, Instant};
 
     use placemat_cli::{Shell, completion_script};
 
-    const WORDS: [&str; 4] = ["open", "completions", "export", "help"];
-    const PATHS: [&str; 6] = [
-        "alpha.board",
-        "other.board",
-        "my board.board",
-        "-odd.board",
-        "sub",
-        "old",
-    ];
-    const EXPORT_FLAGS: [&str; 7] = [
-        "-f", "--format", "-o", "--output", "--scale", "-h", "--help",
-    ];
-
-    /// A line up to the cursor and exactly what must be offered there.
-    type Row = (&'static str, Vec<&'static str>);
-
-    /// The rows every shell must meet, however it is driven.
-    fn rows() -> Vec<Row> {
-        let everything = WORDS.iter().chain(&PATHS).copied().collect();
-        vec![
-            ("placemat ", everything),
-            ("placemat o", vec!["open", "other.board", "old"]),
-            ("placemat open ", PATHS.to_vec()),
-            ("placemat open -- ", PATHS.to_vec()),
-            ("placemat -- ", PATHS.to_vec()),
-            ("placemat completions ", vec!["bash", "fish", "zsh"]),
-            ("placemat completions bash ", vec![]),
-            ("placemat a.board ", vec![]),
-            ("placemat open alpha.board ", vec![]),
-            ("placemat -", vec!["-h", "--help", "-V", "--version"]),
-            ("placemat open -", vec!["-h", "--help"]),
-            ("placemat completions -", vec!["-h", "--help"]),
-            ("placemat help ", WORDS.to_vec()),
-            ("placemat help open ", vec![]),
-            ("placemat open -- -", vec!["-odd.board"]),
-            ("placemat open my", vec!["my board.board"]),
-            ("placemat open n", vec![]),
-            ("placemat open sub/", vec!["deep.board"]),
-            ("placemat export ", PATHS.to_vec()),
-            ("placemat export -", EXPORT_FLAGS.to_vec()),
-            ("placemat export alpha.board ", vec![]),
-            ("placemat export alpha.board -", EXPORT_FLAGS.to_vec()),
-            ("placemat export alpha.board -f ", vec!["svg", "png"]),
-            ("placemat export -f png ", PATHS.to_vec()),
-            ("placemat export -f png alpha.board ", vec![]),
-            (
-                "placemat export alpha.board -o ",
-                vec!["shot.svg", "shot.png", "sub", "old"],
-            ),
-            ("placemat export alpha.board --scale ", vec!["1", "2"]),
-            ("placemat export --format=png ", PATHS.to_vec()),
-            ("placemat export -- -", vec!["-odd.board"]),
-            // bash cuts `a=b.board` into three words; it is one board all the same.
-            ("placemat export a=b.board -f ", vec!["svg", "png"]),
-        ]
-    }
+    use super::shared::{
+        PATHS, Row, WORDS, finish, fixture, on_path, rows, shell_or_skip, skip, support,
+    };
 
     /// Rows whose last word is quoted; only a shell that reads the line itself can take them.
     fn quoted_rows() -> Vec<Row> {
@@ -265,60 +228,32 @@ mod driven {
         ]
     }
 
-    fn support(name: &str) -> PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/shell")
-            .join(name)
-    }
-
-    /// A directory with boards, files that are not boards, and folders, plus a `home` that
-    /// stands in for the user's so no real configuration is read or written.
-    fn fixture() -> tempfile::TempDir {
-        let dir = tempfile::tempdir().unwrap();
-        let work = dir.path().join("work");
-        for folder in ["work/sub", "work/old", "home"] {
-            std::fs::create_dir_all(dir.path().join(folder)).unwrap();
-        }
-        for file in [
-            "alpha.board",
-            "other.board",
-            "my board.board",
-            "-odd.board",
-            "notes.txt",
-            "omit.txt",
-            "sub/deep.board",
-            "sub/x.txt",
-            "shot.svg",
-            "shot.png",
-        ] {
-            std::fs::write(work.join(file), "").unwrap();
-        }
-        dir
-    }
-
-    fn on_path(name: &str) -> Option<PathBuf> {
-        let path = std::env::var_os("PATH")?;
-        std::env::split_paths(&path)
-            .map(|dir| dir.join(name))
-            .find(|file| file.is_file())
-    }
-
-    /// The shell's path, or `None` after a printed line when it is not installed. With
-    /// `PLACEMAT_REQUIRE_SHELLS=1` a missing shell fails the test instead.
-    fn shell_or_skip(test: &str, name: &str) -> Option<PathBuf> {
-        let found = on_path(name);
-        if found.is_none() {
-            let required = std::env::var_os("PLACEMAT_REQUIRE_SHELLS").is_some_and(|v| v == "1");
-            assert!(
-                !required,
-                "{name} is not on PATH and PLACEMAT_REQUIRE_SHELLS=1"
+    /// The path of a bash the script supports, or `None` after a printed line. macOS ships
+    /// bash 3.2, where the script registers nothing and there is no answer to compare.
+    fn bash4_or_skip(test: &str) -> Option<PathBuf> {
+        let bash = on_path("bash").expect("bash is on PATH on every unix this suite runs on");
+        let asked = Command::new(&bash)
+            .args([
+                "--norc",
+                "--noprofile",
+                "-c",
+                "echo \"${BASH_VERSINFO[0]}\"",
+            ])
+            .output()
+            .unwrap();
+        let major: u32 = String::from_utf8(asked.stdout)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        if major < 4 {
+            skip(
+                test,
+                &format!("bash on PATH is version {major}, not 4 or newer"),
             );
-            // Written past the test harness's capture, so a skip shows in every log.
-            let line =
-                format!("\nSKIPPED {test}: {name} is not on PATH, so this shell was not driven\n");
-            std::io::stderr().write_all(line.as_bytes()).unwrap();
+            return None;
         }
-        found
+        Some(bash)
     }
 
     /// `program` in the fixture's `work` folder with nothing of the user's environment but
@@ -340,31 +275,6 @@ mod driven {
             .env("OUT", dir.join("out"))
             .stdin(Stdio::null());
         command
-    }
-
-    /// Runs `command` to its end and returns what it printed. A run that outlasts the limit
-    /// is stopped and fails, so a shell that waits for input cannot hang the suite.
-    fn finish(mut command: Command, dir: &Path) -> String {
-        let (out, err) = (dir.join("stdout"), dir.join("stderr"));
-        command
-            .stdout(std::fs::File::create(&out).unwrap())
-            .stderr(std::fs::File::create(&err).unwrap());
-        let mut child = command.spawn().unwrap();
-        let started = Instant::now();
-        let status = loop {
-            if let Some(status) = child.try_wait().unwrap() {
-                break status;
-            }
-            if started.elapsed() > Duration::from_secs(60) {
-                child.kill().unwrap();
-                child.wait().unwrap();
-                panic!("{command:?} did not end within a minute");
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        };
-        let err = std::fs::read_to_string(&err).unwrap();
-        assert!(status.success(), "{command:?}: {status}\n{err}");
-        std::fs::read_to_string(&out).unwrap()
     }
 
     /// The candidates of each row and the line it left, from text that ends every row with
@@ -444,8 +354,10 @@ mod driven {
 
     /// What bash's function answers for every row when it is called the way bash calls it,
     /// with `separator` as the shell's `IFS` when one is given.
-    fn called(separator: Option<&str>) {
-        let bash = on_path("bash").expect("bash is on PATH on every unix this suite runs on");
+    fn called(test: &str, separator: Option<&str>) {
+        let Some(bash) = bash4_or_skip(test) else {
+            return;
+        };
         let dir = fixture();
         let script = dir.path().join("placemat.bash");
         std::fs::write(&script, completion_script(Shell::Bash)).unwrap();
@@ -506,16 +418,19 @@ mod driven {
 
     #[test]
     fn bash_answers_every_row_when_its_function_is_called() {
-        called(None);
+        called("bash_answers_every_row_when_its_function_is_called", None);
     }
 
     #[test]
     fn bash_answers_every_row_whatever_the_field_separator() {
-        called(Some(":"));
+        called(
+            "bash_answers_every_row_whatever_the_field_separator",
+            Some(":"),
+        );
     }
 
     // macOS ships bash 3.2, which has neither builtin the script needs. Switching one off
-    // stands in for it: a bash major version cannot be faked.
+    // stands in for it on a newer bash; on macOS this runs in 3.2 itself.
     #[test]
     fn bash_without_mapfile_registers_nothing_and_says_nothing() {
         let bash = on_path("bash").expect("bash is on PATH on every unix this suite runs on");
@@ -539,7 +454,8 @@ mod driven {
     #[test]
     fn bash_answers_every_row_at_a_real_tab() {
         let test = "bash_answers_every_row_at_a_real_tab";
-        let Some(zsh) = shell_or_skip(test, "zsh") else {
+        // zsh types the rows; the bash it types into is the one on PATH.
+        let (Some(zsh), Some(_)) = (shell_or_skip(test, "zsh"), bash4_or_skip(test)) else {
             return;
         };
         let dir = fixture();

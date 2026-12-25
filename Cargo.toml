@@ -1,13 +1,13 @@
 [workspace]
-members = ["crates/placemat-core", "crates/placemat-app", "crates/placemat-cli", "crates/placemat-rules", "crates/placemat-shipped", "crates/xtask"]
+members = ["crates/placemat-core", "crates/placemat-app", "crates/placemat-cli", "crates/placemat-mcp", "crates/placemat-rules", "crates/placemat-shipped", "crates/xtask"]
 # The pilot crate pins its own gpui-pilot host and keeps its own lock.
 exclude = ["tools/placemat-pilot"]
 resolver = "3"
 
 [workspace.package]
-version = "0.2.0"
+version = "0.4.0"
 edition = "2024"
-rust-version = "1.100"
+rust-version = "1.101"
 license = "MIT OR Apache-2.0"
 publish = false
 
@@ -32,34 +32,50 @@ base64 = "0.23.1"
 clap = { version = "4.6.7", features = ["derive"] }
 fastrand = "=2.5.0"
 flate2 = "1.1.11"
-gpui-kit = { version = "=1.0.0", features = ["tree-sitter", "tree-sitter-bash", "tree-sitter-javascript", "tree-sitter-sql"] }
+futures-util = "0.3.34"
+getrandom = "0.4.3"
+gpui-kit = { version = "=1.1.0", features = ["tree-sitter", "tree-sitter-bash", "tree-sitter-javascript", "tree-sitter-sql"] }
 hex = "0.4.3"
 kdl = { version = "=6.7.1", default-features = false }
 libc = "0.2.191"
 lyon_path = "=1.0.19"
 minisign = "=0.10.0"
 minisign-verify = "=0.3.0"
+png = "=0.18.1"
 resvg = { version = "=0.49.0", default-features = false }
+# When this pin moves, recheck `a_call_cancelled_while_queued_never_writes` in placemat-mcp's
+# tests/create_queue.rs: it relies on the order in which rmcp starts calls.
+rmcp = { version = "=3.16.0", default-features = false, features = ["server", "macros", "transport-io"] }
 roughr = "=0.14.0"
+rustix = { version = "1.1.6", default-features = false, features = ["std", "fs"] }
+schemars = "1.2.2"
 semver = "1.0.28"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.152"
 sha2 = "0.11.0"
+sysinfo = { version = "=0.40.5", default-features = false, features = ["system"] }
 tar = { version = "=0.4.46", default-features = false }
 tempfile = "3.27.0"
 thiserror = "2.0.21"
 tiny-skia-path = "=0.12.0"
+tokio = { version = "1.53.2", default-features = false }
+tokio-util = { version = "0.7.20", default-features = false }
 ttf-parser = { version = "=0.25.1", default-features = false, features = ["std", "opentype-layout"] }
 unicode-script = "0.5.9"
 unicode-security = "=0.1.3"
 ureq = { version = "=3.5.2", default-features = false, features = ["rustls", "platform-verifier"] }
 url = "2.5.8"
+winapi-util = "=0.1.11"
+windows-sys = { version = "=0.61.2", features = ["Wdk_Foundation", "Wdk_Storage_FileSystem", "Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_IO"] }
 
-# The session app under gpui-pilot: dev, but optimised so frame timings mean something.
+# The session app under gpui-pilot: dev, but optimised and without debug checks, so timings come
+# close to a release build's.
 [profile.timing]
 inherits = "dev"
 opt-level = 3
 debug = 0
+debug-assertions = false
+overflow-checks = false
 
 # Test binaries carry no debug info: it is most of a target dir's size.
 [profile.test]
@@ -71,6 +87,49 @@ opt-level = 3
 
 # The viewer's binning oracles run GPUI's path binning on every set; optimised, they take a fraction of the time.
 [profile.test.package.gpui]
+opt-level = 3
+
+# The render tests rasterise boards up to the detail cap; an optimised rasteriser and its font
+# and path crates keep them short.
+[profile.test.package.resvg]
+opt-level = 3
+
+[profile.test.package.usvg]
+opt-level = 3
+
+[profile.test.package.tiny-skia]
+opt-level = 3
+
+[profile.test.package.tiny-skia-path]
+opt-level = 3
+
+[profile.test.package.roxmltree]
+opt-level = 3
+
+[profile.test.package.svgtypes]
+opt-level = 3
+
+[profile.test.package.ttf-parser]
+opt-level = 3
+
+[profile.test.package.kurbo]
+opt-level = 3
+
+# Filling a box draws random numbers for every line; unoptimised, those are most of the time a
+# test takes on a board too large to export.
+[profile.test.package.roughr]
+opt-level = 3
+
+[profile.test.package.rand]
+opt-level = 3
+
+[profile.test.package.rand_core]
+opt-level = 3
+
+[profile.test.package.rand_chacha]
+opt-level = 3
+
+[profile.test.package.ppv-lite86]
 opt-level = 3
 
 [profile.release]

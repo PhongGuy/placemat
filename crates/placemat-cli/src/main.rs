@@ -1,6 +1,12 @@
 //! The `placemat` command line: reads the line with clap, checks the board's path itself, and
 //! starts the `placemat-app` beside it with that one absolute path, prints a shell completion
-//! script, or exports a board as an image. A console program in every profile.
+//! script, exports a board as an image, or serves a folder of boards over MCP. A console program
+//! in every profile.
+
+#![cfg_attr(
+    not(test),
+    deny(clippy::print_stdout, clippy::print_stderr, clippy::dbg_macro)
+)]
 
 use std::ffi::{OsStr, OsString};
 use std::io::{self, IsTerminal as _, Write as _};
@@ -9,6 +15,7 @@ use std::process::{Command, ExitCode, Stdio};
 
 use clap::Parser as _;
 use placemat_cli::export::{Sink, decide, glyph_warning, load_warnings, unconfirmed_warning};
+use placemat_cli::mcp::resolve_root;
 use placemat_cli::{
     AppStart, Cli, Form, Shell, app_args, app_start_from_env, completion_script, describe,
     resolve_target,
@@ -16,6 +23,7 @@ use placemat_cli::{
 use placemat_core::export::{self, ExportError, Format, Options};
 use placemat_core::launch::has_display;
 use placemat_core::{board, text};
+use placemat_mcp::{McpOptions, PlacematServer};
 
 /// How much of a loader's message is printed, in characters.
 const LOAD_ERROR_CHARS: usize = 240;
@@ -37,6 +45,10 @@ fn main() -> ExitCode {
             }),
             _,
         ) => return run_export(&board, format, output.as_deref(), scale),
+        // The server talks to its client over the standard streams, so it needs no app either.
+        (Some(placemat_cli::Command::Mcp { root, read_only }), _) => {
+            return run_mcp(root.as_deref(), read_only);
+        }
         (Some(other), _) => {
             // A word kept for a later version, whatever followed it. A subcommand with no arm
             // above is refused aloud too, never in silence.
@@ -120,13 +132,8 @@ fn run_export(
     for line in load_warnings(&loaded.warnings, loaded.access) {
         say(line);
     }
-    let bytes = match export::render(
-        &loaded.board,
-        job.format,
-        job.scale,
-        &Options::default(),
-        &|| false,
-    ) {
+    let options = Options::default();
+    let bytes = match export::render(&loaded.board, job.format, job.scale, &options, &|| false) {
         Ok((bytes, stats)) => {
             if let Some(line) = glyph_warning(stats.missing_glyphs) {
                 say(line);
@@ -134,9 +141,13 @@ fn run_export(
             bytes
         }
         Err(error) => {
-            // A PNG past the pixel limits can still be exported as an SVG, which has none.
+            // A PNG has limits an SVG does not, but both stop at a size in bytes, so the SVG is
+            // suggested only once it is known to fit.
             let too_large = matches!(error, ExportError::TooLarge { .. });
-            let hint = if too_large && job.format == Format::Png {
+            let hint = if too_large
+                && job.format == Format::Png
+                && export::svg_fits(&loaded.board, &options)
+            {
                 "; try -f svg"
             } else {
                 ""
@@ -170,6 +181,88 @@ fn run_export(
             }
         }
     }
+}
+
+/// Serves the boards under `root` on standard input and output. Exit 0 means the client
+/// disconnected, 1 that the connection failed before the session began, 2 that the root was
+/// refused or the runtime could not start, and on Unix 129, 130 or 143 that SIGHUP, SIGINT or
+/// SIGTERM stopped it.
+fn run_mcp(root: Option<&OsStr>, read_only: bool) -> ExitCode {
+    let arg = root.unwrap_or(OsStr::new("."));
+    let root = match resolve_root(arg, std::env::home_dir().as_deref()) {
+        Ok(root) => root,
+        Err(refusal) => {
+            say(refusal.describe(arg));
+            return ExitCode::from(2);
+        }
+    };
+    // Built on this arm only, so no other subcommand pays for a runtime. Tool bodies run on
+    // blocking threads and signals are looked for after every task, so the runtime thread sees
+    // a signal at once even with many calls queued.
+    let runtime = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .event_interval(1)
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            say(format_args!("cannot start the server: {error}"));
+            return ExitCode::from(2);
+        }
+    };
+    let server = PlacematServer::new(McpOptions::new(root).read_only(read_only));
+    let code = runtime.block_on(async {
+        // Watched before serving, so a signal during the handshake is not lost.
+        let signalled = signalled();
+        tokio::select! {
+            served = placemat_mcp::serve_stdio(server) => match served {
+                Ok(()) => 0,
+                Err(error) => {
+                    say(error);
+                    1
+                }
+            },
+            code = signalled => code,
+        }
+    });
+    // Tokio reads stdin on a blocking thread that cannot be cancelled; dropping the runtime
+    // would wait for that read after a signal.
+    runtime.shutdown_background();
+    ExitCode::from(code)
+}
+
+/// The exit code for the first SIGTERM, SIGHUP or SIGINT; pending if they cannot be watched.
+#[cfg(unix)]
+fn signalled() -> impl Future<Output = u8> {
+    use tokio::signal::unix::{Signal, SignalKind, signal};
+    fn watched() -> io::Result<(Signal, Signal, Signal)> {
+        Ok((
+            signal(SignalKind::terminate())?,
+            signal(SignalKind::hangup())?,
+            signal(SignalKind::interrupt())?,
+        ))
+    }
+    let registered = watched();
+    async move {
+        let (mut term, mut hup, mut int) = match registered {
+            Ok(signals) => signals,
+            Err(error) => {
+                say(format_args!("cannot watch for signals: {error}"));
+                return std::future::pending().await;
+            }
+        };
+        tokio::select! {
+            _ = term.recv() => 143,
+            _ = hup.recv() => 129,
+            _ = int.recv() => 130,
+        }
+    }
+}
+
+/// Off Unix nothing is watched: the client's disconnect is the only way out.
+#[cfg(not(unix))]
+fn signalled() -> impl Future<Output = u8> {
+    std::future::pending()
 }
 
 /// Starts the app with `args`: the one beside this executable, or the AppImage again when
@@ -251,10 +344,10 @@ fn start(app: &Path, args: &[OsString]) -> io::Result<()> {
     use std::os::windows::process::CommandExt as _;
     const DETACHED_PROCESS: u32 = 0x0000_0008;
     const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-    // Known gap (#348): the app still inherits a caller's pipe handles, so a caller that
-    // captures this output waits until the app exits. Fixed by
-    // CommandExt::inherit_handles(false) once rust-version reaches 1.101.
+    // Without inheritance the app holds no pipe of a caller that captures this output. Windows
+    // then gives it no usable streams either, so nothing it writes there may matter.
     detached(app, args)
+        .inherit_handles(false)
         .creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP)
         .spawn()
         .map(drop)

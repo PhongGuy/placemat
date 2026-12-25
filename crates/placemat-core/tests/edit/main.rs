@@ -3,6 +3,8 @@
 
 mod abandon;
 mod arrow_tool;
+mod batch;
+mod batch_equivalence;
 mod bind;
 mod binding;
 #[allow(dead_code)]
@@ -19,12 +21,16 @@ mod delete;
 mod document;
 mod empty_text;
 mod end_entries;
+mod facing;
 mod fill;
+mod fit;
 mod flip;
 mod handles;
 mod history;
 mod insert;
 mod memory;
+mod mint;
+mod new_element;
 mod pen;
 mod pen_draft;
 mod pen_limits;

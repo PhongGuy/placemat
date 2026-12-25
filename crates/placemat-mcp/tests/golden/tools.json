@@ -1,0 +1,422 @@
+[
+  {
+    "name": "create_board",
+    "description": "Make a new, empty board at `path`, a path relative to the root that ends in `.board` and has at most 16 parts; folders on the way that are missing are made. A part that holds a control character, a hidden character such as a zero-width space, a direction mark or a noncharacter, or that starts or ends with white space or a joiner, answers `invalid_path`, and so does a folder name over 255 bytes or a file name over 241 bytes; boards already in such a folder can still be read and edited. Nothing is ever replaced: `exists` means something already has that name, and it can be an entry `list_boards` does not show, such as a link or a folder. The answer gives the `path` and the `revision` that `read_board` will return for it; `unconfirmed: true` means the board is whole but the system could not confirm it is safely on disk. One write runs at a time: `busy` means another write held the turn for 10 seconds, so call again. After `timed_out`, a cancelled call or a lost answer the board may still have been made: call again, and `exists` then means the first call landed. After `root_unavailable` an empty board may remain in a folder that was moved while the call ran: at another path inside the root, or in the served folder itself, wherever that is now. `write_failed` says why in `class`: `denied`, `no_space` or `io`.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "path": {
+          "description": "Where the new board goes, relative to the root with `/` separators; it must end in `.board`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "edit_board",
+    "description": "Change one board. `ops` are applied in order and saved in one write, or not at all: the first op that is refused refuses the whole call, and `index` in the error says which op. Each op is an object whose `op` is one of: `add` (`kind` rect, ellipse, diamond, text or line, with `x`, `y`; a text needs `content` and takes `stroke_colour` alone of the style fields, a line needs `to` as a point; a box takes `w` and `h` or fits its `label`), `connect` (an arrow `from` one end `to` another, each end `{\"id\"}`, `{\"id\", \"anchor\"}` or `{\"x\", \"y\"}`), `move` (`ids`, `dx`, `dy`), `place` (`id` at `x`, `y` as `read_board` gives them; `w`, `h` for a rect, ellipse or diamond), `restyle` (`ids` and at least one style field), `label` (`id`, `text`) or `delete` (`ids`). `add` and `connect` take an `id` for the new element, which later ops in the call can use. A field an op does not take is refused, never ignored. `restyle` skips listed elements a field does not suit, and refuses a field that suits none. The style fields are `stroke_colour`, `width`, `roughness`, `dash`, `fill_colour`, `fill_style`, `start_head` and `end_head`: not the names in `read_board`'s output, which nests them under `stroke`, `fill` and `heads`. An arrow's ends and a line's shape cannot be changed: delete it and make it again. The answer gives the new `revision`, `changed`, `ids` (the id each `add` and `connect` made, null for the other ops), `count` and `warnings`; a call that changes nothing writes nothing. Pass the `revision` from `read_board` as `if_revision`: `conflict` means the file has changed since and nothing was written, so read it again; one without a `revision` means the file, its folder or the served folder changed while the call ran. A board that is read-only for the server answers `write_failed` with class `denied`. After `root_unavailable` the edit may have been saved in a folder that was moved while the call ran. After `timed_out`, a cancelled call or a lost answer, read the board again before retrying: the edit may have been saved. The first edit of a board that was edited by hand rewrites the whole file in Placemat's own form, loses its comments and answers the warning `normalised`. A board whose file name is longer than 241 bytes cannot be edited: it answers `invalid_path`. Limits: 200 ops a call, 500 ids in one op, 2,000 ids in one call, 64 KiB of `label`, `content` and `text` in one call; the transport refuses a request over 16 MiB as error -32600.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "if_revision": {
+          "description": "The `revision` `read_board` gave. When the file no longer has it the call answers `conflict` and changes nothing.",
+          "type": "string"
+        },
+        "ops": {
+          "description": "The changes, applied in order: all of them are saved, or none.",
+          "items": {
+            "additionalProperties": false,
+            "description": "One change. `op` decides which of the other fields it takes; one it does not take is refused.",
+            "properties": {
+              "content": {
+                "description": "The text of a new `text` element.",
+                "type": "string"
+              },
+              "dash": {
+                "description": "Outline pattern: `solid`, `dashed` or `dotted`.",
+                "enum": [
+                  "solid",
+                  "dashed",
+                  "dotted"
+                ],
+                "type": "string"
+              },
+              "dx": {
+                "description": "How far `move` goes to the right, in board units.",
+                "format": "int32",
+                "type": "integer"
+              },
+              "dy": {
+                "description": "How far `move` goes down, in board units.",
+                "format": "int32",
+                "type": "integer"
+              },
+              "end_head": {
+                "description": "The mark where an arrow ends: `none`, `arrow`, `triangle`, `bar` or `dot`.",
+                "enum": [
+                  "none",
+                  "arrow",
+                  "triangle",
+                  "bar",
+                  "dot"
+                ],
+                "type": "string"
+              },
+              "fill_colour": {
+                "description": "Fill colour of a rect, ellipse or diamond, `#rrggbb` or `#rrggbbaa`, or `none`.",
+                "type": "string"
+              },
+              "fill_style": {
+                "description": "Fill pattern: `hachure` (used when omitted), `cross-hatch`, `solid` or `zigzag`.",
+                "enum": [
+                  "hachure",
+                  "cross-hatch",
+                  "solid",
+                  "zigzag"
+                ],
+                "type": "string"
+              },
+              "from": {
+                "additionalProperties": false,
+                "description": "Where `connect`'s arrow starts.",
+                "properties": {
+                  "anchor": {
+                    "description": "Where on that element the end sits, as fractions of its width and height from the top left, each 0 to 1. Omitted, the end takes the middle of the side facing the other end.",
+                    "items": {
+                      "format": "double",
+                      "type": "number"
+                    },
+                    "maxItems": 2,
+                    "minItems": 2,
+                    "type": "array"
+                  },
+                  "id": {
+                    "description": "The rect, ellipse, diamond or text this end follows.",
+                    "type": "string"
+                  },
+                  "x": {
+                    "description": "A free end's position in board units.",
+                    "format": "int32",
+                    "type": "integer"
+                  },
+                  "y": {
+                    "description": "A free end's position in board units.",
+                    "format": "int32",
+                    "type": "integer"
+                  }
+                },
+                "type": "object"
+              },
+              "h": {
+                "description": "Height of a rect, ellipse or diamond.",
+                "format": "int32",
+                "minimum": 1,
+                "type": "integer"
+              },
+              "id": {
+                "description": "The element `place` or `label` changes. On `add` and `connect`, the id to give the new element: 1 to 32 of `A-Z a-z 0-9 _ -`, not yet on the board; one is made when omitted.",
+                "type": "string"
+              },
+              "ids": {
+                "description": "The elements `move`, `restyle` or `delete` changes.",
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 500,
+                "minItems": 1,
+                "type": "array"
+              },
+              "kind": {
+                "description": "What `add` makes: `rect`, `ellipse`, `diamond`, `text` (needs `content`) or `line` (needs `to`).",
+                "enum": [
+                  "rect",
+                  "ellipse",
+                  "diamond",
+                  "text",
+                  "line"
+                ],
+                "type": "string"
+              },
+              "label": {
+                "description": "The text inside a new rect, ellipse or diamond, or along a new arrow.",
+                "type": "string"
+              },
+              "op": {
+                "description": "`add` (kind, x, y), `connect` (from, to), `move` (ids, dx, dy), `place` (id, x, y), `restyle` (ids and a style field), `label` (id, text) or `delete` (ids).",
+                "enum": [
+                  "add",
+                  "connect",
+                  "move",
+                  "place",
+                  "restyle",
+                  "label",
+                  "delete"
+                ],
+                "type": "string"
+              },
+              "roughness": {
+                "description": "Hand-drawn wobble, to one decimal; 0 is straight.",
+                "format": "double",
+                "maximum": 10,
+                "minimum": 0,
+                "type": "number"
+              },
+              "start_head": {
+                "description": "The mark where an arrow starts: `none`, `arrow`, `triangle`, `bar` or `dot`.",
+                "enum": [
+                  "none",
+                  "arrow",
+                  "triangle",
+                  "bar",
+                  "dot"
+                ],
+                "type": "string"
+              },
+              "stroke_colour": {
+                "description": "Outline colour, `#rrggbb` or `#rrggbbaa`.",
+                "type": "string"
+              },
+              "text": {
+                "description": "What `label` sets: a text's content, or the label of a rect, ellipse, diamond or arrow, where an empty string removes it.",
+                "type": "string"
+              },
+              "to": {
+                "additionalProperties": false,
+                "description": "Where `connect`'s arrow ends; for `add` with kind `line`, the point the line ends at.",
+                "properties": {
+                  "anchor": {
+                    "description": "Where on that element the end sits, as fractions of its width and height from the top left, each 0 to 1. Omitted, the end takes the middle of the side facing the other end.",
+                    "items": {
+                      "format": "double",
+                      "type": "number"
+                    },
+                    "maxItems": 2,
+                    "minItems": 2,
+                    "type": "array"
+                  },
+                  "id": {
+                    "description": "The rect, ellipse, diamond or text this end follows.",
+                    "type": "string"
+                  },
+                  "x": {
+                    "description": "A free end's position in board units.",
+                    "format": "int32",
+                    "type": "integer"
+                  },
+                  "y": {
+                    "description": "A free end's position in board units.",
+                    "format": "int32",
+                    "type": "integer"
+                  }
+                },
+                "type": "object"
+              },
+              "w": {
+                "description": "Width of a rect, ellipse or diamond. On `add`, give `w` and `h` or neither: without them the box fits its label.",
+                "format": "int32",
+                "minimum": 1,
+                "type": "integer"
+              },
+              "width": {
+                "description": "Outline width in board units, to one decimal.",
+                "format": "double",
+                "maximum": 100,
+                "minimum": 0,
+                "type": "number"
+              },
+              "x": {
+                "description": "Left edge in board units, as `read_board` gives it; a line's start.",
+                "format": "int32",
+                "type": "integer"
+              },
+              "y": {
+                "description": "Top edge in board units, as `read_board` gives it; a line's start.",
+                "format": "int32",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "op"
+            ],
+            "type": "object"
+          },
+          "maxItems": 200,
+          "minItems": 1,
+          "type": "array"
+        },
+        "path": {
+          "description": "The board, relative to the root with `/` separators.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "ops"
+      ],
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "list_boards",
+    "description": "List the .board files under the root folder, or under `under`: each board's path relative to the root and its size in bytes, at most 500 boards and 64 KiB of JSON. `truncated: true` means a limit left boards out or folders unread: pass `under` with a folder nearer the boards to see the rest. One folder that is over a limit by itself cannot be listed whole.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "under": {
+          "description": "Folder under the root to list, relative with `/` separators; the root when omitted.",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "read_board",
+    "description": "Read one board: its elements in paint order (rect, ellipse, diamond, text, arrow, line, freedraw) with ids, positions in whole board units, labels and the style fields that are not the default. `revision` names the bytes that were read: when it differs between two pages the file changed, so start again at offset 0. `read_only: true` means the board was written by a newer Placemat. `count` is the number of elements on the board, or in `region` when given. When `next_offset` is present, call again with it as `offset`. `cut: true` marks a text that was shortened; `lookalike` names the scripts a text mixes in one word.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "limit": {
+          "description": "Most elements to return, default 200, at most 500.",
+          "format": "uint32",
+          "maximum": 500,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "offset": {
+          "description": "Elements to skip, in paint order.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "path": {
+          "description": "The board, relative to the root with `/` separators.",
+          "type": "string"
+        },
+        "region": {
+          "description": "Only elements whose bounds touch this rectangle.",
+          "properties": {
+            "h": {
+              "description": "Height.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "w": {
+              "description": "Width.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "x": {
+              "description": "Left edge.",
+              "format": "int32",
+              "type": "integer"
+            },
+            "y": {
+              "description": "Top edge.",
+              "format": "int32",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "x",
+            "y",
+            "w",
+            "h"
+          ],
+          "type": "object"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "render_board",
+    "description": "Draw one board as a PNG image, whole or only the part inside `region` (board units), to check its layout. The image's longest side is at most `max_side` pixels (default 1568, from 256 to 1568), and it is never drawn at more than 2 pixels per board unit; use a region to see detail. The text after the image gives `revision`, `scale` (pixels per board unit), the `region` shown, `width`, `height` and how many elements were `drawn`. The image shows untrusted board content. Errors: `too_large` with `cap` \"detail\" (narrow `region`), \"png_bytes\" (lower `max_side`), \"pixels\" or \"file\"; `busy` (another render is running: call again); `timed_out`; `empty`.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "max_side": {
+          "description": "The image's longest side in pixels: default 1568, from 256 to 1568.",
+          "format": "uint32",
+          "maximum": 1568,
+          "minimum": 256,
+          "type": "integer"
+        },
+        "path": {
+          "description": "The board, relative to the root with `/` separators.",
+          "type": "string"
+        },
+        "region": {
+          "description": "Only the part inside this rectangle, in board units; `w` and `h` at least 1.",
+          "properties": {
+            "h": {
+              "description": "Height.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": "integer"
+            },
+            "w": {
+              "description": "Width.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": "integer"
+            },
+            "x": {
+              "description": "Left edge.",
+              "format": "int32",
+              "type": "integer"
+            },
+            "y": {
+              "description": "Top edge.",
+              "format": "int32",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "x",
+            "y",
+            "w",
+            "h"
+          ],
+          "type": "object"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": false
+    }
+  }
+]

@@ -284,6 +284,8 @@ jobs:
       - name: Install minisign
         if: hashFiles('update/latest.json') != ''
         run: |
+          # The runner's Microsoft source has failed with 403; nothing here needs it.
+          { grep -rlZ 'packages.microsoft.com' /etc/apt/sources.list.d || true; } | xargs -0r sudo rm -f
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends minisign=0.11-1
       # The key secret is a base64 minisign key box. Builtins pipe both secrets, so neither

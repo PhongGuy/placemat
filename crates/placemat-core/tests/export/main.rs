@@ -9,6 +9,7 @@ mod render;
 mod shapes;
 mod text;
 mod util;
+mod view;
 mod worst;
 
 #[allow(dead_code)]

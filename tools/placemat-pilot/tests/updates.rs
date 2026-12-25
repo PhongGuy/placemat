@@ -17,7 +17,8 @@ use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use common::{Pilot, find_node, launch_args, node};
+use common::dirty::{dirty, shapes, title_is};
+use common::{Pilot, find_node, launch_args, leaves, node};
 use placemat_core::update::target_id;
 use rmcp::model::CallToolRequestParams;
 use serde_json::{Value, json};
@@ -409,6 +410,19 @@ fn lock_files(dir: &Path) -> usize {
         .count()
 }
 
+/// Waits up to 20 s for `target` to hold `artifact`.
+async fn installs(server: &Feed, target: &Path, artifact: &[u8]) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while std::fs::read(target).ok().as_deref() != Some(artifact) {
+        assert!(
+            Instant::now() < deadline,
+            "Restart never installed; the feed saw {:?}",
+            server.seen()
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn failed_download_then_retry_installs_at_quit() {
     let artifact = b"placemat 99.0.0 pilot artifact\n".to_vec();
@@ -538,15 +552,7 @@ async fn restart_installs_then_logs_the_refused_relaunch() {
     // Restart quits the app on its own: the quit hook installs before the process ends, so
     // the artifact landing before any close proves the click quit.
     click(&pilot, "update-restart").await;
-    let deadline = Instant::now() + Duration::from_secs(20);
-    while std::fs::read(&target).ok().as_deref() != Some(artifact.as_slice()) {
-        assert!(
-            Instant::now() < deadline,
-            "Restart never installed; the feed saw {:?}",
-            server.seen()
-        );
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    installs(&server, &target, &artifact).await;
 
     let closed = pilot.ok("close", json!({"keep_data": true})).await;
     let log = closed["log_tail"].as_str().unwrap_or("");
@@ -565,6 +571,136 @@ async fn restart_installs_then_logs_the_refused_relaunch() {
         "{:?}",
         staged_leftovers(&data)
     );
+}
+
+const READY: &str = "Placemat 99.0.0 installs when you quit.";
+const OTHERS_OPEN: &str = "Placemat 99.0.0 is ready. Close your other Placemat windows, then \
+    choose Restart now. If you see none, someone else signed in to this computer may have one \
+    open, or one has stopped responding.";
+
+/// [`owned_launch`], with another window open until `others-closed` is in the data dir.
+fn launch_beside_a_window(server: &Feed, key_line: &str) -> Value {
+    let mut args = owned_launch(server, key_line);
+    args["env"]["PLACEMAT_PILOT_INSTALL"] = json!("appimage-beside-a-window");
+    args
+}
+
+/// Asserts that the question about the unsaved `a.board` is up.
+async fn asks_to_save(pilot: &Pilot) {
+    let shown = pilot.ok("dialog", json!({})).await;
+    assert_eq!(
+        shown["dialog"]["message"],
+        json!("Save changes to a.board?"),
+        "{shown}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn restart_waits_for_another_window_without_asking_about_changes() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let board = dir.path().join("a.board");
+    std::fs::write(&board, shapes(&["a", "b"])).unwrap();
+    let artifact = b"placemat 99.0.0 pilot artifact\n".to_vec();
+    let (server, key_line) = feed(&artifact, vec![Reply::Body(artifact.clone())]);
+    let pilot = Pilot::start().await;
+    let mut args = launch_beside_a_window(&server, &key_line);
+    args["args"] = json!([&board]);
+    let launched = pilot.ok("launch", args).await;
+    let data = data_dir(&launched);
+    let target = data.join("Placemat.AppImage");
+    let others_closed = data.join("others-closed");
+
+    // The banner moves the canvas, so the shape is clicked only once it shows.
+    notice_reads(&pilot, &server, VERSION_AVAILABLE).await;
+    dirty(&pilot).await;
+    title_is(&pilot, "*a.board - Placemat").await;
+    click(&pilot, "update-install").await;
+    notice_reads(&pilot, &server, READY).await;
+
+    // Refused at once: a question about changes would promise a restart that cannot follow.
+    click(&pilot, "update-restart").await;
+    let tree = notice_reads(&pilot, &server, OTHERS_OPEN).await;
+    node(&tree, "update-restart");
+    let none = pilot.ok("dialog", json!({})).await;
+    assert!(none.get("dialog").is_none(), "{none}");
+    assert_eq!(std::fs::read(&target).unwrap(), placemat_pilot::STAND_IN);
+
+    std::fs::write(&others_closed, b"").unwrap();
+    click(&pilot, "update-restart").await;
+    asks_to_save(&pilot).await;
+    notice_reads(&pilot, &server, READY).await;
+
+    // A window opens while the question is up, so the answer must not quit the app.
+    std::fs::remove_file(&others_closed).unwrap();
+    pilot.ok("dialog", json!({"button": "Don't Save"})).await;
+    let tree = notice_reads(&pilot, &server, OTHERS_OPEN).await;
+    assert_eq!(leaves(&tree).len(), 1, "the edit is gone: {tree}");
+    title_is(&pilot, "*a.board - Placemat").await;
+    assert_eq!(std::fs::read(&target).unwrap(), placemat_pilot::STAND_IN);
+
+    std::fs::write(&others_closed, b"").unwrap();
+    click(&pilot, "update-restart").await;
+    asks_to_save(&pilot).await;
+    pilot.ok("dialog", json!({"button": "Don't Save"})).await;
+    installs(&server, &target, &artifact).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_plain_quit_beside_a_window_installs_nothing() {
+    let artifact = b"placemat 99.0.0 pilot artifact\n".to_vec();
+    let (server, key_line) = feed(&artifact, vec![Reply::Body(artifact.clone())]);
+    let pilot = Pilot::start().await;
+    let args = launch_beside_a_window(&server, &key_line);
+    let launched = pilot.ok("launch", args).await;
+    let target = data_dir(&launched).join("Placemat.AppImage");
+
+    notice_reads(&pilot, &server, VERSION_AVAILABLE).await;
+    click(&pilot, "update-install").await;
+    notice_reads(&pilot, &server, READY).await;
+
+    let closed = pilot.ok("close", json!({"keep_data": true})).await;
+    let log = closed["log_tail"].as_str().unwrap_or("");
+    assert!(
+        log.contains(
+            "placemat: could not keep the update for the other windows: the update is packaged \
+             for another kind of install"
+        ),
+        "{log}"
+    );
+    assert_eq!(std::fs::read(&target).unwrap(), placemat_pilot::STAND_IN);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cancelled_restart_then_a_plain_quit_does_not_relaunch() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let board = dir.path().join("a.board");
+    std::fs::write(&board, shapes(&["a", "b"])).unwrap();
+    let artifact = b"placemat 99.0.0 pilot artifact\n".to_vec();
+    let (server, key_line) = feed(&artifact, vec![Reply::Body(artifact.clone())]);
+    let pilot = Pilot::start().await;
+    let mut args = owned_launch(&server, &key_line);
+    args["args"] = json!([&board]);
+    let launched = pilot.ok("launch", args).await;
+    let target = data_dir(&launched).join("Placemat.AppImage");
+
+    // The banner moves the canvas, so the shape is clicked only once it shows.
+    notice_reads(&pilot, &server, VERSION_AVAILABLE).await;
+    dirty(&pilot).await;
+    title_is(&pilot, "*a.board - Placemat").await;
+    click(&pilot, "update-install").await;
+    notice_reads(&pilot, &server, READY).await;
+
+    click(&pilot, "update-restart").await;
+    asks_to_save(&pilot).await;
+    pilot.ok("dialog", json!({"button": "Cancel"})).await;
+    title_is(&pilot, "*a.board - Placemat").await;
+    assert_eq!(std::fs::read(&target).unwrap(), placemat_pilot::STAND_IN);
+
+    // The pilot's launcher refuses and logs every relaunch, so a silent log means none was tried.
+    let closed = pilot.ok("close", json!({"keep_data": true})).await;
+    let log = closed["log_tail"].as_str().expect("close reports the log");
+    assert_eq!(std::fs::read(&target).unwrap(), artifact, "{log}");
+    assert!(!log.contains("relaunch after update failed"), "{log}");
 }
 
 /// The file names in `dir`, sorted.

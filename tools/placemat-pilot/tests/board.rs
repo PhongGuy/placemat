@@ -705,6 +705,12 @@ async fn the_stacked_hachure_board_paints_at_fit_and_full_zoom() {
     paint_at_fit_and_full_zoom(&board_util::stacked_hachure_board()).await;
 }
 
+// More stacked fill lines than one frame looks at: zoomed in, the lowest box keeps no hatching.
+#[tokio::test(flavor = "multi_thread")]
+async fn stacked_cross_hatched_boxes_paint_at_fit_and_full_zoom() {
+    paint_at_fit_and_full_zoom(&board_util::cross_hatched_boxes(14, 4000)).await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_hachured_box_paints_at_fit_and_full_zoom() {
     paint_at_fit_and_full_zoom(&board_util::hachured_box(1000)).await;

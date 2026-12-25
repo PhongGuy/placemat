@@ -7,7 +7,7 @@ use clap::error::ErrorKind;
 use placemat_cli::{Cli, Command, Shell};
 use placemat_core::export::Format;
 
-const HIDDEN: [&str; 2] = ["mcp", "update"];
+const HIDDEN: [&str; 1] = ["update"];
 
 fn parse(list: &[&str]) -> Result<Cli, clap::Error> {
     Cli::try_parse_from(std::iter::once("placemat").chain(list.iter().copied()))
@@ -93,10 +93,11 @@ fn a_hidden_word_swallows_everything_after_it() {
 }
 
 #[test]
-fn completions_takes_one_of_three_shells() {
+fn completions_takes_one_of_four_shells() {
     let rows = [
         ("bash", Shell::Bash),
         ("fish", Shell::Fish),
+        ("powershell", Shell::Powershell),
         ("zsh", Shell::Zsh),
     ];
     for (name, shell) in rows {
@@ -113,7 +114,7 @@ fn completions_without_a_known_shell_is_a_usage_error() {
     let rows: [(&[&str], ErrorKind); 6] = [
         (&["completions"], ErrorKind::MissingRequiredArgument),
         (&["completions", "tcsh"], ErrorKind::InvalidValue),
-        (&["completions", "powershell"], ErrorKind::InvalidValue),
+        (&["completions", "pwsh"], ErrorKind::InvalidValue),
         (&["completions", "elvish"], ErrorKind::InvalidValue),
         (&["completions", "Bash"], ErrorKind::InvalidValue),
         (&["completions", "bash", "zsh"], ErrorKind::UnknownArgument),
@@ -136,7 +137,7 @@ fn help_for_completions_names_the_shells() {
         assert!(text.contains("Print a shell completion script"), "{text}");
         assert!(text.contains("<SHELL>"), "{text}");
         assert!(!text.contains("Not available"), "{text}");
-        for shell in ["bash", "fish", "zsh"] {
+        for shell in ["bash", "fish", "powershell", "zsh"] {
             assert!(text.contains(shell), "{shell} is not named:\n{text}");
         }
     }
@@ -370,4 +371,76 @@ fn help_lists_export() {
         text.lines().any(|l| l.trim_start().starts_with("export ")),
         "{text}"
     );
+}
+
+fn mcp(root: Option<&str>, read_only: bool) -> Option<Command> {
+    Some(Command::Mcp {
+        root: root.map(OsString::from),
+        read_only,
+    })
+}
+
+#[test]
+fn mcp_takes_an_optional_root_and_a_read_only_flag() {
+    let rows: [(&[&str], Option<Command>); 6] = [
+        (&["mcp"], mcp(None, false)),
+        (&["mcp", "repo"], mcp(Some("repo"), false)),
+        (&["mcp", "--read-only"], mcp(None, true)),
+        (&["mcp", "repo", "--read-only"], mcp(Some("repo"), true)),
+        (
+            &["mcp", "--read-only", "--", "-odd"],
+            mcp(Some("-odd"), true),
+        ),
+        (&["mcp", "mcp"], mcp(Some("mcp"), false)),
+    ];
+    for (row, want) in rows {
+        let cli = parse(row).unwrap_or_else(|e| panic!("{row:?}: {e}"));
+        assert_eq!(cli.command, want, "{row:?}");
+        assert_eq!(cli.path, None, "{row:?}");
+        assert_eq!(
+            cli.command.as_ref().and_then(Command::unavailable),
+            None,
+            "{row:?}"
+        );
+    }
+    for row in [&["mcp", "a", "b"][..], &["mcp", "--bogus"]] {
+        let error = parse(row).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::UnknownArgument, "{row:?}");
+        assert_eq!(error.exit_code(), 2, "{row:?}");
+    }
+}
+
+/// One line per exit status, then the signals.
+const MCP_EXIT_CODES: &str = "Exit status 1 means the connection failed before the initialize reply \
+                              was sent (standard input closed before initialize, or standard \
+                              output closed before the reply).\n\
+                              Exit status 0 means the client closed standard input at any point \
+                              after the reply, including before initialized.\n\
+                              Exit status 2 means the folder or the command line was refused, or \
+                              the server could not start.\n\
+                              On Unix, 129, 130 or 143 means that SIGHUP, SIGINT or SIGTERM \
+                              stopped it.";
+
+#[test]
+fn help_lists_mcp_and_its_own_help_names_the_root_and_the_exit_codes() {
+    let top = parse(&["--help"]).unwrap_err().to_string();
+    assert!(
+        top.lines().any(|l| l.trim_start().starts_with("mcp ")),
+        "{top}"
+    );
+    for row in [&["help", "mcp"][..], &["mcp", "--help"], &["mcp", "-h"]] {
+        let help = parse(row).unwrap_err();
+        assert_eq!(help.kind(), ErrorKind::DisplayHelp, "{row:?}");
+        assert_eq!(help.exit_code(), 0, "{row:?}");
+        let text = help.to_string();
+        for part in [
+            "[ROOT]",
+            "--read-only",
+            "the tools that write",
+            MCP_EXIT_CODES,
+        ] {
+            assert!(text.contains(part), "{part} is missing:\n{text}");
+        }
+        assert!(!text.contains("Not available"), "{text}");
+    }
 }

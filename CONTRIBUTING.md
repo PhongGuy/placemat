@@ -15,7 +15,7 @@ If something is missing, I'll say what and help get the pull request over the li
 
 ## Requirements
 
-- Rust 1.100 or newer (the workspace's `rust-version` in `Cargo.toml`), from [rustup](https://rustup.rs).
+- Rust 1.101 or newer (the workspace's `rust-version` in `Cargo.toml`), from [rustup](https://rustup.rs).
 - A C compiler.
 - On Linux, the system libraries GPUI draws with. On Debian or Ubuntu, the same list CI installs:
 
@@ -37,6 +37,7 @@ From a checkout, plain `make` installs `placemat-app` and the `placemat` command
 | `crates/placemat-core` | The UI-free core. For now it holds the trust anchor for updates: the keys in `assets/update/keys.txt` and the update feed. |
 | `crates/placemat-app` | The `placemat-app` desktop app, built on GPUI and gpui-kit. |
 | `crates/placemat-cli` | The `placemat` command line, which starts the app beside it. |
+| `crates/placemat-mcp` | The MCP server behind `placemat mcp`: it lists and reads the boards under one folder. |
 | `crates/placemat-shipped` | No code: it depends on every package that builds a shipped binary, so the third-party notices cover all of them. |
 | `crates/xtask` | Repository automation, run as `cargo xtask`: the third-party notices and the packager config. |
 | `tools/placemat-pilot` | The gpui-pilot driver for the app, a separate workspace with its own lock. |
@@ -52,7 +53,7 @@ From a checkout, plain `make` installs `placemat-app` and the `placemat` command
 | `make pilot-check` | Builds and runs the gpui-pilot scenarios in `tools/placemat-pilot`, which drive the real app. |
 | `make script-test` | The bash suites under `scripts/tests`. |
 | `make workflows-lint` | actionlint over `.github/workflows`. |
-| `make windows-check` | Clippy on `placemat-core` and `placemat-cli` for `x86_64-pc-windows-gnu`, so Windows-only code is linted from Linux. Needs that rustup target and the mingw-w64 C compiler. |
+| `make windows-check` | Clippy on `placemat-core`, `placemat-cli` and `placemat-mcp` for `x86_64-pc-windows-gnu`, so Windows-only code is linted from Linux. Needs that rustup target and the mingw-w64 C compiler. |
 | `make icons-check` | Renders the PNG, ICO and ICNS icons from the SVG sources and fails on any stale file in `assets/icon/generated`. |
 | `make notices-check` | Renders the third-party notices with `cargo-about` 0.9.2 and fails on a licence `about.toml` does not accept. |
 | `make package` | The Linux `.deb` and AppImage, verified, in `target/dist/linux`. Needs `cargo-packager` 0.11.8. |
@@ -61,14 +62,14 @@ From a checkout, plain `make` installs `placemat-app` and the `placemat` command
 
 ## CI
 
-Every push to `master` and every pull request runs the gate, macos-clippy and pilot jobs of `.github/workflows/ci.yml`, and a manual run can add the windows job:
+Every push to `master` and every pull request runs these jobs of `.github/workflows/ci.yml`:
 
 - **gate:** `make workflows-lint script-test check windows-check icons-check notices-check` with `LOCKED=--locked`, so a stale `Cargo.lock` fails.
 - **macos-clippy:** clippy on macOS.
 - **pilot:** `make pilot-check` against gpui-pilot on software Vulkan.
-- **windows** (manual): run the workflow from the Actions tab with `windows` ticked for clippy and the whole test suite of the workspace on `windows-latest`.
+- **windows:** clippy and the whole test suite of the workspace on `windows-latest`.
 
-`zizmor.yml` audits the workflows on every push to `master` and every pull request, and `attribution.yml` fails a pull request whose title, body or commits credit an AI agent. On a schedule, `advisories.yml` scans both lockfiles daily and `weekly.yml` runs clippy on beta and a check after `cargo update`.
+`zizmor.yml` audits the workflows on every push to `master` and every pull request, and `attribution.yml` fails a pull request whose title, body or commits credit an AI agent. `windows-installer.yml` runs the Windows installer against open windows on `windows-latest` when a push to `master` or a pull request changes its test, the app's `Cargo.toml`, the updater or `release.yml`, and it can be run by hand. On a schedule, `advisories.yml` scans both lockfiles daily and `weekly.yml` runs clippy on beta and a check after `cargo update`.
 
 ## Filing an issue
 
@@ -88,7 +89,7 @@ Open an issue with one of the templates: bug report, feature request, looks wron
 The pilot crate (`tools/placemat-pilot`) runs the app under [gpui-pilot](https://github.com/PhongGuy/gpui-pilot), at the tag pinned in `tools/placemat-pilot/Cargo.toml`. `make pilot-check` needs the `gpui-pilot` server on your `PATH`, or `GPUI_PILOT_BIN` naming it. Install it with:
 
 ```sh
-cargo install --locked --git https://github.com/PhongGuy/gpui-pilot --tag v0.16.2 gpui-pilot
+cargo install --locked --git https://github.com/PhongGuy/gpui-pilot --tag v0.17.0 gpui-pilot
 ```
 
 `gpui-pilot.toml` tells the pilot how to build and launch Placemat. Headless mode runs `tools/placemat-pilot` against a fresh data directory; session mode runs the optimised `placemat-app` from the `timing` profile in a private KDE KWin session. `.mcp.json` registers the server for an agent working in this repository.

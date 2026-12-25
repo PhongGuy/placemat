@@ -66,3 +66,62 @@ fn the_binary_answers_under_its_own_name_without_a_display() {
     );
     assert!(err.contains("\n\nUsage: placemat-app [PATH]\n"), "{err}");
 }
+
+#[cfg(unix)]
+mod unwritable {
+    use std::process::{Command, Stdio};
+
+    /// A stream whose reader is gone, and on Linux one on a full device: every write fails.
+    fn sinks() -> Vec<(&'static str, Stdio)> {
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        #[allow(unused_mut, reason = "only Linux adds a second one")]
+        let mut all: Vec<(&'static str, Stdio)> = vec![("closed pipe", writer.into())];
+        #[cfg(target_os = "linux")]
+        all.push((
+            "/dev/full",
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open("/dev/full")
+                .unwrap()
+                .into(),
+        ));
+        all
+    }
+
+    fn app(args: &[&str]) -> Command {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_placemat-app"));
+        c.args(args)
+            .env_remove("DISPLAY")
+            .env_remove("WAYLAND_DISPLAY");
+        c
+    }
+
+    #[test]
+    fn a_refused_flag_still_exits_2() {
+        for (name, sink) in sinks() {
+            let out = app(&["--bogus"]).stderr(sink).output().unwrap();
+            assert_eq!(out.status.code(), Some(2), "{name}");
+        }
+    }
+
+    // Elsewhere a start without a display variable opens a window.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_missing_display_still_exits_1() {
+        for (name, sink) in sinks() {
+            let out = app(&[]).stderr(sink).output().unwrap();
+            assert_eq!(out.status.code(), Some(1), "{name}");
+        }
+    }
+
+    #[test]
+    fn help_and_version_still_exit_0() {
+        for flag in ["--help", "--version"] {
+            for (name, sink) in sinks() {
+                let out = app(&[flag]).stdout(sink).output().unwrap();
+                assert_eq!(out.status.code(), Some(0), "{flag} on a {name}");
+            }
+        }
+    }
+}

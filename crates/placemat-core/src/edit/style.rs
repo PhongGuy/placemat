@@ -130,22 +130,23 @@ pub fn style_summary(doc: &Document) -> StyleSummary {
 }
 
 /// Which style rows a kind takes: the one applicability table.
+#[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Takes {
+pub struct Takes {
     /// The outline colour.
-    pub(crate) stroke_colour: bool,
+    pub stroke_colour: bool,
     /// The outline width.
-    pub(crate) stroke: bool,
+    pub stroke: bool,
     /// Roughness and dash: every stroked kind but freedraw, whose ink has neither.
-    pub(crate) shape_stroke: bool,
+    pub shape_stroke: bool,
     /// The end marks.
-    pub(crate) heads: bool,
+    pub heads: bool,
     /// The interior fill.
-    pub(crate) fill: bool,
+    pub fill: bool,
 }
 
 /// The rows `kind` takes. Exhaustive, so a new kind must state its rows here.
-pub(crate) fn takes(kind: &Kind) -> Takes {
+pub fn takes(kind: &Kind) -> Takes {
     let (stroke, shape_stroke, heads, fill) = match kind {
         Kind::Rect(_) | Kind::Ellipse(_) | Kind::Diamond(_) => (true, true, false, true),
         Kind::Line(_) => (true, true, false, false),

@@ -303,7 +303,21 @@ fn the_template_carries_the_ported_perfect_freehand_notice() {
         .matches("Permission is hereby granted, free of charge")
         .count();
     assert_eq!(
-        grants, 2,
-        "one MIT grant each for kdlite and perfect-freehand"
+        grants, 3,
+        "one MIT grant each for kdlite, perfect-freehand and std's relative open"
     );
+}
+
+#[test]
+fn the_template_carries_the_ported_std_relative_open_notice() {
+    let template = std::fs::read_to_string(xtask::workspace_root().join("about.hbs")).unwrap();
+    for needle in [
+        "crates/placemat-mcp/src/beneath/windows/nt.rs",
+        "library/std/src/sys/fs/windows/dir.rs",
+        "Rust standard library 1.100.1",
+        "20ddd01716a87c0fcf06ae4752d85a4abc15bcdf",
+        "Copyright (c) The Rust Project Contributors",
+    ] {
+        assert!(template.contains(needle), "about.hbs lacks {needle:?}");
+    }
 }

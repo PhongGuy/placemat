@@ -13,20 +13,22 @@ use placemat_app::updates::{
     UpdateModel, Windows, ask_restart, handoff_for, install_at_quit, installer_command,
     relaunch_command,
 };
-use placemat_core::update::{Format, InstallError, InstallKind, Os, Relaunch, build_config_with};
+use placemat_core::update::{
+    Format, InstallError, InstallKind, Os, Relaunch, UpdateConfig, build_config_with,
+};
 use sha2::Digest as _;
 
 type Model = UpdateModel<&'static str, &'static str>;
 
 #[derive(Debug, PartialEq, Eq)]
-enum Call {
+pub enum Call {
     Restart(PathBuf),
     Installer(PathBuf, Vec<OsString>),
 }
 
 #[derive(Default)]
-struct FakeLauncher {
-    calls: RefCell<Vec<Call>>,
+pub struct FakeLauncher {
+    pub calls: RefCell<Vec<Call>>,
     fail: bool,
     /// Programs that do not start.
     refuses: Vec<&'static str>,
@@ -53,7 +55,7 @@ impl Launcher for FakeLauncher {
     }
 }
 
-struct Others(OtherWindows);
+pub struct Others(pub OtherWindows);
 
 impl Windows for Others {
     fn others(&self) -> OtherWindows {
@@ -564,32 +566,42 @@ fn only_a_windows_install_leaves_its_update_for_another_window() {
     assert!(!waits(appimage()));
 }
 
+/// What the updates of the tests over real files hold.
+pub const BODY: &[u8] = b"a setup program";
+
+/// The configuration of a 1.0.0 on Windows that reads `feed` and trusts `pair`.
+pub fn config(feed: &str, pair: &minisign::KeyPair) -> UpdateConfig {
+    let key = STANDARD.encode(pair.pk.to_box().unwrap().to_string());
+    let target = Some("app-windows-x86_64");
+    build_config_with(false, None, Some(feed), Some(&key), "", "1.0.0", target).unwrap()
+}
+
+/// A manifest offering `BODY` at `url` as the setup of `version`, and its signature by `pair`.
+pub fn signed(version: &str, url: &str, pair: &minisign::KeyPair) -> (Vec<u8>, Vec<u8>) {
+    let manifest = format!(
+        r#"{{"version":"{version}","targets":{{"app-windows-x86_64":{{"url":"{url}","format":"nsis","size":{},"sha256":"{}"}}}}}}"#,
+        BODY.len(),
+        hex::encode(sha2::Sha256::digest(BODY))
+    );
+    let signature =
+        minisign::sign(Some(&pair.pk), &pair.sk, manifest.as_bytes(), None, None).unwrap();
+    let signature = STANDARD.encode(signature.to_string());
+    (manifest.into_bytes(), signature.into_bytes())
+}
+
 #[test]
 fn a_discarded_update_leaves_no_folder_for_a_later_window() {
-    const BODY: &[u8] = b"a setup program";
     let pair = minisign::KeyPair::generate_unencrypted_keypair().unwrap();
-    let key = STANDARD.encode(pair.pk.to_box().unwrap().to_string());
-    let feed = Some("http://127.0.0.1:1/latest.json");
-    let target = Some("app-windows-x86_64");
-    let cfg = build_config_with(false, None, feed, Some(&key), "", "1.0.0", target).unwrap();
+    let cfg = config("http://127.0.0.1:1/latest.json", &pair);
     let dir = tempfile::tempdir().unwrap();
     let folder = |version: &str| dir.path().join(format!("placemat-pending-{version}"));
     for version in ["2.0.0", "3.0.0"] {
-        let manifest = format!(
-            r#"{{"version":"{version}","targets":{{"app-windows-x86_64":{{"url":"http://127.0.0.1:1/a","format":"nsis","size":{},"sha256":"{}"}}}}}}"#,
-            BODY.len(),
-            hex::encode(sha2::Sha256::digest(BODY))
-        );
-        let signature =
-            minisign::sign(Some(&pair.pk), &pair.sk, manifest.as_bytes(), None, None).unwrap();
+        let (manifest, signature) = signed(version, "http://127.0.0.1:1/a", &pair);
         std::fs::create_dir(folder(version)).unwrap();
         for (name, bytes) in [
             ("artifact.exe", BODY.to_vec()),
-            ("latest.json", manifest.into_bytes()),
-            (
-                "latest.json.sig",
-                STANDARD.encode(signature.to_string()).into_bytes(),
-            ),
+            ("latest.json", manifest),
+            ("latest.json.sig", signature),
         ] {
             std::fs::write(folder(version).join(name), bytes).unwrap();
         }

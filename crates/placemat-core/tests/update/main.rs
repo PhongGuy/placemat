@@ -12,6 +12,7 @@ mod install;
 mod install_kind;
 mod notes;
 mod notes_fetch;
+mod pending;
 #[cfg(target_os = "linux")]
 mod relaunch;
 mod server;

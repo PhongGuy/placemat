@@ -9,8 +9,8 @@ use ureq::{Agent, Body, http::Response};
 use super::config::without_userinfo;
 use super::{Available, CheckError, Timeouts, UpdateConfig, evaluate, verify_manifest};
 
-const MANIFEST_CAP: u64 = 64 * 1024;
-const SIGNATURE_CAP: u64 = 4 * 1024;
+pub(super) const MANIFEST_CAP: u64 = 64 * 1024;
+pub(super) const SIGNATURE_CAP: u64 = 4 * 1024;
 const MAX_REDIRECTS: u32 = 5;
 
 /// Fetches the manifest (at most 64 KiB) and the manifest URL plus `.sig` (at most 4 KiB),

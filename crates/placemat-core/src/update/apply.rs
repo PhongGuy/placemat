@@ -48,7 +48,7 @@ fn discard(staged: &Staged, e: InstallError) -> InstallError {
 
 // lstat first, so a link swapped in after the download is refused, never followed; then the
 // size and digest the download verified, read again from the bytes about to be installed.
-fn rehash(staged: &Staged) -> Result<(), InstallError> {
+pub(super) fn rehash(staged: &Staged) -> Result<(), InstallError> {
     let path = staged.path();
     let io = |message: String| InstallError::Io {
         path: path.to_path_buf(),

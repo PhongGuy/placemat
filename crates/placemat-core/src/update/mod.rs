@@ -20,6 +20,7 @@ mod fetch;
 mod install;
 mod manifest;
 mod notes;
+mod pending;
 #[cfg(target_os = "linux")]
 mod relaunch;
 mod sign;
@@ -36,6 +37,7 @@ pub use notes::{
     Between, Group, Item, NOTES_CAP, NotesAsset, NotesKind, ReleaseEntry, ReleaseNotes,
     release_notes,
 };
+pub use pending::hold;
 #[cfg(target_os = "linux")]
 pub use relaunch::{own_appdirs, relaunch_folder, without_appimage};
 pub use sign::{Verified, verify_manifest};
@@ -322,11 +324,7 @@ pub struct Staged {
     sha256: String,
     size: u64,
     nonce: String,
-    // Kept so the file can be held on disk with its proof; only tests read it so far.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "read once an update can be held")
-    )]
+    // Kept so the file can be held on disk with its proof.
     pub(crate) signed: Arc<Signed>,
 }
 

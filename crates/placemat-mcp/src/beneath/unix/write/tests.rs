@@ -3,8 +3,8 @@
 
 use std::os::unix::fs::{MetadataExt as _, symlink};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use rustix::fs::{CWD, RenameFlags, Stat, fstat, lstat, renameat_with};
@@ -464,10 +464,20 @@ fn a_folder_sync_that_fails_leaves_the_file_whole_and_unconfirmed() {
         let d = dirs();
         let root = Root::new(d.root.clone());
         let root = root.open().unwrap();
-        let steps = failing(&[(Step::SyncFolder, nth, Errno::IO)]);
+        let synced = Arc::new(AtomicUsize::new(0));
+        let steps = {
+            let synced = Arc::clone(&synced);
+            Steps::new(move |step| {
+                let failed =
+                    step == Step::SyncFolder && synced.fetch_add(1, Ordering::SeqCst) == nth;
+                failed.then(|| Errno::IO.raw_os_error())
+            })
+        };
         let parent = root.parent(&["a", "b"], Missing::Make, &steps).unwrap();
         let made = parent.create("new.board", BYTES).unwrap();
         assert!(!made.confirmed, "sync {nth}");
+        // The folders after the one that failed are still synced.
+        assert_eq!(synced.load(Ordering::SeqCst), 3, "sync {nth}");
         assert_eq!(std::fs::read(d.root.join("a/b/new.board")).unwrap(), BYTES);
     }
 }

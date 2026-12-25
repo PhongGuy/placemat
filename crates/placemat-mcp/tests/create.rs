@@ -2,8 +2,11 @@
 //! the tool list with and without `--read-only`.
 
 use std::os::unix::fs::symlink;
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 
-use serde_json::json;
+use placemat_mcp::{McpOptions, WriteStep};
+use serde_json::{Value, json};
 
 use crate::common::{BOX, Harness};
 
@@ -249,4 +252,115 @@ async fn a_board_in_a_folder_with_a_hidden_character_is_read_listed_and_edited_b
         )
         .await;
     assert_eq!(done["changed"], true);
+}
+
+/// Every step of a create in `sub`, a folder it has to make.
+const STEPS: [WriteStep; 7] = [
+    WriteStep::WalkOpen,
+    WriteStep::WalkMkdir,
+    WriteStep::Create,
+    WriteStep::Write,
+    WriteStep::SyncFile,
+    WriteStep::SyncFolder,
+    WriteStep::Confirm,
+];
+
+/// Serves `up/served` of a temporary folder and creates `sub/new.board` there, running `act`
+/// the first time the create reaches `step`. `act` gets that temporary folder and a second,
+/// empty one to move things to. Both come back with the answer.
+async fn create_while(
+    step: WriteStep,
+    act: impl Fn(&Path, &Path) + Send + Sync + 'static,
+) -> ([tempfile::TempDir; 2], Value) {
+    let dirs = [(); 2].map(|()| tempfile::tempdir().unwrap());
+    let [home, away] = [0, 1].map(|i| std::fs::canonicalize(dirs[i].path()).unwrap());
+    let root = home.join("up/served");
+    std::fs::create_dir_all(&root).unwrap();
+    let done = AtomicBool::new(false);
+    let h = Harness::start_with(&[], move |_| {
+        McpOptions::new(root).write_step_hook(move |at| {
+            if at == step && !done.swap(true, Ordering::SeqCst) {
+                act(&home, &away);
+            }
+            None
+        })
+    })
+    .await;
+    let answer = h
+        .call("create_board", json!({"path": "sub/new.board"}))
+        .await;
+    (dirs, answer.body)
+}
+
+/// What is at the served folder's path once that folder was moved away.
+#[derive(Clone, Copy, Debug)]
+enum Left {
+    Nothing,
+    Folder,
+    LinkToFolder,
+    LinkToServed,
+}
+
+#[tokio::test]
+async fn a_served_folder_moved_during_a_create_is_root_unavailable_and_keeps_the_board() {
+    for step in STEPS {
+        for left in [
+            Left::Nothing,
+            Left::Folder,
+            Left::LinkToFolder,
+            Left::LinkToServed,
+        ] {
+            let act = move |home: &Path, away: &Path| {
+                let root = home.join("up/served");
+                std::fs::rename(&root, away.join("served")).unwrap();
+                std::fs::create_dir_all(home.join("other/sub")).unwrap();
+                match left {
+                    Left::Nothing => {}
+                    Left::Folder => std::fs::create_dir_all(root.join("sub")).unwrap(),
+                    Left::LinkToFolder => symlink(home.join("other"), &root).unwrap(),
+                    Left::LinkToServed => symlink(away.join("served"), &root).unwrap(),
+                }
+            };
+            let ([home, away], body) = create_while(step, act).await;
+            let case = format!("{step:?} {left:?}");
+            assert_eq!(
+                body,
+                json!({"error": {"code": "root_unavailable"}}),
+                "{case}"
+            );
+            // The board went with the served folder, whole, and nothing was made in its place.
+            let made = away.path().join("served/sub/new.board");
+            assert_eq!(std::fs::read_to_string(made).unwrap(), EMPTY, "{case}");
+            assert!(!home.path().join("other/sub/new.board").exists(), "{case}");
+            let replaced = home.path().join("up/served/sub/new.board");
+            let same = matches!(left, Left::LinkToServed);
+            assert_eq!(replaced.exists(), same, "{case}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_board_moved_out_of_a_served_folder_that_moved_too_is_taken_back() {
+    let act = |home: &Path, away: &Path| {
+        std::fs::rename(home.join("up/served"), away.join("served")).unwrap();
+        std::fs::rename(away.join("served/sub"), away.join("sub")).unwrap();
+    };
+    let ([_home, away], body) = create_while(WriteStep::Confirm, act).await;
+    assert_eq!(body, json!({"error": {"code": "root_unavailable"}}));
+    assert!(away.path().join("sub").is_dir());
+    assert!(!away.path().join("sub/new.board").exists(), "left outside");
+}
+
+#[tokio::test]
+async fn a_served_folder_still_reached_through_a_link_in_a_parents_place_gets_the_board() {
+    for step in STEPS {
+        let act = |home: &Path, away: &Path| {
+            std::fs::rename(home.join("up"), away.join("up")).unwrap();
+            symlink(away.join("up"), home.join("up")).unwrap();
+        };
+        let ([home, _away], body) = create_while(step, act).await;
+        assert_eq!(body["path"], "sub/new.board", "{step:?}: {body}");
+        let made = home.path().join("up/served/sub/new.board");
+        assert_eq!(std::fs::read_to_string(made).unwrap(), EMPTY, "{step:?}");
+    }
 }

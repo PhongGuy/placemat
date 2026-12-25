@@ -33,8 +33,9 @@ pub(crate) fn component_ok(name: &str) -> bool {
 /// code point, no direction mark, and no joiner or white space first or last.
 #[cfg(unix)]
 pub(crate) fn new_name_ok(name: &str) -> bool {
-    // Board text's own hidden table judges the part whole, since a selector is stray or not
-    // by the code point before it; the rest are the marks and edges that table lets through.
+    // Board text's own hidden table judges the part whole, since a selector is stray or not by
+    // the code point before it. The rest is what that table lets through: tabs and newlines,
+    // direction marks, noncharacters, and a joiner or white space at an edge.
     let edge = |c: char| c.is_whitespace() || matches!(c, '\u{200C}' | '\u{200D}');
     !text::pieces(name).any(|piece| matches!(piece, Piece::Hidden(_)))
         && !name.chars().any(|c| {

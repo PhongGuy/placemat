@@ -5831,7 +5831,7 @@ checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 
 [[package]]
 name = "placemat-app"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "base64 0.23.1",
  "gpui-kit",
@@ -5854,7 +5854,7 @@ dependencies = [
 
 [[package]]
 name = "placemat-cli"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "clap",
  "placemat-core",
@@ -5866,7 +5866,7 @@ dependencies = [
 
 [[package]]
 name = "placemat-core"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "base64 0.23.1",
  "fastrand",
@@ -5898,7 +5898,7 @@ dependencies = [
 
 [[package]]
 name = "placemat-mcp"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "base64 0.23.1",
  "futures-util",
@@ -5929,7 +5929,7 @@ dependencies = [
 
 [[package]]
 name = "placemat-shipped"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "placemat-app",
  "placemat-cli",
@@ -9675,7 +9675,7 @@ checksum = "ec7a2a501ed189703dba8b08142f057e887dfc4b2cc4db2d343ac6376ba3e0b9"
 
 [[package]]
 name = "xtask"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "clap",

@@ -8,6 +8,7 @@ mod quit;
 mod text;
 mod windows;
 
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -24,7 +25,7 @@ pub use model::{Armed, Failed, Notice, Offer, UpdateModel};
 pub use notes::{Notes, NotesView};
 pub use quit::{
     Handoff, Launcher, NoHandoff, QuitInstall, StagedHandoff, SystemLauncher, ask_restart,
-    handoff_for, install_at_quit, installer_command, relaunch_command,
+    handoff_for, install_at_quit, install_from, installer_command, relaunch_command,
 };
 pub use text::{
     GroupLines, NotesBody, NoticeButton, ReleaseLines, notes_body, notice_buttons, notice_text,
@@ -98,10 +99,15 @@ pub fn local_kind() -> InstallKind {
 /// build; nothing for an install the updater does not own.
 pub fn sweep_at_launch(kind: &InstallKind) {
     if let Ok(dir) = staging_dir(kind) {
-        sweep_staged(&dir);
-        if *kind == InstallKind::WindowsNsis {
-            sweep_pending(&dir, env!("CARGO_PKG_VERSION"));
-        }
+        sweep_in(&dir, kind);
+    }
+}
+
+/// The body of [`sweep_at_launch`], for an install `kind` that stages in `dir`.
+pub fn sweep_in(dir: &Path, kind: &InstallKind) {
+    sweep_staged(dir);
+    if *kind == InstallKind::WindowsNsis {
+        sweep_pending(dir, env!("CARGO_PKG_VERSION"));
     }
 }
 
@@ -208,25 +214,19 @@ fn start(cx: &mut App, kind: InstallKind, launcher: Arc<dyn Launcher>, windows: 
 /// when asked; nothing without the global. While other windows are open it installs nothing and
 /// on Windows keeps the update for them. Runs from the quit hook's body.
 pub fn quit(cx: &mut App) {
-    let Some(updater) = cx.try_global::<Updater>() else {
+    if !cx.has_global::<Updater>() {
         return;
-    };
-    // All are cloned out first, so the model below can be borrowed mutably.
-    let (launcher, windows) = (Arc::clone(&updater.launcher), Arc::clone(&updater.windows));
-    let kind = updater.model.kind();
-    let handoff = match staging_dir(kind) {
-        Ok(dir) => handoff_for(kind, dir, &updater.cfg),
-        Err(_) => Box::new(NoHandoff),
-    };
-    let by_setup = *kind == InstallKind::WindowsNsis;
+    }
     // The global keeps the claim, so a window starting meanwhile cannot sweep the staged file.
-    let model = Some(&mut cx.global_mut::<Updater>().model);
-    match install_at_quit(
-        model,
-        update::install,
-        launcher.as_ref(),
-        windows.as_ref(),
-        handoff.as_ref(),
+    let updater = cx.global_mut::<Updater>();
+    let kind = updater.model.kind();
+    let by_setup = *kind == InstallKind::WindowsNsis;
+    match install_from(
+        staging_dir(kind).ok(),
+        &updater.cfg,
+        &mut updater.model,
+        updater.launcher.as_ref(),
+        updater.windows.as_ref(),
     ) {
         QuitInstall::Nothing | QuitInstall::Installed => {}
         QuitInstall::Held => console::err(format_args!(

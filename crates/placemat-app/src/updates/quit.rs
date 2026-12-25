@@ -5,7 +5,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-use placemat_core::update::{self, InstallError, InstallKind, Os, Relaunch, Staged, UpdateConfig};
+use placemat_core::update::{
+    self, Available, InstallError, InstallKind, Os, Relaunch, Staged, UpdateConfig,
+};
 
 use super::model::UpdateModel;
 use super::windows::{OtherWindows, Windows};
@@ -303,6 +305,28 @@ pub fn install_at_quit<A, S>(
         }
     }
     outcome
+}
+
+/// [`install_at_quit`] with the real install and the handoff for the model's kind, staging in
+/// `dir`; without a `dir` nothing is left to another window.
+pub fn install_from(
+    dir: Option<PathBuf>,
+    cfg: &UpdateConfig,
+    model: &mut UpdateModel<Available, Staged>,
+    launcher: &dyn Launcher,
+    windows: &dyn Windows,
+) -> QuitInstall {
+    let handoff = match dir {
+        Some(dir) => handoff_for(model.kind(), dir, cfg),
+        None => Box::new(NoHandoff),
+    };
+    install_at_quit(
+        Some(model),
+        update::install,
+        launcher,
+        windows,
+        handoff.as_ref(),
+    )
 }
 
 /// Starts what follows an install, relaunching the app only when `restart`.

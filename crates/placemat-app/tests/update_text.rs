@@ -111,9 +111,16 @@ fn each_notice_offers_its_buttons() {
 
 #[test]
 fn notice_text_cleans_the_version() {
-    let text = notice_text(&Notice::Offered("1.2.0\n\u{202E}x"));
-    assert!(!text.contains('\n'), "{text}");
-    assert!(text.contains("<U+202E>"), "{text}");
+    let dirty = "1.2.0\n\u{202E}x";
+    for notice in [
+        Notice::Offered(dirty),
+        Notice::ReadyAtLast(dirty),
+        Notice::OthersOpen(dirty),
+    ] {
+        let text = notice_text(&notice);
+        assert!(!text.contains('\n'), "{text}");
+        assert!(text.contains("<U+202E>"), "{text}");
+    }
 }
 
 #[test]

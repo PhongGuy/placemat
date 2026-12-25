@@ -55,7 +55,8 @@ pub(super) struct NtError {
 impl NtError {
     /// The status as an OS error, through RtlNtStatusToDosError.
     pub(super) fn io(self) -> io::Error {
-        // SAFETY: a pure table lookup on a status value; it touches no memory of ours.
+        // SAFETY: the call takes a status by value and no pointer. Besides the lookup it only
+        // sets the calling thread's last-status value, which nothing here reads.
         let code = unsafe { RtlNtStatusToDosError(self.status) };
         io::Error::from_raw_os_error(code.cast_signed())
     }
@@ -119,7 +120,9 @@ pub(super) fn open_at(dir: &File, name: &str, kind: Kind, access: Access) -> Res
         )
     };
     if status >= 0 && !handle.is_null() {
-        // SAFETY: a successful NtCreateFile hands back a new handle that nothing else owns.
+        // SAFETY: a successful NtCreateFile hands back a new handle that nothing else owns. It
+        // was opened with FILE_SYNCHRONOUS_IO_NONALERT, so a read ends before the call returns,
+        // as `File` needs.
         return Ok(File::from(unsafe { OwnedHandle::from_raw_handle(handle) }));
     }
     let status = if status < 0 {

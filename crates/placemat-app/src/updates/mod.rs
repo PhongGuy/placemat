@@ -6,6 +6,7 @@ mod model;
 mod notes;
 mod quit;
 mod text;
+mod windows;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -22,12 +23,16 @@ pub use dialog::open_notes;
 pub use model::{Armed, Failed, Notice, Offer, UpdateModel};
 pub use notes::{Notes, NotesView};
 pub use quit::{
-    Launcher, QuitInstall, SystemLauncher, install_at_quit, installer_command, relaunch_command,
+    Launcher, QuitInstall, SystemLauncher, ask_restart, install_at_quit, installer_command,
+    relaunch_command,
 };
 pub use text::{
     GroupLines, NotesBody, NoticeButton, ReleaseLines, notes_body, notice_buttons, notice_text,
     release_id,
 };
+#[cfg(windows)]
+pub use windows::others_named;
+pub use windows::{OtherWindows, SystemWindows, Windows, others_in};
 
 /// How long the checker waits between feed checks.
 const CHECK_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
@@ -47,6 +52,7 @@ pub struct Updater {
     cfg: UpdateConfig,
     claim: Option<Arc<Claim>>,
     launcher: Arc<dyn Launcher>,
+    windows: Arc<dyn Windows>,
     _ticks: Task<()>,
 }
 
@@ -114,18 +120,29 @@ pub fn staging_claim(
 /// Sweeps leftovers, then, when checks are enabled, sets the `Updater` global and starts
 /// the checker: once now and every 24 hours, failures logged and retried at the next tick.
 pub fn init(cx: &mut App) {
-    start(cx, local_kind(), Arc::new(SystemLauncher));
+    start(
+        cx,
+        local_kind(),
+        Arc::new(SystemLauncher),
+        Arc::new(SystemWindows),
+    );
 }
 
 /// Starts the updater as if this process were installed as `kind`, relaunching through
-/// `launcher`; otherwise the same as [`init`].
+/// `launcher` and looking for other windows through `windows`; otherwise the same as [`init`].
 #[cfg(feature = "pilot")]
-pub fn init_as(cx: &mut App, kind: InstallKind, launcher: Arc<dyn Launcher>) {
-    start(cx, kind, launcher);
+pub fn init_as(
+    cx: &mut App,
+    kind: InstallKind,
+    launcher: Arc<dyn Launcher>,
+    windows: Arc<dyn Windows>,
+) {
+    start(cx, kind, launcher, windows);
 }
 
-/// The body of [`init`], with the install kind and the quit-time launcher supplied.
-fn start(cx: &mut App, kind: InstallKind, launcher: Arc<dyn Launcher>) {
+/// The body of [`init`], with the install kind, the quit-time launcher and the look for other
+/// windows supplied.
+fn start(cx: &mut App, kind: InstallKind, launcher: Arc<dyn Launcher>, windows: Arc<dyn Windows>) {
     sweep_at_launch(&kind);
     // Disabled (opt-out, a source build without the test feed, no keys, no target) shows nothing.
     let Ok(cfg) = update::build_config() else {
@@ -138,6 +155,7 @@ fn start(cx: &mut App, kind: InstallKind, launcher: Arc<dyn Launcher>) {
         cfg,
         claim: None,
         launcher,
+        windows,
         _ticks: Task::ready(()),
     });
     // Annotated: the loop's type is `!`, and edition 2024 does not fall back to `()`.
@@ -183,21 +201,24 @@ fn start(cx: &mut App, kind: InstallKind, launcher: Arc<dyn Launcher>) {
 }
 
 /// Installs a staged update synchronously, relaunching when asked; nothing without the
-/// global. Runs from the quit hook's body.
+/// global or while other windows are open. Runs from the quit hook's body.
 pub fn quit(cx: &mut App) {
-    // The launcher is cloned out first, so the model below can be borrowed mutably.
-    let launcher = cx
+    // Both are cloned out first, so the model below can be borrowed mutably.
+    let (launcher, windows) = cx
         .try_global::<Updater>()
-        .map(|u| Arc::clone(&u.launcher))
-        .unwrap_or_else(|| Arc::new(SystemLauncher));
+        .map(|u| (Arc::clone(&u.launcher), Arc::clone(&u.windows)))
+        .unwrap_or_else(|| (Arc::new(SystemLauncher), Arc::new(SystemWindows)));
     // `global_mut` panics without the global, so a disabled updater passes no model.
     let model = if cx.has_global::<Updater>() {
         Some(&mut cx.global_mut::<Updater>().model)
     } else {
         None
     };
-    match install_at_quit(model, update::install, launcher.as_ref()) {
+    match install_at_quit(model, update::install, launcher.as_ref(), windows.as_ref()) {
         QuitInstall::Nothing | QuitInstall::Installed => {}
+        QuitInstall::Held => console::err(format_args!(
+            "placemat: the update waits for the other windows"
+        )),
         QuitInstall::InstallFailed(e) => {
             console::err(format_args!("placemat: update install failed: {e}"))
         }
@@ -277,14 +298,30 @@ pub fn dismiss(cx: &mut App) {
     }
 }
 
-/// Restart now: asks quit to relaunch after the install, then quits.
+/// Whether Restart now may go ahead. With other windows open it may not, and the notice says
+/// so until a later look finds none.
+pub fn may_restart(cx: &mut App) -> bool {
+    with_windows(cx, quit::clear_to_restart)
+}
+
+/// Restart now: asks quit to relaunch after the install, then quits. With other windows open
+/// it does neither, and the notice says why.
 pub fn restart_now(cx: &mut App) {
-    if !cx.has_global::<Updater>() {
-        return;
-    }
-    if cx.update_global::<Updater, _>(|u, _| u.model.restart_now()) {
+    // Looks again, since a window may have opened while the unsaved-changes question was up.
+    if with_windows(cx, ask_restart) {
         cx.quit();
     }
+}
+
+/// Runs `ask` on the model and the look for other windows; false without the global.
+fn with_windows(
+    cx: &mut App,
+    ask: impl FnOnce(&mut UpdateModel<Available, Staged>, &dyn Windows) -> bool,
+) -> bool {
+    let Some(windows) = cx.try_global::<Updater>().map(|u| Arc::clone(&u.windows)) else {
+        return false;
+    };
+    cx.update_global::<Updater, _>(|u, _| ask(&mut u.model, windows.as_ref()))
 }
 
 /// Opens the release page in the browser.

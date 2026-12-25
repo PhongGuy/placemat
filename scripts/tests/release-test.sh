@@ -163,6 +163,25 @@ test_the_installer_moves_a_locked_old_gui_aside() {
   got=$("${CARGO:-cargo}" metadata --locked --no-deps --format-version 1 --manifest-path "$root/Cargo.toml" |
     jq -r '.packages[] | select(.name == "placemat-app") | .metadata.packager.nsis.preinstallSection // empty') || true
   want=$(cat <<'NSIS'
+; An update must never end a window that holds work, and the template's own check ends every
+; one. So wait for the quitting window with the same lookup, then ask; nothing is written yet.
+Section PlacematWaitForWindows
+  StrCpy $1 0
+  placemat_look:
+  nsis_tauri_utils::FindProcess "${MAINBINARYNAME}.exe"
+  Pop $0
+  ${If} $0 = 0
+    ${If} $1 < 40
+      IntOp $1 $1 + 1
+      Sleep 250
+      Goto placemat_look
+    ${EndIf}
+    MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "Placemat is still open. Save your boards and close every Placemat window, then choose Retry. If you see none, someone else signed in to this computer may have one open." /SD IDCANCEL IDRETRY placemat_look
+    SetErrorLevel 2
+    Quit
+  ${EndIf}
+SectionEnd
+
 ; v0.2.0 kept its GUI at placemat.exe, and that process may still be exiting when this
 ; installer writes the command line to the same name. A locked file is moved aside, never
 ; deleted in place, and the next update sweeps it.
@@ -178,6 +197,24 @@ Section PlacematMoveOldGui
     ${EndIf}
   ${EndIf}
   ClearErrors
+SectionEnd
+
+; The uninstaller has the same check, so it gets the same wait.
+Section un.PlacematWaitForWindows
+  StrCpy $1 0
+  placemat_look:
+  nsis_tauri_utils::FindProcess "${MAINBINARYNAME}.exe"
+  Pop $0
+  ${If} $0 = 0
+    ${If} $1 < 40
+      IntOp $1 $1 + 1
+      Sleep 250
+      Goto placemat_look
+    ${EndIf}
+    MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "Placemat is still open. Save your boards and close every Placemat window, then choose Retry. If you see none, someone else signed in to this computer may have one open." /SD IDCANCEL IDRETRY placemat_look
+    SetErrorLevel 2
+    Quit
+  ${EndIf}
 SectionEnd
 
 ; NSIS runs an "un." section when uninstalling. This one is defined before the template's own

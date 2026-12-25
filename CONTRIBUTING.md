@@ -62,12 +62,12 @@ From a checkout, plain `make` installs `placemat-app` and the `placemat` command
 
 ## CI
 
-Every push to `master` and every pull request runs the gate, macos-clippy and pilot jobs of `.github/workflows/ci.yml`, and a manual run can add the windows job:
+Every push to `master` and every pull request runs these jobs of `.github/workflows/ci.yml`:
 
 - **gate:** `make workflows-lint script-test check windows-check icons-check notices-check` with `LOCKED=--locked`, so a stale `Cargo.lock` fails.
 - **macos-clippy:** clippy on macOS.
 - **pilot:** `make pilot-check` against gpui-pilot on software Vulkan.
-- **windows** (manual): run the workflow from the Actions tab with `windows` ticked for clippy and the whole test suite of the workspace on `windows-latest`.
+- **windows:** clippy and the whole test suite of the workspace on `windows-latest`.
 
 `zizmor.yml` audits the workflows on every push to `master` and every pull request, and `attribution.yml` fails a pull request whose title, body or commits credit an AI agent. `windows-installer.yml` runs the Windows installer against open windows on `windows-latest` when a push to `master` or a pull request changes its test, the app's `Cargo.toml`, the updater or `release.yml`, and it can be run by hand. On a schedule, `advisories.yml` scans both lockfiles daily and `weekly.yml` runs clippy on beta and a check after `cargo update`.
 

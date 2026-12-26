@@ -209,6 +209,31 @@ fn install_stages_in_the_updaters_own_folder(cx: &mut TestAppContext) {
     );
 }
 
+/// Where a held 99.0.0 waits in `dir`.
+fn pending(dir: &Path) -> PathBuf {
+    dir.join("placemat-pending-99.0.0")
+}
+
+#[gpui_kit::test]
+fn on_windows_a_session_end_keeps_the_update_and_starts_no_setup(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (starts, _claim) = downloaded(InstallKind::WindowsNsis, dir.path(), cx);
+    cx.quit();
+    assert_eq!(starts.all(), []);
+    let kept = std::fs::read(pending(dir.path()).join("artifact.exe"));
+    assert_eq!(kept.unwrap(), BODY);
+}
+
+#[gpui_kit::test]
+fn on_windows_the_apps_own_quit_starts_the_setup(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (starts, _claim) = downloaded(InstallKind::WindowsNsis, dir.path(), cx);
+    cx.update(updates::quit_app);
+    cx.quit();
+    let setup = dir.path().join("placemat-update-99.0.0-setup.exe");
+    assert_eq!(starts.all(), [(setup, vec!["/P".into()], None)]);
+}
+
 #[gpui_kit::test]
 fn on_windows_restart_now_starts_the_setup_with_the_board(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();

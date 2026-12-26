@@ -26,7 +26,8 @@ pub use model::{Armed, Failed, Notice, Offer, UpdateModel};
 pub use notes::{Notes, NotesView};
 pub use quit::{
     Handoff, Launcher, NoHandoff, QuitInstall, StagedHandoff, SystemLauncher, ask_restart,
-    handoff_for, install_at_quit, install_from, installer_command, relaunch_command,
+    handoff_for, install_at_quit, install_from, installer_command, keep_for_later,
+    relaunch_command,
 };
 pub use quit_by::{QuitBy, mark_quit, quit_app, quit_by};
 pub use text::{
@@ -233,15 +234,18 @@ fn start(cx: &mut App, kind: InstallKind, launcher: Arc<dyn Launcher>, windows: 
 
 /// Installs a staged update, or on Windows one another window left, synchronously, relaunching
 /// when asked; nothing without the global. While other windows are open it installs nothing and
-/// on Windows keeps the update for them. Runs from the quit hook's body.
+/// on Windows keeps the update for them. On Windows a quit the app did not ask for starts no
+/// setup and keeps the update for the next one. Runs from the quit hook's body.
 pub fn quit(cx: &mut App) {
     if !cx.has_global::<Updater>() {
         return;
     }
+    let by = quit_by(cx);
     // The global keeps the claim, so a window starting meanwhile cannot sweep the staged file.
     let updater = cx.global_mut::<Updater>();
     let by_setup = *updater.model.kind() == InstallKind::WindowsNsis;
     match install_from(
+        by,
         updater.dir.clone(),
         &updater.cfg,
         &mut updater.model,
@@ -253,6 +257,12 @@ pub fn quit(cx: &mut App) {
         QuitInstall::Held => console::err(format_args!(
             "placemat: the update waits for the other windows"
         )),
+        QuitInstall::Kept => {
+            console::err(format_args!("placemat: the update waits for the next quit"))
+        }
+        QuitInstall::HoldFailed(e) if by_setup && by == QuitBy::System => console::err(
+            format_args!("placemat: could not keep the update for the next quit: {e}"),
+        ),
         QuitInstall::HoldFailed(e) => console::err(format_args!(
             "placemat: could not keep the update for the other windows: {e}"
         )),

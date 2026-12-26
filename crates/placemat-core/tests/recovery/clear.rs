@@ -1,7 +1,7 @@
 //! `Keeper::clear`, `retry` and `stuck`: letting go of a copy, and never of the one still needed.
 
-use std::fs;
-use std::path::PathBuf;
+use std::fs::{self, File};
+use std::path::{Path, PathBuf};
 
 use placemat_core::board::{load, write};
 use placemat_core::recovery::{Keeper, Origin, Status};
@@ -137,4 +137,50 @@ fn a_failed_removal_is_retried_alone_and_never_touches_the_current_entry() {
     keeper.retry();
     until("the old entry goes", || keeper.stuck().is_none());
     assert_eq!(names(dir.path()), new, "only the current entry is left");
+}
+
+/// Plays another window that finds `copy` without its lock file and takes the entry: gives the
+/// lock file it made and holds.
+fn take_over(copy: &Path) -> File {
+    // Long enough for the new lock file to get another time than the old one.
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    let path = copy.with_extension("lock");
+    fs::remove_file(&path).unwrap();
+    let lock = File::create_new(&path).unwrap();
+    lock.try_lock().unwrap();
+    lock
+}
+
+#[test]
+fn a_copy_another_window_took_is_not_written_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let keeper = Keeper::new(Some(dir.path().to_path_buf()));
+    copied(&keeper, board("one"), Origin::default());
+    let taken = only_copy(dir.path());
+    let before = fs::read_to_string(&taken).unwrap();
+    let _theirs = take_over(&taken);
+    assert_eq!(
+        copied(&keeper, board("two"), Origin::default()),
+        Status::Idle
+    );
+    assert_eq!(fs::read_to_string(&taken).unwrap(), before, "wrote over it");
+    assert_eq!(names(dir.path()).len(), 4, "no new entry");
+}
+
+#[test]
+fn clear_leaves_a_copy_another_window_took() {
+    let dir = tempfile::tempdir().unwrap();
+    let keeper = Keeper::new(Some(dir.path().to_path_buf()));
+    copied(&keeper, board("one"), Origin::default());
+    let taken = only_copy(dir.path());
+    let before = (names(dir.path()), fs::read_to_string(&taken).unwrap());
+    let _theirs = take_over(&taken);
+    keeper.clear();
+    // Nothing tells when a clear is done, but the next copy runs after it.
+    copied(&keeper, board("two"), Origin::default());
+    keeper.clear();
+    until("the new entry goes", || names(dir.path()).len() <= 2);
+    assert_eq!(names(dir.path()), before.0);
+    assert_eq!(fs::read_to_string(&taken).unwrap(), before.1);
+    assert_eq!(keeper.stuck(), None);
 }

@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::SystemTime;
 
 use super::Origin;
-use super::entry::{Entry, prepare};
+use super::entry::{Entry, Hold, prepare};
 use super::line::line;
 use crate::board::{Board, SaveError, save_bytes_exact, write};
 
@@ -274,7 +274,8 @@ impl Worker {
 
     /// Writes the copy into the current entry, made if there is none. `wanted` is asked before
     /// any work and again just before the old copy is replaced; `false` leaves that one there
-    /// and is no failure.
+    /// and is no failure. An entry whose lock file is no longer ours is left as it is for a new
+    /// one, or fails the copy when that shows only at the end.
     fn copy(&mut self, work: Work, wanted: impl Fn() -> bool) -> Result<(), String> {
         if !wanted() {
             return Ok(());
@@ -286,9 +287,13 @@ impl Worker {
         prepare(folder).map_err(|e| e.to_string())?;
         let mut text = write(&work.board).map_err(|e| e.to_string())?;
         text.push_str(&line(&work.origin, SystemTime::now()));
-        // A copy beside no lock file would be offered in another window while this one runs, so an
-        // entry whose lock file went with a deleted folder is not written to again.
-        self.current.take_if(|held| held.entry.unlocked());
+        // Without its lock file the entry would be offered in another window, and beside another
+        // one it is that window's: either way it is not written to again.
+        if let Some(held) = &self.current
+            && held.entry.hold().map_err(|e| e.to_string())? != Hold::Ours
+        {
+            self.current = None;
+        }
         let held = match &mut self.current {
             Some(held) => held,
             none => none.insert(Held {
@@ -298,12 +303,26 @@ impl Worker {
         };
         #[cfg(test)]
         self.shared.fault();
-        match save_bytes_exact(&held.entry.copy(), text.as_bytes(), wanted) {
+        // Asked again beside the rename, and kept to tell a lost entry from a withdrawn copy.
+        let mut lost = None;
+        let ready = || {
+            wanted() && {
+                let hold = held.entry.hold();
+                let ours = matches!(hold, Ok(Hold::Ours));
+                lost = (!ours).then_some(hold);
+                ours
+            }
+        };
+        match save_bytes_exact(&held.entry.copy(), text.as_bytes(), ready) {
             Ok(_) => {
                 held.name = work.origin.name;
                 Ok(())
             }
-            Err(SaveError::Withdrawn) => Ok(()),
+            Err(SaveError::Withdrawn) => match lost {
+                None => Ok(()),
+                Some(Ok(_)) => Err("the copy's lock file was deleted or replaced".to_owned()),
+                Some(Err(e)) => Err(e.to_string()),
+            },
             Err(e) => Err(e.to_string()),
         }
     }
@@ -407,6 +426,44 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         worker(dir.path()).copy(work("first"), || false).unwrap();
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_copy_whose_entry_is_taken_while_it_is_written_fails_and_leaves_the_one_before() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut worker = worker(dir.path());
+        worker.copy(work("first"), || true).unwrap();
+        let lock = worker.current.as_ref().unwrap().entry.lock_file();
+        let before = texts(dir.path());
+        let (asked, theirs) = (Cell::new(0), Cell::new(None));
+        let wanted = || {
+            if asked.replace(asked.get() + 1) == 1 {
+                // Another window takes the entry; the wait gives its lock file another time.
+                std::thread::sleep(Duration::from_millis(50));
+                fs::remove_file(&lock).unwrap();
+                let file = File::create_new(&lock).unwrap();
+                file.try_lock().unwrap();
+                theirs.set(Some(file));
+            }
+            true
+        };
+        let result = worker.copy(work("second"), wanted);
+        assert!(theirs.take().is_some(), "never taken");
+        assert!(result.is_err(), "said to be made");
+        assert_eq!(texts(dir.path()), before);
+    }
+
+    #[test]
+    fn a_failure_from_before_a_clear_is_not_kept() {
+        let keeper = Keeper::new(None);
+        let turn = {
+            let mut state = keeper.shared.state();
+            state.copies = 1;
+            state.turn
+        };
+        keeper.clear();
+        keeper.shared.ended(turn, Err("late".to_owned()));
+        assert_eq!(keeper.status(), Status::Idle);
     }
 
     #[test]

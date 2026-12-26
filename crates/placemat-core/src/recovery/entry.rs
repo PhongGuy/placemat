@@ -50,6 +50,18 @@ pub(super) struct Entry {
     lock: File,
 }
 
+/// Whose lock file is in an entry's place. One deleted by hand can be made again by another
+/// window, which then owns the entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Hold {
+    /// The one this process holds.
+    Ours,
+    /// None, so no other process can see the lock.
+    Gone,
+    /// Another one: the entry is no longer ours to write or remove.
+    Other,
+}
+
 impl Entry {
     /// Makes and locks the lock file of a new entry in `folder`; the copy itself is not made. A
     /// failure can leave lock files that a scan held at that moment; a later scan clears them.
@@ -73,7 +85,7 @@ impl Entry {
             };
             match taken(entry.lock.try_lock()) {
                 // A scan may have locked the file first, or removed it before the lock was ours.
-                Ok(true) if fs::symlink_metadata(entry.lock_file()).is_ok() => return Ok(entry),
+                Ok(true) if entry.hold()? == Hold::Ours => return Ok(entry),
                 Ok(_) => {}
                 // No scan can clear such a file where nothing locks, and every try would add one.
                 Err(e) => {
@@ -98,14 +110,33 @@ impl Entry {
         self.folder.join(format!("{}.lock", self.nonce))
     }
 
-    /// Whether the lock file is gone, so that no other process can see the lock.
-    pub(super) fn unlocked(&self) -> bool {
-        fs::symlink_metadata(self.lock_file()).is_err_and(|e| e.kind() == ErrorKind::NotFound)
+    /// Whose lock file is in this entry's place now.
+    pub(super) fn hold(&self) -> io::Result<Hold> {
+        let there = match fs::symlink_metadata(self.lock_file()) {
+            Ok(meta) => meta,
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Hold::Gone),
+            Err(e) => return Err(e),
+        };
+        let held = self.lock.metadata()?;
+        // The open handle keeps the inode from being used again.
+        #[cfg(unix)]
+        let same = {
+            use std::os::unix::fs::MetadataExt as _;
+            (held.dev(), held.ino()) == (there.dev(), there.ino())
+        };
+        // Not the creation time: NTFS gives a name made again within seconds the old one.
+        #[cfg(not(unix))]
+        let same = held.modified()? == there.modified()?;
+        Ok(if same { Hold::Ours } else { Hold::Other })
     }
 
     /// Removes the entry's temp files, its copy and its lock file, in that order, so that what is
-    /// left after an error is still locked. What is already gone counts as removed.
+    /// left after an error is still locked. What is already gone counts as removed, and an entry
+    /// another window took is left to it.
     pub(super) fn remove(&self) -> io::Result<()> {
+        if self.hold()? == Hold::Other {
+            return Ok(());
+        }
         let files = match fs::read_dir(&self.folder) {
             Ok(files) => files,
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),

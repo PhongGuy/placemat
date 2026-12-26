@@ -1,5 +1,5 @@
-//! What a relaunch leaves behind when the app runs from an AppImage: the variables and list
-//! entries its runtime and `AppRun` set, and a current folder inside its mount.
+//! What a relaunch leaves behind when the app runs from an AppImage: the variables its
+//! runtime sets, list entries that point into its mount, and a current folder inside it.
 
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};

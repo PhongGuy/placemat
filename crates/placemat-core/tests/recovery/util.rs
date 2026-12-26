@@ -1,10 +1,10 @@
 //! Shared by the recovery tests. Every folder is a fresh temp folder, never the real one.
 
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use placemat_core::board::Board;
-use placemat_core::recovery::{Keeper, Origin, Status};
+use placemat_core::recovery::{Found, Keeper, Origin, Status, scan};
 
 use crate::board_util::labelled;
 
@@ -57,4 +57,32 @@ pub fn copied(keeper: &Keeper, board: Board, origin: Origin) -> Status {
     assert!(keeper.copy(board, origin), "another copy was running");
     until("the copy ends", || keeper.status() != Status::Working);
     keeper.status()
+}
+
+/// An entry's nonce for files a test makes by hand.
+pub const NONCE: &str = "0123456789abcdef";
+
+/// A copy as Placemat writes it: `text` and a last line naming `name`, made `time` seconds in.
+pub fn copy_text(text: &str, name: &str, time: u64) -> String {
+    format!(
+        "{text}// placemat-recovery {{\"version\":1,\"name\":\"{name}\",\"path\":null,\"base\":null,\"time\":{time}}}\n"
+    )
+}
+
+/// Sets when `path` was last changed to `ago` before now.
+pub fn age(path: &Path, ago: Duration) {
+    let file = std::fs::File::options().write(true).open(path).unwrap();
+    file.set_modified(SystemTime::now() - ago).unwrap();
+}
+
+/// Scans until `want` entries are free. A keeper's thread, or a child another test is just
+/// starting, may hold a lock a moment longer.
+pub fn found(folder: &Path, want: usize) -> Vec<Found> {
+    let mut found = Vec::new();
+    until("the entries are free", || {
+        found = Vec::new();
+        found = scan(folder).unwrap();
+        found.len() == want
+    });
+    found
 }

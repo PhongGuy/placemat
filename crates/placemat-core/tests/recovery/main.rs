@@ -8,4 +8,5 @@ mod board_util;
 mod clear;
 mod copy;
 mod folder;
+mod scan;
 mod util;

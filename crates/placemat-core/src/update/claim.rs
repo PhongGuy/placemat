@@ -92,7 +92,7 @@ fn owner(name: &str) -> Owner<'_> {
 }
 
 /// Whether `text` is a nonce a claim could carry: 16 lowercase hex characters.
-pub(super) fn is_nonce(text: &str) -> bool {
+pub(crate) fn is_nonce(text: &str) -> bool {
     text.len() == NONCE_LEN && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
@@ -186,7 +186,8 @@ pub(super) fn probe(lock: &Path) -> Probe {
     }
 }
 
-fn aged(meta: &std::fs::Metadata) -> bool {
+/// Whether the lock file `meta` describes is too old to belong to a claim still being taken.
+pub(crate) fn aged(meta: &std::fs::Metadata) -> bool {
     meta.modified()
         .ok()
         .and_then(|m| SystemTime::now().duration_since(m).ok())

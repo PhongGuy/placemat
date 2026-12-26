@@ -1,0 +1,118 @@
+//! Finding what an earlier run left: the entries of the recovery folder that no process owns.
+
+use std::cmp::Reverse;
+use std::collections::BTreeSet;
+use std::fs;
+use std::io::{self, ErrorKind, Read as _};
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+use super::entry::{Entry, nonce_of, usable};
+use super::line::{LINE_MAX, Meta, split};
+use crate::board::{LIMITS, LoadError, OpenError, newer_than_build};
+
+/// A recovery copy nobody else owns. It stays locked, so no other window is offered it, until
+/// this is dropped.
+#[derive(Debug)]
+#[non_exhaustive]
+pub struct Found {
+    entry: Entry,
+    file: PathBuf,
+    /// What its last line says, if that can be read.
+    meta: Option<Meta>,
+    newer: bool,
+}
+
+impl Found {
+    /// The name to show for its board. It comes from a file and is not to be trusted.
+    pub fn name(&self) -> Option<&str> {
+        self.meta.as_ref()?.name.as_deref()
+    }
+
+    /// The copy's path.
+    pub fn file(&self) -> &Path {
+        &self.file
+    }
+
+    /// When the copy was made; `None` when it does not say.
+    pub fn time(&self) -> Option<SystemTime> {
+        self.meta.as_ref()?.time
+    }
+
+    /// Whether a newer Placemat made the copy, or the board in it.
+    pub fn is_newer(&self) -> bool {
+        self.newer
+    }
+
+    /// Removes the copy for good. After an error the entry and its lock stay, for another try. An
+    /// entry another window took, because its lock file was deleted, is left to that window.
+    pub fn discard(&self) -> io::Result<()> {
+        self.entry.remove()
+    }
+}
+
+/// The copies in `folder` that no process owns, newest first, each now locked. A missing folder
+/// holds none. Fails when the folder is not a real one, cannot be read or cannot lock files.
+pub fn scan(folder: &Path) -> io::Result<Vec<Found>> {
+    if !usable(folder)? {
+        return Ok(Vec::new());
+    }
+    let mut nonces = BTreeSet::new();
+    for file in fs::read_dir(folder)? {
+        let name = file?.file_name();
+        nonces.extend(name.to_str().and_then(nonce_of).map(str::to_owned));
+    }
+    let mut all = Vec::new();
+    for nonce in nonces {
+        if let Some(entry) = Entry::claim(folder, &nonce)? {
+            all.extend(found(entry)?);
+        }
+    }
+    all.sort_by_key(|(time, _)| Reverse(*time));
+    Ok(all.into_iter().map(|(_, found)| found).collect())
+}
+
+/// What the claimed `entry` offers and the time to sort it by. `None` without a copy.
+fn found(entry: Entry) -> io::Result<Option<(SystemTime, Found)>> {
+    let file = entry.copy();
+    let modified = match fs::symlink_metadata(&file) {
+        Ok(meta) => meta.modified().unwrap_or(SystemTime::UNIX_EPOCH),
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    // One that cannot be read is still offered: it may be all that is left of the work.
+    let (meta, newer) = match read(&file) {
+        Ok(bytes) => {
+            let (board, meta) = split(&bytes);
+            let newer = meta.as_ref().is_some_and(|m| m.newer.is_some())
+                || newer_than_build(board).is_some();
+            (meta, newer)
+        }
+        Err(e) => (None, matches!(e, OpenError::Load(LoadError::Newer { .. }))),
+    };
+    let time = meta.as_ref().and_then(|m| m.time).unwrap_or(modified);
+    let found = Found {
+        entry,
+        file,
+        meta,
+        newer,
+    };
+    Ok(Some((time, found)))
+}
+
+/// Reads a copy: a board of at most the size one may have, and its last line. A longer one is
+/// `LoadError::Newer` when its header says so, else `OpenError::TooLarge`.
+fn read(path: &Path) -> Result<Vec<u8>, OpenError> {
+    let (file, _) = crate::fsx::open_regular(path)?.ok_or(OpenError::NotAFile)?;
+    let max = LIMITS.hard_bytes + LINE_MAX;
+    let cap = u64::try_from(max).unwrap_or(u64::MAX).saturating_add(1);
+    let mut bytes = Vec::new();
+    file.take(cap).read_to_end(&mut bytes)?;
+    if bytes.len() <= max {
+        return Ok(bytes);
+    }
+    Err(match newer_than_build(&bytes) {
+        Some(found) => LoadError::Newer { found }.into(),
+        None => OpenError::TooLarge,
+    })
+}

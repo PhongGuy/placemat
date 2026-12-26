@@ -5,32 +5,40 @@ use std::fs::{self, DirBuilder, File, OpenOptions, TryLockError};
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 
+use crate::update::{aged, is_nonce};
+
 /// Makes the private folder `folder`, or checks that what is there is a real folder and closes it
 /// to other users.
 pub(super) fn prepare(folder: &Path) -> io::Result<()> {
+    if usable(folder)? {
+        return close(folder);
+    }
+    let mut builder = DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(folder)
+}
+
+/// Whether `folder` is there: `false` when nothing is, an error when it is not a real folder.
+pub(super) fn usable(folder: &Path) -> io::Result<bool> {
     // Not followed: a link could send private copies to a folder someone else reads.
     match fs::symlink_metadata(folder) {
-        Ok(meta) if meta.is_dir() => close(folder, &meta),
+        Ok(meta) if meta.is_dir() => Ok(true),
         Ok(_) => Err(io::Error::new(
             ErrorKind::NotADirectory,
             "the recovery folder's place is taken by a file or a link",
         )),
-        Err(e) if e.kind() == ErrorKind::NotFound => {
-            let mut builder = DirBuilder::new();
-            builder.recursive(true);
-            #[cfg(unix)]
-            std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-            builder.create(folder)
-        }
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
         Err(e) => Err(e),
     }
 }
 
 /// Gives `folder` mode 0700 unless it has it.
 #[cfg(unix)]
-fn close(folder: &Path, meta: &fs::Metadata) -> io::Result<()> {
+fn close(folder: &Path) -> io::Result<()> {
     use std::os::unix::fs::PermissionsExt as _;
-    if meta.permissions().mode() & 0o777 == 0o700 {
+    if fs::symlink_metadata(folder)?.permissions().mode() & 0o777 == 0o700 {
         return Ok(());
     }
     fs::set_permissions(folder, fs::Permissions::from_mode(0o700))
@@ -38,8 +46,57 @@ fn close(folder: &Path, meta: &fs::Metadata) -> io::Result<()> {
 
 /// Elsewhere the folder inherits its permissions from the user's own data folder.
 #[cfg(not(unix))]
-fn close(_folder: &Path, _meta: &fs::Metadata) -> io::Result<()> {
+fn close(_folder: &Path) -> io::Result<()> {
     Ok(())
+}
+
+/// The nonce of the entry the file `name` belongs to, `None` when it is no entry's file.
+pub(super) fn nonce_of(name: &str) -> Option<&str> {
+    let nonce = match name.strip_prefix('.') {
+        // The name an atomic save gives its temp file.
+        Some(temp) => temp.strip_suffix(".tmp")?.split_once(".board.")?.0,
+        None => name
+            .strip_suffix(".board")
+            .or_else(|| name.strip_suffix(".lock"))?,
+    };
+    is_nonce(nonce).then_some(nonce)
+}
+
+/// Makes the lock file `path`, which must not be there.
+fn make_lock(path: &Path) -> io::Result<File> {
+    let mut options = OpenOptions::new();
+    // Writable, since an exclusive lock on NFS needs it.
+    options.read(true).write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options.open(path)
+}
+
+/// Opens the lock file `path`, or makes it; the flag says that this call made it. `None` when
+/// something else is in its place, it cannot be opened, or its folder is gone.
+fn open_lock(path: &Path) -> io::Result<Option<(File, bool)>> {
+    // Made first and opened second, since a look beforehand could not say who made it. Other
+    // processes may take it away in between.
+    for _ in 0..4 {
+        match make_lock(path) {
+            Ok(lock) => return Ok(Some((lock, true))),
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e),
+        }
+        let opened = fs::symlink_metadata(path).and_then(|meta| {
+            let file = meta.is_file();
+            file.then(|| OpenOptions::new().read(true).write(true).open(path))
+                .transpose()
+        });
+        match opened {
+            Ok(lock) => return Ok(lock.map(|lock| (lock, false))),
+            Err(e) if e.kind() == ErrorKind::NotFound => {}
+            // One unusable lock file must not hide every other entry.
+            Err(_) => return Ok(None),
+        }
+    }
+    Ok(None)
 }
 
 /// An entry this process owns: its names, and the lock it holds until dropped.
@@ -67,13 +124,8 @@ impl Entry {
     /// failure can leave lock files that a scan held at that moment; a later scan clears them.
     pub(super) fn create(folder: &Path) -> io::Result<Self> {
         for _ in 0..4 {
-            let mut options = OpenOptions::new();
-            // Writable, since an exclusive lock on NFS needs it.
-            options.read(true).write(true).create_new(true);
-            #[cfg(unix)]
-            std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
             let nonce = format!("{:016x}", fastrand::u64(..));
-            let lock = match options.open(folder.join(format!("{nonce}.lock"))) {
+            let lock = match make_lock(&folder.join(format!("{nonce}.lock"))) {
                 Ok(lock) => lock,
                 Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
                 Err(e) => return Err(e),
@@ -98,6 +150,80 @@ impl Entry {
             ErrorKind::AlreadyExists,
             "no free name for a recovery copy",
         ))
+    }
+
+    /// Takes the entry `nonce` of `folder` if no process owns it and it holds a copy or a temp
+    /// file. A lock file with neither is removed once it is a minute old, or if this call made it.
+    pub(super) fn claim(folder: &Path, nonce: &str) -> io::Result<Option<Self>> {
+        let path = folder.join(format!("{nonce}.lock"));
+        let Some((lock, made)) = open_lock(&path)? else {
+            return Ok(None);
+        };
+        let entry = Self {
+            folder: folder.to_path_buf(),
+            nonce: nonce.to_owned(),
+            lock,
+        };
+        entry.own(made)
+    }
+
+    /// The rest of [`claim`](Self::claim), once the lock file is open; `made` by it or not.
+    fn own(self, made: bool) -> io::Result<Option<Self>> {
+        match taken(self.lock.try_lock()) {
+            Ok(true) => {}
+            Ok(false) => return Ok(None),
+            Err(e) => {
+                if made {
+                    let _ = fs::remove_file(self.lock_file());
+                }
+                return Err(e);
+            }
+        }
+        // Before the lock was ours the file could be removed, and made again by a new owner.
+        if !matches!(self.hold(), Ok(Hold::Ours)) {
+            return Ok(None);
+        }
+        // Only now is what the folder holds settled: the owner may have removed the entry since it
+        // was listed. Temp files first, as one may be renamed to be the copy.
+        if !self.temps()?.is_empty() || self.has_copy()? {
+            return Ok(Some(self));
+        }
+        // A young lock file may be one whose maker is about to lock it. One made here is not: an
+        // entry seen gone stays gone.
+        if made || aged(&self.lock.metadata()?) {
+            let _ = fs::remove_file(self.lock_file());
+        }
+        Ok(None)
+    }
+
+    /// Whether anything is in the copy's place.
+    fn has_copy(&self) -> io::Result<bool> {
+        match fs::symlink_metadata(self.copy()) {
+            Ok(_) => Ok(true),
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// The entry's temp files; none when the folder is gone.
+    fn temps(&self) -> io::Result<Vec<PathBuf>> {
+        let files = match fs::read_dir(&self.folder) {
+            Ok(files) => files,
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(e),
+        };
+        let mut temps = Vec::new();
+        for file in files {
+            let file = file?;
+            let name = file.file_name();
+            if name
+                .to_str()
+                .is_some_and(|n| n.starts_with('.') && nonce_of(n) == Some(self.nonce.as_str()))
+            {
+                temps.push(file.path());
+            }
+        }
+        Ok(temps)
     }
 
     /// The copy's path.
@@ -137,22 +263,8 @@ impl Entry {
         if self.hold()? == Hold::Other {
             return Ok(());
         }
-        let files = match fs::read_dir(&self.folder) {
-            Ok(files) => files,
-            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
-            Err(e) => return Err(e),
-        };
-        // The names an atomic save gives its temp files.
-        let temp = format!(".{}.board.", self.nonce);
-        for file in files {
-            let file = file?;
-            let name = file.file_name();
-            if name
-                .to_str()
-                .is_some_and(|n| n.starts_with(&temp) && n.ends_with(".tmp"))
-            {
-                remove_file(&file.path())?;
-            }
+        for temp in self.temps()? {
+            remove_file(&temp)?;
         }
         remove_file(&self.copy())?;
         remove_file(&self.lock_file())
@@ -182,10 +294,128 @@ fn taken(tried: Result<(), TryLockError>) -> io::Result<bool> {
 
 #[cfg(test)]
 mod tests {
-    use std::fs::TryLockError;
+    use std::fs::{self, File, TryLockError};
     use std::io::{Error, ErrorKind};
+    use std::path::Path;
+    use std::time::{Duration, SystemTime};
 
-    use super::taken;
+    use super::{Entry, nonce_of, open_lock, taken};
+
+    const NONCE: &str = "0123456789abcdef";
+
+    /// The entry [`NONCE`] of `folder` with its lock file open and not yet locked.
+    fn opened(folder: &Path) -> (Entry, bool) {
+        let (lock, made) = open_lock(&folder.join(format!("{NONCE}.lock")))
+            .unwrap()
+            .unwrap();
+        let entry = Entry {
+            folder: folder.to_path_buf(),
+            nonce: NONCE.to_owned(),
+            lock,
+        };
+        (entry, made)
+    }
+
+    #[test]
+    fn only_an_entrys_own_files_name_its_nonce() {
+        for name in ["N.board", "N.lock", ".N.board.aB3xyz89.tmp"] {
+            assert_eq!(nonce_of(&name.replace('N', NONCE)), Some(NONCE), "{name}");
+        }
+        for name in [
+            "N",
+            "N.tmp",
+            ".N.board",
+            ".N.lock",
+            ".N.board.tmp",
+            "N.board.aB3xyz89.tmp",
+            "xN.board",
+            "mine.board",
+        ] {
+            assert_eq!(nonce_of(&name.replace('N', NONCE)), None, "{name}");
+        }
+    }
+
+    // Two scans at once: the entry was listed, then removed by the one that took it first.
+    #[test]
+    fn a_claim_of_an_entry_that_is_gone_leaves_no_lock_file() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(Entry::claim(dir.path(), NONCE).unwrap().is_none());
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+        let gone = dir.path().join("gone");
+        assert!(Entry::claim(&gone, NONCE).unwrap().is_none());
+        assert!(!gone.exists(), "made the folder");
+    }
+
+    #[test]
+    fn a_lock_file_removed_or_replaced_before_it_is_locked_is_not_ours() {
+        let dir = tempfile::tempdir().unwrap();
+        let lock = dir.path().join(format!("{NONCE}.lock"));
+        let copy = lock.with_extension("board");
+        for (replaced, copied) in [(false, true), (true, false), (true, true)] {
+            fs::write(&lock, "").unwrap();
+            if copied {
+                fs::write(&copy, "work").unwrap();
+            }
+            let (entry, made) = opened(dir.path());
+            assert!(!made, "it was there");
+            // The wait gives the new lock file another time.
+            std::thread::sleep(Duration::from_millis(50));
+            fs::remove_file(&lock).unwrap();
+            if replaced {
+                // Old, so that only its owner keeps it from being removed.
+                let hour = Duration::from_secs(3600);
+                let theirs = File::create_new(&lock).unwrap();
+                theirs.set_modified(SystemTime::now() - hour).unwrap();
+            }
+            let case = format!("replaced {replaced}, copied {copied}");
+            // Made or not, nothing of the other owner's may go.
+            assert!(entry.own(true).unwrap().is_none(), "{case}");
+            assert_eq!((lock.exists(), copy.exists()), (replaced, copied), "{case}");
+            for file in [&lock, &copy] {
+                let _ = fs::remove_file(file);
+            }
+        }
+    }
+
+    // Its maker finds the lock taken, or gets it a moment later: the file must still be there.
+    #[test]
+    fn a_lock_file_just_made_by_its_owner_is_left_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let (owner, made) = opened(dir.path());
+        assert!(made, "it was not there");
+        assert!(Entry::claim(dir.path(), NONCE).unwrap().is_none());
+        assert!(taken(owner.lock.try_lock()).unwrap(), "the claim kept it");
+        assert_eq!(owner.hold().unwrap(), super::Hold::Ours);
+    }
+
+    #[test]
+    fn a_temp_file_alone_keeps_its_old_lock_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let temp = dir.path().join(format!(".{NONCE}.board.aB3xyz89.tmp"));
+        fs::write(&temp, "work").unwrap();
+        let lock = File::create_new(dir.path().join(format!("{NONCE}.lock"))).unwrap();
+        lock.set_modified(SystemTime::now() - Duration::from_secs(3600))
+            .unwrap();
+        let entry = Entry::claim(dir.path(), NONCE).unwrap().unwrap();
+        assert!(entry.lock_file().is_file(), "the lock is gone");
+        assert!(temp.is_file(), "the temp file is gone");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_or_folder_in_the_lock_files_place_is_not_followed_or_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join(format!("{NONCE}.board")), "work").unwrap();
+        fs::write(dir.path().join("mine"), "mine").unwrap();
+        let lock = dir.path().join(format!("{NONCE}.lock"));
+        std::os::unix::fs::symlink(dir.path().join("mine"), &lock).unwrap();
+        assert!(Entry::claim(dir.path(), NONCE).unwrap().is_none(), "link");
+        assert!(lock.is_symlink(), "the link is gone");
+        fs::remove_file(&lock).unwrap();
+        fs::create_dir(&lock).unwrap();
+        assert!(Entry::claim(dir.path(), NONCE).unwrap().is_none(), "folder");
+        assert!(lock.is_dir(), "the folder is gone");
+    }
 
     // No file system here lacks locks, so the answer is made up.
     #[test]

@@ -19,6 +19,7 @@ mod zkey;
 use std::collections::BTreeMap;
 
 pub use disk::{DiskCheck, DiskStamp, check};
+pub(crate) use load::newer_than_build;
 pub use load::{Access, End, LoadError, Loaded, Warning, load};
 pub use model::{
     Align, Anchor, Appearance, Arrow, ArrowEnd, Boxed, Colour, Dash, Element, ElementId, Fill,

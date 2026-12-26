@@ -2,6 +2,7 @@
 //! staged file `S` so tests can drive it without core's opaque types.
 
 use std::mem;
+use std::path::PathBuf;
 
 use placemat_core::update::{CheckError, Format, InstallKind, Reason};
 
@@ -98,6 +99,8 @@ pub struct Armed<S> {
     pub staged: S,
     /// Whether the user asked to relaunch after the install.
     pub restart: bool,
+    /// The board to open again after the relaunch; `None` unless `restart`.
+    pub reopen: Option<PathBuf>,
 }
 
 /// Where the notice stands. Offered covers the how-to too: the install kind decides which
@@ -111,6 +114,7 @@ enum State<A, S> {
         version: String,
         staged: S,
         restart: bool,
+        reopen: Option<PathBuf>,
         others_open: bool,
     },
     DownloadFailed {
@@ -253,6 +257,7 @@ impl<A, S> UpdateModel<A, S> {
                 version: offer.version,
                 staged,
                 restart: false,
+                reopen: None,
                 others_open: false,
             },
             Err(how) => State::DownloadFailed {
@@ -274,10 +279,15 @@ impl<A, S> UpdateModel<A, S> {
         }
     }
 
-    /// Asks quit to relaunch after the install; false unless an update is staged.
-    pub fn restart_now(&mut self) -> bool {
-        if let State::Ready { restart, .. } = &mut self.state {
+    /// Asks quit to relaunch after the install and open `board` again; false unless an update
+    /// is staged.
+    pub fn restart_now(&mut self, board: Option<PathBuf>) -> bool {
+        if let State::Ready {
+            restart, reopen, ..
+        } = &mut self.state
+        {
             *restart = true;
+            *reopen = board;
             true
         } else {
             false
@@ -288,8 +298,15 @@ impl<A, S> UpdateModel<A, S> {
     pub fn take_armed(&mut self) -> Option<Armed<S>> {
         match mem::replace(&mut self.state, State::Idle) {
             State::Ready {
-                staged, restart, ..
-            } => Some(Armed { staged, restart }),
+                staged,
+                restart,
+                reopen,
+                ..
+            } => Some(Armed {
+                staged,
+                restart,
+                reopen,
+            }),
             other @ (State::Idle
             | State::Offered(_)
             | State::Downloading(_)

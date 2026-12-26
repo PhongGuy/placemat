@@ -19,6 +19,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use common::dirty::{dirty, shapes, title_is};
 use common::{Pilot, find_node, launch_args, leaves, node};
+use placemat_core::board::load;
 use placemat_core::update::target_id;
 use rmcp::model::CallToolRequestParams;
 use serde_json::{Value, json};
@@ -557,7 +558,7 @@ async fn restart_installs_then_logs_the_refused_relaunch() {
     let closed = pilot.ok("close", json!({"keep_data": true})).await;
     let log = closed["log_tail"].as_str().unwrap_or("");
     let refused = format!(
-        "placemat: relaunch after update failed: the pilot never relaunches {}",
+        "placemat: relaunch after update failed: the pilot never relaunches {} with None",
         std::fs::canonicalize(&target).unwrap().display()
     );
     assert!(
@@ -701,6 +702,124 @@ async fn a_cancelled_restart_then_a_plain_quit_does_not_relaunch() {
     let log = closed["log_tail"].as_str().expect("close reports the log");
     assert_eq!(std::fs::read(&target).unwrap(), artifact, "{log}");
     assert!(!log.contains("relaunch after update failed"), "{log}");
+}
+
+/// What is open when Restart now is pressed.
+enum Shown<'a> {
+    /// This file, launched on, with an unsaved edit when `edited`.
+    File { board: &'a Path, edited: bool },
+    /// A new board that holds one drawn shape and has no file.
+    New,
+}
+
+/// Installs the update with `shown` open, presses Restart now, gives `answer` to the question
+/// about changes, if one is due, and `save_to` to the save dialog, if one is due. Returns the
+/// board the refused relaunch was given, as the log prints it.
+async fn restart_with(shown: Shown<'_>, answer: Option<&str>, save_to: Option<&Path>) -> String {
+    let artifact = b"placemat 99.0.0 pilot artifact\n".to_vec();
+    let (server, key_line) = feed(&artifact, vec![Reply::Body(artifact.clone())]);
+    let pilot = Pilot::start().await;
+    let mut args = owned_launch(&server, &key_line);
+    if let Shown::File { board, .. } = shown {
+        args["args"] = json!([board]);
+    }
+    let launched = pilot.ok("launch", args).await;
+    let target = data_dir(&launched).join("Placemat.AppImage");
+
+    // The banner moves the canvas, so the shape is clicked only once it shows.
+    notice_reads(&pilot, &server, VERSION_AVAILABLE).await;
+    match shown {
+        Shown::File { edited: false, .. } => title_is(&pilot, "a.board - Placemat").await,
+        Shown::File { edited: true, .. } => {
+            dirty(&pilot).await;
+            title_is(&pilot, "*a.board - Placemat").await;
+        }
+        Shown::New => {
+            pilot.ok("key", json!({"keys": "ctrl-n"})).await;
+            title_is(&pilot, "Untitled - Placemat").await;
+            pilot.ok("key", json!({"keys": "r"})).await;
+            let (from, to) = (json!({"x": 640, "y": 300}), json!({"x": 840, "y": 420}));
+            pilot.ok("drag", json!({"from": from, "to": to})).await;
+            title_is(&pilot, "*Untitled - Placemat").await;
+        }
+    }
+    click(&pilot, "update-install").await;
+    notice_reads(&pilot, &server, READY).await;
+    click(&pilot, "update-restart").await;
+    if let Some(button) = answer {
+        pilot.ok("dialog", json!({"button": button})).await;
+    }
+    if let Some(path) = save_to {
+        pilot.ok("pick_file", json!({"paths": [path]})).await;
+    }
+    installs(&server, &target, &artifact).await;
+
+    let closed = pilot.ok("close", json!({"keep_data": true})).await;
+    let log = closed["log_tail"].as_str().expect("close reports the log");
+    let before = format!(
+        "the pilot never relaunches {} with ",
+        std::fs::canonicalize(&target).unwrap().display()
+    );
+    let (_, after) = log.split_once(&before).unwrap_or_else(|| panic!("{log}"));
+    after.lines().next().unwrap_or_default().to_owned()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn restart_reopens_the_board_that_was_open() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let board = dir.path().join("a.board");
+    std::fs::write(&board, shapes(&["a", "b"])).unwrap();
+    let named = format!("{:?}", Some(&board));
+    let clean = Shown::File {
+        board: &board,
+        edited: false,
+    };
+    assert_eq!(restart_with(clean, None, None).await, named);
+
+    // The new app may start in another folder, so a relative path is made absolute. `..` at the
+    // root stays there, so this one leads to the board from any folder.
+    let climb = PathBuf::from("../".repeat(30)).join(board.strip_prefix("/").unwrap());
+    let relative = Shown::File {
+        board: &climb,
+        edited: false,
+    };
+    let got = restart_with(relative, None, None).await;
+    let path = got
+        .strip_prefix("Some(\"")
+        .and_then(|p| p.strip_suffix("\")"));
+    let path = Path::new(path.unwrap_or_else(|| panic!("no board: {got}")));
+    assert!(path.is_absolute(), "{got}");
+    assert!(path.ends_with(board.strip_prefix("/").unwrap()), "{got}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn restart_reopens_a_saved_board_whatever_becomes_of_its_changes() {
+    for (answer, left) in [("Don't Save", 2), ("Save", 1)] {
+        let dir = tempfile::TempDir::new().unwrap();
+        let board = dir.path().join("a.board");
+        std::fs::write(&board, shapes(&["a", "b"])).unwrap();
+        let edited = Shown::File {
+            board: &board,
+            edited: true,
+        };
+        let got = restart_with(edited, Some(answer), None).await;
+        assert_eq!(got, format!("{:?}", Some(&board)), "{answer}");
+        let kept = load(&std::fs::read(&board).unwrap()).unwrap().board;
+        assert_eq!(kept.len(), left, "{answer}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn restart_reopens_a_new_board_only_from_the_file_it_was_saved_to() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let saved = dir.path().join("plan.board");
+    // The name is given without its extension, so the board's own path is what is passed on.
+    let picked = dir.path().join("plan");
+    let got = restart_with(Shown::New, Some("Save"), Some(&picked)).await;
+    assert_eq!(got, format!("{:?}", Some(&saved)));
+    assert!(saved.is_file());
+    let got = restart_with(Shown::New, Some("Don't Save"), None).await;
+    assert_eq!(got, "None");
 }
 
 /// The file names in `dir`, sorted.

@@ -1,6 +1,7 @@
 # Builds the Windows installer around stand-in programs and runs it, so a change to the
-# installer or the updater cannot close a window that holds unsaved work. It needs
-# cargo-packager, which is slow to install, so it runs only when something it covers changes.
+# installer or the updater cannot close a window that holds unsaved work or lose the board to
+# open again. It needs cargo-packager, which is slow to install, so it runs only when something
+# it covers changes.
 name: Windows installer
 
 on:
@@ -11,7 +12,9 @@ on:
       - .github/workflows/release.yml
       - scripts/tests/windows-installer.sh
       - crates/placemat-app/Cargo.toml
+      - crates/placemat-app/src/main.rs
       - crates/placemat-app/src/updates/**
+      - crates/placemat-core/src/launch.rs
       - crates/placemat-core/src/update/**
   pull_request:
     paths: *paths

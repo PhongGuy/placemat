@@ -65,11 +65,11 @@ From a checkout, plain `make` installs `placemat-app` and the `placemat` command
 Every push to `master` and every pull request runs these jobs of `.github/workflows/ci.yml`:
 
 - **gate:** `make workflows-lint script-test check windows-check icons-check notices-check` with `LOCKED=--locked`, so a stale `Cargo.lock` fails.
-- **macos-clippy:** clippy on macOS.
+- **macos-clippy:** clippy on macOS, and the tests of the MCP server, `placemat mcp`, shell completion and the relaunch through `open`.
 - **pilot:** `make pilot-check` against gpui-pilot on software Vulkan.
 - **windows:** clippy and the whole test suite of the workspace on `windows-latest`.
 
-`zizmor.yml` audits the workflows on every push to `master` and every pull request, and `attribution.yml` fails a pull request whose title, body or commits credit an AI agent. `windows-installer.yml` runs the Windows installer against open windows on `windows-latest` when a push to `master` or a pull request changes its test, the app's `Cargo.toml`, the updater or `release.yml`, and it can be run by hand. On a schedule, `advisories.yml` scans both lockfiles daily and `weekly.yml` runs clippy on beta and a check after `cargo update`.
+`zizmor.yml` audits the workflows on every push to `master` and every pull request, and `attribution.yml` fails a pull request whose title, body or commits credit an AI agent. `windows-installer.yml` runs the Windows installer against open windows on `windows-latest` when a push to `master` or a pull request changes its test, the app's `Cargo.toml`, the updater, the app's launch code or `release.yml`, and it can be run by hand. On a schedule, `advisories.yml` scans both lockfiles daily and `weekly.yml` runs clippy on beta and a check after `cargo update`.
 
 ## Filing an issue
 

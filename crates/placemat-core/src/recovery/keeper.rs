@@ -1,6 +1,7 @@
 //! The keeper of the current board's copy: callers hand it work and one thread does all file
 //! work, in order.
 
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -182,6 +183,9 @@ struct State {
     failure: Option<String>,
     /// The longest waiting entry that could not be removed.
     stuck: Option<Stuck>,
+    /// Makes the thread's next copy or removal panic.
+    #[cfg(test)]
+    fault: bool,
 }
 
 impl Shared {
@@ -210,6 +214,13 @@ struct Held {
     name: Option<String>,
 }
 
+/// `job` under `catch_unwind`, a panic being a failure. One that ended the thread would drop its
+/// locks, and another window could then be offered the only copy.
+fn guarded(job: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+    catch_unwind(AssertUnwindSafe(job))
+        .unwrap_or_else(|_| Err("Placemat hit an internal error".to_owned()))
+}
+
 /// The thread's own state.
 struct Worker {
     folder: Option<PathBuf>,
@@ -227,7 +238,7 @@ impl Worker {
             match job {
                 Job::Copy(work) => {
                     let (shared, turn) = (Arc::clone(&self.shared), work.turn);
-                    let result = self.copy(*work, || shared.wants(turn));
+                    let result = guarded(|| self.copy(*work, || shared.wants(turn)));
                     shared.ended(turn, result);
                 }
                 Job::Clear => {
@@ -243,12 +254,17 @@ impl Worker {
     fn remove_waiting(&mut self) {
         let mut stuck = None;
         self.waiting.retain(|held| {
-            let Err(e) = held.entry.remove() else {
+            let removed = guarded(|| {
+                #[cfg(test)]
+                self.shared.fault();
+                held.entry.remove().map_err(|e| e.to_string())
+            });
+            let Err(reason) = removed else {
                 return false;
             };
             stuck.get_or_insert_with(|| Stuck {
                 name: held.name.clone(),
-                reason: e.to_string(),
+                reason,
                 file: held.entry.copy(),
             });
             true
@@ -280,6 +296,8 @@ impl Worker {
                 name: work.origin.name.clone(),
             }),
         };
+        #[cfg(test)]
+        self.shared.fault();
         match save_bytes_exact(&held.entry.copy(), text.as_bytes(), wanted) {
             Ok(_) => {
                 held.name = work.origin.name;
@@ -294,11 +312,12 @@ impl Worker {
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
-    use std::fs;
+    use std::fs::{self, File, TryLockError};
     use std::path::Path;
     use std::sync::Arc;
+    use std::time::{Duration, Instant};
 
-    use super::{Keeper, Work, Worker};
+    use super::{Keeper, Shared, Status, Work, Worker};
     use crate::board::Board;
     use crate::recovery::Origin;
 
@@ -328,6 +347,41 @@ mod tests {
             .unwrap()
             .map(|e| fs::read_to_string(e.unwrap().path()).unwrap_or_default())
             .filter(|text| !text.is_empty())
+            .collect()
+    }
+
+    impl Shared {
+        /// Panics if a test asked for it, once.
+        pub(super) fn fault(&self) {
+            let planted = std::mem::take(&mut self.state().fault);
+            assert!(!planted, "a planted fault");
+        }
+    }
+
+    fn until(what: &str, done: impl Fn() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !done() {
+            assert!(Instant::now() < deadline, "never happened: {what}");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    /// Copies a board called `name` and waits for the result.
+    fn copied(keeper: &Keeper, name: &str) -> Status {
+        let Work { board, origin, .. } = work(name);
+        assert!(keeper.copy(board, origin), "another copy was running");
+        until("the copy ends", || keeper.status() != Status::Working);
+        keeper.status()
+    }
+
+    /// Whether each lock file in `folder` is held.
+    fn locks(folder: &Path) -> Vec<bool> {
+        fs::read_dir(folder)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|path| path.extension().is_some_and(|e| e == "lock"))
+            .map(|path| File::open(path).unwrap().try_lock())
+            .map(|tried| matches!(tried, Err(TryLockError::WouldBlock)))
             .collect()
     }
 
@@ -362,5 +416,50 @@ mod tests {
         assert!(keeper.shared.wants(turn), "withdrawn too early");
         keeper.clear();
         assert!(!keeper.shared.wants(turn), "still wanted");
+    }
+
+    // Without its lock the only copy would be offered, and could be discarded, in another window.
+    #[test]
+    fn a_panic_during_a_copy_is_a_failure_and_the_one_before_stays_locked() {
+        let dir = tempfile::tempdir().unwrap();
+        let keeper = Keeper::new(Some(dir.path().to_path_buf()));
+        assert_eq!(copied(&keeper, "first"), Status::Idle);
+        let before = texts(dir.path());
+        keeper.shared.state().fault = true;
+        let status = copied(&keeper, "second");
+        assert!(matches!(status, Status::Failed(_)), "{status:?}");
+        assert_eq!(locks(dir.path()), [true]);
+        assert_eq!(texts(dir.path()), before);
+
+        assert_eq!(copied(&keeper, "third"), Status::Idle);
+        let texts = texts(dir.path());
+        assert!(
+            texts.len() == 1 && texts[0].contains("\"third\""),
+            "not the same entry: {texts:?}"
+        );
+    }
+
+    #[test]
+    fn a_panic_during_a_removal_leaves_that_entry_stuck_and_locked() {
+        let dir = tempfile::tempdir().unwrap();
+        let keeper = Keeper::new(Some(dir.path().to_path_buf()));
+        copied(&keeper, "old");
+        keeper.shared.state().fault = true;
+        keeper.clear();
+        until("the removal fails", || keeper.stuck().is_some());
+        let stuck = keeper.stuck().unwrap();
+        assert_eq!(stuck.name.as_deref(), Some("old"));
+        assert!(stuck.file.is_file(), "the copy is gone");
+        assert_eq!(locks(dir.path()), [true]);
+
+        assert_eq!(copied(&keeper, "new"), Status::Idle);
+        keeper.retry();
+        until("the old entry goes", || keeper.stuck().is_none());
+        let texts = texts(dir.path());
+        assert!(
+            texts.len() == 1 && texts[0].contains("\"new\""),
+            "{texts:?}"
+        );
+        assert_eq!(locks(dir.path()), [true]);
     }
 }

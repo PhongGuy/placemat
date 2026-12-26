@@ -109,14 +109,15 @@ Two upgrades do not use the updater:
 ## Tagging
 
 1. Set `[workspace.package] version` in `Cargo.toml` and commit.
-2. `git tag v<version>`
-3. `git push origin v<version>`
+2. Wait for a green CI run on the exact `master` commit to tag. The version change starts one; if later commits started none, run `gh workflow run ci.yml --ref master`.
+3. `git tag v<version>`
+4. `git push origin v<version>`
 
 The guard fails on a tag that does not match the workspace version, before any build starts. A branch can only start a dry run.
 
 ## Rules crate tags
 
-`placemat-rules-vX.Y.Z` tags the `placemat-rules` crate, which Potluck pins by tag; the first is `placemat-rules-v0.1.0`. It is an annotated tag on a `master` merge commit, pushed once the crate's pull request has merged and master CI is green. It does not start with `v`, so `release.yml` never runs, and `scripts/release.sh` builds only `placemat-app` and `placemat-cli`. It is not an app release and needs no maintainer approval. A tag never moves; a fix is a new patch tag.
+`placemat-rules-vX.Y.Z` tags the `placemat-rules` crate, which Potluck pins by tag; the first is `placemat-rules-v0.1.0`. It is an annotated tag on a `master` merge commit, pushed once the crate's pull request has merged and CI is green on that exact commit; if the merge started no run, start one with `gh workflow run ci.yml --ref master`. It does not start with `v`, so `release.yml` never runs, and `scripts/release.sh` builds only `placemat-app` and `placemat-cli`. It is not an app release and needs no maintainer approval. A tag never moves; a fix is a new patch tag.
 
 ## Draft review
 

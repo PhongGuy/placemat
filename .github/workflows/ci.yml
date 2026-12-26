@@ -5,9 +5,17 @@
 # test suite on windows-latest, so Windows-only code is compiled and tested on every change.
 name: CI
 
+# Pull requests test the merged result, so master runs only to refresh the caches they restore: when
+# a file behind the cache key changes, and weekly for a new Rust version or new system packages.
 on:
   push:
     branches: [master]
+    paths:
+      - "**/Cargo.toml"
+      - "**/Cargo.lock"
+      - .github/workflows/ci.yml
+  schedule:
+    - cron: "43 3 * * 1"
   pull_request:
   workflow_dispatch:
 
@@ -84,7 +92,7 @@ jobs:
       # The cache action tars as the runner user, so apt's root-owned lock and half-fetched
       # files go and the rest changes hands.
       - name: Prepare build dependencies for saving
-        if: always() && github.event_name == 'push' && steps.apt-restore.outputs.cache-hit != 'true' && steps.apt-plan.outcome == 'success'
+        if: always() && github.ref == 'refs/heads/master' && steps.apt-restore.outputs.cache-hit != 'true' && steps.apt-plan.outcome == 'success'
         timeout-minutes: 2
         env:
           DEBS: ${{ runner.temp }}/apt-debs
@@ -96,7 +104,7 @@ jobs:
       # unfinished download saves under a partial key that the restore prefix picks up next
       # run, so an exact hit always means every deb is there.
       - name: Save build dependencies
-        if: always() && github.event_name == 'push' && steps.apt-restore.outputs.cache-hit != 'true' && steps.apt-plan.outcome == 'success'
+        if: always() && github.ref == 'refs/heads/master' && steps.apt-restore.outputs.cache-hit != 'true' && steps.apt-plan.outcome == 'success'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/apt-debs
@@ -229,7 +237,7 @@ jobs:
       # The cache action tars as the runner user, so apt's root-owned lock and half-fetched
       # files go and the rest changes hands.
       - name: Prepare build dependencies for saving
-        if: always() && github.event_name == 'push' && steps.apt-restore.outputs.cache-hit != 'true' && steps.apt-plan.outcome == 'success'
+        if: always() && github.ref == 'refs/heads/master' && steps.apt-restore.outputs.cache-hit != 'true' && steps.apt-plan.outcome == 'success'
         timeout-minutes: 2
         env:
           DEBS: ${{ runner.temp }}/apt-debs
@@ -241,7 +249,7 @@ jobs:
       # unfinished download saves under a partial key that the restore prefix picks up next
       # run, so an exact hit always means every deb is there.
       - name: Save build dependencies
-        if: always() && github.event_name == 'push' && steps.apt-restore.outputs.cache-hit != 'true' && steps.apt-plan.outcome == 'success'
+        if: always() && github.ref == 'refs/heads/master' && steps.apt-restore.outputs.cache-hit != 'true' && steps.apt-plan.outcome == 'success'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/apt-debs

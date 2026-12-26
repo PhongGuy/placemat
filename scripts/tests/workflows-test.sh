@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Structural checks on the workflows that actionlint does not make: which runs save build caches,
+# Structural checks on the workflows that actionlint does not make: which runs start and save build caches,
 # the release notes job, where notes.json joins the release, and the attest binding of notes_asset
 # before anything is signed.
 set -euo pipefail
@@ -117,6 +117,35 @@ test_only_master_saves_build_caches() {
                  END { print n + 0 }' "$file")
     [[ $steps == "$saves" ]] || fail "$(basename "$file"): $saves of $steps rust-cache steps save only on master"
   done
+}
+
+# Print the trigger EVENT of FILE: its lines under on:, up to the next trigger.
+trigger() {
+  awk -v event="  $2:" '/^[a-z]/ { in_on = ($0 == "on:"); next }
+       in_on && /^  [a-z_]+:/ { on = (index($0, event) == 1) }
+       in_on && on' "$1"
+}
+
+# Every pull request runs CI on the merged result, so master repeats it only to refresh the build
+# caches: when a file behind their key changes, and weekly for a new Rust or new system packages.
+test_master_runs_ci_only_to_refresh_caches() {
+  local ci=$ROOT/.github/workflows/ci.yml push path
+  push=$(trigger "$ci" push)
+  grep -qxF '    branches: [master]' <<<"$push" || fail "ci.yml does not run on master"
+  for path in '**/Cargo.toml' '**/Cargo.lock' .github/workflows/ci.yml; do
+    grep -qE "^      - [\"']?${path//\*/\\*}[\"']?\$" <<<"$push" || fail "ci.yml on master does not wait for a change to $path"
+  done
+  grep -qE '^    - cron: ' <<<"$(trigger "$ci" schedule)" || fail "ci.yml has no weekly run"
+  [[ -n $(trigger "$ci" workflow_dispatch) ]] || fail "ci.yml cannot be started by hand"
+  [[ $(trigger "$ci" pull_request) == '  pull_request:' ]] || fail "ci.yml filters pull requests"
+}
+
+# A scheduled or hand-started run on master refreshes the system packages too, and nothing else may.
+test_any_master_run_saves_the_system_packages() {
+  local ci=$ROOT/.github/workflows/ci.yml
+  if grep -n "github.event_name == 'push'" "$ci"; then fail "ci.yml saves packages only on a push"; fi
+  [[ $(grep -cF "        if: always() && github.ref == 'refs/heads/master' && steps.apt-restore" "$ci") == 4 ]] \
+    || fail "the package cache steps are not limited to master"
 }
 
 for t in $(declare -F | awk '{print $3}' | grep '^test_'); do "$t"; done

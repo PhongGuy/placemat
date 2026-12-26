@@ -62,14 +62,14 @@ From a checkout, plain `make` installs `placemat-app` and the `placemat` command
 
 ## CI
 
-Every push to `master` and every pull request runs these jobs of `.github/workflows/ci.yml`:
+Every pull request runs these jobs of `.github/workflows/ci.yml`. A push to `master` runs them only when it changes a `Cargo.toml`, a `Cargo.lock` or that workflow, to refresh the build caches pull requests start from. They also run weekly, and by hand with `gh workflow run ci.yml --ref master`.
 
 - **gate:** `make workflows-lint script-test check windows-check icons-check notices-check` with `LOCKED=--locked`, so a stale `Cargo.lock` fails.
 - **macos-clippy:** clippy on macOS, and the tests of the MCP server, `placemat mcp`, shell completion and the relaunch through `open`.
 - **pilot:** `make pilot-check` against gpui-pilot on software Vulkan.
 - **windows:** clippy and the whole test suite of the workspace on `windows-latest`.
 
-`zizmor.yml` audits the workflows on every push to `master` and every pull request, and `attribution.yml` fails a pull request whose title, body or commits credit an AI agent. `windows-installer.yml` runs the Windows installer against open windows on `windows-latest` when a push to `master` or a pull request changes its test, the app's `Cargo.toml`, the updater, the app's launch code or `release.yml`, and it can be run by hand. On a schedule, `advisories.yml` scans both lockfiles daily and `weekly.yml` runs clippy on beta and a check after `cargo update`.
+`zizmor.yml` audits the workflows on every pull request and on a push to `master` that changes `.github/`, and `attribution.yml` fails a pull request whose title, body or commits credit an AI agent. `windows-installer.yml` runs the Windows installer against open windows on `windows-latest` when a pull request changes its test, the app's `Cargo.toml`, the updater, the app's launch code or `release.yml`, on a push to `master` that changes a manifest, a lockfile or its own workflow, and by hand. On a schedule, `advisories.yml` scans both lockfiles daily and `weekly.yml` runs clippy on beta and a check after `cargo update`.
 
 ## Filing an issue
 

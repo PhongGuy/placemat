@@ -7,7 +7,13 @@ name: Windows installer
 on:
   push:
     branches: [master]
-    paths: &paths
+    # Pull requests ran the test already; this run refreshes the build cache they restore.
+    paths:
+      - "**/Cargo.toml"
+      - "**/Cargo.lock"
+      - .github/workflows/windows-installer.yml
+  pull_request:
+    paths:
       - .github/workflows/windows-installer.yml
       - .github/workflows/release.yml
       - scripts/tests/windows-installer.sh
@@ -16,8 +22,6 @@ on:
       - crates/placemat-app/src/updates/**
       - crates/placemat-core/src/launch.rs
       - crates/placemat-core/src/update/**
-  pull_request:
-    paths: *paths
   workflow_dispatch:
 
 permissions:

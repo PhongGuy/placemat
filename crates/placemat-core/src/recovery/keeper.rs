@@ -23,14 +23,27 @@ pub enum Status {
     Failed(String),
 }
 
-/// Keeps a private copy of one unsaved board, replaced by each [`copy`](Self::copy). All file
-/// work happens on its own thread, which ends when the keeper is dropped.
+/// A copy that was let go of and could not be removed. It stays locked while the keeper lives.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Stuck {
+    /// The name to show for its board.
+    pub name: Option<String>,
+    /// Why it could not be removed.
+    pub reason: String,
+    /// The copy's path, which tells two boards of one name apart.
+    pub file: PathBuf,
+}
+
+/// Keeps a private copy of one unsaved board, replaced by each [`copy`](Self::copy) until
+/// [`clear`](Self::clear) lets go of it. All file work happens on its own thread, which ends when
+/// the keeper is dropped.
 #[derive(Debug)]
 pub struct Keeper {
     folder: Option<PathBuf>,
     shared: Arc<Shared>,
     /// The way to the thread, once the first copy has started it.
-    jobs: Mutex<Option<Sender<Work>>>,
+    jobs: Mutex<Option<Sender<Job>>>,
 }
 
 impl Keeper {
@@ -47,6 +60,9 @@ impl Keeper {
     /// Starts copying `board`, which came from `origin`, over the copy before it. `false`, and
     /// nothing done, while another copy runs. [`status`](Self::status) tells how it ended.
     pub fn copy(&self, board: Board, origin: Origin) -> bool {
+        // Held to the end, or a clear on another thread could withdraw nothing and yet be queued
+        // behind this copy, and remove it.
+        let mut jobs = self.jobs();
         let turn = {
             let mut state = self.shared.state();
             if state.copies > 0 {
@@ -60,13 +76,35 @@ impl Keeper {
             origin,
             turn,
         };
-        if let Err(reason) = self.send(work) {
-            self.shared.ended(Err(reason));
+        if let Err(reason) = self.send(&mut jobs, Job::Copy(Box::new(work))) {
+            self.shared.ended(turn, Err(reason));
         }
         true
     }
 
-    /// How copying goes. A failure stays until a later copy succeeds.
+    /// Lets go of the copy, once its board is saved or given up: withdraws one that is being made,
+    /// forgets a failure and removes what is there. The next copy is a new entry.
+    pub fn clear(&self) {
+        let jobs = self.jobs();
+        {
+            let mut state = self.shared.state();
+            state.turn += 1;
+            state.failure = None;
+        }
+        Self::tell(jobs.as_ref(), Job::Clear);
+    }
+
+    /// Tries again to remove the copies let go of that are still there, never the current one.
+    pub fn retry(&self) {
+        Self::tell(self.jobs().as_ref(), Job::Retry);
+    }
+
+    /// The copy that has waited longest of those whose removal failed.
+    pub fn stuck(&self) -> Option<Stuck> {
+        self.shared.state().stuck.clone()
+    }
+
+    /// How copying goes. A failure stays until a later copy succeeds or [`clear`](Self::clear).
     pub fn status(&self) -> Status {
         let state = self.shared.state();
         match &state.failure {
@@ -76,10 +114,21 @@ impl Keeper {
         }
     }
 
-    /// Hands `work` to the thread, starting it first if there is none.
-    fn send(&self, work: Work) -> Result<(), String> {
-        let mut jobs = self.jobs.lock().unwrap_or_else(PoisonError::into_inner);
-        let sender = match &*jobs {
+    fn jobs(&self) -> MutexGuard<'_, Option<Sender<Job>>> {
+        self.jobs.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Hands `job` to the thread if there is one: without it no copy was ever made.
+    fn tell(jobs: Option<&Sender<Job>>, job: Job) {
+        if let Some(sender) = jobs {
+            // A stopped thread has let go of every lock, so the next scan finds what is left.
+            let _ = sender.send(job);
+        }
+    }
+
+    /// Hands `job` to the thread, starting it first if there is none.
+    fn send(&self, jobs: &mut Option<Sender<Job>>, job: Job) -> Result<(), String> {
+        let sender = match jobs {
             Some(sender) => sender,
             None => {
                 let (sender, receiver) = mpsc::channel();
@@ -87,6 +136,7 @@ impl Keeper {
                     folder: self.folder.clone(),
                     shared: Arc::clone(&self.shared),
                     current: None,
+                    waiting: Vec::new(),
                 };
                 std::thread::Builder::new()
                     .name("recovery".to_owned())
@@ -96,9 +146,18 @@ impl Keeper {
             }
         };
         sender
-            .send(work)
+            .send(job)
             .map_err(|_| "the recovery thread has stopped".to_owned())
     }
+}
+
+/// What the thread is asked to do.
+enum Job {
+    Copy(Box<Work>),
+    /// Let go of the current entry and remove it.
+    Clear,
+    /// Try the entries let go of again.
+    Retry,
 }
 
 /// A copy to make.
@@ -121,6 +180,8 @@ struct State {
     copies: usize,
     /// Why the last copy that ended was not made.
     failure: Option<String>,
+    /// The longest waiting entry that could not be removed.
+    stuck: Option<Stuck>,
 }
 
 impl Shared {
@@ -133,12 +194,20 @@ impl Shared {
         self.state().turn == turn
     }
 
-    /// Records how a copy ended.
-    fn ended(&self, result: Result<(), String>) {
+    /// Records how a copy asked for in `turn` ended. A failure nobody waits for is not kept.
+    fn ended(&self, turn: u64, result: Result<(), String>) {
         let mut state = self.state();
         state.copies -= 1;
-        state.failure = result.err();
+        if state.turn == turn {
+            state.failure = result.err();
+        }
     }
+}
+
+/// An entry and the name to show for its board.
+struct Held {
+    entry: Entry,
+    name: Option<String>,
 }
 
 /// The thread's own state.
@@ -146,17 +215,45 @@ struct Worker {
     folder: Option<PathBuf>,
     shared: Arc<Shared>,
     /// The entry each copy replaces, made by the first.
-    current: Option<Entry>,
+    current: Option<Held>,
+    /// The entries let go of and not yet removed, oldest first. Nothing else is ever removed.
+    waiting: Vec<Held>,
 }
 
 impl Worker {
     /// Works until the keeper is gone.
-    fn run(mut self, jobs: &Receiver<Work>) {
-        for work in jobs {
-            let (shared, turn) = (Arc::clone(&self.shared), work.turn);
-            let result = self.copy(work, || shared.wants(turn));
-            shared.ended(result);
+    fn run(mut self, jobs: &Receiver<Job>) {
+        for job in jobs {
+            match job {
+                Job::Copy(work) => {
+                    let (shared, turn) = (Arc::clone(&self.shared), work.turn);
+                    let result = self.copy(*work, || shared.wants(turn));
+                    shared.ended(turn, result);
+                }
+                Job::Clear => {
+                    self.waiting.extend(self.current.take());
+                    self.remove_waiting();
+                }
+                Job::Retry => self.remove_waiting(),
+            }
         }
+    }
+
+    /// Tries to remove every waiting entry. One that fails keeps its lock and its place.
+    fn remove_waiting(&mut self) {
+        let mut stuck = None;
+        self.waiting.retain(|held| {
+            let Err(e) = held.entry.remove() else {
+                return false;
+            };
+            stuck.get_or_insert_with(|| Stuck {
+                name: held.name.clone(),
+                reason: e.to_string(),
+                file: held.entry.copy(),
+            });
+            true
+        });
+        self.shared.state().stuck = stuck;
     }
 
     /// Writes the copy into the current entry, made if there is none. `wanted` is asked before
@@ -173,13 +270,97 @@ impl Worker {
         prepare(folder).map_err(|e| e.to_string())?;
         let mut text = write(&work.board).map_err(|e| e.to_string())?;
         text.push_str(&line(&work.origin, SystemTime::now()));
-        let entry = match &mut self.current {
-            Some(entry) => entry,
-            none => none.insert(Entry::create(folder).map_err(|e| e.to_string())?),
+        // A copy beside no lock file would be offered in another window while this one runs, so an
+        // entry whose lock file went with a deleted folder is not written to again.
+        self.current.take_if(|held| held.entry.unlocked());
+        let held = match &mut self.current {
+            Some(held) => held,
+            none => none.insert(Held {
+                entry: Entry::create(folder).map_err(|e| e.to_string())?,
+                name: work.origin.name.clone(),
+            }),
         };
-        match save_bytes_exact(&entry.copy(), text.as_bytes(), wanted) {
-            Ok(_) | Err(SaveError::Withdrawn) => Ok(()),
+        match save_bytes_exact(&held.entry.copy(), text.as_bytes(), wanted) {
+            Ok(_) => {
+                held.name = work.origin.name;
+                Ok(())
+            }
+            Err(SaveError::Withdrawn) => Ok(()),
             Err(e) => Err(e.to_string()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+    use std::fs;
+    use std::path::Path;
+    use std::sync::Arc;
+
+    use super::{Keeper, Work, Worker};
+    use crate::board::Board;
+    use crate::recovery::Origin;
+
+    fn worker(folder: &Path) -> Worker {
+        Worker {
+            folder: Some(folder.to_path_buf()),
+            shared: Arc::default(),
+            current: None,
+            waiting: Vec::new(),
+        }
+    }
+
+    fn work(name: &str) -> Work {
+        Work {
+            board: Board::new(),
+            origin: Origin {
+                name: Some(name.to_owned()),
+                ..Origin::default()
+            },
+            turn: 0,
+        }
+    }
+
+    /// The text of every file in `folder`, lock files as empty text.
+    fn texts(folder: &Path) -> Vec<String> {
+        fs::read_dir(folder)
+            .unwrap()
+            .map(|e| fs::read_to_string(e.unwrap().path()).unwrap_or_default())
+            .filter(|text| !text.is_empty())
+            .collect()
+    }
+
+    #[test]
+    fn a_copy_withdrawn_while_it_is_written_leaves_the_one_before() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut worker = worker(dir.path());
+        worker.copy(work("first"), || true).unwrap();
+        // Wanted when the thread takes it up, withdrawn by the time it is written.
+        let asked = Cell::new(0);
+        let wanted = || asked.replace(asked.get() + 1) == 0;
+        worker.copy(work("second"), wanted).unwrap();
+        assert_eq!(asked.get(), 2, "asked before and after the write");
+        let texts = texts(dir.path());
+        assert!(
+            texts.len() == 1 && texts[0].contains("\"first\""),
+            "{texts:?}"
+        );
+    }
+
+    #[test]
+    fn a_copy_withdrawn_before_it_starts_makes_no_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        worker(dir.path()).copy(work("first"), || false).unwrap();
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn clear_withdraws_what_was_asked_for_before_it() {
+        let keeper = Keeper::new(None);
+        let turn = keeper.shared.state().turn;
+        assert!(keeper.shared.wants(turn), "withdrawn too early");
+        keeper.clear();
+        assert!(!keeper.shared.wants(turn), "still wanted");
     }
 }

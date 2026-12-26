@@ -51,8 +51,8 @@ pub(super) struct Entry {
 }
 
 impl Entry {
-    /// Makes and locks the lock file of a new entry in `folder`; the copy itself is not made. On
-    /// failure no file is left behind.
+    /// Makes and locks the lock file of a new entry in `folder`; the copy itself is not made. A
+    /// failure can leave lock files that a scan held at that moment; a later scan clears them.
     pub(super) fn create(folder: &Path) -> io::Result<Self> {
         for _ in 0..4 {
             let mut options = OpenOptions::new();
@@ -96,6 +96,43 @@ impl Entry {
     /// The lock file's path.
     pub(super) fn lock_file(&self) -> PathBuf {
         self.folder.join(format!("{}.lock", self.nonce))
+    }
+
+    /// Whether the lock file is gone, so that no other process can see the lock.
+    pub(super) fn unlocked(&self) -> bool {
+        fs::symlink_metadata(self.lock_file()).is_err_and(|e| e.kind() == ErrorKind::NotFound)
+    }
+
+    /// Removes the entry's temp files, its copy and its lock file, in that order, so that what is
+    /// left after an error is still locked. What is already gone counts as removed.
+    pub(super) fn remove(&self) -> io::Result<()> {
+        let files = match fs::read_dir(&self.folder) {
+            Ok(files) => files,
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e),
+        };
+        // The names an atomic save gives its temp files.
+        let temp = format!(".{}.board.", self.nonce);
+        for file in files {
+            let file = file?;
+            let name = file.file_name();
+            if name
+                .to_str()
+                .is_some_and(|n| n.starts_with(&temp) && n.ends_with(".tmp"))
+            {
+                remove_file(&file.path())?;
+            }
+        }
+        remove_file(&self.copy())?;
+        remove_file(&self.lock_file())
+    }
+}
+
+/// Removes the file `path`; one that is not there is no error.
+fn remove_file(path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Err(e) if e.kind() != ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
     }
 }
 

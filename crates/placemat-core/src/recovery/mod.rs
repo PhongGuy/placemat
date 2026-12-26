@@ -19,7 +19,7 @@ mod keeper;
 )]
 mod line;
 
-pub use keeper::{Keeper, Status};
+pub use keeper::{Keeper, Status, Stuck};
 
 /// The recovery folder for `os`, from its environment variables and the home folder. `None`
 /// when they name no absolute folder to put it in. Touches no file.

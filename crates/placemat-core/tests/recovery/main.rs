@@ -5,6 +5,7 @@
 #[allow(dead_code)]
 #[path = "../board/util.rs"]
 mod board_util;
+mod clear;
 mod copy;
 mod folder;
 mod util;

@@ -373,6 +373,164 @@ test_verify_checks_the_runtime_after_the_image_runs() {
     fail "verify_packages does not check the AppImage's runtime"
 }
 
+test_the_manifest_no_longer_pins_an_apprun() {
+  local manifest
+  manifest=$(dirname "${BASH_SOURCE[0]}")/../appimage-tools.txt
+  if grep -qiE 'AppRun|apprun-old' "$manifest"; then fail "the manifest still names an AppRun: $(grep -iE 'AppRun|apprun-old' "$manifest")"; fi
+  [[ $(grep -cvE '^(#|$)' "$manifest") == 6 ]] || fail "want three pinned tools per architecture: $(grep -cvE '^(#|$)' "$manifest") rows"
+}
+
+test_seed_apprun_installs_the_script_under_the_packager_s_name() {
+  local d=$WORK/apprun-seed dest msg
+  dest=$d/cache/.cargo-packager/AppImage/AppRun-$(uname -m)
+  mkdir -p "$d/cache/.cargo-packager/AppImage"
+  printf '#!/bin/sh\necho ours\n' >"$d/AppRun"
+  chmod 644 "$d/AppRun"
+  # An earlier build's pinned binary, with the mode seed_tools gave it.
+  printf 'apprun-old' >"$dest"
+  chmod 764 "$dest"
+  XDG_CACHE_HOME=$d/cache seed_apprun "$d/AppRun" "$(uname -m)" || fail "seed_apprun failed"
+  cmp -s "$d/AppRun" "$dest" || fail "the earlier AppRun was not replaced by the script"
+  [[ $(stat -c %a "$dest") == 755 ]] || fail "seeded AppRun has mode $(stat -c %a "$dest"), want 755"
+  rm -rf "$d/cache"
+  XDG_CACHE_HOME=$d/cache seed_apprun "$d/AppRun" "$(uname -m)" || fail "seed_apprun failed without a tools folder"
+  [[ -f $dest ]] || fail "seed_apprun did not make the tools folder"
+  rm -f "$dest"
+  if msg=$(XDG_CACHE_HOME=$d/cache seed_apprun "$d/no-such-script" "$(uname -m)" 2>&1); then fail "a missing script was seeded"; fi
+  [[ $msg == *"no AppRun script at $d/no-such-script"* ]] || fail "missing-script message: $msg"
+  [[ ! -e $dest ]] || fail "a missing script left an AppRun behind"
+}
+
+test_seed_tools_then_seed_apprun_leaves_ours_in_place() {
+  local d=$WORK/apprun-order dest
+  seeded_runtime "$d" >/dev/null || fail "seeding failed"
+  dest=$d/cache/.cargo-packager/AppImage/AppRun-$(uname -m)
+  printf '#!/bin/sh\n' >"$d/AppRun"
+  XDG_CACHE_HOME=$d/cache seed_apprun "$d/AppRun" "$(uname -m)" || fail "seed_apprun failed"
+  XDG_CACHE_HOME=$d/cache seed_tools "$d/manifest" "$(uname -m)" || fail "a second seed_tools failed"
+  cmp -s "$d/AppRun" "$dest" || fail "seed_tools disturbed the seeded AppRun"
+}
+
+test_main_seeds_the_apprun_after_the_tools_and_before_packaging() {
+  local sh tools apprun package
+  sh=$(dirname "${BASH_SOURCE[0]}")/../package-linux.sh
+  tools=$(grep -n '^  seed_tools "\$root/scripts/appimage-tools.txt" "\$(uname -m)"$' "$sh" | cut -d: -f1 || true)
+  apprun=$(grep -n '^  seed_apprun "\$root/scripts/AppRun" "\$(uname -m)"$' "$sh" | cut -d: -f1 || true)
+  package=$(grep -n '^  package_app "\$out"$' "$sh" | cut -d: -f1 || true)
+  [[ -n $tools && -n $apprun && -n $package && $tools -lt $apprun && $apprun -lt $package ]] ||
+    fail "main does not seed the tools, then the AppRun, then package (lines '$tools' '$apprun' '$package')"
+}
+
+test_apprun_ok_needs_the_script_s_bytes_and_mode_755() {
+  local d=$WORK/apprun-ok msg
+  mkdir -p "$d/root"
+  printf '#!/bin/sh\necho ours\n' >"$d/script"
+  if msg=$(apprun_ok "$d/root" "$d/script" 2>&1); then fail "a tree without AppRun accepted"; fi
+  [[ $msg == *"lacks a regular AppRun"* ]] || fail "missing-AppRun message: $msg"
+  install -m 755 "$d/script" "$d/root/AppRun"
+  apprun_ok "$d/root" "$d/script" || fail "the script at mode 755 refused"
+  chmod 764 "$d/root/AppRun"
+  if msg=$(apprun_ok "$d/root" "$d/script" 2>&1); then fail "mode 764 accepted"; fi
+  [[ $msg == *"AppRun has mode 764, want 755"* ]] || fail "mode message: $msg"
+  chmod 755 "$d/root/AppRun"
+  printf 'apprun-old' >"$d/root/AppRun"
+  if msg=$(apprun_ok "$d/root" "$d/script" 2>&1); then fail "another AppRun accepted"; fi
+  [[ $msg == *"AppRun differs from $d/script"* ]] || fail "bytes message: $msg"
+  rm "$d/root/AppRun"
+  ln -s ../script "$d/root/AppRun"
+  if apprun_ok "$d/root" "$d/script" 2>/dev/null; then fail "a link in place of AppRun accepted"; fi
+}
+
+test_unresolved_sonames_looks_in_the_image_then_on_the_system() {
+  local d=$WORK/sonames known
+  mkdir -p "$d/lib"
+  : >"$d/lib/libxkbcommon.so.0"
+  # Lines as `ldconfig -p` prints them, a tab first.
+  known=$(printf '4 libs found in cache\n\tlibxcb.so.1 (libc6,x86-64) => /usr/lib/libxcb.so.1\n\tlibstdc++.so.6 (libc6,x86-64) => /usr/lib/libstdc++.so.6\n\tlibvulkan.so.10 (libc6,x86-64) => /usr/lib/libvulkan.so.10\n')
+  [[ -z $(unresolved_sonames "libxkbcommon.so.0 libxcb.so.1 libstdc++.so.6" "$d/lib" "$known") ]] ||
+    fail "resolved names reported: $(unresolved_sonames "libxkbcommon.so.0 libxcb.so.1 libstdc++.so.6" "$d/lib" "$known")"
+  # A longer version, a name that only appears as a path, and a name nobody has.
+  [[ $(unresolved_sonames "libvulkan.so.1 libxcb.so libfoo.so.3 libxcb.so.1" "$d/lib" "$known" | paste -sd' ') == "libvulkan.so.1 libxcb.so libfoo.so.3" ]] ||
+    fail "unresolved: $(unresolved_sonames "libvulkan.so.1 libxcb.so libfoo.so.3 libxcb.so.1" "$d/lib" "$known" | paste -sd' ')"
+  [[ -z $(unresolved_sonames "" "$d/lib" "$known") ]] || fail "an empty list reported a name"
+}
+
+# fake_image <dir>: <dir>/Placemat.AppImage, a script that is the command line when called
+# under the name placemat and the app otherwise, as the image is, and <dir>/bare/placemat, the
+# unpacked command line. Each image call logs its TMPDIR and extract setting to <dir>/log.
+# FAKE_IMAGE_BREAK=name|bytes|status|cwd breaks one promise of the image.
+fake_image() {
+  local d=$1
+  mkdir -p "$d/bare" "$d/boards"
+  printf 'board bytes' >"$d/boards/a.board"
+  cat >"$d/bare/placemat" <<'SH'
+#!/usr/bin/env bash
+[[ ${1:-} == --version ]] && { echo "placemat 1.2.3"; exit 0; }
+[[ ${1:-} == export && ${2:-} != -* && -f ${2:-} ]] || { echo "placemat: refused" >&2; exit 2; }
+printf '<svg>%s</svg>' "$(cat "$2")"
+SH
+  cat >"$d/Placemat.AppImage" <<'SH'
+#!/usr/bin/env bash
+here=$(dirname "$(realpath "$0")")
+echo "${TMPDIR:-unset} ${APPIMAGE_EXTRACT_AND_RUN:-unset} ${DISPLAY:-unset}" >>"$here/log"
+name=${0##*/}
+[[ ${FAKE_IMAGE_BREAK:-} != name ]] || name=Placemat.AppImage
+if [[ $name != placemat ]]; then echo "placemat-app 1.2.3"; exit 0; fi
+[[ ${FAKE_IMAGE_BREAK:-} != cwd ]] || cd /
+if [[ ${FAKE_IMAGE_BREAK:-} == status && ${2:-} == -* ]]; then exit 1; fi
+"$here/bare/placemat" "$@" || exit $?
+[[ ${FAKE_IMAGE_BREAK:-} != bytes || ${1:-} != export ]] || printf 'x'
+SH
+  chmod +x "$d/bare/placemat" "$d/Placemat.AppImage"
+}
+
+test_appimage_cli_ok_accepts_an_image_that_is_the_command_line_by_name() {
+  local d=$WORK/cli-link
+  fake_image "$d"
+  DISPLAY=:0 appimage_cli_ok "$d/Placemat.AppImage" 1.2.3 "$d/bare/placemat" "$d/boards/a.board" "$d/scratch" ||
+    fail "a working image was refused"
+  [[ $(wc -l <"$d/log") == 4 ]] || fail "want four image runs, got: $(cat "$d/log")"
+  [[ $(sort -u "$d/log") == "$d/scratch/tmp 1 unset" ]] ||
+    fail "a run lacked the scratch TMPDIR, extract-and-run, or kept the display: $(sort -u "$d/log")"
+  [[ $(readlink "$d/scratch/bin/placemat") == "$d/Placemat.AppImage" ]] || fail "the link is not named placemat or misses the image"
+}
+
+test_appimage_cli_ok_names_each_broken_promise() {
+  local d=$WORK/cli-broken msg kind want
+  fake_image "$d"
+  for kind in name bytes status cwd; do
+    case $kind in
+      name) want="--version printed 'placemat-app 1.2.3', want 'placemat 1.2.3'" ;;
+      bytes) want="export through the placemat link differs" ;;
+      status) want="a refused line through the placemat link exited 1, want 2" ;;
+      cwd) want="a relative board path through the placemat link failed" ;;
+    esac
+    rm -rf "$d/scratch"
+    if msg=$(FAKE_IMAGE_BREAK=$kind appimage_cli_ok "$d/Placemat.AppImage" 1.2.3 "$d/bare/placemat" "$d/boards/a.board" "$d/scratch" 2>&1); then
+      fail "an image with a broken $kind was accepted"
+    fi
+    [[ $msg == *"$want"* ]] || fail "message for a broken $kind: $msg"
+  done
+  rm -rf "$d/scratch"
+  if appimage_cli_ok "$d/Placemat.AppImage" 1.2.4 "$d/bare/placemat" "$d/boards/a.board" "$d/scratch" 2>/dev/null; then
+    fail "the wrong version was accepted"
+  fi
+}
+
+test_verify_runs_the_appimage_checks_with_a_scratch_temp_dir() {
+  local sh
+  sh=$(dirname "${BASH_SOURCE[0]}")/../package-linux.sh
+  grep -qF 'expect_version placemat-app "$version" env APPIMAGE_EXTRACT_AND_RUN=1 "TMPDIR=$work/tmp" "$appimage" || exit 1' "$sh" ||
+    fail "the image's own-name run has no scratch TMPDIR"
+  grep -qF 'apprun_ok "$root" "$repo/scripts/AppRun" || exit 1' "$sh" || fail "verify_packages does not check the image's AppRun"
+  grep -qF 'appimage_cli_ok "$appimage" "$version" "$root/usr/bin/placemat"' "$sh" ||
+    fail "verify_packages does not run the command line through a link"
+  grep -qF 'unresolved_sonames "$sonames" "$root/usr/lib"' "$sh" || fail "verify_packages does not resolve the app's libraries"
+  if grep -qF 'AppRun starts whatever' "$sh"; then fail "the comment still describes the old AppRun"; fi
+  [[ -f $(dirname "${BASH_SOURCE[0]}")/../../crates/placemat-core/tests/fixtures/export/shapes.board ]] ||
+    fail "the board verify_packages exports is gone"
+}
+
 for t in $(declare -F | awk '{print $3}' | grep '^test_'); do "$t"; done
 if ((FAILS > 0)); then echo "$FAILS failure(s)" >&2; exit 1; fi
 echo "package-linux-test: ok"

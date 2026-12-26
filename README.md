@@ -20,6 +20,23 @@ A Potluck server can take pushes of a Placemat repository and checks each board 
 
 Download Placemat for Linux, macOS or Windows from the [latest release](https://github.com/PhongGuy/placemat/releases/latest). The release notes say which file to pick and what to do the first time you open it.
 
+### Command line from the AppImage
+
+The AppImage is also the `placemat` command line. Make a link named `placemat` that points at it, in a folder on your `PATH`:
+
+    ln -s "$PWD/placemat_x86_64.AppImage" ~/.local/bin/placemat
+
+Use the name your file has, and give its full path as the target, as `$PWD` does here. Called as `placemat`, the AppImage runs the command line (`placemat open`, `placemat export`, `placemat mcp`, `placemat completions`); under any other name it opens the app, as before. The link keeps working after an update, because the update replaces the file the link points at. Deleting the link removes the command.
+
+Three things differ from a `placemat` installed from the `.deb` or from source:
+
+- The AppImage can keep a word that starts with `--appimage-` for itself, wherever it stands on the line. After a `--` it always reaches `placemat`.
+- With standard output closed (`>&-`), `placemat export -o -` exits 0 and the image is lost. Send it to a file or a pipe.
+- With `APPIMAGE_EXTRACT_AND_RUN=1`, which is how an AppImage runs where FUSE is missing, every run unpacks about 70 MB into the temp directory, and a signal sent to the command stops neither an export that is under way nor a running `placemat mcp`, which ends when its standard input closes. A CI job should use FUSE, or unpack once and link to the unpacked entry point:
+
+      ./placemat_x86_64.AppImage --appimage-extract
+      ln -s "$PWD/squashfs-root/AppRun" ~/.local/bin/placemat
+
 ## Build and run
 
 You need Rust 1.101 or newer, a C compiler, and on Linux the system libraries listed in [CONTRIBUTING.md](CONTRIBUTING.md#requirements). From a checkout:
@@ -34,7 +51,7 @@ Up to 0.2.0 a source install was one binary named `placemat`. To move over, run 
 
 ## Command line
 
-The `.deb` puts `placemat` on your `PATH`, and so does a source install once its `bin` folder is on `PATH`. On macOS it is `/Applications/Placemat.app/Contents/MacOS/placemat`, and on Windows `placemat.exe` sits in the install folder beside `placemat-app.exe`; neither is added to `PATH`. The AppImage has no command line. `placemat --help` (or `placemat help`) lists the commands, `placemat <command> --help` explains one, and `placemat --version` prints the version.
+The `.deb` puts `placemat` on your `PATH`, and so does a source install once its `bin` folder is on `PATH`. On macOS it is `/Applications/Placemat.app/Contents/MacOS/placemat`, and on Windows `placemat.exe` sits in the install folder beside `placemat-app.exe`; neither is added to `PATH`. The AppImage is the command line when called through a [link named `placemat`](#command-line-from-the-appimage). `placemat --help` (or `placemat help`) lists the commands, `placemat <command> --help` explains one, and `placemat --version` prints the version.
 
 Open a board from a terminal with `placemat board.board` or `placemat open board.board`. The prompt returns as soon as the app has started. A missing file is refused before the app starts, and so is a folder for now: name a `.board` file.
 

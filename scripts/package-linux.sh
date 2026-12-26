@@ -41,6 +41,19 @@ seed_tools() {
   done <"$manifest"
 }
 
+# Install Placemat's own AppRun SCRIPT as the AppRun-ARCH that cargo-packager copies into the
+# AppDir, mode 755, over whatever an earlier build left there.
+seed_apprun() {
+  local script=$1 arch=$2
+  local dest_dir="${XDG_CACHE_HOME:-$HOME/.cache}/.cargo-packager/AppImage"
+  if [[ ! -f $script ]]; then
+    echo "package-linux: no AppRun script at $script" >&2
+    return 1
+  fi
+  mkdir -p "$dest_dir" || return 1
+  install -m 0755 "$script" "$dest_dir/AppRun-$arch"
+}
+
 # Validate OUT and empty it of earlier artifacts only. OUT must be a dedicated directory
 # strictly inside ROOT that is neither ROOT nor HOME; nothing else is ever deleted.
 prepare_out_dir() {
@@ -293,6 +306,82 @@ cli_ok() {
   expect_version placemat "$version" "$root/usr/bin/placemat"
 }
 
+# Succeed when ROOT/AppRun is a regular file, no link, of mode 755 with SCRIPT's bytes;
+# otherwise say which of the three is wrong.
+apprun_ok() {
+  local root=$1 script=$2 mode
+  if [[ -L $root/AppRun || ! -f $root/AppRun ]]; then
+    echo "package-linux: verify: $root lacks a regular AppRun" >&2
+    return 1
+  fi
+  mode=$(stat -c %a -- "$root/AppRun") || return 1
+  if [[ $mode != 755 ]]; then
+    echo "package-linux: verify: $root/AppRun has mode $mode, want 755" >&2
+    return 1
+  fi
+  if ! cmp -s -- "$root/AppRun" "$script"; then
+    echo "package-linux: verify: $root/AppRun differs from $script" >&2
+    return 1
+  fi
+}
+
+# Print each soname of the space-separated SONAMES that is neither a file in LIBDIR nor the
+# first field of a line of KNOWN, the text `ldconfig -p` prints.
+unresolved_sonames() {
+  local sonames=$1 libdir=$2 known=$3 so
+  for so in $sonames; do
+    [[ -f $libdir/$so ]] && continue
+    # The whole field is compared, so a longer version never stands in for a shorter one.
+    awk -v so="$so" '$1 == so { found = 1 } END { exit !found }' <<<"$known" || echo "$so"
+  done
+}
+
+# Succeed when IMAGE, called through a link named placemat in SCRATCH/bin, is the command line
+# of VERSION: it prints that version, exports BOARD with the bytes the unpacked command line
+# BARE gives, exits 2 on a refused line, and reads a relative board path against the caller's
+# folder. Every run is an extract-and-run without a display whose temp dir is SCRATCH/tmp.
+# IMAGE, BOARD and SCRATCH are absolute; SCRATCH is made here and removed by the caller.
+appimage_cli_ok() {
+  local image=$1 version=$2 bare=$3 board=$4 scratch=$5 rc=0
+  local link=$scratch/bin/placemat
+  mkdir -p "$scratch/bin" "$scratch/tmp" || return 1
+  ln -sfn -- "$image" "$link" || return 1
+  local -a through=(env -u DISPLAY -u WAYLAND_DISPLAY APPIMAGE_EXTRACT_AND_RUN=1
+    "TMPDIR=$scratch/tmp" "$link")
+  expect_version placemat "$version" "${through[@]}" || return 1
+
+  if ! env -u DISPLAY -u WAYLAND_DISPLAY "$bare" export "$board" -o - >"$scratch/bare.out"; then
+    echo "package-linux: verify: $bare cannot export $board" >&2
+    return 1
+  fi
+  if ! "${through[@]}" export "$board" -o - >"$scratch/link.out"; then
+    echo "package-linux: verify: export through the placemat link failed" >&2
+    return 1
+  fi
+  if [[ ! -s $scratch/link.out ]] || ! cmp -s -- "$scratch/link.out" "$scratch/bare.out"; then
+    echo "package-linux: verify: export through the placemat link differs from $bare" >&2
+    return 1
+  fi
+
+  "${through[@]}" export --no-such-flag "$board" >/dev/null 2>&1 || rc=$?
+  if [[ $rc != 2 ]]; then
+    echo "package-linux: verify: a refused line through the placemat link exited $rc, want 2" >&2
+    return 1
+  fi
+
+  # A missing board is refused like any bad line, so this run is the one that shows the image
+  # left the caller's directory alone.
+  if ! (cd -- "$(dirname -- "$board")" && "${through[@]}" export "${board##*/}" -o -) \
+    >"$scratch/relative.out" 2>/dev/null; then
+    echo "package-linux: verify: a relative board path through the placemat link failed" >&2
+    return 1
+  fi
+  if ! cmp -s -- "$scratch/relative.out" "$scratch/bare.out"; then
+    echo "package-linux: verify: a relative export through the placemat link differs from $bare" >&2
+    return 1
+  fi
+}
+
 # Read `readelf -SW` text on stdin and print the file offset and size, in decimal, of the
 # .digest_md5 section, where appimagetool writes the payload's digest into the runtime.
 digest_section_range() {
@@ -348,7 +437,9 @@ appimage_runtime_ok() {
 
 # Check that the .deb and AppImage in OUT hold a working app and command line of VERSION,
 # start the app from their desktop entries, ship the notices, that the AppImage embeds the
-# pinned runtime, and that the .deb declares every library the app loads. Any failure is fatal.
+# pinned runtime and Placemat's AppRun and is the command line through a link named placemat,
+# that the .deb declares every library the app loads, and that this system or the AppImage
+# holds each of them. Any failure is fatal.
 verify_packages() {
   local out=$1 version=$2
   (
@@ -374,17 +465,28 @@ verify_packages() {
 
     # Both AppImage modes unpack in user space, so no FUSE is needed.
     local appimage=$out/placemat_${version}_$(uname -m).AppImage root=$work/squashfs-root
-    local runtime
+    local runtime repo known
+    repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd) || exit 1
     runtime=$(pinned_runtime "$(uname -m)") || exit 1
-    expect_version placemat-app "$version" env APPIMAGE_EXTRACT_AND_RUN=1 "$appimage" || exit 1
+    # An extract-and-run leaves its tree in the temp dir for good, so each gets one under $work.
+    mkdir -p "$work/tmp" || exit 1
+    expect_version placemat-app "$version" env APPIMAGE_EXTRACT_AND_RUN=1 "TMPDIR=$work/tmp" "$appimage" || exit 1
     appimage_runtime_ok "$appimage" "$runtime" || exit 1
     (cd "$work" && "$appimage" --appimage-extract >/dev/null) || die "cannot extract the AppImage"
     desktop_entry_ok "$root/usr/share/applications/placemat-app.desktop" placemat-app ||
       die "AppImage desktop entry is incomplete"
-    # AppRun starts whatever the entry at the AppDir root names; it is a link into usr/share.
+    # Launchers read the entry at the AppDir root, a link into usr/share; AppRun never does.
     desktop_exec_ok "$root/placemat-app.desktop" placemat-app ||
       die "AppImage root desktop entry does not start the app"
     cli_ok "$root" "$version" || exit 1
+    apprun_ok "$root" "$repo/scripts/AppRun" || exit 1
+    appimage_cli_ok "$appimage" "$version" "$root/usr/bin/placemat" "$repo/crates/placemat-core/tests/fixtures/export/shapes.board" "$work/cli" || exit 1
+    # Nothing points the loader at the AppDir, so a library the image does not carry on its
+    # binaries' run path has to come from the system.
+    sonames=$(binary_sonames "$root/usr/bin/placemat-app") || die "cannot read the libraries the AppImage's placemat-app loads"
+    known=$(PATH=$PATH:/usr/sbin:/sbin ldconfig -p) || die "cannot list this system's libraries"
+    missing=$(unresolved_sonames "$sonames" "$root/usr/lib" "$known")
+    [[ -z $missing ]] || die "libraries neither in the AppImage nor on this system: $(paste -sd' ' <<<"$missing")"
     [[ -f $root/usr/lib/placemat-app/THIRD-PARTY-NOTICES.html ]] ||
       die "AppImage lacks usr/lib/placemat-app/THIRD-PARTY-NOTICES.html"
   )
@@ -423,6 +525,7 @@ main() {
   # A bad tool pin or an unaccepted licence fails here, before the long release build;
   # the fetch is needed because cargo-about runs offline.
   seed_tools "$root/scripts/appimage-tools.txt" "$(uname -m)"
+  seed_apprun "$root/scripts/AppRun" "$(uname -m)"
   local version
   version=$("$cargo" pkgid -p placemat-app)
   version=${version##*[#@]}

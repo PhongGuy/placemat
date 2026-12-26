@@ -17,7 +17,8 @@ use clap::Parser as _;
 use placemat_cli::export::{Sink, decide, glyph_warning, load_warnings, unconfirmed_warning};
 use placemat_cli::mcp::resolve_root;
 use placemat_cli::{
-    Cli, Form, Shell, app_args, completion_script, describe, resolve_target, sibling_app,
+    AppStart, Cli, Form, Shell, app_args, app_start_from_env, completion_script, describe,
+    resolve_target,
 };
 use placemat_core::export::{self, ExportError, Format, Options};
 use placemat_core::launch::has_display;
@@ -264,8 +265,9 @@ fn signalled() -> impl Future<Output = u8> {
     std::future::pending()
 }
 
-/// Starts the app beside this executable with `args`. Exit 0 means it was started, exit 1
-/// that it could not be.
+/// Starts the app with `args`: the one beside this executable, or the AppImage again when
+/// this executable runs from inside one. Exit 0 means it was started, exit 1 that it could
+/// not be.
 fn forward(args: &[OsString]) -> ExitCode {
     // Links are resolved first, so the app is the one beside the real command line and never
     // one planted beside a link to it. That one absolute path is the only one tried.
@@ -278,20 +280,53 @@ fn forward(args: &[OsString]) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let Some(app) = sibling_app(&exe, cfg!(windows)) else {
-        say(format_args!(
-            "no directory to look for placemat-app beside {}",
-            exe.display()
-        ));
-        return ExitCode::FAILURE;
+    // Only an AppImage's runtime sets the two variables, and AppImages are a Linux format;
+    // elsewhere they are never read, so the answer is always the app beside this file.
+    let (appdir, appimage) = if cfg!(target_os = "linux") {
+        (std::env::var_os("APPDIR"), std::env::var_os("APPIMAGE"))
+    } else {
+        (None, None)
     };
-    match start(&app, args) {
+    let (app, started) =
+        match app_start_from_env(&exe, appdir.as_deref(), appimage.as_deref(), cfg!(windows)) {
+            Some(AppStart::Sibling(app)) => {
+                let started = start(&app, args);
+                (app, started)
+            }
+            #[cfg(target_os = "linux")]
+            Some(AppStart::Image(image)) => {
+                let started = start_image(&image, args);
+                (image, started)
+            }
+            // No answer at all. Off Linux this arm also covers the image, which never arrives there.
+            _ => {
+                say(format_args!(
+                    "no directory to look for placemat-app beside {}",
+                    exe.display()
+                ));
+                return ExitCode::FAILURE;
+            }
+        };
+    match started {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             say(format_args!("cannot start {}: {error}", app.display()));
             ExitCode::FAILURE
         }
     }
+}
+
+/// Starts the AppImage again as the app, detached like `start`. The app inside the mount is
+/// not used: the mount goes when this process does. `argv[0]` is `placemat-app`, so the
+/// image starts the app whatever its file is called.
+#[cfg(target_os = "linux")]
+fn start_image(image: &Path, args: &[OsString]) -> io::Result<()> {
+    use std::os::unix::process::CommandExt as _;
+    detached(image, args)
+        .arg0("placemat-app")
+        .process_group(0)
+        .spawn()
+        .map(drop)
 }
 
 /// Starts the app and lets it go, so the prompt returns at once. Its streams are closed and

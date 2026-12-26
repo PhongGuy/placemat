@@ -99,9 +99,11 @@ test_before_you_install_has_one_bullet_per_platform() {
   if grep -vE '^(- \*\*[^*]+:\*\* .+)?$' <<<"$section" | grep -q .; then
     fail "Before you install has a line that is not a bolded platform bullet"
   fi
-  for p in 'macOS' 'Windows' 'Linux AppImage' 'Linux .deb'; do
+  for p in 'macOS' 'Windows' 'Linux AppImage' 'Linux AppImage, command line' 'Linux .deb'; do
     grep -qF -- "- **$p:**" <<<"$section" || fail "Before you install has no $p bullet"
   done
+  grep -qF 'ln -s "$PWD/placemat_0.1.0_x86_64.AppImage" ~/.local/bin/placemat' <<<"$section" ||
+    fail "the command-line bullet does not name this release's file"
 }
 
 test_whats_changed_is_the_generated_content() {

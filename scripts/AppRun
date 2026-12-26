@@ -1,0 +1,21 @@
+#!/bin/sh
+# Placemat's AppImage entry point. Start the command line when called under the name
+# `placemat` (a symlink to the AppImage), the app otherwise. The working directory and the
+# environment are left exactly as the caller had them.
+
+# The runtime starts exactly $APPDIR/AppRun and copies the caller's argv[0] into ARGV0. Called
+# any other way this is an unpacked tree, and both may be left over from another AppImage.
+# APPDIR is never assigned: exported, it would pair this tree with that image's APPIMAGE.
+if [ -n "${APPDIR:-}" ] && [ "$0" = "$APPDIR/AppRun" ]; then
+  tree=$APPDIR
+  name=${ARGV0:-$0}
+else
+  self=$(readlink -f -- "$0") || exit 127
+  tree=${self%/*}
+  name=$0
+fi
+
+case ${name##*/} in
+  placemat) exec "$tree/usr/bin/placemat" "$@" ;;
+  *) exec "$tree/usr/bin/placemat-app" "$@" ;;
+esac

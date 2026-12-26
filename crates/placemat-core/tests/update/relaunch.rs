@@ -25,7 +25,7 @@ fn change(value: impl Into<OsString>, dirs: &[PathBuf]) -> Option<Option<OsStrin
 #[test]
 fn entries_from_the_image_go_and_the_rest_keep_their_order() {
     let rows: &[(&str, Option<&str>)] = &[
-        // As the image's AppRun prepends them.
+        // As an AppRun that prepends its own folders leaves them.
         ("/tmp/link/.mount_PlAbc/usr/bin:/b:/a:/b", Some("/b:/a:/b")),
         // Both spellings, the folder itself, a trailing slash, and one in the middle.
         ("/var/tmp/.mount_PlAbc/usr/lib:/a", Some("/a")),

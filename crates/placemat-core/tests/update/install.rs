@@ -355,7 +355,7 @@ fn a_bundle_whose_folder_only_changed_is_updated() {
     assert_eq!(std::fs::read(exe).unwrap(), NEW);
 }
 
-// Whoever wrote over the file in place kept its inode, so its length and time must count too.
+// Whoever wrote over the file in place kept its inode, so its length must count too.
 #[cfg(unix)]
 #[test]
 fn an_appimage_written_over_in_place_stays() {
@@ -366,6 +366,37 @@ fn an_appimage_written_over_in_place_stays() {
     std::fs::write(&target, NEWER).unwrap();
     install_since(&kind, stage(dir.path(), "appimage", NEW), &at_launch).unwrap();
     assert_eq!(std::fs::read(&target).unwrap(), NEWER);
+}
+
+// Same file, same length: only the modification time tells that it was written over.
+#[cfg(unix)]
+#[test]
+fn an_appimage_written_over_with_the_same_length_stays() {
+    let dir = tempfile::tempdir().unwrap();
+    let target = executable(dir.path(), "Placemat.AppImage");
+    let kind = InstallKind::AppImage(target.clone());
+    let at_launch = Installed::look(&kind);
+    std::fs::write(&target, b"own").unwrap();
+    std::fs::File::open(&target)
+        .unwrap()
+        .set_modified(std::time::SystemTime::UNIX_EPOCH)
+        .unwrap();
+    install_since(&kind, stage(dir.path(), "appimage", NEW), &at_launch).unwrap();
+    assert_eq!(std::fs::read(&target).unwrap(), b"own");
+}
+
+// Nothing is there to restart, so an install removed since launch must not pass for an update.
+#[cfg(unix)]
+#[test]
+fn an_appimage_missing_at_quit_is_a_failed_install() {
+    let dir = tempfile::tempdir().unwrap();
+    let target = executable(dir.path(), "Placemat.AppImage");
+    let kind = InstallKind::AppImage(target.clone());
+    let at_launch = Installed::look(&kind);
+    std::fs::remove_file(&target).unwrap();
+    let got = install_since(&kind, stage(dir.path(), "appimage", NEW), &at_launch);
+    assert!(matches!(got, Err(InstallError::Io { .. })), "{got:?}");
+    assert!(leftovers(dir.path()).is_empty());
 }
 
 // A look that failed proves nothing, so the update goes in as it always has.

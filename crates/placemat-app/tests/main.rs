@@ -7,6 +7,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 mod a11y_description;
+mod banner_button;
 mod clipboard;
 mod clipboard_editor;
 mod export;

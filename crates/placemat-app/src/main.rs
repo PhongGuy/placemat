@@ -47,7 +47,7 @@ fn main() {
             placemat_app::app::init(cx);
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
-                    cx.quit();
+                    placemat_app::updates::quit_app(cx);
                 }
             })
             .detach();

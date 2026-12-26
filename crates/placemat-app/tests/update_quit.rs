@@ -143,7 +143,7 @@ fn staged(kind: InstallKind, format: Format, restart: bool) -> Model {
     );
     m.downloaded(Ok("staged-file"));
     if restart {
-        assert!(m.restart_now(), "a staged model restarts");
+        assert!(m.restart_now(Some(board())), "a staged model restarts");
     }
     m
 }
@@ -308,6 +308,90 @@ fn nsis_restart_appends_r_plain_quit_does_not() {
 }
 
 #[test]
+fn only_a_restart_passes_the_board_on() {
+    // A plain quit relaunches no AppImage at all, and starts the Windows setup without a board.
+    for (kind, format, restart, want) in [
+        (appimage(), Format::AppImage, false, vec![]),
+        (appimage(), Format::AppImage, true, vec![Some(board())]),
+        (InstallKind::WindowsNsis, Format::Nsis, false, vec![None]),
+        (
+            InstallKind::WindowsNsis,
+            Format::Nsis,
+            true,
+            vec![Some(board())],
+        ),
+    ] {
+        let case = format!("{kind:?}, restart = {restart}");
+        let mut m = staged(kind, format, restart);
+        let launcher = FakeLauncher::default();
+        let install = |kind: &InstallKind, _: &str| {
+            if *kind == InstallKind::WindowsNsis {
+                setup("setup.exe")
+            } else {
+                restarts()
+            }
+        };
+        let alone = Others(OtherWindows::None);
+        let got = install_at_quit(Some(&mut m), install, &launcher, &alone, &NoHandoff);
+        assert_eq!(got, QuitInstall::Installed, "{case}");
+        assert_eq!(*launcher.reopens.borrow(), want, "{case}");
+    }
+}
+
+#[test]
+fn a_restart_without_a_saved_board_passes_none_on() {
+    let mut m = staged(InstallKind::WindowsNsis, Format::Nsis, false);
+    let alone = Others(OtherWindows::None);
+    assert!(ask_restart(&mut m, &alone, None));
+    let launcher = FakeLauncher::default();
+    install_at_quit(Some(&mut m), |_, s| setup(s), &launcher, &alone, &NoHandoff);
+    assert_eq!(*launcher.reopens.borrow(), [None]);
+}
+
+#[test]
+fn every_setup_a_restart_tries_gets_the_board() {
+    let mut m = staged(InstallKind::WindowsNsis, Format::Nsis, true);
+    let left = left(&["from another"]);
+    let launcher = FakeLauncher {
+        refuses: vec!["from another"],
+        ..FakeLauncher::default()
+    };
+    let alone = Others(OtherWindows::None);
+    let got = install_at_quit(Some(&mut m), |_, s| setup(s), &launcher, &alone, &left);
+    assert_eq!(got, QuitInstall::Installed);
+    assert_eq!(launcher.calls.borrow().len(), 2);
+    assert_eq!(*launcher.reopens.borrow(), [Some(board()), Some(board())]);
+}
+
+#[test]
+fn a_held_update_does_not_keep_the_board() {
+    let mut m = staged(InstallKind::WindowsNsis, Format::Nsis, true);
+    let left = Left::default();
+    let launcher = FakeLauncher::default();
+    let beside = Others(OtherWindows::Some);
+    let got = install_at_quit(Some(&mut m), |_, s| setup(s), &launcher, &beside, &left);
+    assert_eq!(got, QuitInstall::Held);
+    assert!(launcher.reopens.borrow().is_empty());
+    // The last window installs it by a plain quit, which knows nothing of that board.
+    assert_eq!(
+        quit(&left, &launcher, OtherWindows::None),
+        QuitInstall::Installed
+    );
+    assert_eq!(*launcher.reopens.borrow(), [None]);
+}
+
+#[test]
+fn a_refused_restart_then_a_plain_quit_passes_no_board_on() {
+    let mut m = staged(InstallKind::WindowsNsis, Format::Nsis, false);
+    let beside = Others(OtherWindows::Some);
+    assert!(!ask_restart(&mut m, &beside, Some(board())));
+    let launcher = FakeLauncher::default();
+    let alone = Others(OtherWindows::None);
+    install_at_quit(Some(&mut m), |_, s| setup(s), &launcher, &alone, &NoHandoff);
+    assert_eq!(*launcher.reopens.borrow(), [None]);
+}
+
+#[test]
 fn an_update_is_held_while_another_window_is_open() {
     for restart in [false, true] {
         let mut m = staged(InstallKind::WindowsNsis, Format::Nsis, restart);
@@ -365,7 +449,7 @@ fn a_quit_with_nothing_staged_does_not_look_for_windows() {
 #[test]
 fn a_refused_restart_then_a_plain_quit_does_not_relaunch() {
     let mut m = staged(appimage(), Format::AppImage, false);
-    let refused = ask_restart(&mut m, &Others(OtherWindows::Some));
+    let refused = ask_restart(&mut m, &Others(OtherWindows::Some), Some(board()));
     assert!(!refused);
     assert_eq!(m.notice(), Some(Notice::OthersOpen("1.2.0")));
     let launcher = FakeLauncher::default();
@@ -388,8 +472,8 @@ fn a_refused_restart_then_a_plain_quit_does_not_relaunch() {
 fn a_restart_goes_ahead_once_no_other_window_is_known() {
     for answer in [OtherWindows::None, OtherWindows::Unknown] {
         let mut m = staged(appimage(), Format::AppImage, false);
-        assert!(!ask_restart(&mut m, &Others(OtherWindows::Some)));
-        assert!(ask_restart(&mut m, &Others(answer)), "{answer:?}");
+        assert!(!ask_restart(&mut m, &Others(OtherWindows::Some), None));
+        assert!(ask_restart(&mut m, &Others(answer), None), "{answer:?}");
         assert_eq!(m.notice(), Some(Notice::Ready("1.2.0")), "{answer:?}");
         assert!(m.take_armed().is_some_and(|a| a.restart), "{answer:?}");
     }

@@ -399,7 +399,7 @@ impl MainView {
             Then::Close => window.remove_window(),
             // Quitting skips every window's close check, so it only ever runs past the guard.
             Then::Quit => cx.quit(),
-            Then::Restart => updates::restart_now(cx),
+            Then::Restart => updates::restart_now(cx, None),
         }
     }
 

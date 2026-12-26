@@ -192,8 +192,8 @@ pub fn installer_command(program: &Path, args: &[OsString], reopen: Option<&Path
     command
 }
 
-// An absolute path starts with `/` or a drive, so neither `open` nor the app can read a board's
-// name as an option, and it means the same file from whatever folder the app starts in.
+// An absolute path starts with `/`, `\\` or a drive, so neither `open` nor the app can read a
+// board's name as an option, and it means the same file from whatever folder the app starts in.
 fn absolute(reopen: Option<&Path>) -> Option<&Path> {
     reopen.filter(|board| board.is_absolute())
 }
@@ -276,20 +276,26 @@ pub(super) fn clear_to_restart<A, S>(model: &mut UpdateModel<A, S>, windows: &dy
     !open
 }
 
-/// Marks the staged update for relaunch when no other window is open; false, with the notice
-/// saying why and no mark left for a later plain quit, when one is.
-pub fn ask_restart<A, S>(model: &mut UpdateModel<A, S>, windows: &dyn Windows) -> bool {
+/// Marks the staged update for relaunch, with the board `reopen` to open again, when no other
+/// window is open; false, with the notice saying why and no mark left for a later plain quit,
+/// when one is.
+pub fn ask_restart<A, S>(
+    model: &mut UpdateModel<A, S>,
+    windows: &dyn Windows,
+    reopen: Option<PathBuf>,
+) -> bool {
     // The look comes first, because nothing takes the relaunch mark back.
-    clear_to_restart(model, windows) && model.restart_now()
+    clear_to_restart(model, windows) && model.restart_now(reopen)
 }
 
 /// Installs the best update there is, this window's own or one another window left, through
 /// `install`, then starts what follows through `launcher`: the restart only when the user
 /// pressed Restart now, the installer always (it is the install), given `/R` only to relaunch.
-/// One that fails gives way to the next, and the last failure is the answer. While `windows`
-/// finds others open nothing is installed and `handoff` keeps this window's update for them.
-/// `None` means no updater runs, so nothing happens. An update whose install fails, or whose setup
-/// does not start, is used up and downloaded again by a later session.
+/// Each start gets the board Restart now was given. An update that fails gives way to the next,
+/// and the last failure is the answer. While `windows` finds others open nothing is installed and
+/// `handoff` keeps this window's update for them. `None` means no updater runs, so nothing
+/// happens. An update whose install fails, or whose setup does not start, is used up and
+/// downloaded again by a later session.
 pub fn install_at_quit<A, S>(
     model: Option<&mut UpdateModel<A, S>>,
     mut install: impl FnMut(&InstallKind, S) -> Result<Relaunch, InstallError>,
@@ -304,9 +310,9 @@ pub fn install_at_quit<A, S>(
     if !model.is_ready() && !handoff.waiting() {
         return QuitInstall::Nothing;
     }
-    let (mut own, restart) = match model.take_armed() {
-        Some(armed) => (Some(armed.staged), armed.restart),
-        None => (None, false),
+    let (mut own, restart, reopen) = match model.take_armed() {
+        Some(armed) => (Some(armed.staged), armed.restart, armed.reopen),
+        None => (None, false, None),
     };
     if windows.others() == OtherWindows::Some {
         let Some(staged) = own.take() else {
@@ -325,7 +331,7 @@ pub fn install_at_quit<A, S>(
     let mut candidates = handoff.candidates(own).into_iter();
     while let Some(staged) = candidates.next() {
         outcome = match install(model.kind(), staged) {
-            Ok(relaunch) => start(relaunch, restart, launcher),
+            Ok(relaunch) => start(relaunch, restart, reopen.as_deref(), launcher),
             Err(e) => QuitInstall::InstallFailed(e.to_string()),
         };
         if outcome == QuitInstall::Installed {
@@ -359,15 +365,20 @@ pub fn install_from(
     )
 }
 
-/// Starts what follows an install, relaunching the app only when `restart`.
-fn start(relaunch: Relaunch, restart: bool, launcher: &dyn Launcher) -> QuitInstall {
+/// Starts what follows an install, relaunching the app only when `restart`, to open `reopen`.
+fn start(
+    relaunch: Relaunch,
+    restart: bool,
+    reopen: Option<&Path>,
+    launcher: &dyn Launcher,
+) -> QuitInstall {
     let started = match relaunch {
-        Relaunch::Restart(path) if restart => launcher.restart(&path, None),
+        Relaunch::Restart(path) if restart => launcher.restart(&path, reopen),
         Relaunch::Installer { program, mut args } => {
             if restart {
                 args.push(OsString::from("/R"));
             }
-            launcher.start_installer(&program, &args, None)
+            launcher.start_installer(&program, &args, reopen)
         }
         Relaunch::Restart(_) | _ => Ok(()),
     };

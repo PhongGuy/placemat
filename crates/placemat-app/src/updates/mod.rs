@@ -8,7 +8,7 @@ mod quit;
 mod text;
 mod windows;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -323,11 +323,11 @@ pub fn may_restart(cx: &mut App) -> bool {
     with_windows(cx, quit::clear_to_restart)
 }
 
-/// Restart now: asks quit to relaunch after the install, then quits. With other windows open
-/// it does neither, and the notice says why.
-pub fn restart_now(cx: &mut App) {
+/// Restart now: asks quit to relaunch after the install and open the board `reopen` again, then
+/// quits. With other windows open it does neither, and the notice says why.
+pub fn restart_now(cx: &mut App, reopen: Option<PathBuf>) {
     // Looks again, since a window may have opened while the unsaved-changes question was up.
-    if with_windows(cx, ask_restart) {
+    if with_windows(cx, |model, windows| ask_restart(model, windows, reopen)) {
         cx.quit();
     }
 }

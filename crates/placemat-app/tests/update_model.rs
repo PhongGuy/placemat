@@ -180,21 +180,22 @@ fn ready_skips_further_checks() {
     let armed = m.take_armed().expect("Later keeps the install armed");
     assert_eq!(armed.staged, "staged-1.2.0");
     assert!(!armed.restart, "Later is not Restart now");
+    assert_eq!(armed.reopen, None);
 }
 
 #[test]
 fn restart_now_arms_the_relaunch_only_when_ready() {
     let mut m = Model::new(appimage());
-    assert!(!m.restart_now(), "nothing offered");
+    assert!(!m.restart_now(None), "nothing offered");
     m.checked(found("1.2.0", Format::AppImage));
-    assert!(!m.restart_now(), "nothing staged");
+    assert!(!m.restart_now(None), "nothing staged");
     assert!(m.start_download().is_some(), "an offered release downloads");
     m.downloaded(Ok("staged-1.2.0"));
-    assert!(m.restart_now(), "a staged update restarts");
-    assert!(
-        m.take_armed().expect("armed").restart,
-        "Restart now was pressed"
-    );
+    let board = PathBuf::from("/boards/a.board");
+    assert!(m.restart_now(Some(board.clone())), "it is staged");
+    let armed = m.take_armed().expect("armed");
+    assert!(armed.restart, "Restart now was pressed");
+    assert_eq!(armed.reopen, Some(board));
     assert!(m.take_armed().is_none(), "an install is taken once");
 }
 

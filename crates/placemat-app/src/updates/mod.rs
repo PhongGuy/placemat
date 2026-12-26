@@ -47,8 +47,8 @@ const CHECK_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
 const _: () = assert!(!update::RELEASE_BUILD, "the pilot seam is not for release builds");
 
 /// The running updater: the notice model, the offer's release notes, the config its checks
-/// use, the staging claim from the first Install, what was installed at launch, where held
-/// updates are kept and the tick loop. It exists only when update checks are enabled.
+/// use, the staging claim from the first Install, what was installed at launch, where
+/// updates are staged and held, and the tick loop. It exists only when update checks are enabled.
 pub struct Updater {
     model: UpdateModel<Available, Staged>,
     notes: Notes<Available, ReleaseNotes>,
@@ -66,7 +66,7 @@ impl Global for Updater {}
 impl Updater {
     /// An updater showing `model`, relaunching through `launcher` and looking for other windows
     /// through `windows`. Looks at the install now, so that quit can tell whether another window
-    /// replaced it; `dir` is where held updates are kept. Starts no checks.
+    /// replaced it; `dir` is where updates are staged and held. Starts no checks.
     pub fn new(
         model: UpdateModel<Available, Staged>,
         cfg: UpdateConfig,
@@ -139,17 +139,17 @@ pub fn sweep_in(dir: &Path, kind: &InstallKind) {
 }
 
 /// The claim this process stages under: the one in `slot` if an earlier Install took it,
-/// else a new claim on `staging_dir(kind)`, stored in `slot`. Errors (an install the updater
-/// does not own, a directory where the lock file cannot be created) leave `slot` empty.
+/// else a new claim on `dir`, stored in `slot`. Errors (no `dir`, as for an install the updater
+/// does not own, or one where the lock file cannot be created) leave `slot` empty.
 pub fn staging_claim(
     slot: &mut Option<Arc<Claim>>,
-    kind: &InstallKind,
+    dir: Option<&Path>,
 ) -> Result<Arc<Claim>, String> {
     if let Some(claim) = slot {
         return Ok(Arc::clone(claim));
     }
-    let dir = staging_dir(kind).map_err(|e| e.to_string())?;
-    let claim = Arc::new(Claim::new(&dir).map_err(|e| e.to_string())?);
+    let dir = dir.ok_or("this install has no folder to stage an update in")?;
+    let claim = Arc::new(Claim::new(dir).map_err(|e| e.to_string())?);
     *slot = Some(Arc::clone(&claim));
     Ok(claim)
 }
@@ -278,7 +278,7 @@ pub fn start_install(cx: &mut App) {
     // download leaves no lock file behind.
     let started = cx.update_global::<Updater, _>(|u, _| {
         let payload = u.model.start_download()?;
-        Some((payload, staging_claim(&mut u.claim, u.model.kind())))
+        Some((payload, staging_claim(&mut u.claim, u.dir.as_deref())))
     });
     let Some((payload, claim)) = started else {
         return;

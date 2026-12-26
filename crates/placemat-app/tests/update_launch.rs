@@ -2,7 +2,7 @@
 //! leftovers beside it.
 
 use placemat_app::updates::{local_kind, staging_claim, sweep_at_launch, sweep_in};
-use placemat_core::update::{InstallKind, Reason};
+use placemat_core::update::{InstallKind, Reason, staging_dir};
 use std::sync::Arc;
 
 #[test]
@@ -50,7 +50,8 @@ fn a_windows_launch_keeps_only_a_held_update_newer_than_itself() {
     assert_eq!(left(), [false, false, true]);
 }
 
-fn lock_files(dir: &std::path::Path) -> usize {
+/// How many claims on `dir` have left their lock file in it.
+pub fn lock_files(dir: &std::path::Path) -> usize {
     std::fs::read_dir(dir)
         .unwrap()
         .filter(|e| {
@@ -75,9 +76,10 @@ fn launch_sweep_takes_no_claim() {
 fn installs_in_one_process_share_one_claim() {
     let dir = tempfile::tempdir().unwrap();
     let kind = InstallKind::AppImage(dir.path().join("Placemat.AppImage"));
+    let staging = staging_dir(&kind).ok();
     let mut slot = None;
-    let first = staging_claim(&mut slot, &kind).unwrap();
-    let second = staging_claim(&mut slot, &kind).unwrap();
+    let first = staging_claim(&mut slot, staging.as_deref()).unwrap();
+    let second = staging_claim(&mut slot, staging.as_deref()).unwrap();
     assert!(
         Arc::ptr_eq(&first, &second),
         "a later Install took a new claim"
@@ -91,9 +93,10 @@ fn a_failed_claim_leaves_no_claim_and_no_file() {
     let dir = tempfile::tempdir().unwrap();
     let missing = dir.path().join("missing");
     let kind = InstallKind::AppImage(missing.join("Placemat.AppImage"));
+    let staging = staging_dir(&kind).ok();
     let mut slot = None;
     assert!(
-        staging_claim(&mut slot, &kind).is_err(),
+        staging_claim(&mut slot, staging.as_deref()).is_err(),
         "claimed a missing directory"
     );
     assert!(slot.is_none(), "a failed claim was kept");
@@ -107,10 +110,10 @@ fn a_failed_claim_leaves_no_claim_and_no_file() {
 
 #[test]
 fn an_install_the_updater_does_not_own_takes_no_claim() {
+    let staging = staging_dir(&InstallKind::NotOwned(Reason::SourceBuild)).ok();
     let mut slot = None;
-    let kind = InstallKind::NotOwned(Reason::SourceBuild);
     assert!(
-        staging_claim(&mut slot, &kind).is_err(),
+        staging_claim(&mut slot, staging.as_deref()).is_err(),
         "claimed for a source build"
     );
     assert!(slot.is_none(), "a failed claim was kept");

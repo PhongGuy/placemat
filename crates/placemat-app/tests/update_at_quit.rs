@@ -5,14 +5,18 @@ use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use gpui_kit::{Context, Empty, IntoElement, Render, TestAppContext, VisualTestContext, Window};
+use gpui_kit::{
+    Context, Empty, IntoElement, Modifiers, MouseButton, Render, TestAppContext, VisualTestContext,
+    Window, point, px,
+};
 use placemat_app::updates::{
     self, Launcher, Offer, OtherWindows, QuitBy, UpdateModel, Updater, quit_by,
 };
-use placemat_core::update::{Available, Claim, InstallKind, Staged, check, download};
+use placemat_core::update::{Available, Claim, InstallKind, Staged, UpdateConfig, check, download};
 
 use crate::ready;
 use crate::update_handoff::serve;
+use crate::update_launch::lock_files;
 use crate::update_quit::{BODY, Others, config_for, signed_for};
 
 /// What was started: the program, its arguments and the board it was given.
@@ -48,9 +52,8 @@ impl Launcher for Starts {
     }
 }
 
-/// Starts an updater for `kind` as the app does, keeping held updates in `dir`, with 99.0.0
-/// downloaded there. Returns what it starts, and the claim to hold until the quit.
-fn downloaded(kind: InstallKind, dir: &Path, cx: &mut TestAppContext) -> (Arc<Starts>, Claim) {
+/// The notice of an install of `kind` offering the 99.0.0 of a local feed, and that feed's config.
+fn offered(kind: InstallKind) -> (UpdateModel<Available, Staged>, UpdateConfig) {
     let (target, format) = if kind == InstallKind::WindowsNsis {
         ("app-windows-x86_64", "nsis")
     } else {
@@ -73,10 +76,17 @@ fn downloaded(kind: InstallKind, dir: &Path, cx: &mut TestAppContext) -> (Arc<St
     let offer = check(&cfg).unwrap().unwrap();
     let offer = Offer::new(offer.version().to_owned(), offer.format(), offer);
     model.checked(Ok(Some(offer)));
-    let offer = model.start_download().unwrap();
-    let claim = Claim::new(dir).unwrap();
-    model.downloaded(Ok(download(&offer, &claim, |_, _| {}).unwrap()));
+    (model, cfg)
+}
 
+/// Starts an updater showing `model` as the app does, keeping held updates in `dir`. Returns what
+/// it starts.
+fn updater(
+    model: UpdateModel<Available, Staged>,
+    cfg: UpdateConfig,
+    dir: &Path,
+    cx: &mut TestAppContext,
+) -> Arc<Starts> {
     let starts = Arc::new(Starts::default());
     let alone = Arc::new(Others(OtherWindows::None));
     let launcher = Arc::<Starts>::clone(&starts);
@@ -85,7 +95,17 @@ fn downloaded(kind: InstallKind, dir: &Path, cx: &mut TestAppContext) -> (Arc<St
         cx.set_global(updater);
         placemat_app::app::on_quit(cx);
     });
-    (starts, claim)
+    starts
+}
+
+/// An [`updater`] for `kind` with 99.0.0 downloaded into `dir`. Returns what it starts, and the
+/// claim to hold until the quit.
+fn downloaded(kind: InstallKind, dir: &Path, cx: &mut TestAppContext) -> (Arc<Starts>, Claim) {
+    let (mut model, cfg) = offered(kind);
+    let offer = model.start_download().unwrap();
+    let claim = Claim::new(dir).unwrap();
+    model.downloaded(Ok(download(&offer, &claim, |_, _| {}).unwrap()));
+    (updater(model, cfg, dir, cx), claim)
 }
 
 struct Blank;
@@ -129,6 +149,26 @@ fn the_quit_command_is_the_apps(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_quit_cancelled_at_the_save_prompt_leaves_no_mark(cx: &mut TestAppContext) {
+    let mut window = main_window(cx);
+    // A new board with one rectangle on it is unsaved, so quitting asks first.
+    window.simulate_keystrokes("secondary-n r");
+    let (from, to) = (point(px(300.), px(300.)), point(px(420.), px(380.)));
+    window.simulate_mouse_down(from, MouseButton::Left, Modifiers::default());
+    window.simulate_mouse_move(to, MouseButton::Left, Modifiers::default());
+    window.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
+    window.simulate_keystrokes("secondary-q");
+    assert!(
+        cx.has_pending_prompt(),
+        "an unsaved board asks before the quit"
+    );
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    assert!(!cx.has_pending_prompt());
+    assert_eq!(cx.read(quit_by), QuitBy::System);
+}
+
+#[gpui_kit::test]
 fn closing_the_window_is_the_apps(cx: &mut TestAppContext) {
     let mut window = main_window(cx);
     assert!(window.simulate_close(), "a window with no board may close");
@@ -154,6 +194,19 @@ fn only_closing_the_last_window_is_a_quit(cx: &mut TestAppContext) {
 fn a_restart_with_nothing_to_install_is_no_quit(cx: &mut TestAppContext) {
     cx.update(|cx| updates::restart_now(cx, None));
     assert_eq!(cx.read(quit_by), QuitBy::System);
+}
+
+#[gpui_kit::test]
+fn install_stages_in_the_updaters_own_folder(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (model, cfg) = offered(InstallKind::WindowsNsis);
+    updater(model, cfg, dir.path(), cx);
+    cx.update(updates::start_install);
+    assert_eq!(
+        lock_files(dir.path()),
+        1,
+        "the claim went to another folder"
+    );
 }
 
 #[gpui_kit::test]

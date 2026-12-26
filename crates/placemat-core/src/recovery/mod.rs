@@ -8,14 +8,18 @@ use std::path::PathBuf;
 use crate::board::DiskStamp;
 use crate::update::Os;
 
+mod entry;
+mod keeper;
 #[cfg_attr(
     not(test),
     expect(
         dead_code,
-        reason = "the keeper and the scan call it in the next commits"
+        reason = "only its writing half is used until the scan reads copies back"
     )
 )]
 mod line;
+
+pub use keeper::{Keeper, Status};
 
 /// The recovery folder for `os`, from its environment variables and the home folder. `None`
 /// when they name no absolute folder to put it in. Touches no file.

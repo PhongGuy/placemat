@@ -2,4 +2,9 @@
 //! never runs.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+#[allow(dead_code)]
+#[path = "../board/util.rs"]
+mod board_util;
+mod copy;
 mod folder;
+mod util;

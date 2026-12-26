@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Runs the real NSIS installer, sections taken from placemat-app's manifest, against stand-in
-# programs on Windows: an install or uninstall must wait for open windows and never end one, and
-# an update asked to relaunch must start the app with the board it was given.
+# programs on Windows: an install or uninstall must wait for open windows and never end one, an
+# update must install beside running `placemat mcp` servers or write nothing, and one asked to
+# relaunch must start the app with the board it was given.
 # Needs Git Bash, jq, rustc and cargo-packager 0.11.8. It installs to and removes
 # %LOCALAPPDATA%\Placemat, so it runs in CI only.
 set -euo pipefail
@@ -42,6 +43,20 @@ RUST
 rustc -o "$WORK/bin/placemat-app.exe" "$WORK/standin.rs"
 cp "$WORK/bin/placemat-app.exe" "$WORK/bin/placemat.exe"
 cp "$WORK/bin/placemat-app.exe" "$WORK/bin/placemat.exe" "$WORK/open/"
+
+# Holds the file named first open, shared with nobody, and creates the second once it does.
+cat >"$WORK/hold.rs" <<'RUST'
+use std::os::windows::fs::OpenOptionsExt as _;
+
+fn main() {
+    let args: Vec<_> = std::env::args_os().collect();
+    let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(&args[1]).unwrap();
+    std::fs::write(&args[2], "").unwrap();
+    std::thread::sleep(std::time::Duration::from_secs(100));
+    drop(held);
+}
+RUST
+rustc -o "$WORK/hold.exe" "$WORK/hold.rs"
 
 SECTIONS=$(cargo metadata --locked --no-deps --format-version 1 --manifest-path "$ROOT/Cargo.toml" |
   jq '.packages[] | select(.name == "placemat-app") | .metadata.packager.nsis.preinstallSection')
@@ -185,6 +200,64 @@ test_a_restarting_update_without_a_board_passes_none() {
 test_a_plain_update_starts_nothing() {
   PASSED=$BOARD update /P
   [[ $CODE == 0 && -z $GOT ]] || fail "exit $CODE, started: $GOT"
+}
+
+# start_server: runs the installed command line, as an AI client runs `placemat mcp`, and sets
+# $SERVER to its pid once it is up.
+start_server() {
+  rm -f "$HOME_DIR/started.txt"
+  "$HOME_DIR/placemat.exe" 100 &
+  SERVER=$!
+  STARTED+=("$SERVER")
+  [[ -n $(started) ]] || fail "the server did not start"
+}
+
+# moved: prints the names of the programs moved aside, on one line.
+moved() { (cd "$HOME_DIR" 2>/dev/null && compgen -G 'placemat.exe.old*' | sort | xargs) || true; }
+
+# The stand-ins are all the same program, so only the names tell the three copies apart.
+test_an_update_beside_two_running_servers_moves_each_aside() {
+  local first second
+  run "$GUARDED" /S
+  start_server
+  first=$SERVER
+  run "$GUARDED" /S
+  [[ $(moved) == placemat.exe.old ]] || fail "after one server: $(moved)"
+  start_server
+  second=$SERVER
+  run "$GUARDED" /S
+  is_open "$first" || fail "the first server was ended"
+  is_open "$second" || fail "the second server was ended"
+  [[ $CODE == 0 ]] || fail "exit $CODE"
+  [[ $(moved) == "placemat.exe.old placemat.exe.old1" ]] || fail "after two servers: $(moved)"
+  [[ -f $HOME_DIR/placemat.exe ]] || fail "no new placemat.exe"
+
+  stop_started
+  sleep 1
+  run "$GUARDED" /S
+  [[ $CODE == 0 && -z $(moved) ]] || fail "exit $CODE, left behind: $(moved)"
+}
+
+test_an_uninstall_removes_every_program_moved_aside() {
+  run "$GUARDED" /S
+  touch "$HOME_DIR/placemat.exe.old" "$HOME_DIR/placemat.exe.old1" "$HOME_DIR/placemat.exe.old2"
+  uninstall
+  [[ $CODE == 0 && -z $(moved) ]] || fail "exit $CODE, left behind: $(moved)"
+}
+
+# A program that can be neither written nor moved stops the update while the old install is whole.
+test_a_program_that_cannot_be_moved_stops_the_install() {
+  local _
+  run "$GUARDED" /S
+  echo untouched >"$HOME_DIR/placemat-app.exe"
+  "$WORK/hold.exe" "$HOME_DIR/placemat.exe" "$WORK/held" &
+  STARTED+=("$!")
+  for _ in {1..40}; do [[ ! -e $WORK/held ]] || break; sleep 0.25; done
+  [[ -e $WORK/held ]] || fail "placemat.exe was never held"
+  run "$GUARDED" /S
+  [[ $CODE == 2 ]] || fail "exit $CODE"
+  [[ $(cat "$HOME_DIR/placemat-app.exe") == untouched ]] || fail "placemat-app.exe was replaced"
+  [[ -z $(moved) ]] || fail "moved aside: $(moved)"
 }
 
 build plain 'gsub("Section (un\\.)?PlacematWaitForWindows\n[\\s\\S]*?\nSectionEnd\n"; "")'

@@ -974,6 +974,79 @@ fn the_setup_gets_the_board_in_its_environment_or_the_variable_removed() {
     }
 }
 
+/// `open` run for real on a small bundle that writes its arguments down.
+#[cfg(target_os = "macos")]
+mod open_delivery {
+    use super::*;
+    use std::process::Command;
+    use std::time::Instant;
+
+    // It stays open for a while, so the second start meets a running copy. A compiled program,
+    // because a script in a bundle can make an Apple silicon Mac ask for Rosetta.
+    const APP: &str = r#"
+fn main() {
+    let exe = std::env::current_exe().unwrap();
+    let root = exe.ancestors().nth(4).unwrap();
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    std::fs::write(root.join("part"), format!("{:?}", args)).unwrap();
+    std::fs::rename(root.join("part"), root.join("report")).unwrap();
+    std::thread::sleep(std::time::Duration::from_secs(20));
+}
+"#;
+    const PLIST: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleExecutable</key><string>stand-in</string>
+<key>CFBundleIdentifier</key><string>dev.placemat.stand-in</string>
+<key>CFBundleName</key><string>Stand In</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>LSUIElement</key><true/>
+</dict></plist>
+"#;
+
+    /// Relaunches `bundle` with `reopen` and returns the arguments it reports in `root`.
+    fn relaunched(bundle: &Path, root: &Path, reopen: Option<&Path>) -> String {
+        let mut gone = Command::new("true").spawn().unwrap();
+        gone.wait().unwrap();
+        let (wait, folder) = (Duration::from_secs(30), Path::new("/"));
+        let relaunch = relaunch_command(bundle, gone.id(), Os::Macos, wait, folder, reopen);
+        let out = relaunch.unwrap().output().unwrap();
+        let report = root.join("report");
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !report.exists() {
+            assert!(
+                Instant::now() < deadline,
+                "the bundle never started: {out:?}"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let args = std::fs::read_to_string(&report).unwrap();
+        std::fs::remove_file(&report).unwrap();
+        args
+    }
+
+    #[test]
+    fn a_bundle_gets_the_board_even_while_another_copy_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let bundle = root.join("Stand In.app");
+        let programs = bundle.join("Contents/MacOS");
+        std::fs::create_dir_all(&programs).unwrap();
+        std::fs::write(bundle.join("Contents/Info.plist"), PLIST).unwrap();
+        std::fs::write(root.join("app.rs"), APP).unwrap();
+        let built = Command::new("rustc")
+            .arg("-o")
+            .args([programs.join("stand-in"), root.join("app.rs")])
+            .status();
+        assert!(built.unwrap().success(), "the stand-in did not compile");
+
+        assert_eq!(relaunched(&bundle, &root, None), "[]");
+        let board = root.join("-n  \"q\" $(touch ran) \u{f8}.board");
+        let want = format!("{:?}", [board.as_os_str()]);
+        assert_eq!(relaunched(&bundle, &root, Some(&board)), want);
+    }
+}
+
 // The installer must not hold the app's terminal: all three standard streams are null.
 // The shell's own fds ($$) are read before anything is redirected, so the probe holds
 // whatever order the shell applies redirects and execs in.

@@ -133,6 +133,9 @@ jobs:
       # The stock bash is too old to be required, so PowerShell is asked for by name.
       - name: Shell completion tests
         run: command -v pwsh && cargo test --locked -p placemat-cli --test integration --no-fail-fast -- completions
+      # The app hands the board to its next version through `open`, which only macOS has.
+      - name: Relaunch through open
+        run: cargo test --locked -p placemat-app --test integration --no-fail-fast -- update_quit::open_delivery
 
   windows:
     runs-on: windows-latest

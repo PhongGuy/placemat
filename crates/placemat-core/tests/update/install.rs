@@ -1,11 +1,15 @@
 //! `install`: the refusal order, the re-hash, the AppImage swap, the NSIS hand-off, the bundle.
 
 use crate::support::{leftovers, stage};
-use placemat_core::update::{InstallError, InstallKind, Reason, Relaunch, install};
+use placemat_core::update::{
+    InstallError, InstallKind, Installed, Reason, Relaunch, Staged, install as install_since,
+};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 const NEW: &[u8] = b"new build";
+#[cfg(unix)]
+const NEWER: &[u8] = b"a newer build still";
 const BAD: &[u8] = b"bad build";
 const SETUP: &str = "placemat-update-99.0.0-setup.exe";
 
@@ -18,6 +22,11 @@ fn executable(dir: &Path, name: &str) -> PathBuf {
         std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
     target
+}
+
+/// Installs over an install that is still what it was at launch.
+fn install(kind: &InstallKind, staged: Staged) -> Result<Relaunch, InstallError> {
+    install_since(kind, staged, &Installed::look(kind))
 }
 
 #[cfg(unix)]
@@ -283,4 +292,89 @@ fn install_mac_app_swaps_in_a_bundle_holding_both_executables() {
     assert_eq!(std::fs::read(macos.join("placemat")).unwrap(), b"new cli");
     assert_eq!(mode(&macos.join("placemat-app")), 0o755);
     assert_eq!(leftovers(dir.path()), ["Placemat.app"]);
+}
+
+// Two windows start on the same version. The second to quit holds the older update.
+#[cfg(unix)]
+#[test]
+fn an_appimage_another_window_updated_stays_and_still_restarts() {
+    let dir = tempfile::tempdir().unwrap();
+    let target = executable(dir.path(), "Placemat.AppImage");
+    let kind = InstallKind::AppImage(target.clone());
+    let at_launch = Installed::look(&kind);
+    let older = stage(dir.path(), "appimage", NEW);
+    install_since(&kind, stage(dir.path(), "appimage", NEWER), &at_launch).unwrap();
+    assert_eq!(std::fs::read(&target).unwrap(), NEWER);
+
+    let got = install_since(&kind, older, &at_launch);
+    assert_eq!(got, Ok(Relaunch::Restart(target.clone())));
+    assert_eq!(std::fs::read(&target).unwrap(), NEWER);
+    assert_eq!(leftovers(dir.path()), ["Placemat.AppImage"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_bundle_another_window_updated_stays_and_still_restarts() {
+    let dir = tempfile::tempdir().unwrap();
+    let bundle = dir.path().join("Placemat.app");
+    let exe = bundle.join("Contents/MacOS/placemat");
+    std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+    std::fs::write(&exe, b"old").unwrap();
+    let kind = InstallKind::MacApp(bundle.clone());
+    let at_launch = Installed::look(&kind);
+    let update = |body: &[u8]| stage(dir.path(), "app", &bundle_tarball(&[("placemat", body)]));
+    let older = update(NEW);
+    install_since(&kind, update(NEWER), &at_launch).unwrap();
+    assert_eq!(std::fs::read(&exe).unwrap(), NEWER);
+
+    let got = install_since(&kind, older, &at_launch);
+    assert_eq!(got, Ok(Relaunch::Restart(bundle.clone())));
+    assert_eq!(std::fs::read(&exe).unwrap(), NEWER);
+    assert_eq!(leftovers(dir.path()), ["Placemat.app"]);
+}
+
+// A file added at the top of the bundle moves the folder's own time, and is no update.
+#[cfg(unix)]
+#[test]
+fn a_bundle_whose_folder_only_changed_is_updated() {
+    let dir = tempfile::tempdir().unwrap();
+    let bundle = dir.path().join("Placemat.app");
+    std::fs::create_dir_all(bundle.join("Contents/MacOS")).unwrap();
+    let kind = InstallKind::MacApp(bundle.clone());
+    let at_launch = Installed::look(&kind);
+    let old = std::time::SystemTime::UNIX_EPOCH;
+    std::fs::write(bundle.join("Icon"), b"").unwrap();
+    std::fs::File::open(&bundle)
+        .unwrap()
+        .set_modified(old)
+        .unwrap();
+
+    let st = stage(dir.path(), "app", &bundle_tarball(&[("placemat", NEW)]));
+    install_since(&kind, st, &at_launch).unwrap();
+    let exe = bundle.join("Contents/MacOS/placemat");
+    assert_eq!(std::fs::read(exe).unwrap(), NEW);
+}
+
+// Whoever wrote over the file in place kept its inode, so its length and time must count too.
+#[cfg(unix)]
+#[test]
+fn an_appimage_written_over_in_place_stays() {
+    let dir = tempfile::tempdir().unwrap();
+    let target = executable(dir.path(), "Placemat.AppImage");
+    let kind = InstallKind::AppImage(target.clone());
+    let at_launch = Installed::look(&kind);
+    std::fs::write(&target, NEWER).unwrap();
+    install_since(&kind, stage(dir.path(), "appimage", NEW), &at_launch).unwrap();
+    assert_eq!(std::fs::read(&target).unwrap(), NEWER);
+}
+
+// A look that failed proves nothing, so the update goes in as it always has.
+#[test]
+fn an_install_that_could_not_be_looked_at_is_updated() {
+    let dir = tempfile::tempdir().unwrap();
+    let kind = InstallKind::AppImage(dir.path().join("Placemat.AppImage"));
+    let at_launch = Installed::look(&kind);
+    let target = executable(dir.path(), "Placemat.AppImage");
+    install_since(&kind, stage(dir.path(), "appimage", NEW), &at_launch).unwrap();
+    assert_eq!(std::fs::read(&target).unwrap(), NEW);
 }

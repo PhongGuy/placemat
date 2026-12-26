@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use placemat_core::launch::REOPEN_VAR;
 use placemat_core::update::{
-    self, Available, InstallError, InstallKind, Os, Relaunch, Staged, UpdateConfig,
+    self, Available, InstallError, InstallKind, Installed, Os, Relaunch, Staged, UpdateConfig,
 };
 
 use super::model::UpdateModel;
@@ -358,7 +358,7 @@ pub fn install_from(
     };
     install_at_quit(
         Some(model),
-        update::install,
+        |kind, staged| update::install(kind, staged, &Installed::look(kind)),
         launcher,
         windows,
         handoff.as_ref(),

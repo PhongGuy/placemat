@@ -50,7 +50,17 @@ use std::os::windows::fs::OpenOptionsExt as _;
 
 fn main() {
     let args: Vec<_> = std::env::args_os().collect();
-    let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(&args[1]).unwrap();
+    // A virus scanner may still be reading the fresh file, so try again for eight seconds, less
+    // than the test waits.
+    let start = std::time::Instant::now();
+    let held = loop {
+        match std::fs::OpenOptions::new().read(true).share_mode(0).open(&args[1]) {
+            Err(_) if start.elapsed().as_secs() < 8 => {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            opened => break opened.unwrap(),
+        }
+    };
     std::fs::write(&args[2], "").unwrap();
     std::thread::sleep(std::time::Duration::from_secs(100));
     drop(held);

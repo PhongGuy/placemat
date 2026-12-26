@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Runs the real NSIS installer, sections taken from placemat-app's manifest, against stand-in
-# programs on Windows: an install or uninstall must wait for open windows and never end one.
+# programs on Windows: an install or uninstall must wait for open windows and never end one, and
+# an update asked to relaunch must start the app with the board it was given.
 # Needs Git Bash, jq, rustc and cargo-packager 0.11.8. It installs to and removes
 # %LOCALAPPDATA%\Placemat, so it runs in CI only.
 set -euo pipefail
@@ -23,10 +24,17 @@ stop_started() {
 }
 trap stop_started EXIT
 
-# The stand-in sleeps for the given seconds, under whichever name it is copied to.
+# The stand-in writes its arguments and the board it was handed to started.txt beside itself,
+# then sleeps for the given seconds, under whichever name it is copied to.
 mkdir -p "$WORK/bin" "$WORK/open"
 cat >"$WORK/standin.rs" <<'RUST'
 fn main() {
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    let board = std::env::var_os("PLACEMAT_REOPEN");
+    // Renamed into place, so a reader never sees half a line.
+    let part = std::env::current_exe().unwrap().with_extension("part");
+    std::fs::write(&part, format!("args {:?} board {:?}", args, board)).unwrap();
+    std::fs::rename(&part, part.with_file_name("started.txt")).unwrap();
     let seconds = std::env::args().nth(1).and_then(|s| s.parse().ok()).unwrap_or(1);
     std::thread::sleep(std::time::Duration::from_secs(seconds));
 }
@@ -132,6 +140,51 @@ test_a_cancelled_update_ends_with_code_2() {
   run "$UNASKED" /P
   is_open "$WINDOW" || fail "the window was ended"
   [[ $CODE == 2 && ! -e $HOME_DIR ]] || fail "exit $CODE"
+}
+
+# A path the installer would trip over if it ever read it: its own switches, a variable of each
+# kind, spaces and a letter outside ASCII. $SEEN is how the stand-in prints it.
+# shellcheck disable=SC2016
+BOARD='C:\my boards\100% %TEMP% & $TEMP /P /R ø.board'
+# shellcheck disable=SC2016
+SEEN='Some("C:\\my boards\\100% %TEMP% & $TEMP /P /R ø.board")'
+
+# started: prints what the app that the installer started wrote, or nothing after ten seconds.
+started() {
+  local _
+  for _ in {1..40}; do
+    if [[ -e $HOME_DIR/started.txt ]]; then cat "$HOME_DIR/started.txt"; return; fi
+    sleep 0.25
+  done
+}
+
+# update <switches...>: installs, then updates that install as the app does, with $PASSED as the
+# board when it is set. The value must not be rewritten as a path. Sets $GOT to what started.
+update() {
+  run "$GUARDED" /S
+  if [[ -n ${PASSED:-} ]]; then
+    MSYS2_ENV_CONV_EXCL=PLACEMAT_REOPEN PLACEMAT_REOPEN=$PASSED run "$GUARDED" "$@"
+  else
+    run "$GUARDED" "$@"
+  fi
+  GOT=$(started)
+  # The stand-in ends by itself a second after it wrote.
+  sleep 2
+}
+
+test_a_restarting_update_starts_the_app_with_the_board() {
+  PASSED=$BOARD update /P /R
+  [[ $CODE == 0 && $GOT == "args [] board $SEEN" ]] || fail "exit $CODE, started: $GOT"
+}
+
+test_a_restarting_update_without_a_board_passes_none() {
+  update /P /R
+  [[ $CODE == 0 && $GOT == "args [] board None" ]] || fail "exit $CODE, started: $GOT"
+}
+
+test_a_plain_update_starts_nothing() {
+  PASSED=$BOARD update /P
+  [[ $CODE == 0 && -z $GOT ]] || fail "exit $CODE, started: $GOT"
 }
 
 build plain 'gsub("Section (un\\.)?PlacematWaitForWindows\n[\\s\\S]*?\nSectionEnd\n"; "")'

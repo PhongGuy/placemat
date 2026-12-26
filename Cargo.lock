@@ -5834,6 +5834,7 @@ name = "placemat-app"
 version = "0.4.0"
 dependencies = [
  "base64 0.23.1",
+ "flate2",
  "gpui-kit",
  "hex",
  "image",
@@ -5846,6 +5847,7 @@ dependencies = [
  "serde_json",
  "sha2 0.11.1",
  "sysinfo 0.40.5",
+ "tar",
  "tempfile",
  "tiny-skia-path",
  "ttf-parser",

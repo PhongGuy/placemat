@@ -52,22 +52,23 @@ impl Launcher for Starts {
     }
 }
 
-/// The notice of an install of `kind` offering the 99.0.0 of a local feed, and that feed's config.
-fn offered(kind: InstallKind) -> (UpdateModel<Available, Staged>, UpdateConfig) {
-    let (target, format) = if kind == InstallKind::WindowsNsis {
-        ("app-windows-x86_64", "nsis")
-    } else {
-        ("app-linux-x86_64", "appimage")
+/// The notice of an install of `kind` offering `body` as the 99.0.0 of a local feed, and that
+/// feed's config.
+fn offered(kind: InstallKind, body: &[u8]) -> (UpdateModel<Available, Staged>, UpdateConfig) {
+    let (target, format) = match kind {
+        InstallKind::WindowsNsis => ("app-windows-x86_64", "nsis"),
+        InstallKind::MacApp(_) => ("app-macos-aarch64", "app"),
+        InstallKind::AppImage(_) | InstallKind::NotOwned(_) | _ => ("app-linux-x86_64", "appimage"),
     };
     let pair = minisign::KeyPair::generate_unencrypted_keypair().unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let url = format!("{base}/artifact");
-    let (manifest, signature) = signed_for(target, format, "99.0.0", &url, &pair);
+    let (manifest, signature) = signed_for(target, format, "99.0.0", &url, body, &pair);
     let routes = vec![
         ("/latest.json", manifest),
         ("/latest.json.sig", signature),
-        ("/artifact", BODY.to_vec()),
+        ("/artifact", body.to_vec()),
     ];
     serve(listener, routes);
     let cfg = config_for(target, &format!("{base}/latest.json"), &pair);
@@ -101,7 +102,17 @@ fn updater(
 /// An [`updater`] for `kind` with 99.0.0 downloaded into `dir`. Returns what it starts, and the
 /// claim to hold until the quit.
 fn downloaded(kind: InstallKind, dir: &Path, cx: &mut TestAppContext) -> (Arc<Starts>, Claim) {
-    let (mut model, cfg) = offered(kind);
+    downloaded_as(BODY, kind, dir, cx)
+}
+
+/// [`downloaded`] with `body` as the update's file.
+fn downloaded_as(
+    body: &[u8],
+    kind: InstallKind,
+    dir: &Path,
+    cx: &mut TestAppContext,
+) -> (Arc<Starts>, Claim) {
+    let (mut model, cfg) = offered(kind, body);
     let offer = model.start_download().unwrap();
     let claim = Claim::new(dir).unwrap();
     model.downloaded(Ok(download(&offer, &claim, |_, _| {}).unwrap()));
@@ -199,7 +210,7 @@ fn a_restart_with_nothing_to_install_is_no_quit(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn install_stages_in_the_updaters_own_folder(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
-    let (model, cfg) = offered(InstallKind::WindowsNsis);
+    let (model, cfg) = offered(InstallKind::WindowsNsis, BODY);
     updater(model, cfg, dir.path(), cx);
     cx.update(updates::start_install);
     assert_eq!(
@@ -298,5 +309,78 @@ mod appimage {
         cx.quit();
         assert_eq!(std::fs::read(&target).unwrap(), NEWER);
         assert_eq!(starts.all(), [(target, vec![], Some(board))]);
+    }
+}
+
+#[cfg(unix)]
+mod mac_app {
+    use std::io::Write as _;
+
+    use super::*;
+
+    const EXE: &str = "Contents/MacOS/placemat-app";
+    const NEWER: &[u8] = b"what another window installed";
+
+    /// Puts a bundle whose app is `exe` at `bundle`.
+    fn write_bundle(bundle: &Path, exe: &[u8]) {
+        let path = bundle.join(EXE);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, exe).unwrap();
+    }
+
+    /// The update's file: a bundle whose app is `BODY`.
+    fn tarball() -> Vec<u8> {
+        let mut archive = tar::Builder::new(Vec::new());
+        // The updater makes no folder that the archive does not list.
+        for folder in ["", "Contents/", "Contents/MacOS/"] {
+            let mut header = tar::Header::new_gnu();
+            header.set_entry_type(tar::EntryType::Directory);
+            header.set_mode(0o755);
+            header.set_size(0);
+            let path = format!("Placemat.app/{folder}");
+            archive
+                .append_data(&mut header, path, std::io::empty())
+                .unwrap();
+        }
+        let mut header = tar::Header::new_gnu();
+        header.set_mode(0o755);
+        header.set_size(BODY.len() as u64);
+        archive
+            .append_data(&mut header, format!("Placemat.app/{EXE}"), BODY)
+            .unwrap();
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        gz.write_all(&archive.into_inner().unwrap()).unwrap();
+        gz.finish().unwrap()
+    }
+
+    /// Restart now with a board, with or without another window's update in between. Whichever
+    /// bundle ends up installed is started with the board.
+    fn restart(replaced: bool, cx: &mut TestAppContext) -> Vec<u8> {
+        let dir = tempfile::tempdir().unwrap();
+        let bundle = dir.path().join("Placemat.app");
+        write_bundle(&bundle, b"old");
+        let kind = InstallKind::MacApp(bundle.clone());
+        let (starts, _claim) = downloaded_as(&tarball(), kind, dir.path(), cx);
+        if replaced {
+            // The old bundle is kept beside it, so the new folder cannot be given its inode.
+            std::fs::rename(&bundle, dir.path().join("aside")).unwrap();
+            write_bundle(&bundle, NEWER);
+        }
+        let board = dir.path().join("a.board");
+        cx.update(|cx| updates::restart_now(cx, Some(board.clone())));
+        cx.quit();
+        let started = [(bundle.clone(), vec![], Some(board))];
+        assert_eq!(starts.all(), started, "the bundle starts with the board");
+        std::fs::read(bundle.join(EXE)).unwrap()
+    }
+
+    #[gpui_kit::test]
+    fn restart_now_updates_a_bundle_nobody_replaced(cx: &mut TestAppContext) {
+        assert_eq!(restart(false, cx), BODY);
+    }
+
+    #[gpui_kit::test]
+    fn restart_now_starts_the_bundle_another_window_installed(cx: &mut TestAppContext) {
+        assert_eq!(restart(true, cx), NEWER);
     }
 }

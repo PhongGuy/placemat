@@ -31,10 +31,12 @@ sysinfo.workspace = true
 
 [dev-dependencies]
 base64.workspace = true
+flate2.workspace = true
 gpui-kit = { workspace = true, features = ["test-support"] }
 hex.workspace = true
 minisign.workspace = true
 sha2.workspace = true
+tar.workspace = true
 tempfile.workspace = true
 ttf-parser.workspace = true
 object = { version = "=0.41.0", default-features = false, features = ["read_core", "pe", "std"] }

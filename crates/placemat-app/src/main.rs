@@ -10,6 +10,7 @@
 
 use placemat_app::console;
 use placemat_app::launch::{self, Launch};
+use placemat_core::update::Os;
 
 fn main() {
     // The command line is settled before GPUI starts, so help, version and a bad argument all
@@ -30,6 +31,7 @@ fn main() {
             std::process::exit(2);
         }
     };
+    let path = launch::board_to_open(path, Os::current(), |v| std::env::var_os(v));
     // GPUI waits forever for a Linux display that is not there, so say so and stop.
     #[cfg(target_os = "linux")]
     if !launch::has_display(|v| std::env::var_os(v)) {

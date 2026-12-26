@@ -1,8 +1,15 @@
 //! The command-line grammar both binaries read.
+// Test helpers may panic on a broken fixture too; clippy's in-tests exemption covers only
+// #[test] functions, not the helpers they call.
+#![allow(clippy::unwrap_used)]
 
 use std::ffi::OsString;
+use std::path::PathBuf;
 
-use placemat_core::launch::{Launch, LaunchError, has_display, parse, usage};
+use placemat_core::launch::{
+    Launch, LaunchError, REOPEN_VAR, board_to_open, has_display, parse, usage,
+};
+use placemat_core::update::Os;
 
 fn args(list: &[&str]) -> Vec<OsString> {
     list.iter().map(OsString::from).collect()
@@ -204,4 +211,53 @@ fn a_display_is_a_non_empty_wayland_or_x11_variable() {
         ("DISPLAY", "")
     ])));
     assert!(!has_display(env(&[])));
+}
+
+/// An absolute path on the system the test runs on.
+fn absolute(name: &str) -> PathBuf {
+    std::path::absolute(name).unwrap()
+}
+
+#[test]
+fn windows_reopens_the_board_the_installer_passed_on() {
+    let board = absolute("my boards/100% & a.board");
+    let var = |name: &str| (name == REOPEN_VAR).then(|| board.clone().into_os_string());
+    let got = board_to_open(None, Some(Os::Windows), var);
+    assert_eq!(got.as_ref(), Some(&board));
+}
+
+#[test]
+fn a_board_on_the_command_line_wins_over_the_passed_one() {
+    let var = |_: &str| Some(absolute("passed.board").into_os_string());
+    let named = Some(PathBuf::from("named.board"));
+    let got = board_to_open(named.clone(), Some(Os::Windows), var);
+    assert_eq!(got, named);
+}
+
+#[test]
+fn a_passed_board_that_is_missing_or_not_absolute_opens_nothing() {
+    for value in [
+        None,
+        Some(""),
+        Some("a.board"),
+        Some("--help"),
+        Some("../a.board"),
+    ] {
+        let got = board_to_open(None, Some(Os::Windows), |_| value.map(OsString::from));
+        assert_eq!(got, None, "{value:?}");
+    }
+}
+
+#[test]
+fn only_windows_reads_the_passed_board() {
+    let var = |_: &str| Some(absolute("passed.board").into_os_string());
+    for os in [Some(Os::Linux), Some(Os::Macos), None] {
+        assert_eq!(board_to_open(None, os, var), None, "{os:?}");
+    }
+}
+
+// An app of one version hands the board to an app of another, so the name cannot change.
+#[test]
+fn the_variable_keeps_its_name() {
+    assert_eq!(REOPEN_VAR, "PLACEMAT_REOPEN");
 }

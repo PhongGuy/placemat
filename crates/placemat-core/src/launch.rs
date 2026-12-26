@@ -3,6 +3,11 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 
+use crate::update::Os;
+
+/// The environment variable that carries the board to open again through the Windows installer.
+pub const REOPEN_VAR: &str = "PLACEMAT_REOPEN";
+
 /// What the command line asks the app to do.
 #[derive(Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -86,4 +91,22 @@ pub fn has_display(var: impl Fn(&str) -> Option<OsString>) -> bool {
     ["WAYLAND_DISPLAY", "DISPLAY"]
         .iter()
         .any(|v| var(v).is_some_and(|s| !s.is_empty()))
+}
+
+/// The board to open: `named` on the command line, else on Windows the one [`REOPEN_VAR`] holds,
+/// if that is an absolute path. `var` looks a variable up.
+pub fn board_to_open(
+    named: Option<PathBuf>,
+    os: Option<Os>,
+    var: impl Fn(&str) -> Option<OsString>,
+) -> Option<PathBuf> {
+    // The installer starts the app without arguments, so its board can only come this way. A
+    // relative path would depend on the folder the installer started the app in.
+    named.or_else(|| {
+        (os == Some(Os::Windows))
+            .then(|| var(REOPEN_VAR))
+            .flatten()
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+    })
 }

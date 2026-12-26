@@ -501,14 +501,24 @@ fn the_last_window_installs_what_another_left() {
 
 #[test]
 fn the_other_window_closing_during_the_hold_installs_the_held_update_once() {
-    let mut m = staged(InstallKind::WindowsNsis, Format::Nsis, false);
-    let left = Left::default();
-    let launcher = FakeLauncher::default();
-    let looks = Looks(RefCell::new(vec![OtherWindows::Some, OtherWindows::None]));
-    let got = install_at_quit(Some(&mut m), |_, s| setup(s), &launcher, &looks, &left);
-    assert_eq!(got, QuitInstall::Installed);
-    assert_eq!(*left.held.borrow(), ["staged-file"]);
-    assert_eq!(launcher.calls.borrow().len(), 1);
+    // This window's own restart still counts after the hold, so its board goes with the setup.
+    for (restart, args, reopen) in [
+        (false, vec!["/P"], None),
+        (true, vec!["/P", "/R"], Some(board())),
+    ] {
+        let mut m = staged(InstallKind::WindowsNsis, Format::Nsis, restart);
+        let left = Left::default();
+        let launcher = FakeLauncher::default();
+        let looks = Looks(RefCell::new(vec![OtherWindows::Some, OtherWindows::None]));
+        let got = install_at_quit(Some(&mut m), |_, s| setup(s), &launcher, &looks, &left);
+        assert_eq!(got, QuitInstall::Installed, "restart = {restart}");
+        assert_eq!(*left.held.borrow(), ["staged-file"], "restart = {restart}");
+        assert_eq!(launcher.calls.borrow().len(), 1, "restart = {restart}");
+        let args = args.into_iter().map(OsString::from).collect();
+        let call = Call::Installer(PathBuf::from("staged-file"), args);
+        assert_eq!(*launcher.calls.borrow(), [call], "restart = {restart}");
+        assert_eq!(*launcher.reopens.borrow(), [reopen], "restart = {restart}");
+    }
 }
 
 // The update is safe on disk by then, and a window was open a moment before.

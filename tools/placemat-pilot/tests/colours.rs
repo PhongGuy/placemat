@@ -2,7 +2,9 @@
 
 mod common;
 
-use common::{Pilot, area, decode, fixture, launch_with, leaves, near, rect, segment};
+use common::{
+    Pilot, Shot, area, decode, fixture, launch_with, leaves, near, node, pixels, rect, segment,
+};
 use serde_json::json;
 
 const FILL: [u8; 3] = [0xa5, 0xd8, 0xff];
@@ -88,4 +90,73 @@ async fn light_shows_the_stored_fill_and_ink() {
 #[tokio::test(flavor = "multi_thread")]
 async fn dark_shows_the_filtered_fill_and_light_ink() {
     colours_show("dark", FILL_DARK, INK_DARK, [FILL, INK]).await;
+}
+
+/// The WCAG 2 contrast ratio between two colours.
+fn contrast(a: [u8; 3], b: [u8; 3]) -> f64 {
+    let lum = |c: [u8; 3]| {
+        let [r, g, b] = c.map(|v| {
+            let v = f64::from(v) / 255.0;
+            if v <= 0.04045 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        });
+        0.2126 * r + 0.7152 * g + 0.0722 * b
+    };
+    let (hi, lo) = (lum(a).max(lum(b)), lum(a).min(lum(b)));
+    (hi + 0.05) / (lo + 0.05)
+}
+
+/// The colour most pixels of the logical box `b` have.
+fn ground(shot: &Shot, b: (f64, f64, f64, f64)) -> [u8; 3] {
+    let mut counts = std::collections::HashMap::new();
+    for c in pixels(shot, b) {
+        *counts.entry(c).or_insert(0usize) += 1;
+    }
+    let (c, _) = counts.into_iter().max_by_key(|&(_, n)| n).unwrap();
+    c
+}
+
+/// Puts the pointer on a banner's Dismiss button in `appearance` and checks that its background
+/// changes and that its `text` colour stays readable on it.
+async fn a_hovered_banner_button_reads(appearance: &str, text: [u8; 3]) {
+    let pilot = Pilot::start().await;
+    let dir = tempfile::TempDir::new().unwrap();
+    let mut launch = launch_with("headless", &[&fixture("repair/duplicate.board")]);
+    launch["appearance"] = json!(appearance);
+    pilot.ok("launch", launch).await;
+    let id = "board-warnings-dismiss";
+    let tree = pilot.ok("tree", json!({"wait_for": {"id": [id]}})).await;
+    let button = rect(node(&tree, id));
+
+    let (idle, hovered) = (dir.path().join("idle.png"), dir.path().join("hovered.png"));
+    pilot.ok("screenshot", json!({"save_to": idle})).await;
+    pilot.ok("hover", json!({"target": {"id": [id]}})).await;
+    pilot.ok("screenshot", json!({"save_to": hovered})).await;
+    let (idle, hovered) = (decode(&idle), decode(&hovered));
+
+    let (before, after) = (ground(&idle, button), ground(&hovered, button));
+    assert_ne!(before, after, "{appearance}: the hover shows");
+    let ratio = contrast(after, text);
+    assert!(
+        ratio >= 4.5,
+        "{appearance}: {text:02x?} on {after:02x?} is {ratio:.2}:1"
+    );
+    // The ratio means something only when the label is really painted in that colour.
+    assert!(
+        near(&hovered, button, text, INK_TOL) > 0,
+        "{appearance}: the label is {text:02x?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hovered_banner_button_reads_in_light() {
+    a_hovered_banner_button_reads("light", [0xff, 0xff, 0xff]).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hovered_banner_button_reads_in_dark() {
+    a_hovered_banner_button_reads("dark", [0x1b, 0x15, 0x30]).await;
 }

@@ -298,6 +298,17 @@ pub fn area(shot: &Shot, b: (f64, f64, f64, f64)) -> usize {
     (x1 - x0) as usize * (y1 - y0) as usize
 }
 
+/// The colours of the device pixels in the logical box `b`, row by row.
+pub fn pixels(shot: &Shot, b: (f64, f64, f64, f64)) -> impl Iterator<Item = [u8; 3]> + '_ {
+    let (x0, y0, x1, y1) = span(shot, b);
+    (y0..y1).flat_map(move |y| {
+        (x0..x1).map(move |x| {
+            let i = y as usize * shot.line + x as usize * shot.samples;
+            [shot.data[i], shot.data[i + 1], shot.data[i + 2]]
+        })
+    })
+}
+
 /// Whether the device pixel at (`x`, `y`) is within `tol` of `want` on every channel.
 fn matches(shot: &Shot, x: u32, y: u32, want: [u8; 3], tol: u8) -> bool {
     let i = y as usize * shot.line + x as usize * shot.samples;

@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use gpui_kit::component::button::ButtonVariants as _;
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, TitleBar};
+use gpui_kit::component::{ActiveTheme as _, TitleBar};
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Div, Entity, FocusHandle, Hsla,
     InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, PromptLevel,
@@ -22,7 +22,7 @@ use placemat_core::scene::TextMeasure;
 use crate::export::{self, Failure, Format, default_name};
 use crate::lifecycle::{self, Landing, Reaction, SaveStep};
 use crate::theme;
-use crate::ui::named_button;
+use crate::ui::{banner_button, named_button};
 use crate::updates::{self, NoticeButton, Updater, notice_buttons, notice_text};
 use crate::viewer::editor::BoardEditor;
 use crate::viewer::findings::findings_text;
@@ -919,11 +919,7 @@ impl MainView {
         let theme = cx.theme();
         let fg = theme.info_foreground;
         let buttons = notice_buttons(&notice).iter().map(|&which| {
-            let button = named_button(which.id())
-                .ghost()
-                .small()
-                .label(which.label())
-                .text_color(fg);
+            let button = banner_button(which.id(), which.label(), theme.info, fg, cx);
             let click: fn(&mut App) = match which {
                 // Restarting quits, so it asks about unsaved changes first, but not when other
                 // windows would refuse it anyway.
@@ -942,11 +938,7 @@ impl MainView {
         });
         // The cache is keyed by version, so What's new shows in every state of a listed offer.
         let whats_new = updater.notes().listed(notice.version()).then(|| {
-            named_button("update-whats-new")
-                .ghost()
-                .small()
-                .label("What's new")
-                .text_color(fg)
+            banner_button("update-whats-new", "What's new", theme.info, fg, cx)
                 .on_click(|_, window, cx| updates::open_notes(window, cx))
         });
         let text = SharedString::from(notice_text(&notice));
@@ -1026,15 +1018,17 @@ impl MainView {
         .gap_2()
         .child(
             div().flex_none().child(
-                named_button("board-save-error-dismiss")
-                    .ghost()
-                    .small()
-                    .label("Dismiss")
-                    .text_color(theme.danger_foreground)
-                    .on_click(cx.listener(|view, _, _, cx| {
-                        view.save_error = None;
-                        cx.notify();
-                    })),
+                banner_button(
+                    "board-save-error-dismiss",
+                    "Dismiss",
+                    theme.danger,
+                    theme.danger_foreground,
+                    cx,
+                )
+                .on_click(cx.listener(|view, _, _, cx| {
+                    view.save_error = None;
+                    cx.notify();
+                })),
             ),
         );
         Some(row.test_support().into_any_element())
@@ -1071,11 +1065,7 @@ impl MainView {
             .gap_2()
             .children(cancellable.then(|| {
                 div().flex_none().child(
-                    named_button("board-export-cancel")
-                        .ghost()
-                        .small()
-                        .label("Cancel")
-                        .text_color(fg)
+                    banner_button("board-export-cancel", "Cancel", theme.info, fg, cx)
                         .on_click(cx.listener(|view, _, _, cx| view.cancel_export(cx))),
                 )
             }));
@@ -1097,19 +1087,14 @@ impl MainView {
             .items_start()
             .justify_between()
             .gap_2()
-            .child(
-                div().flex_none().child(
-                    named_button("board-export-note-dismiss")
-                        .ghost()
-                        .small()
-                        .label("Dismiss")
-                        .text_color(fg)
-                        .on_click(cx.listener(|view, _, _, cx| {
-                            view.export_note = None;
-                            cx.notify();
-                        })),
+            .child(div().flex_none().child(
+                banner_button("board-export-note-dismiss", "Dismiss", bg, fg, cx).on_click(
+                    cx.listener(|view, _, _, cx| {
+                        view.export_note = None;
+                        cx.notify();
+                    }),
                 ),
-            );
+            ));
         Some(row.test_support().into_any_element())
     }
 
@@ -1131,16 +1116,18 @@ impl MainView {
         .gap_2()
         .child(
             div().flex_none().child(
-                named_button("board-edit-error-dismiss")
-                    .ghost()
-                    .small()
-                    .label("Dismiss")
-                    .text_color(theme.danger_foreground)
-                    .on_click(cx.listener(|view, _, _, cx| {
-                        if let Some(editor) = view.board.clone() {
-                            editor.update(cx, |e, cx| e.dismiss_edit_error(cx));
-                        }
-                    })),
+                banner_button(
+                    "board-edit-error-dismiss",
+                    "Dismiss",
+                    theme.danger,
+                    theme.danger_foreground,
+                    cx,
+                )
+                .on_click(cx.listener(|view, _, _, cx| {
+                    if let Some(editor) = view.board.clone() {
+                        editor.update(cx, |e, cx| e.dismiss_edit_error(cx));
+                    }
+                })),
             ),
         );
         Some(row.test_support().into_any_element())
@@ -1163,15 +1150,17 @@ impl MainView {
         .gap_2()
         .child(
             div().flex_none().child(
-                named_button("board-save-warning-dismiss")
-                    .ghost()
-                    .small()
-                    .label("Dismiss")
-                    .text_color(theme.warning_foreground)
-                    .on_click(cx.listener(|view, _, _, cx| {
-                        view.save_warning = None;
-                        cx.notify();
-                    })),
+                banner_button(
+                    "board-save-warning-dismiss",
+                    "Dismiss",
+                    theme.warning,
+                    theme.warning_foreground,
+                    cx,
+                )
+                .on_click(cx.listener(|view, _, _, cx| {
+                    view.save_warning = None;
+                    cx.notify();
+                })),
             ),
         );
         Some(row.test_support().into_any_element())
@@ -1195,15 +1184,17 @@ impl MainView {
         .child(warning_rows(list))
         .child(
             div().flex_none().child(
-                named_button("board-warnings-dismiss")
-                    .ghost()
-                    .small()
-                    .label("Dismiss")
-                    .text_color(theme.warning_foreground)
-                    .on_click(cx.listener(|view, _, _, cx| {
-                        view.warnings = None;
-                        cx.notify();
-                    })),
+                banner_button(
+                    "board-warnings-dismiss",
+                    "Dismiss",
+                    theme.warning,
+                    theme.warning_foreground,
+                    cx,
+                )
+                .on_click(cx.listener(|view, _, _, cx| {
+                    view.warnings = None;
+                    cx.notify();
+                })),
             ),
         );
         Some(row.test_support().into_any_element())
@@ -1240,28 +1231,32 @@ impl MainView {
                 .flex()
                 .gap_1()
                 .child(
-                    named_button("board-hidden-next")
-                        .ghost()
-                        .small()
-                        .label(step)
-                        .text_color(theme.warning_foreground)
-                        .on_click(cx.listener(|view, _, _, cx| {
-                            if let Some(editor) = view.board.clone() {
-                                editor.update(cx, |e, cx| e.show_next_finding(cx));
-                            }
-                        })),
+                    banner_button(
+                        "board-hidden-next",
+                        step,
+                        theme.warning,
+                        theme.warning_foreground,
+                        cx,
+                    )
+                    .on_click(cx.listener(|view, _, _, cx| {
+                        if let Some(editor) = view.board.clone() {
+                            editor.update(cx, |e, cx| e.show_next_finding(cx));
+                        }
+                    })),
                 )
                 .child(
-                    named_button("board-hidden-dismiss")
-                        .ghost()
-                        .small()
-                        .label("Dismiss")
-                        .text_color(theme.warning_foreground)
-                        .on_click(cx.listener(|view, _, _, cx| {
-                            if let Some(editor) = view.board.clone() {
-                                editor.update(cx, |e, cx| e.dismiss_findings(cx));
-                            }
-                        })),
+                    banner_button(
+                        "board-hidden-dismiss",
+                        "Dismiss",
+                        theme.warning,
+                        theme.warning_foreground,
+                        cx,
+                    )
+                    .on_click(cx.listener(|view, _, _, cx| {
+                        if let Some(editor) = view.board.clone() {
+                            editor.update(cx, |e, cx| e.dismiss_findings(cx));
+                        }
+                    })),
                 ),
         );
         Some(row.test_support().into_any_element())

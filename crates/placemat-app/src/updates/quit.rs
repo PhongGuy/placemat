@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
+use placemat_core::launch::REOPEN_VAR;
 use placemat_core::update::{
     self, Available, InstallError, InstallKind, Os, Relaunch, Staged, UpdateConfig,
 };
@@ -14,10 +15,16 @@ use super::windows::{OtherWindows, Windows};
 
 /// Starts the processes that follow an install; tests pass a fake.
 pub trait Launcher {
-    /// Starts the app at `path` once this process has exited.
-    fn restart(&self, path: &Path) -> std::io::Result<()>;
-    /// Starts the installer `program` with `args` now.
-    fn start_installer(&self, program: &Path, args: &[OsString]) -> std::io::Result<()>;
+    /// Starts the app at `path` once this process has exited, opening the board `reopen`.
+    fn restart(&self, path: &Path, reopen: Option<&Path>) -> std::io::Result<()>;
+    /// Starts the installer `program` with `args` now; the app it relaunches opens the board
+    /// `reopen`.
+    fn start_installer(
+        &self,
+        program: &Path,
+        args: &[OsString],
+        reopen: Option<&Path>,
+    ) -> std::io::Result<()>;
 }
 
 /// Where a held update goes and what a quit may install; tests pass a fake.
@@ -108,10 +115,11 @@ const RELAUNCH_WAIT: Duration = Duration::from_secs(30);
 pub struct SystemLauncher;
 
 impl Launcher for SystemLauncher {
-    fn restart(&self, path: &Path) -> std::io::Result<()> {
+    fn restart(&self, path: &Path, reopen: Option<&Path>) -> std::io::Result<()> {
         let os = Os::current().ok_or_else(|| std::io::Error::other("unsupported system"))?;
         let (folder, changes) = surroundings();
-        let mut command = relaunch_command(path, std::process::id(), os, RELAUNCH_WAIT, &folder)
+        let pid = std::process::id();
+        let mut command = relaunch_command(path, pid, os, RELAUNCH_WAIT, &folder, reopen)
             .ok_or_else(|| std::io::Error::other("this system relaunches through its installer"))?;
         // Set on the shell itself, so it and its `sleep` stop using the old image's libraries.
         for (name, value) in changes {
@@ -124,8 +132,13 @@ impl Launcher for SystemLauncher {
         command.spawn().map(drop)
     }
 
-    fn start_installer(&self, program: &Path, args: &[OsString]) -> std::io::Result<()> {
-        installer_command(program, args).spawn().map(drop)
+    fn start_installer(
+        &self,
+        program: &Path,
+        args: &[OsString],
+        reopen: Option<&Path>,
+    ) -> std::io::Result<()> {
+        installer_command(program, args, reopen).spawn().map(drop)
     }
 }
 
@@ -165,17 +178,30 @@ fn detach(command: &mut Command) {
 }
 
 /// The command that starts the installer `program` with `args`, detached from this
-/// process's stdio.
-pub fn installer_command(program: &Path, args: &[OsString]) -> Command {
+/// process's stdio. An absolute `reopen` travels in [`REOPEN_VAR`], which the app it relaunches
+/// inherits; without one the variable is removed.
+pub fn installer_command(program: &Path, args: &[OsString], reopen: Option<&Path>) -> Command {
     let mut command = Command::new(program);
     command.args(args);
+    // Removed rather than left alone: this process may still hold the board of its own update.
+    match absolute(reopen) {
+        Some(board) => command.env(REOPEN_VAR, board),
+        None => command.env_remove(REOPEN_VAR),
+    };
     detach(&mut command);
     command
+}
+
+// An absolute path starts with `/` or a drive, so neither `open` nor the app can read a board's
+// name as an option, and it means the same file from whatever folder the app starts in.
+fn absolute(reopen: Option<&Path>) -> Option<&Path> {
+    reopen.filter(|board| board.is_absolute())
 }
 
 /// A shell command that waits for process `pid` to exit, at most `wait`, then starts the
 /// install at `path`: on Linux the AppImage itself, in `folder` or else `/`, holding none of
 /// the descriptors 3 to 9; on macOS the bundle through `open`, with `folder` unused.
+/// The app opens the board `reopen` when that is absolute; any other path is left out.
 /// `None` on Windows, where the NSIS installer relaunches the app.
 pub fn relaunch_command(
     path: &Path,
@@ -183,19 +209,22 @@ pub fn relaunch_command(
     os: Os,
     wait: Duration,
     folder: &Path,
+    reopen: Option<&Path>,
 ) -> Option<Command> {
     // The AppImage runtime keeps the old image mounted while anyone holds its pipe, so the
     // waiting shell lets go of it first. dash takes one-digit descriptors only.
     let (before, start) = match os {
         Os::Linux => (
             "exec 3<&- 4<&- 5<&- 6<&- 7<&- 8<&- 9<&-; ",
-            "cd -- \"$3\" 2>/dev/null || cd /; exec \"$1\"",
+            "cd -- \"$3\" 2>/dev/null || cd /; exec \"$1\" ${4+\"$4\"}",
         ),
-        Os::Macos => ("", "exec /usr/bin/open \"$1\""),
+        // Without `-n` a Placemat that is still open is brought forward and the board is lost.
+        Os::Macos => ("", "exec /usr/bin/open -n \"$1\" ${3+--args \"$3\"}"),
         Os::Windows | _ => return None,
     };
-    // Every value travels as an argument ($0 pid, $1 path, $2 ticks of 100 ms, $3 folder on
-    // Linux), so nothing is ever formatted into the script text.
+    // Every value travels as an argument ($0 pid, $1 path, $2 ticks of 100 ms, then on Linux
+    // $3 folder and $4 board, on macOS $3 board; the board may be absent), so nothing is ever
+    // formatted into the script text.
     let script = format!(
         "{before}i=0; n=$2; while [ \"$i\" -lt \"$n\" ] && kill -0 \"$0\" 2>/dev/null; \
          do sleep 0.1; i=$((i+1)); done; {start}"
@@ -212,6 +241,7 @@ pub fn relaunch_command(
         // The shell waits in `/`, so its own folder does not keep the old mount busy.
         command.arg(folder).current_dir("/");
     }
+    command.args(absolute(reopen));
     Some(command)
 }
 
@@ -332,12 +362,12 @@ pub fn install_from(
 /// Starts what follows an install, relaunching the app only when `restart`.
 fn start(relaunch: Relaunch, restart: bool, launcher: &dyn Launcher) -> QuitInstall {
     let started = match relaunch {
-        Relaunch::Restart(path) if restart => launcher.restart(&path),
+        Relaunch::Restart(path) if restart => launcher.restart(&path, None),
         Relaunch::Installer { program, mut args } => {
             if restart {
                 args.push(OsString::from("/R"));
             }
-            launcher.start_installer(&program, &args)
+            launcher.start_installer(&program, &args, None)
         }
         Relaunch::Restart(_) | _ => Ok(()),
     };

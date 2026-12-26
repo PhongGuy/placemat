@@ -13,6 +13,7 @@ use placemat_app::updates::{
     UpdateModel, Windows, ask_restart, handoff_for, install_at_quit, installer_command,
     relaunch_command,
 };
+use placemat_core::launch::REOPEN_VAR;
 use placemat_core::update::{
     Format, InstallError, InstallKind, Os, Relaunch, UpdateConfig, build_config_with,
 };
@@ -29,13 +30,18 @@ pub enum Call {
 #[derive(Default)]
 pub struct FakeLauncher {
     pub calls: RefCell<Vec<Call>>,
+    /// The board each call was given, in the order of `calls`.
+    pub reopens: RefCell<Vec<Option<PathBuf>>>,
     fail: bool,
     /// Programs that do not start.
     refuses: Vec<&'static str>,
 }
 
 impl Launcher for FakeLauncher {
-    fn restart(&self, path: &Path) -> std::io::Result<()> {
+    fn restart(&self, path: &Path, reopen: Option<&Path>) -> std::io::Result<()> {
+        self.reopens
+            .borrow_mut()
+            .push(reopen.map(Path::to_path_buf));
         self.calls
             .borrow_mut()
             .push(Call::Restart(path.to_path_buf()));
@@ -45,7 +51,15 @@ impl Launcher for FakeLauncher {
         Ok(())
     }
 
-    fn start_installer(&self, program: &Path, args: &[OsString]) -> std::io::Result<()> {
+    fn start_installer(
+        &self,
+        program: &Path,
+        args: &[OsString],
+        reopen: Option<&Path>,
+    ) -> std::io::Result<()> {
+        self.reopens
+            .borrow_mut()
+            .push(reopen.map(Path::to_path_buf));
         let call = Call::Installer(program.to_path_buf(), args.to_vec());
         self.calls.borrow_mut().push(call);
         if self.refuses.iter().any(|p| Path::new(p) == program) {
@@ -111,6 +125,11 @@ const TARGET: &str = "/opt/Placemat.AppImage";
 
 fn appimage() -> InstallKind {
     InstallKind::AppImage(PathBuf::from(TARGET))
+}
+
+/// The board that is open when Restart now is pressed: an absolute path on every system.
+fn board() -> PathBuf {
+    std::path::absolute("my boards/a.board").unwrap()
 }
 
 /// A model holding a staged 1.2.0 for `kind`, offered as `format`, with Restart now pressed
@@ -346,7 +365,8 @@ fn a_quit_with_nothing_staged_does_not_look_for_windows() {
 #[test]
 fn a_refused_restart_then_a_plain_quit_does_not_relaunch() {
     let mut m = staged(appimage(), Format::AppImage, false);
-    assert!(!ask_restart(&mut m, &Others(OtherWindows::Some)));
+    let refused = ask_restart(&mut m, &Others(OtherWindows::Some));
+    assert!(!refused);
     assert_eq!(m.notice(), Some(Notice::OthersOpen("1.2.0")));
     let launcher = FakeLauncher::default();
     let windows = Others(OtherWindows::None);
@@ -619,11 +639,14 @@ fn relaunch_scripts_are_exact() {
     let wait = "i=0; n=$2; while [ \"$i\" -lt \"$n\" ] && kill -0 \"$0\" 2>/dev/null; \
                 do sleep 0.1; i=$((i+1)); done; ";
     let close = "exec 3<&- 4<&- 5<&- 6<&- 7<&- 8<&- 9<&-; ";
-    let linux = format!("{close}{wait}cd -- \"$3\" 2>/dev/null || cd /; exec \"$1\"");
-    let macos = format!("{wait}exec /usr/bin/open \"$1\"");
+    let linux = format!("{close}{wait}cd -- \"$3\" 2>/dev/null || cd /; exec \"$1\" ${{4+\"$4\"}}");
+    let macos = format!("{wait}exec /usr/bin/open -n \"$1\" ${{3+--args \"$3\"}}");
     let folder = Path::new("/home/u/repo");
     let half_minute = Duration::from_secs(30);
-    let command = |os| relaunch_command(Path::new(TARGET), 4242, os, half_minute, folder);
+    let with = |os, reopen: Option<&Path>| {
+        relaunch_command(Path::new(TARGET), 4242, os, half_minute, folder, reopen)
+    };
+    let command = |os| with(os, None);
     let args = |c: &std::process::Command| -> Vec<OsString> {
         assert_eq!(c.get_program(), "/bin/sh");
         c.get_args().map(OsString::from).collect()
@@ -640,6 +663,20 @@ fn relaunch_scripts_are_exact() {
     assert_eq!(c.get_current_dir(), None);
 
     assert!(command(Os::Windows).is_none(), "NSIS relaunches on Windows");
+
+    // The board is one more argument after the others, never part of the script, and a path
+    // that could be read as an option is left out.
+    let board = board();
+    for os in [Os::Linux, Os::Macos] {
+        let without = args(&command(os).unwrap());
+        let passed = args(&with(os, Some(&board)).unwrap());
+        let (last, before) = passed.split_last().unwrap();
+        assert_eq!((last, before), (&board.clone().into(), &*without), "{os:?}");
+        for relative in ["", "a.board", "--help", "-n"] {
+            let got = with(os, Some(Path::new(relative))).unwrap();
+            assert_eq!(args(&got), without, "{os:?} {relative:?}");
+        }
+    }
 }
 
 /// The relaunch script run for real, with a stand-in app that writes down what it was given.
@@ -647,6 +684,8 @@ fn relaunch_scripts_are_exact() {
 mod relaunch {
     use super::*;
     use placemat_app::updates::SystemLauncher;
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt as _;
     use std::process::Command;
     use std::time::Instant;
 
@@ -659,6 +698,7 @@ echo "folder $(pwd -P)"
 for name in APPDIR APPIMAGE OWD LISTED; do
   eval "if [ -n \"\${$name+set}\" ]; then echo \"$name=\$$name\"; fi"
 done
+for arg do printf 'arg %s\n' "$arg"; done
 mv "${0%/*}/part" "${0%/*}/report"
 "#;
 
@@ -719,7 +759,7 @@ mv "${0%/*}/part" "${0%/*}/report"
         assert_eq!(run_holding(&direct, &root), held, "the check sees both");
 
         let wait = Duration::from_secs(30);
-        let relaunch = relaunch_command(&app, gone(), Os::Linux, wait, &folder).unwrap();
+        let relaunch = relaunch_command(&app, gone(), Os::Linux, wait, &folder, None).unwrap();
         assert_eq!(run_holding(&relaunch, &root), here);
     }
 
@@ -729,8 +769,70 @@ mv "${0%/*}/part" "${0%/*}/report"
         let folder = root.join("gone");
         let wait = Duration::from_secs(30);
         let relaunch =
-            relaunch_command(&root.join("app"), gone(), Os::Linux, wait, &folder).unwrap();
+            relaunch_command(&root.join("app"), gone(), Os::Linux, wait, &folder, None).unwrap();
         assert_eq!(run_holding(&relaunch, &root), "folder /\n");
+    }
+
+    /// A board in `root` whose name a shell would split, expand or run, with a byte that is not
+    /// UTF-8.
+    fn odd_board(root: &Path) -> PathBuf {
+        let name = b"-n  \"q\" 'q' $(touch ran) `touch ran` $HOME * ;\n&\xff.board";
+        root.join(OsStr::from_bytes(name))
+    }
+
+    /// The bytes of `parts`, joined.
+    fn bytes(parts: &[&OsStr]) -> Vec<u8> {
+        parts.iter().flat_map(|p| p.as_bytes()).copied().collect()
+    }
+
+    #[test]
+    fn the_new_app_gets_the_board_as_one_untouched_argument() {
+        let (_dir, root) = stand_in();
+        let board = odd_board(&root);
+        let (app, wait) = (root.join("app"), Duration::from_secs(30));
+        let relaunch = relaunch_command(&app, gone(), Os::Linux, wait, &root, Some(&board));
+        let mut relaunch = relaunch.unwrap();
+        for name in ["APPDIR", "APPIMAGE", "OWD"] {
+            relaunch.env_remove(name);
+        }
+        assert!(relaunch.status().unwrap().success());
+        let (n, folder, arg) = (OsStr::new("\n"), OsStr::new("folder "), OsStr::new("arg "));
+        let want = bytes(&[folder, root.as_os_str(), n, arg, board.as_os_str(), n]);
+        assert_eq!(std::fs::read(root.join("report")).unwrap(), want);
+        assert!(!root.join("ran").exists(), "the name was run");
+    }
+
+    // macOS's `open` is replaced by the stand-in, so its arguments show here; the real one runs
+    // in `open_delivery`, on macOS only.
+    #[test]
+    fn open_gets_the_board_after_args_and_nothing_extra_without_one() {
+        let (_dir, root) = stand_in();
+        let board = odd_board(&root);
+        let bundle = Path::new("/Applications/My Placemat.app");
+        let (n, arg) = (OsStr::new("\n"), OsStr::new("arg "));
+        let (new, args) = (OsStr::new("arg -n\n"), OsStr::new("arg --args\n"));
+        let alone = bytes(&[new, arg, bundle.as_os_str(), n]);
+        let with_board = [alone.clone(), bytes(&[args, arg, board.as_os_str(), n])].concat();
+        for (reopen, want) in [(None, alone), (Some(&*board), with_board)] {
+            let wait = Duration::from_secs(30);
+            let folder = Path::new("/");
+            let relaunch = relaunch_command(bundle, gone(), Os::Macos, wait, folder, reopen);
+            let relaunch = relaunch.unwrap();
+            let given: Vec<OsString> = relaunch.get_args().map(OsString::from).collect();
+            let script = given[1].to_str().unwrap();
+            assert_eq!(script.matches("/usr/bin/open").count(), 1);
+            let script = script.replace("/usr/bin/open", root.join("app").to_str().unwrap());
+            let status = Command::new("/bin/sh")
+                .arg("-c")
+                .arg(script)
+                .args(&given[2..])
+                .status();
+            assert!(status.unwrap().success());
+            let report = std::fs::read(root.join("report")).unwrap();
+            // What comes before is the folder and variables of this test's own process.
+            let first = report.windows(4).position(|w| w == b"arg ").unwrap();
+            assert_eq!(&report[first..], want, "{reopen:?}");
+        }
     }
 
     // A pid that never exits (or was reused) must not keep the new version from starting.
@@ -739,7 +841,8 @@ mv "${0%/*}/part" "${0%/*}/report"
         let (_dir, root) = stand_in();
         let mut alive = Command::new("sleep").arg("30").spawn().unwrap();
         let wait = Duration::from_millis(300);
-        let relaunch = relaunch_command(&root.join("app"), alive.id(), Os::Linux, wait, &root);
+        let relaunch =
+            relaunch_command(&root.join("app"), alive.id(), Os::Linux, wait, &root, None);
         let started = Instant::now();
         let status = relaunch.unwrap().status();
         let waited = started.elapsed();
@@ -751,14 +854,36 @@ mv "${0%/*}/part" "${0%/*}/report"
         assert!(waited < Duration::from_secs(10), "not bounded: {waited:?}");
     }
 
+    #[test]
+    fn the_launcher_starts_the_setup_with_the_board() {
+        let dir = tempfile::tempdir().unwrap();
+        let (part, out) = (dir.path().join("part"), dir.path().join("out"));
+        let board = odd_board(dir.path());
+        let script = "printf %s \"$PLACEMAT_REOPEN\" > \"$0\" && mv \"$0\" \"$1\"";
+        let args = ["-c".into(), script.into(), part.into(), out.clone().into()];
+        SystemLauncher
+            .start_installer(Path::new("/bin/sh"), &args, Some(&board))
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !out.exists() {
+            assert!(Instant::now() < deadline, "the setup never started");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(std::fs::read(&out).unwrap(), board.as_os_str().as_bytes());
+    }
+
     const TARGET_VAR: &str = "PLACEMAT_TEST_RELAUNCH";
+    const BOARD_VAR: &str = "PLACEMAT_TEST_RELAUNCH_BOARD";
 
     /// The old app of the test below, which runs this one from its stand-in image.
     #[test]
     #[ignore = "started by launcher_leaves_the_image_it_runs_from"]
     fn old_app() {
         if let Some(target) = std::env::var_os(TARGET_VAR) {
-            SystemLauncher.restart(Path::new(&target)).unwrap();
+            let board = std::env::var_os(BOARD_VAR).map(PathBuf::from);
+            SystemLauncher
+                .restart(Path::new(&target), board.as_deref())
+                .unwrap();
         }
     }
 
@@ -774,18 +899,20 @@ mv "${0%/*}/part" "${0%/*}/report"
         std::fs::create_dir(&usr).unwrap();
         std::fs::hard_link(&exe, usr.join("old-app")).unwrap();
         let report = root.join("report");
+        let board = root.join("a b.board");
+        let arg = format!("arg {}\n", board.display());
 
         // The same program beneath its own $APPDIR, then beneath another AppImage's.
         let listed = format!("{}/lib:/b:/a", usr.display());
         for (appdir, want) in [
             (
                 image.path(),
-                format!("folder {}\nLISTED=/b:/a\n", repo.display()),
+                format!("folder {}\nLISTED=/b:/a\n{arg}", repo.display()),
             ),
             (
                 &*repo,
                 format!(
-                    "folder {}\nAPPDIR={}\nAPPIMAGE=/x.AppImage\nOWD={}\nLISTED={listed}\n",
+                    "folder {}\nAPPDIR={}\nAPPIMAGE=/x.AppImage\nOWD={}\nLISTED={listed}\n{arg}",
                     usr.display(),
                     repo.display(),
                     repo.display(),
@@ -800,6 +927,7 @@ mv "${0%/*}/part" "${0%/*}/report"
                 .env("OWD", &repo)
                 .env("LISTED", &listed)
                 .env(TARGET_VAR, root.join("app"))
+                .env(BOARD_VAR, &board)
                 .stdout(std::process::Stdio::null())
                 .status()
                 .unwrap();
@@ -819,10 +947,31 @@ mv "${0%/*}/part" "${0%/*}/report"
 fn installer_command_runs_the_program_with_its_args() {
     let program = Path::new(r"C:\Temp\placemat-update-1.2.0-setup.exe");
     let args = [OsString::from("/P"), OsString::from("/R")];
-    let c = installer_command(program, &args);
+    let c = installer_command(program, &args, None);
     assert_eq!(c.get_program(), program.as_os_str());
     let got: Vec<_> = c.get_args().collect();
     assert_eq!(got, ["/P", "/R"]);
+}
+
+#[test]
+fn the_setup_gets_the_board_in_its_environment_or_the_variable_removed() {
+    let reopen = |reopen: Option<&Path>| {
+        let c = installer_command(Path::new("setup.exe"), &["/P".into(), "/R".into()], reopen);
+        assert_eq!(c.get_args().collect::<Vec<_>>(), ["/P", "/R"], "{reopen:?}");
+        let vars = c.get_envs();
+        vars.map(|(name, value)| (name.to_owned(), value.map(OsString::from)))
+            .collect::<Vec<_>>()
+    };
+    let name = OsString::from(REOPEN_VAR);
+    let board = board();
+    let set = [(name.clone(), Some(board.clone().into_os_string()))];
+    assert_eq!(reopen(Some(&board)), set);
+    // Removed, not left alone: this process may hold the one from the last update.
+    let removed = [(name, None)];
+    assert_eq!(reopen(None), removed);
+    for relative in ["", "a.board", "--help"] {
+        assert_eq!(reopen(Some(Path::new(relative))), removed, "{relative:?}");
+    }
 }
 
 // The installer must not hold the app's terminal: all three standard streams are null.
@@ -841,7 +990,7 @@ fn installer_command_starts_with_null_stdio() {
         ),
         out.clone().into_os_string(),
     ];
-    let status = installer_command(Path::new("/bin/sh"), &args)
+    let status = installer_command(Path::new("/bin/sh"), &args, None)
         .spawn()
         .unwrap()
         .wait()

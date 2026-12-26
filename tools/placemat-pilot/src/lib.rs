@@ -137,14 +137,19 @@ fn stand_in(data_dir: &Path, exe: &Path) -> anyhow::Result<InstallKind> {
 struct NoRelaunch;
 
 impl updates::Launcher for NoRelaunch {
-    fn restart(&self, path: &Path) -> std::io::Result<()> {
+    fn restart(&self, path: &Path, reopen: Option<&Path>) -> std::io::Result<()> {
         Err(std::io::Error::other(format!(
-            "the pilot never relaunches {}",
+            "the pilot never relaunches {} with {reopen:?}",
             path.display()
         )))
     }
 
-    fn start_installer(&self, program: &Path, _args: &[OsString]) -> std::io::Result<()> {
+    fn start_installer(
+        &self,
+        program: &Path,
+        _args: &[OsString],
+        _reopen: Option<&Path>,
+    ) -> std::io::Result<()> {
         Err(std::io::Error::other(format!(
             "the pilot never starts the installer {}",
             program.display()
@@ -299,10 +304,10 @@ mod tests {
 
     #[test]
     fn no_relaunch_refuses_both_launches() {
-        assert!(NoRelaunch.restart(Path::new("/bin/true")).is_err());
+        assert!(NoRelaunch.restart(Path::new("/bin/true"), None).is_err());
         assert!(
             NoRelaunch
-                .start_installer(Path::new("/bin/true"), &[])
+                .start_installer(Path::new("/bin/true"), &[], None)
                 .is_err()
         );
     }

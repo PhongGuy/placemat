@@ -557,7 +557,7 @@ async fn restart_installs_then_logs_the_refused_relaunch() {
     let closed = pilot.ok("close", json!({"keep_data": true})).await;
     let log = closed["log_tail"].as_str().unwrap_or("");
     let refused = format!(
-        "placemat: relaunch after update failed: the pilot never relaunches {}",
+        "placemat: relaunch after update failed: the pilot never relaunches {} with None",
         std::fs::canonicalize(&target).unwrap().display()
     );
     assert!(

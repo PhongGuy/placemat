@@ -5,6 +5,7 @@ mod dialog;
 mod model;
 mod notes;
 mod quit;
+mod quit_by;
 mod text;
 mod windows;
 
@@ -27,6 +28,7 @@ pub use quit::{
     Handoff, Launcher, NoHandoff, QuitInstall, StagedHandoff, SystemLauncher, ask_restart,
     handoff_for, install_at_quit, install_from, installer_command, relaunch_command,
 };
+pub use quit_by::{QuitBy, mark_quit, quit_app, quit_by};
 pub use text::{
     GroupLines, NotesBody, NoticeButton, ReleaseLines, notes_body, notice_buttons, notice_text,
     release_id,
@@ -347,7 +349,7 @@ pub fn may_restart(cx: &mut App) -> bool {
 pub fn restart_now(cx: &mut App, reopen: Option<PathBuf>) {
     // Looks again, since a window may have opened while the unsaved-changes question was up.
     if with_windows(cx, |model, windows| ask_restart(model, windows, reopen)) {
-        cx.quit();
+        quit_app(cx);
     }
 }
 

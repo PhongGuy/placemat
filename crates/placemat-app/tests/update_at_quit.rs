@@ -1,14 +1,17 @@
-//! The updater through GPUI's own quit: what it installs and what it starts.
+//! The updater through GPUI's own quit: who ended the app, and what that quit installs.
 
 use std::ffi::OsString;
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use gpui_kit::TestAppContext;
-use placemat_app::updates::{self, Launcher, Offer, OtherWindows, UpdateModel, Updater};
+use gpui_kit::{Context, Empty, IntoElement, Render, TestAppContext, VisualTestContext, Window};
+use placemat_app::updates::{
+    self, Launcher, Offer, OtherWindows, QuitBy, UpdateModel, Updater, quit_by,
+};
 use placemat_core::update::{Available, Claim, InstallKind, Staged, check, download};
 
+use crate::ready;
 use crate::update_handoff::serve;
 use crate::update_quit::{BODY, Others, config_for, signed_for};
 
@@ -85,12 +88,81 @@ fn downloaded(kind: InstallKind, dir: &Path, cx: &mut TestAppContext) -> (Arc<St
     (starts, claim)
 }
 
+struct Blank;
+
+impl Render for Blank {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        Empty
+    }
+}
+
+/// The app's own window with no board in it, once it is open.
+fn main_window(cx: &mut TestAppContext) -> VisualTestContext {
+    let opening = cx.update(|cx| {
+        placemat_app::theme::init_kit(cx);
+        placemat_app::theme::install(cx);
+        placemat_app::viewer::init(cx);
+        placemat_app::app::on_quit(cx);
+        placemat_app::app::start(cx, None)
+    });
+    cx.run_until_parked();
+    let window = ready(opening).unwrap();
+    let window = VisualTestContext::from_window(window, cx);
+    window.run_until_parked();
+    window
+}
+
+#[gpui_kit::test]
+fn a_quit_nobody_asked_for_is_the_systems(cx: &mut TestAppContext) {
+    main_window(cx);
+    assert_eq!(cx.read(quit_by), QuitBy::System);
+    // GPUI runs this very call when the session ends, and drops the windows without closing them.
+    cx.quit();
+    assert_eq!(cx.read(quit_by), QuitBy::System);
+}
+
+#[gpui_kit::test]
+fn the_quit_command_is_the_apps(cx: &mut TestAppContext) {
+    let mut window = main_window(cx);
+    window.simulate_keystrokes("secondary-q");
+    assert_eq!(cx.read(quit_by), QuitBy::App);
+}
+
+#[gpui_kit::test]
+fn closing_the_window_is_the_apps(cx: &mut TestAppContext) {
+    let mut window = main_window(cx);
+    assert!(window.simulate_close(), "a window with no board may close");
+    window.update(|window, _| window.remove_window());
+    assert_eq!(cx.read(quit_by), QuitBy::App);
+}
+
+#[gpui_kit::test]
+fn only_closing_the_last_window_is_a_quit(cx: &mut TestAppContext) {
+    cx.update(placemat_app::app::on_quit);
+    let first = cx.add_window(|_, _| Blank);
+    let last = cx.add_window(|_, _| Blank);
+    first
+        .update(cx, |_, window, _| window.remove_window())
+        .unwrap();
+    assert_eq!(cx.read(quit_by), QuitBy::System);
+    last.update(cx, |_, window, _| window.remove_window())
+        .unwrap();
+    assert_eq!(cx.read(quit_by), QuitBy::App);
+}
+
+#[gpui_kit::test]
+fn a_restart_with_nothing_to_install_is_no_quit(cx: &mut TestAppContext) {
+    cx.update(|cx| updates::restart_now(cx, None));
+    assert_eq!(cx.read(quit_by), QuitBy::System);
+}
+
 #[gpui_kit::test]
 fn on_windows_restart_now_starts_the_setup_with_the_board(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (starts, _claim) = downloaded(InstallKind::WindowsNsis, dir.path(), cx);
     let board = dir.path().join("a.board");
     cx.update(|cx| updates::restart_now(cx, Some(board.clone())));
+    assert_eq!(cx.read(quit_by), QuitBy::App);
     cx.quit();
     let setup = dir.path().join("placemat-update-99.0.0-setup.exe");
     let args = vec!["/P".into(), "/R".into()];

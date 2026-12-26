@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Structural checks on release.yml that actionlint does not make: the release notes job, where
-# notes.json joins the release, and the attest binding of notes_asset before anything is signed.
+# Structural checks on the workflows that actionlint does not make: which runs save build caches,
+# the release notes job, where notes.json joins the release, and the attest binding of notes_asset
+# before anything is signed.
 set -euo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 RELEASE=$ROOT/.github/workflows/release.yml
@@ -102,6 +103,20 @@ test_the_draft_uses_the_notes_artifact() {
   if grep -qF 'release-notes.sh' <<<"$draft"; then fail "draft still generates its own notes"; fi
   if grep -qF -- '--generate-notes' "$RELEASE"; then fail "release.yml asks gh to generate notes"; fi
   [[ $(grep -c 'release-notes.sh' "$RELEASE") == 1 ]] || fail "release-notes.sh runs more than once"
+}
+
+# No other pull request can read a cache one saved, and GitHub keeps 10 GB per repository, so
+# those copies would push out the ones from master that every run starts from.
+test_only_master_saves_build_caches() {
+  local file steps saves
+  for file in "$ROOT"/.github/workflows/*.yml; do
+    steps=$(grep -c 'uses: Swatinem/rust-cache@' "$file") || true
+    # Counts the condition only inside a rust-cache step, which ends where the next step starts.
+    saves=$(awk '/^      - / { on = /uses: Swatinem\/rust-cache@/ }
+                 on && $0 == "          save-if: ${{ github.ref == \047refs/heads/master\047 }}" { n++ }
+                 END { print n + 0 }' "$file")
+    [[ $steps == "$saves" ]] || fail "$(basename "$file"): $saves of $steps rust-cache steps save only on master"
+  done
 }
 
 for t in $(declare -F | awk '{print $3}' | grep '^test_'); do "$t"; done

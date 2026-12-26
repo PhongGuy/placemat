@@ -44,6 +44,8 @@ jobs:
           components: rustfmt, clippy
           targets: x86_64-pc-windows-gnu
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/master' }}
       # The mirror can serve debs at dial-up speed, so they are cached under a hash of apt's
       # install plan: a new package or version misses, and a near miss restores the rest.
       - name: Plan build dependencies
@@ -121,6 +123,8 @@ jobs:
           toolchain: stable
           components: clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/master' }}
       - name: Clippy
         run: cargo clippy --workspace --all-targets --all-features --locked -- -Dwarnings
       # The server opens beneath a handle through openat, which macOS answers differently from
@@ -153,6 +157,8 @@ jobs:
           toolchain: stable
           components: clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/master' }}
       - name: Clippy
         run: cargo clippy --locked --workspace --all-targets --all-features -- -Dwarnings
       # Clippy fetched only this host's crates; the xtask graph test reads every target's offline.
@@ -180,6 +186,7 @@ jobs:
       # The timing app builds in the root workspace, the pilot and its tests in their own.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
+          save-if: ${{ github.ref == 'refs/heads/master' }}
           workspaces: |
             . -> target
             tools/placemat-pilot -> target

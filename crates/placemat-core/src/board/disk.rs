@@ -36,6 +36,12 @@ impl DiskStamp {
         hex::encode(&self.hash[..8])
     }
 
+    /// The whole SHA-256 of the same bytes: 64 lowercase hex digits, of which
+    /// [`revision`](Self::revision) is the first 16.
+    pub fn sha256(&self) -> String {
+        hex::encode(self.hash)
+    }
+
     /// Stamps `target` from the metadata of a handle on it and the bytes it holds.
     pub(crate) fn new(target: PathBuf, meta: &Metadata, bytes: &[u8]) -> Self {
         Self {

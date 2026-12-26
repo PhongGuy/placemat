@@ -24,6 +24,15 @@ fn the_revision_is_the_first_sixteen_hex_digits_of_the_sha256() {
 }
 
 #[test]
+fn the_full_hash_is_all_64_digits_and_starts_with_the_revision() {
+    let dir = tempfile::tempdir().unwrap();
+    let abc = save_bytes(&dir.path().join("abc"), b"abc").unwrap().disk;
+    let sha256 = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+    assert_eq!(abc.sha256(), sha256);
+    assert!(sha256.starts_with(&abc.revision()));
+}
+
+#[test]
 fn a_read_and_a_save_of_the_same_bytes_agree_and_other_bytes_differ() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("x.board");

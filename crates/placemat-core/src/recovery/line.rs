@@ -1,0 +1,267 @@
+//! A copy's last line: a comment, so the copy stays an ordinary board, holding JSON that says
+//! where the board came from. What is read back is not trusted.
+
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
+
+use serde_json::Value;
+
+use super::Origin;
+
+/// The longest line [`line`] writes, its line break included.
+pub(super) const LINE_MAX: usize = 64 << 10;
+
+/// What the last line starts with.
+const MARK: &str = "// placemat-recovery ";
+
+/// The version of the line this build writes.
+const VERSION: u32 = 1;
+
+/// What a copy's last line says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Meta {
+    /// The line's version when it is not the one this build writes.
+    pub(super) newer: Option<u32>,
+    /// The file name to show.
+    pub(super) name: Option<String>,
+    /// The board's absolute path and the 64-digit hash of what it held, only together.
+    pub(super) file: Option<(PathBuf, String)>,
+    /// When the copy was made; always there at this build's version.
+    pub(super) time: Option<SystemTime>,
+}
+
+/// The last line of a copy of a board from `origin` made at `time`, in printable ASCII and at
+/// most [`LINE_MAX`] bytes. A path that is not Unicode or makes the line too long is left out
+/// with its hash, and so then is a name that is still too long.
+pub(super) fn line(origin: &Origin, time: SystemTime) -> String {
+    let name = origin.name.as_deref();
+    let path = origin.path.as_deref().and_then(Path::to_str);
+    let file = path.zip(origin.base.as_ref().map(|base| base.sha256()));
+    let seconds = time
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let mut text = render(name, file.as_ref(), seconds);
+    if text.len() > LINE_MAX {
+        text = render(name, None, seconds);
+    }
+    if text.len() > LINE_MAX {
+        text = render(None, None, seconds);
+    }
+    text
+}
+
+fn render(name: Option<&str>, file: Option<&(&str, String)>, seconds: u64) -> String {
+    let name = Value::from(name);
+    let path = Value::from(file.map(|(path, _)| *path));
+    let base = Value::from(file.map(|(_, base)| base.as_str()));
+    let json = format!(
+        r#"{{"version":{VERSION},"name":{name},"path":{path},"base":{base},"time":{seconds}}}"#
+    );
+    format!("{MARK}{}\n", ascii(&json))
+}
+
+/// `json` with all but printable ASCII escaped. Such characters occur only inside its strings,
+/// and a board's comment would refuse some of them and end at others.
+fn ascii(json: &str) -> String {
+    let mut out = String::with_capacity(json.len());
+    for c in json.chars() {
+        if matches!(c, ' '..='~') {
+            out.push(c);
+        } else {
+            for unit in c.encode_utf16(&mut [0; 2]) {
+                out.push_str(&format!("\\u{unit:04x}"));
+            }
+        }
+    }
+    out
+}
+
+/// The board's own bytes, and what the last line says. The line is cut off whenever it starts
+/// with the mark, even when its metadata is unusable (`None`). Blank lines after it are ignored.
+pub(super) fn split(copy: &[u8]) -> (&[u8], Option<Meta>) {
+    // Bytes, not text: a damaged copy may not be UTF-8.
+    let start = copy
+        .trim_ascii_end()
+        .iter()
+        .rposition(|&b| b == b'\n')
+        .map_or(0, |at| at + 1);
+    let (board, last) = copy.split_at(start);
+    match last.strip_prefix(MARK.as_bytes()) {
+        Some(json) => (board, read(json)),
+        None => (copy, None),
+    }
+}
+
+/// Reads the line's JSON. `None` when it is not an object, has no whole version, or is of this
+/// build's version without a usable time.
+fn read(json: &[u8]) -> Option<Meta> {
+    let value: Value = serde_json::from_slice(json.trim_ascii_end()).ok()?;
+    let text = |key: &str| value.get(key).and_then(Value::as_str);
+    // A version past u32 is still a later one, not a broken line.
+    let version = u32::try_from(value.get("version")?.as_u64()?).unwrap_or(u32::MAX);
+    let newer = (version != VERSION).then_some(version);
+    let time = value
+        .get("time")
+        .and_then(Value::as_u64)
+        .and_then(|seconds| SystemTime::UNIX_EPOCH.checked_add(Duration::from_secs(seconds)));
+    if newer.is_none() && time.is_none() {
+        return None;
+    }
+    let path = text("path").map(PathBuf::from).filter(|p| p.is_absolute());
+    let base = text("base").filter(|hash| hash.len() == 64);
+    Some(Meta {
+        newer,
+        name: text("name").map(str::to_owned),
+        file: path.zip(base.map(str::to_owned)),
+        time,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+    use std::time::{Duration, SystemTime};
+
+    use super::{LINE_MAX, line, split};
+    use crate::board::{Access, Board, DiskStamp, load, save, write};
+    use crate::recovery::Origin;
+
+    /// Line breaks, controls, direction marks, comment and string syntax, and a surrogate pair.
+    const HOSTILE: &str =
+        "a\n\r\u{85}\u{2028}\u{2029}\u{b}\u{c}\u{7f}\u{202e}\u{feff}\u{0}\"\\ */ /* // é \u{1F600}";
+
+    fn at(seconds: u64) -> SystemTime {
+        SystemTime::UNIX_EPOCH + Duration::from_secs(seconds)
+    }
+
+    /// The stamp of an empty board saved for the purpose.
+    fn stamp() -> DiskStamp {
+        let dir = tempfile::tempdir().unwrap();
+        save(&dir.path().join("x.board"), &Board::new())
+            .unwrap()
+            .disk
+    }
+
+    fn absolute(name: &str) -> PathBuf {
+        PathBuf::from(if cfg!(windows) { r"C:\" } else { "/" }).join(name)
+    }
+
+    #[test]
+    fn a_board_without_a_file_has_nulls() {
+        assert_eq!(
+            line(&Origin::default(), at(1_798_000_000)),
+            "// placemat-recovery {\"version\":1,\"name\":null,\"path\":null,\"base\":null,\"time\":1798000000}\n"
+        );
+    }
+
+    #[test]
+    fn a_file_comes_back_with_its_hash_and_time() {
+        let (path, base) = (absolute("x.board"), stamp());
+        let text = line(&Origin::of_file(path.clone(), base.clone()), at(7));
+        let (board, meta) = split(text.as_bytes());
+        let meta = meta.unwrap();
+        assert!(board.is_empty(), "{board:?}");
+        assert_eq!(meta.newer, None);
+        assert_eq!(meta.name.as_deref(), Some("x.board"));
+        assert_eq!(meta.file, Some((path, base.sha256())));
+        assert_eq!(meta.time, Some(at(7)));
+    }
+
+    // The app may have been started with a relative name, which means nothing to a later run.
+    #[test]
+    fn a_relative_path_is_kept_as_an_absolute_one() {
+        let origin = Origin::of_file(PathBuf::from("x.board"), stamp());
+        let path = origin.path.unwrap();
+        assert!(path.is_absolute(), "{path:?}");
+        assert_eq!(path, std::env::current_dir().unwrap().join("x.board"));
+        assert_eq!(origin.name.as_deref(), Some("x.board"));
+    }
+
+    #[test]
+    fn a_hostile_name_leaves_an_ordinary_board_and_comes_back_whole() {
+        let origin = Origin {
+            name: Some(HOSTILE.to_owned()),
+            ..Origin::default()
+        };
+        let last = line(&origin, at(7));
+        assert!(
+            last.trim_end().bytes().all(|b| (b' '..=b'~').contains(&b)),
+            "{last:?}"
+        );
+        let text = write(&Board::new()).unwrap();
+        let whole = format!("{text}{last}");
+        let loaded = load(whole.as_bytes()).unwrap();
+        assert_eq!(loaded.board, Board::new());
+        assert_eq!(
+            (loaded.access, loaded.warnings),
+            (Access::ReadWrite, vec![])
+        );
+        let (board, meta) = split(whole.as_bytes());
+        assert_eq!(board, text.as_bytes());
+        assert_eq!(meta.unwrap().name.as_deref(), Some(HOSTILE));
+    }
+
+    #[test]
+    fn a_path_that_makes_the_line_too_long_is_left_out_and_so_is_such_a_name() {
+        let base = stamp();
+        let long = absolute(&"é".repeat(LINE_MAX / 6));
+        let mut origin = Origin::of_file(long, base);
+        origin.name = Some("short".to_owned());
+        let text = line(&origin, at(7));
+        let meta = split(text.as_bytes()).1.unwrap();
+        assert_eq!((meta.name.as_deref(), meta.file), (Some("short"), None));
+        origin.name = Some("n".repeat(LINE_MAX));
+        let text = line(&origin, at(7));
+        assert!(text.len() <= LINE_MAX, "{}", text.len());
+        assert_eq!(split(text.as_bytes()).1.unwrap().name, None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_path_that_is_not_unicode_is_left_out() {
+        use std::os::unix::ffi::OsStringExt as _;
+        let path = PathBuf::from(std::ffi::OsString::from_vec(b"/a\xff.board".to_vec()));
+        let text = line(&Origin::of_file(path, stamp()), at(7));
+        let meta = split(text.as_bytes()).1.unwrap();
+        assert_eq!(meta.file, None);
+        assert_eq!(meta.name.as_deref(), Some("a\u{fffd}.board"));
+    }
+
+    fn read(json: &str) -> Option<super::Meta> {
+        split(format!("board\n// placemat-recovery {json}\n").as_bytes()).1
+    }
+
+    #[test]
+    fn a_relative_path_or_a_short_hash_is_not_believed() {
+        let hash = "a".repeat(64);
+        for (path, base) in [("x.board", hash.as_str()), ("/x.board", "abc")] {
+            let json =
+                format!(r#"{{"version":1,"name":"n","path":"{path}","base":"{base}","time":1}}"#);
+            let meta = read(&json).unwrap();
+            assert_eq!((meta.name.as_deref(), meta.file), (Some("n"), None));
+        }
+    }
+
+    #[test]
+    fn a_later_version_is_newer_and_keeps_its_name() {
+        let meta = read(r#"{"version":2,"name":"n","shape":[1]}"#).unwrap();
+        assert_eq!((meta.newer, meta.name.as_deref()), (Some(2), Some("n")));
+    }
+
+    #[test]
+    fn a_broken_line_says_nothing_but_is_still_cut_off() {
+        for json in ["{", "[]", r#"{"version":1}"#, r#"{"version":1,"time":-1}"#] {
+            assert_eq!(read(json), None, "{json}");
+            let copy = format!("board\n// placemat-recovery {json}\n");
+            assert_eq!(split(copy.as_bytes()).0, b"board\n", "{json}");
+        }
+    }
+
+    #[test]
+    fn a_copy_without_the_line_is_all_board() {
+        for copy in [&b""[..], b"\n", b"board", b"board\n// mine\n", b"\xff\xfe"] {
+            assert_eq!(split(copy), (copy, None));
+        }
+    }
+}

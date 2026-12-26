@@ -5,12 +5,12 @@ use std::io::{BufRead as _, BufReader, Write as _};
 use std::net::TcpListener;
 
 use placemat_app::updates::{Offer, OtherWindows, QuitInstall, UpdateModel, install_from};
-use placemat_core::update::{Available, Claim, InstallKind, Staged, check, download};
+use placemat_core::update::{Available, Claim, InstallKind, Installed, Staged, check, download};
 
 use crate::update_quit::{BODY, Call, FakeLauncher, Others, config, signed};
 
 /// Answers each request with the body `routes` lists for its path, for as long as the test runs.
-fn serve(listener: TcpListener, routes: Vec<(&'static str, Vec<u8>)>) {
+pub fn serve(listener: TcpListener, routes: Vec<(&'static str, Vec<u8>)>) {
     std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {
             let mut reader = BufReader::new(&stream);
@@ -49,6 +49,7 @@ fn an_update_held_by_one_window_is_installed_by_the_last() {
     let cfg = config(&format!("{base}/latest.json"), &pair);
     let staging = || Some(dir.path().to_path_buf());
     let launcher = FakeLauncher::default();
+    let installed = Installed::look(&InstallKind::WindowsNsis);
 
     // The first window downloads the update and quits beside the second.
     let offer = check(&cfg).unwrap().unwrap();
@@ -59,7 +60,7 @@ fn an_update_held_by_one_window_is_installed_by_the_last() {
     let claim = Claim::new(dir.path()).unwrap();
     first.downloaded(Ok(download(&offer, &claim, |_, _| {}).unwrap()));
     let beside = Others(OtherWindows::Some);
-    let got = install_from(staging(), &cfg, &mut first, &launcher, &beside);
+    let got = install_from(staging(), &cfg, &mut first, &installed, &launcher, &beside);
     assert_eq!(got, QuitInstall::Held);
     assert!(launcher.calls.borrow().is_empty(), "something was launched");
     drop(claim);
@@ -67,7 +68,7 @@ fn an_update_held_by_one_window_is_installed_by_the_last() {
     // The second never heard of it, and is the last to quit.
     let mut last = UpdateModel::<Available, Staged>::new(InstallKind::WindowsNsis);
     let alone = Others(OtherWindows::None);
-    let got = install_from(staging(), &cfg, &mut last, &launcher, &alone);
+    let got = install_from(staging(), &cfg, &mut last, &installed, &launcher, &alone);
     assert_eq!(got, QuitInstall::Installed);
     let folder = dir.path().join("placemat-pending-99.0.0");
     let program = folder.join("placemat-update-99.0.0-setup.exe");

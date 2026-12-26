@@ -255,7 +255,8 @@ pub enum QuitInstall {
     Held,
     /// Other windows are open and the update could not be kept for them; it is offered again.
     HoldFailed(String),
-    /// An update was installed, and relaunched if asked; on Windows, its setup was started.
+    /// An update was installed, or another window had already replaced the install, which stays;
+    /// relaunched if asked. On Windows, the update's setup was started.
     Installed,
     /// The install failed with this message; nothing was launched.
     InstallFailed(String),
@@ -344,11 +345,13 @@ pub fn install_at_quit<A, S>(
 }
 
 /// [`install_at_quit`] with the real install and the handoff for the model's kind, staging in
-/// `dir`; without a `dir` nothing is left to another window.
+/// `dir`; without a `dir` nothing is left to another window. `installed` is the look taken at
+/// launch: an install replaced since then stays, and is what a restart starts.
 pub fn install_from(
     dir: Option<PathBuf>,
     cfg: &UpdateConfig,
     model: &mut UpdateModel<Available, Staged>,
+    installed: &Installed,
     launcher: &dyn Launcher,
     windows: &dyn Windows,
 ) -> QuitInstall {
@@ -358,7 +361,7 @@ pub fn install_from(
     };
     install_at_quit(
         Some(model),
-        |kind, staged| update::install(kind, staged, &Installed::look(kind)),
+        |kind, staged| update::install(kind, staged, installed),
         launcher,
         windows,
         handoff.as_ref(),

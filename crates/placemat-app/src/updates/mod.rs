@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use gpui_kit::{App, AppContext as _, BorrowAppContext as _, Global, Task};
 use placemat_core::update::{
-    self, Available, Claim, InstallKind, Os, Reason, ReleaseNotes, Staged, UpdateConfig,
+    self, Available, Claim, InstallKind, Installed, Os, Reason, ReleaseNotes, Staged, UpdateConfig,
     install_kind, staging_dir, sweep_pending, sweep_staged,
 };
 
@@ -45,13 +45,15 @@ const CHECK_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
 const _: () = assert!(!update::RELEASE_BUILD, "the pilot seam is not for release builds");
 
 /// The running updater: the notice model, the offer's release notes, the config its checks
-/// use, the staging claim from the first Install and the tick loop. It exists only when update
-/// checks are enabled.
+/// use, the staging claim from the first Install, what was installed at launch, where held
+/// updates are kept and the tick loop. It exists only when update checks are enabled.
 pub struct Updater {
     model: UpdateModel<Available, Staged>,
     notes: Notes<Available, ReleaseNotes>,
     cfg: UpdateConfig,
     claim: Option<Arc<Claim>>,
+    at_launch: Installed,
+    dir: Option<PathBuf>,
     launcher: Arc<dyn Launcher>,
     windows: Arc<dyn Windows>,
     _ticks: Task<()>,
@@ -60,6 +62,29 @@ pub struct Updater {
 impl Global for Updater {}
 
 impl Updater {
+    /// An updater showing `model`, relaunching through `launcher` and looking for other windows
+    /// through `windows`. Looks at the install now, so that quit can tell whether another window
+    /// replaced it; `dir` is where held updates are kept. Starts no checks.
+    pub fn new(
+        model: UpdateModel<Available, Staged>,
+        cfg: UpdateConfig,
+        dir: Option<PathBuf>,
+        launcher: Arc<dyn Launcher>,
+        windows: Arc<dyn Windows>,
+    ) -> Self {
+        Self {
+            at_launch: Installed::look(model.kind()),
+            model,
+            notes: Notes::new(),
+            cfg,
+            claim: None,
+            dir,
+            launcher,
+            windows,
+            _ticks: Task::ready(()),
+        }
+    }
+
     /// The notice model the main view renders.
     pub fn model(&self) -> &UpdateModel<Available, Staged> {
         &self.model
@@ -159,15 +184,9 @@ fn start(cx: &mut App, kind: InstallKind, launcher: Arc<dyn Launcher>, windows: 
         return;
     };
     // The global exists before the loop first runs, so the launch check is not skipped.
-    cx.set_global(Updater {
-        model: UpdateModel::new(kind),
-        notes: Notes::new(),
-        cfg,
-        claim: None,
-        launcher,
-        windows,
-        _ticks: Task::ready(()),
-    });
+    let dir = staging_dir(&kind).ok();
+    let model = UpdateModel::new(kind);
+    cx.set_global(Updater::new(model, cfg, dir, launcher, windows));
     // Annotated: the loop's type is `!`, and edition 2024 does not fall back to `()`.
     let ticks: Task<()> = cx.spawn(async move |cx| {
         loop {
@@ -219,12 +238,12 @@ pub fn quit(cx: &mut App) {
     }
     // The global keeps the claim, so a window starting meanwhile cannot sweep the staged file.
     let updater = cx.global_mut::<Updater>();
-    let kind = updater.model.kind();
-    let by_setup = *kind == InstallKind::WindowsNsis;
+    let by_setup = *updater.model.kind() == InstallKind::WindowsNsis;
     match install_from(
-        staging_dir(kind).ok(),
+        updater.dir.clone(),
         &updater.cfg,
         &mut updater.model,
+        &updater.at_launch,
         updater.launcher.as_ref(),
         updater.windows.as_ref(),
     ) {

@@ -123,6 +123,41 @@ test_without_appdir_the_tree_is_found_through_links() {
   done
 }
 
+# A terminal that is itself an AppImage leaves its own variables to everything it starts.
+test_another_images_variables_do_not_move_an_unpacked_tree() {
+  local sh
+  for sh in "${SHELLS[@]}"; do
+    ENVV=(APPDIR="$WORK/empty" ARGV0=terminal APPIMAGE=/opt/Terminal.AppImage)
+    run "$sh" "$LINKS/placemat" a
+    expect "$sh, foreign APPDIR and ARGV0" placemat a
+    ENVV=(ARGV0=terminal)
+    run "$sh" "$LINKS/placemat" a
+    expect "$sh, foreign ARGV0 alone" placemat a
+  done
+}
+
+test_an_unpacked_tree_goes_by_the_link_and_not_by_argv0() {
+  local sh
+  for sh in "${SHELLS[@]}"; do
+    ENVV=(ARGV0=placemat)
+    run "$sh" "$LINKS/Placemat.AppImage" a
+    expect "$sh, a link of another name with ARGV0=placemat" placemat-app a
+  done
+}
+
+test_an_unpacked_tree_passes_appdir_on_as_it_was() {
+  local sh appdir got
+  for sh in "${SHELLS[@]}"; do
+    for appdir in "$WORK/empty" ''; do
+      rm -f "$WORK/env"
+      ENVV=(APPDIR="$appdir" STUB_ENV="$WORK/env")
+      run "$sh" "$LINKS/placemat"
+      got=$(grep '^APPDIR=' "$WORK/env" 2>/dev/null) || true
+      [[ $got == "APPDIR=$appdir" ]] || fail "$sh: APPDIR='$appdir' reached the tool as '${got:-nothing}'"
+    done
+  done
+}
+
 test_arguments_arrive_as_given() {
   local sh
   local -a args=('a b' '' 'ø 漢' -x -- '*' '$HOME' $'line\nbreak' "'\"q" ' lead' 'trail ' '%f' '$(id)' --appimage-offset)
@@ -160,9 +195,10 @@ test_the_environment_arrives_unchanged() {
 
 test_a_tree_without_the_tool_exits_127() {
   local sh
+  install -m 755 "$APPRUN" "$WORK/empty/AppRun"
   for sh in "${SHELLS[@]}"; do
     ENVV=(APPDIR="$WORK/empty" ARGV0=placemat)
-    run "$sh" "$APPDIR_FAKE/AppRun"
+    run "$sh" "$WORK/empty/AppRun"
     [[ $RC == 127 ]] || fail "$sh: a missing command line exited $RC, want 127"
     [[ ! -s $WORK/out ]] || fail "$sh: a missing command line printed: $(cat "$WORK/out")"
   done

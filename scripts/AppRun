@@ -3,15 +3,19 @@
 # `placemat` (a symlink to the AppImage), the app otherwise. The working directory and the
 # environment are left exactly as the caller had them.
 
-# The runtime sets APPDIR; an unpacked tree called directly has only $0 to go by.
-if [ -z "${APPDIR:-}" ]; then
+# The runtime starts exactly $APPDIR/AppRun and copies the caller's argv[0] into ARGV0. Called
+# any other way this is an unpacked tree, and both may be left over from another AppImage.
+# APPDIR is never assigned: exported, it would pair this tree with that image's APPIMAGE.
+if [ -n "${APPDIR:-}" ] && [ "$0" = "$APPDIR/AppRun" ]; then
+  tree=$APPDIR
+  name=${ARGV0:-$0}
+else
   self=$(readlink -f -- "$0") || exit 127
-  APPDIR=${self%/*}
+  tree=${self%/*}
+  name=$0
 fi
 
-# The runtime copies the caller's argv[0] into ARGV0, since $0 is always this script's path.
-name=${ARGV0:-$0}
 case ${name##*/} in
-  placemat) exec "$APPDIR/usr/bin/placemat" "$@" ;;
-  *) exec "$APPDIR/usr/bin/placemat-app" "$@" ;;
+  placemat) exec "$tree/usr/bin/placemat" "$@" ;;
+  *) exec "$tree/usr/bin/placemat-app" "$@" ;;
 esac

@@ -37,8 +37,6 @@ Three things differ from a `placemat` installed from the `.deb` or from source:
       ./placemat_x86_64.AppImage --appimage-extract
       ln -s "$PWD/squashfs-root/AppRun" ~/.local/bin/placemat
 
-  An unpacked entry point believes `APPDIR` and `ARGV0` when they are set, and a terminal that is itself an AppImage sets them for everything it starts. Run it there with `env -u APPDIR -u ARGV0 placemat`.
-
 ## Build and run
 
 You need Rust 1.101 or newer, a C compiler, and on Linux the system libraries listed in [CONTRIBUTING.md](CONTRIBUTING.md#requirements). From a checkout:

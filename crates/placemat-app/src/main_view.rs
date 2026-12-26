@@ -399,7 +399,12 @@ impl MainView {
             Then::Close => window.remove_window(),
             // Quitting skips every window's close check, so it only ever runs past the guard.
             Then::Quit => cx.quit(),
-            Then::Restart => updates::restart_now(cx, None),
+            Then::Restart => {
+                // Read only now, so a board saved on the way out reopens from its new file.
+                let board = self.file.as_ref().map(|f| f.path.as_path());
+                let reopen = board.and_then(|path| std::path::absolute(path).ok());
+                updates::restart_now(cx, reopen);
+            }
         }
     }
 

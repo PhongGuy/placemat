@@ -8,14 +8,16 @@ use super::InstallError;
 
 /// Extracts the `.app` tarball at `archive` beside `bundle` and swaps it in under the bundle's
 /// own name. The archive must be a regular file in `bundle`'s directory. The work directory and
-/// aside copy carry the owner's `nonce`, so concurrent copies never share them; a later copy's
-/// swap still replaces the bundle an earlier one installed (last wins). Any failure leaves
-/// `bundle` as it was; the work directory and the archive are always removed.
+/// aside copy carry the owner's `nonce`, so concurrent copies never share them. `replaced` is
+/// asked once the update is unpacked: when another copy updated `bundle` meanwhile, that bundle
+/// stays and this is no error. Any failure leaves `bundle` as it was; the work directory and
+/// the archive are always removed.
 pub(crate) fn install_bundle(
     archive: &Path,
     nonce: &str,
     version: &str,
     bundle: &Path,
+    replaced: impl FnOnce() -> bool,
 ) -> Result<(), InstallError> {
     let parent = bundle.parent().filter(|d| !d.as_os_str().is_empty());
     let beside = parent.is_some() && archive.parent() == parent && archive != bundle;
@@ -32,9 +34,12 @@ pub(crate) fn install_bundle(
     };
     let Staging { work, aside } = staging_paths(parent, nonce, version);
     let result = extract_bundle(archive, &work, bundle).and_then(|new| {
+        if replaced() {
+            return Ok(());
+        }
         settle_aside(false, bundle, &aside);
-        // Copies racing here resolve last-wins: while another copy holds the bundle aside, the
-        // first rename fails with nothing moved, so the loser has nothing to roll back.
+        // Copies that both got past the question resolve last-wins: while another copy holds the
+        // bundle aside, the first rename fails with nothing moved, so there is nothing to undo.
         swap_dirs(&new, bundle, &aside)
     });
     settle_aside(result.is_ok(), bundle, &aside);
@@ -253,8 +258,7 @@ pub(crate) fn failed(path: &Path, target: &Path, e: std::io::Error) -> InstallEr
 #[cfg(unix)]
 mod tests {
     use super::{
-        allow_owner_write, extract_bundle, install_bundle, remove_tree, settle_aside,
-        staging_paths, swap_dirs,
+        allow_owner_write, extract_bundle, remove_tree, settle_aside, staging_paths, swap_dirs,
     };
     use crate::update::InstallError;
     use std::fs::Permissions;
@@ -264,6 +268,11 @@ mod tests {
 
     const V: &str = "99.0.0";
     const N: &str = "0123456789abcdef";
+
+    // Nothing else updates the bundle in these tests.
+    fn install_bundle(a: &Path, nonce: &str, v: &str, bundle: &Path) -> Result<(), InstallError> {
+        super::install_bundle(a, nonce, v, bundle, || false)
+    }
 
     #[derive(Clone, Copy)]
     enum E<'a> {
@@ -412,6 +421,19 @@ mod tests {
         assert_eq!(mode(&bundle.join("Contents/MacOS/placemat")), 0o755);
         let link = std::fs::read_link(bundle.join("Contents/Versions/Current")).unwrap();
         assert_eq!(link, PathBuf::from("A"));
+        assert_eq!(leftovers(dir.path()), ["Placemat.app"]);
+    }
+
+    // Unpacking takes seconds, so asking before it would miss an update that lands meanwhile.
+    #[test]
+    fn bundle_is_asked_about_only_once_the_update_is_unpacked() {
+        let dir = tempfile::tempdir().unwrap();
+        let bundle = bundle_in(dir.path());
+        let archive = archive_in(dir.path(), &good("Placemat.app"));
+        let new = staging_paths(dir.path(), N, V).work.join("Placemat.app");
+        let got = super::install_bundle(&archive, N, V, &bundle, || new.exists());
+        assert_eq!(got, Ok(()));
+        assert_eq!(exe(&bundle), b"old exe");
         assert_eq!(leftovers(dir.path()), ["Placemat.app"]);
     }
 

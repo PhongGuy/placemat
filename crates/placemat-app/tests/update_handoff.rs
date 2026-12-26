@@ -3,14 +3,17 @@
 use std::ffi::OsString;
 use std::io::{BufRead as _, BufReader, Write as _};
 use std::net::TcpListener;
+use std::path::Path;
 
-use placemat_app::updates::{Offer, OtherWindows, QuitInstall, UpdateModel, install_from};
-use placemat_core::update::{Available, Claim, InstallKind, Staged, check, download};
+use placemat_app::updates::{Offer, OtherWindows, QuitBy, QuitInstall, UpdateModel, install_from};
+use placemat_core::update::{
+    Available, Claim, InstallKind, Installed, Staged, UpdateConfig, check, download,
+};
 
 use crate::update_quit::{BODY, Call, FakeLauncher, Others, config, signed};
 
 /// Answers each request with the body `routes` lists for its path, for as long as the test runs.
-fn serve(listener: TcpListener, routes: Vec<(&'static str, Vec<u8>)>) {
+pub fn serve(listener: TcpListener, routes: Vec<(&'static str, Vec<u8>)>) {
     std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {
             let mut reader = BufReader::new(&stream);
@@ -33,9 +36,22 @@ fn serve(listener: TcpListener, routes: Vec<(&'static str, Vec<u8>)>) {
     });
 }
 
+/// A window on Windows with 99.0.0 of the feed `cfg` reads downloaded into `dir`, and the claim to
+/// hold until its quit.
+fn downloaded(dir: &Path, cfg: &UpdateConfig) -> (UpdateModel<Available, Staged>, Claim) {
+    let offer = check(cfg).unwrap().unwrap();
+    let mut model = UpdateModel::new(InstallKind::WindowsNsis);
+    let offer = Offer::new(offer.version().to_owned(), offer.format(), offer);
+    model.checked(Ok(Some(offer)));
+    let offer = model.start_download().unwrap();
+    let claim = Claim::new(dir).unwrap();
+    model.downloaded(Ok(download(&offer, &claim, |_, _| {}).unwrap()));
+    (model, claim)
+}
+
+// The first window leaves it beside the second or, alone, because the session ended.
 #[test]
-fn an_update_held_by_one_window_is_installed_by_the_last() {
-    let dir = tempfile::tempdir().unwrap();
+fn an_update_one_window_leaves_is_installed_by_the_next_to_quit_alone() {
     let pair = minisign::KeyPair::generate_unencrypted_keypair().unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
@@ -47,31 +63,40 @@ fn an_update_held_by_one_window_is_installed_by_the_last() {
     ];
     serve(listener, routes);
     let cfg = config(&format!("{base}/latest.json"), &pair);
-    let staging = || Some(dir.path().to_path_buf());
-    let launcher = FakeLauncher::default();
+    let looked = Installed::look(&InstallKind::WindowsNsis);
+    for (by, others, left) in [
+        (QuitBy::App, OtherWindows::Some, QuitInstall::Held),
+        (QuitBy::System, OtherWindows::None, QuitInstall::Kept),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let launcher = FakeLauncher::default();
+        let quit = |by, model: &mut _, others| {
+            let staging = Some(dir.path().to_path_buf());
+            install_from(
+                by,
+                staging,
+                &cfg,
+                model,
+                &looked,
+                &launcher,
+                &Others(others),
+            )
+        };
+        let (mut first, claim) = downloaded(dir.path(), &cfg);
+        assert_eq!(quit(by, &mut first, others), left);
+        assert!(launcher.calls.borrow().is_empty(), "something was launched");
+        drop(claim);
 
-    // The first window downloads the update and quits beside the second.
-    let offer = check(&cfg).unwrap().unwrap();
-    let mut first = UpdateModel::<Available, Staged>::new(InstallKind::WindowsNsis);
-    let offer = Offer::new(offer.version().to_owned(), offer.format(), offer);
-    first.checked(Ok(Some(offer)));
-    let offer = first.start_download().unwrap();
-    let claim = Claim::new(dir.path()).unwrap();
-    first.downloaded(Ok(download(&offer, &claim, |_, _| {}).unwrap()));
-    let beside = Others(OtherWindows::Some);
-    let got = install_from(staging(), &cfg, &mut first, &launcher, &beside);
-    assert_eq!(got, QuitInstall::Held);
-    assert!(launcher.calls.borrow().is_empty(), "something was launched");
-    drop(claim);
-
-    // The second never heard of it, and is the last to quit.
-    let mut last = UpdateModel::<Available, Staged>::new(InstallKind::WindowsNsis);
-    let alone = Others(OtherWindows::None);
-    let got = install_from(staging(), &cfg, &mut last, &launcher, &alone);
-    assert_eq!(got, QuitInstall::Installed);
-    let folder = dir.path().join("placemat-pending-99.0.0");
-    let program = folder.join("placemat-update-99.0.0-setup.exe");
-    assert_eq!(std::fs::read(&program).unwrap(), BODY);
-    let calls = [Call::Installer(program, vec![OsString::from("/P")])];
-    assert_eq!(*launcher.calls.borrow(), calls);
+        // The next window never heard of it. A session end leaves it where it is.
+        let mut next = UpdateModel::<Available, Staged>::new(InstallKind::WindowsNsis);
+        let got = quit(QuitBy::System, &mut next, OtherWindows::None);
+        assert_eq!(got, QuitInstall::Nothing);
+        let got = quit(QuitBy::App, &mut next, OtherWindows::None);
+        assert_eq!(got, QuitInstall::Installed);
+        let folder = dir.path().join("placemat-pending-99.0.0");
+        let program = folder.join("placemat-update-99.0.0-setup.exe");
+        assert_eq!(std::fs::read(&program).unwrap(), BODY);
+        let calls = [Call::Installer(program, vec![OsString::from("/P")])];
+        assert_eq!(*launcher.calls.borrow(), calls);
+    }
 }

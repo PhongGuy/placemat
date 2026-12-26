@@ -25,6 +25,7 @@ mod refusals;
 mod repaint;
 mod text_edit;
 mod text_session;
+mod update_at_quit;
 mod update_handoff;
 mod update_launch;
 mod update_model;

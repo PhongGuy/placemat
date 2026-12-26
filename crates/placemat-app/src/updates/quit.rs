@@ -7,10 +7,11 @@ use std::time::Duration;
 
 use placemat_core::launch::REOPEN_VAR;
 use placemat_core::update::{
-    self, Available, InstallError, InstallKind, Os, Relaunch, Staged, UpdateConfig,
+    self, Available, InstallError, InstallKind, Installed, Os, Relaunch, Staged, UpdateConfig,
 };
 
 use super::model::UpdateModel;
+use super::quit_by::QuitBy;
 use super::windows::{OtherWindows, Windows};
 
 /// Starts the processes that follow an install; tests pass a fake.
@@ -253,9 +254,13 @@ pub enum QuitInstall {
     Nothing,
     /// Other windows are open, so nothing was installed or started and the update is left to them.
     Held,
-    /// Other windows are open and the update could not be kept for them; it is offered again.
+    /// The system ended the app, so nothing was started and the update waits for a later quit.
+    Kept,
+    /// The update could not be kept for the other windows, or for the next quit when the system
+    /// ended the app; it is offered again.
     HoldFailed(String),
-    /// An update was installed, and relaunched if asked; on Windows, its setup was started.
+    /// An update was installed, or another window had already replaced the install, which stays;
+    /// relaunched if asked. On Windows, the update's setup was started.
     Installed,
     /// The install failed with this message; nothing was launched.
     InstallFailed(String),
@@ -343,12 +348,32 @@ pub fn install_at_quit<A, S>(
     outcome
 }
 
+/// Leaves this window's staged update through `handoff` for a later quit, and starts nothing.
+/// `Nothing` without one, `Kept`, or `HoldFailed` with the reason.
+pub fn keep_for_later<A, S>(
+    model: &mut UpdateModel<A, S>,
+    handoff: &dyn Handoff<S>,
+) -> QuitInstall {
+    // A restart asked for earlier is dropped with its board: the session's end is not that restart.
+    let Some(armed) = model.take_armed() else {
+        return QuitInstall::Nothing;
+    };
+    match handoff.hold(armed.staged) {
+        Ok(()) => QuitInstall::Kept,
+        Err(e) => QuitInstall::HoldFailed(e.to_string()),
+    }
+}
+
 /// [`install_at_quit`] with the real install and the handoff for the model's kind, staging in
-/// `dir`; without a `dir` nothing is left to another window.
+/// `dir`; without a `dir` nothing is left to another window. `installed` is the look taken at
+/// launch: an install replaced since then stays, and is what a restart starts. On Windows a quit
+/// `by` the system starts nothing and goes to [`keep_for_later`].
 pub fn install_from(
+    by: QuitBy,
     dir: Option<PathBuf>,
     cfg: &UpdateConfig,
     model: &mut UpdateModel<Available, Staged>,
+    installed: &Installed,
     launcher: &dyn Launcher,
     windows: &dyn Windows,
 ) -> QuitInstall {
@@ -356,9 +381,13 @@ pub fn install_from(
         Some(dir) => handoff_for(model.kind(), dir, cfg),
         None => Box::new(NoHandoff),
     };
+    // The end of the session may stop a setup started now halfway through the install.
+    if by == QuitBy::System && *model.kind() == InstallKind::WindowsNsis {
+        return keep_for_later(model, handoff.as_ref());
+    }
     install_at_quit(
         Some(model),
-        update::install,
+        |kind, staged| update::install(kind, staged, installed),
         launcher,
         windows,
         handoff.as_ref(),

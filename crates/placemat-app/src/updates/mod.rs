@@ -5,6 +5,7 @@ mod dialog;
 mod model;
 mod notes;
 mod quit;
+mod quit_by;
 mod text;
 mod windows;
 
@@ -14,7 +15,7 @@ use std::time::Duration;
 
 use gpui_kit::{App, AppContext as _, BorrowAppContext as _, Global, Task};
 use placemat_core::update::{
-    self, Available, Claim, InstallKind, Os, Reason, ReleaseNotes, Staged, UpdateConfig,
+    self, Available, Claim, InstallKind, Installed, Os, Reason, ReleaseNotes, Staged, UpdateConfig,
     install_kind, staging_dir, sweep_pending, sweep_staged,
 };
 
@@ -25,8 +26,10 @@ pub use model::{Armed, Failed, Notice, Offer, UpdateModel};
 pub use notes::{Notes, NotesView};
 pub use quit::{
     Handoff, Launcher, NoHandoff, QuitInstall, StagedHandoff, SystemLauncher, ask_restart,
-    handoff_for, install_at_quit, install_from, installer_command, relaunch_command,
+    handoff_for, install_at_quit, install_from, installer_command, keep_for_later,
+    relaunch_command,
 };
+pub use quit_by::{QuitBy, mark_quit, quit_app, quit_by};
 pub use text::{
     GroupLines, NotesBody, NoticeButton, ReleaseLines, notes_body, notice_buttons, notice_text,
     release_id,
@@ -45,13 +48,15 @@ const CHECK_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
 const _: () = assert!(!update::RELEASE_BUILD, "the pilot seam is not for release builds");
 
 /// The running updater: the notice model, the offer's release notes, the config its checks
-/// use, the staging claim from the first Install and the tick loop. It exists only when update
-/// checks are enabled.
+/// use, the staging claim from the first Install, what was installed at launch, where
+/// updates are staged and held, and the tick loop. It exists only when update checks are enabled.
 pub struct Updater {
     model: UpdateModel<Available, Staged>,
     notes: Notes<Available, ReleaseNotes>,
     cfg: UpdateConfig,
     claim: Option<Arc<Claim>>,
+    at_launch: Installed,
+    dir: Option<PathBuf>,
     launcher: Arc<dyn Launcher>,
     windows: Arc<dyn Windows>,
     _ticks: Task<()>,
@@ -60,6 +65,29 @@ pub struct Updater {
 impl Global for Updater {}
 
 impl Updater {
+    /// An updater showing `model`, relaunching through `launcher` and looking for other windows
+    /// through `windows`. Looks at the install now, so that quit can tell whether another window
+    /// replaced it; `dir` is where updates are staged and held. Starts no checks.
+    pub fn new(
+        model: UpdateModel<Available, Staged>,
+        cfg: UpdateConfig,
+        dir: Option<PathBuf>,
+        launcher: Arc<dyn Launcher>,
+        windows: Arc<dyn Windows>,
+    ) -> Self {
+        Self {
+            at_launch: Installed::look(model.kind()),
+            model,
+            notes: Notes::new(),
+            cfg,
+            claim: None,
+            dir,
+            launcher,
+            windows,
+            _ticks: Task::ready(()),
+        }
+    }
+
     /// The notice model the main view renders.
     pub fn model(&self) -> &UpdateModel<Available, Staged> {
         &self.model
@@ -112,17 +140,17 @@ pub fn sweep_in(dir: &Path, kind: &InstallKind) {
 }
 
 /// The claim this process stages under: the one in `slot` if an earlier Install took it,
-/// else a new claim on `staging_dir(kind)`, stored in `slot`. Errors (an install the updater
-/// does not own, a directory where the lock file cannot be created) leave `slot` empty.
+/// else a new claim on `dir`, stored in `slot`. Errors (no `dir`, as for an install the updater
+/// does not own, or one where the lock file cannot be created) leave `slot` empty.
 pub fn staging_claim(
     slot: &mut Option<Arc<Claim>>,
-    kind: &InstallKind,
+    dir: Option<&Path>,
 ) -> Result<Arc<Claim>, String> {
     if let Some(claim) = slot {
         return Ok(Arc::clone(claim));
     }
-    let dir = staging_dir(kind).map_err(|e| e.to_string())?;
-    let claim = Arc::new(Claim::new(&dir).map_err(|e| e.to_string())?);
+    let dir = dir.ok_or("this install has no folder to stage an update in")?;
+    let claim = Arc::new(Claim::new(dir).map_err(|e| e.to_string())?);
     *slot = Some(Arc::clone(&claim));
     Ok(claim)
 }
@@ -159,15 +187,9 @@ fn start(cx: &mut App, kind: InstallKind, launcher: Arc<dyn Launcher>, windows: 
         return;
     };
     // The global exists before the loop first runs, so the launch check is not skipped.
-    cx.set_global(Updater {
-        model: UpdateModel::new(kind),
-        notes: Notes::new(),
-        cfg,
-        claim: None,
-        launcher,
-        windows,
-        _ticks: Task::ready(()),
-    });
+    let dir = staging_dir(&kind).ok();
+    let model = UpdateModel::new(kind);
+    cx.set_global(Updater::new(model, cfg, dir, launcher, windows));
     // Annotated: the loop's type is `!`, and edition 2024 does not fall back to `()`.
     let ticks: Task<()> = cx.spawn(async move |cx| {
         loop {
@@ -212,19 +234,22 @@ fn start(cx: &mut App, kind: InstallKind, launcher: Arc<dyn Launcher>, windows: 
 
 /// Installs a staged update, or on Windows one another window left, synchronously, relaunching
 /// when asked; nothing without the global. While other windows are open it installs nothing and
-/// on Windows keeps the update for them. Runs from the quit hook's body.
+/// on Windows keeps the update for them. On Windows a quit the app did not ask for starts no
+/// setup and keeps the update for the next one. Runs from the quit hook's body.
 pub fn quit(cx: &mut App) {
     if !cx.has_global::<Updater>() {
         return;
     }
+    let by = quit_by(cx);
     // The global keeps the claim, so a window starting meanwhile cannot sweep the staged file.
     let updater = cx.global_mut::<Updater>();
-    let kind = updater.model.kind();
-    let by_setup = *kind == InstallKind::WindowsNsis;
+    let by_setup = *updater.model.kind() == InstallKind::WindowsNsis;
     match install_from(
-        staging_dir(kind).ok(),
+        by,
+        updater.dir.clone(),
         &updater.cfg,
         &mut updater.model,
+        &updater.at_launch,
         updater.launcher.as_ref(),
         updater.windows.as_ref(),
     ) {
@@ -232,6 +257,12 @@ pub fn quit(cx: &mut App) {
         QuitInstall::Held => console::err(format_args!(
             "placemat: the update waits for the other windows"
         )),
+        QuitInstall::Kept => {
+            console::err(format_args!("placemat: the update waits for the next quit"))
+        }
+        QuitInstall::HoldFailed(e) if by_setup && by == QuitBy::System => console::err(
+            format_args!("placemat: could not keep the update for the next quit: {e}"),
+        ),
         QuitInstall::HoldFailed(e) => console::err(format_args!(
             "placemat: could not keep the update for the other windows: {e}"
         )),
@@ -257,7 +288,7 @@ pub fn start_install(cx: &mut App) {
     // download leaves no lock file behind.
     let started = cx.update_global::<Updater, _>(|u, _| {
         let payload = u.model.start_download()?;
-        Some((payload, staging_claim(&mut u.claim, u.model.kind())))
+        Some((payload, staging_claim(&mut u.claim, u.dir.as_deref())))
     });
     let Some((payload, claim)) = started else {
         return;
@@ -328,7 +359,7 @@ pub fn may_restart(cx: &mut App) -> bool {
 pub fn restart_now(cx: &mut App, reopen: Option<PathBuf>) {
     // Looks again, since a window may have opened while the unsaved-changes question was up.
     if with_windows(cx, |model, windows| ask_restart(model, windows, reopen)) {
-        cx.quit();
+        quit_app(cx);
     }
 }
 

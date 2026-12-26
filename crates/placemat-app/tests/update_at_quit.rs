@@ -1,0 +1,302 @@
+//! The updater through GPUI's own quit: who ended the app, and what that quit installs.
+
+use std::ffi::OsString;
+use std::net::TcpListener;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use gpui_kit::{
+    Context, Empty, IntoElement, Modifiers, MouseButton, Render, TestAppContext, VisualTestContext,
+    Window, point, px,
+};
+use placemat_app::updates::{
+    self, Launcher, Offer, OtherWindows, QuitBy, UpdateModel, Updater, quit_by,
+};
+use placemat_core::update::{Available, Claim, InstallKind, Staged, UpdateConfig, check, download};
+
+use crate::ready;
+use crate::update_handoff::serve;
+use crate::update_launch::lock_files;
+use crate::update_quit::{BODY, Others, config_for, signed_for};
+
+/// What was started: the program, its arguments and the board it was given.
+type Start = (PathBuf, Vec<OsString>, Option<PathBuf>);
+
+#[derive(Default)]
+struct Starts(Mutex<Vec<Start>>);
+
+impl Starts {
+    fn add(&self, path: &Path, args: &[OsString], reopen: Option<&Path>) -> std::io::Result<()> {
+        let start = (path.into(), args.to_vec(), reopen.map(Into::into));
+        self.0.lock().unwrap().push(start);
+        Ok(())
+    }
+
+    fn all(&self) -> Vec<Start> {
+        self.0.lock().unwrap().clone()
+    }
+}
+
+impl Launcher for Starts {
+    fn restart(&self, path: &Path, reopen: Option<&Path>) -> std::io::Result<()> {
+        self.add(path, &[], reopen)
+    }
+
+    fn start_installer(
+        &self,
+        program: &Path,
+        args: &[OsString],
+        reopen: Option<&Path>,
+    ) -> std::io::Result<()> {
+        self.add(program, args, reopen)
+    }
+}
+
+/// The notice of an install of `kind` offering the 99.0.0 of a local feed, and that feed's config.
+fn offered(kind: InstallKind) -> (UpdateModel<Available, Staged>, UpdateConfig) {
+    let (target, format) = if kind == InstallKind::WindowsNsis {
+        ("app-windows-x86_64", "nsis")
+    } else {
+        ("app-linux-x86_64", "appimage")
+    };
+    let pair = minisign::KeyPair::generate_unencrypted_keypair().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let url = format!("{base}/artifact");
+    let (manifest, signature) = signed_for(target, format, "99.0.0", &url, &pair);
+    let routes = vec![
+        ("/latest.json", manifest),
+        ("/latest.json.sig", signature),
+        ("/artifact", BODY.to_vec()),
+    ];
+    serve(listener, routes);
+    let cfg = config_for(target, &format!("{base}/latest.json"), &pair);
+
+    let mut model = UpdateModel::<Available, Staged>::new(kind);
+    let offer = check(&cfg).unwrap().unwrap();
+    let offer = Offer::new(offer.version().to_owned(), offer.format(), offer);
+    model.checked(Ok(Some(offer)));
+    (model, cfg)
+}
+
+/// Starts an updater showing `model` as the app does, keeping held updates in `dir`. Returns what
+/// it starts.
+fn updater(
+    model: UpdateModel<Available, Staged>,
+    cfg: UpdateConfig,
+    dir: &Path,
+    cx: &mut TestAppContext,
+) -> Arc<Starts> {
+    let starts = Arc::new(Starts::default());
+    let alone = Arc::new(Others(OtherWindows::None));
+    let launcher = Arc::<Starts>::clone(&starts);
+    let updater = Updater::new(model, cfg, Some(dir.into()), launcher, alone);
+    cx.update(|cx| {
+        cx.set_global(updater);
+        placemat_app::app::on_quit(cx);
+    });
+    starts
+}
+
+/// An [`updater`] for `kind` with 99.0.0 downloaded into `dir`. Returns what it starts, and the
+/// claim to hold until the quit.
+fn downloaded(kind: InstallKind, dir: &Path, cx: &mut TestAppContext) -> (Arc<Starts>, Claim) {
+    let (mut model, cfg) = offered(kind);
+    let offer = model.start_download().unwrap();
+    let claim = Claim::new(dir).unwrap();
+    model.downloaded(Ok(download(&offer, &claim, |_, _| {}).unwrap()));
+    (updater(model, cfg, dir, cx), claim)
+}
+
+struct Blank;
+
+impl Render for Blank {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        Empty
+    }
+}
+
+/// The app's own window with no board in it, once it is open.
+fn main_window(cx: &mut TestAppContext) -> VisualTestContext {
+    let opening = cx.update(|cx| {
+        placemat_app::theme::init_kit(cx);
+        placemat_app::theme::install(cx);
+        placemat_app::viewer::init(cx);
+        placemat_app::app::on_quit(cx);
+        placemat_app::app::start(cx, None)
+    });
+    cx.run_until_parked();
+    let window = ready(opening).unwrap();
+    let window = VisualTestContext::from_window(window, cx);
+    window.run_until_parked();
+    window
+}
+
+#[gpui_kit::test]
+fn a_quit_nobody_asked_for_is_the_systems(cx: &mut TestAppContext) {
+    main_window(cx);
+    assert_eq!(cx.read(quit_by), QuitBy::System);
+    // GPUI runs this very call when the session ends, and drops the windows without closing them.
+    cx.quit();
+    assert_eq!(cx.read(quit_by), QuitBy::System);
+}
+
+#[gpui_kit::test]
+fn the_quit_command_is_the_apps(cx: &mut TestAppContext) {
+    let mut window = main_window(cx);
+    window.simulate_keystrokes("secondary-q");
+    assert_eq!(cx.read(quit_by), QuitBy::App);
+}
+
+#[gpui_kit::test]
+fn a_quit_cancelled_at_the_save_prompt_leaves_no_mark(cx: &mut TestAppContext) {
+    let mut window = main_window(cx);
+    // A new board with one rectangle on it is unsaved, so quitting asks first.
+    window.simulate_keystrokes("secondary-n r");
+    let (from, to) = (point(px(300.), px(300.)), point(px(420.), px(380.)));
+    window.simulate_mouse_down(from, MouseButton::Left, Modifiers::default());
+    window.simulate_mouse_move(to, MouseButton::Left, Modifiers::default());
+    window.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
+    window.simulate_keystrokes("secondary-q");
+    assert!(
+        cx.has_pending_prompt(),
+        "an unsaved board asks before the quit"
+    );
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    assert!(!cx.has_pending_prompt());
+    assert_eq!(cx.read(quit_by), QuitBy::System);
+}
+
+#[gpui_kit::test]
+fn closing_the_window_is_the_apps(cx: &mut TestAppContext) {
+    let mut window = main_window(cx);
+    assert!(window.simulate_close(), "a window with no board may close");
+    window.update(|window, _| window.remove_window());
+    assert_eq!(cx.read(quit_by), QuitBy::App);
+}
+
+#[gpui_kit::test]
+fn only_closing_the_last_window_is_a_quit(cx: &mut TestAppContext) {
+    cx.update(placemat_app::app::on_quit);
+    let first = cx.add_window(|_, _| Blank);
+    let last = cx.add_window(|_, _| Blank);
+    first
+        .update(cx, |_, window, _| window.remove_window())
+        .unwrap();
+    assert_eq!(cx.read(quit_by), QuitBy::System);
+    last.update(cx, |_, window, _| window.remove_window())
+        .unwrap();
+    assert_eq!(cx.read(quit_by), QuitBy::App);
+}
+
+#[gpui_kit::test]
+fn a_restart_with_nothing_to_install_is_no_quit(cx: &mut TestAppContext) {
+    cx.update(|cx| updates::restart_now(cx, None));
+    assert_eq!(cx.read(quit_by), QuitBy::System);
+}
+
+#[gpui_kit::test]
+fn install_stages_in_the_updaters_own_folder(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (model, cfg) = offered(InstallKind::WindowsNsis);
+    updater(model, cfg, dir.path(), cx);
+    cx.update(updates::start_install);
+    assert_eq!(
+        lock_files(dir.path()),
+        1,
+        "the claim went to another folder"
+    );
+}
+
+/// Where a held 99.0.0 waits in `dir`.
+fn pending(dir: &Path) -> PathBuf {
+    dir.join("placemat-pending-99.0.0")
+}
+
+#[gpui_kit::test]
+fn on_windows_a_session_end_keeps_the_update_and_starts_no_setup(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (starts, _claim) = downloaded(InstallKind::WindowsNsis, dir.path(), cx);
+    cx.quit();
+    assert_eq!(starts.all(), []);
+    let kept = std::fs::read(pending(dir.path()).join("artifact.exe"));
+    assert_eq!(kept.unwrap(), BODY);
+}
+
+#[gpui_kit::test]
+fn on_windows_the_apps_own_quit_starts_the_setup(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (starts, _claim) = downloaded(InstallKind::WindowsNsis, dir.path(), cx);
+    cx.update(updates::quit_app);
+    cx.quit();
+    let setup = dir.path().join("placemat-update-99.0.0-setup.exe");
+    assert_eq!(starts.all(), [(setup, vec!["/P".into()], None)]);
+}
+
+#[gpui_kit::test]
+fn on_windows_restart_now_starts_the_setup_with_the_board(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (starts, _claim) = downloaded(InstallKind::WindowsNsis, dir.path(), cx);
+    let board = dir.path().join("a.board");
+    cx.update(|cx| updates::restart_now(cx, Some(board.clone())));
+    assert_eq!(cx.read(quit_by), QuitBy::App);
+    cx.quit();
+    let setup = dir.path().join("placemat-update-99.0.0-setup.exe");
+    let args = vec!["/P".into(), "/R".into()];
+    assert_eq!(starts.all(), [(setup, args, Some(board))]);
+}
+
+#[cfg(unix)]
+mod appimage {
+    use super::*;
+
+    const NEWER: &[u8] = b"what another window installed";
+
+    fn appimage(dir: &Path) -> (PathBuf, InstallKind) {
+        let target = dir.join("Placemat.AppImage");
+        std::fs::write(&target, b"old").unwrap();
+        (target.clone(), InstallKind::AppImage(target))
+    }
+
+    /// Replaces `target` as another window's update does.
+    fn update_elsewhere(target: &Path) {
+        let new = target.with_extension("new");
+        std::fs::write(&new, NEWER).unwrap();
+        std::fs::rename(&new, target).unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn a_quit_updates_an_install_nobody_replaced(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (target, kind) = appimage(dir.path());
+        let (starts, _claim) = downloaded(kind, dir.path(), cx);
+        cx.quit();
+        assert_eq!(std::fs::read(&target).unwrap(), BODY);
+        assert_eq!(starts.all(), []);
+    }
+
+    #[gpui_kit::test]
+    fn a_quit_leaves_what_another_window_installed(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (target, kind) = appimage(dir.path());
+        let (starts, _claim) = downloaded(kind, dir.path(), cx);
+        update_elsewhere(&target);
+        cx.quit();
+        assert_eq!(std::fs::read(&target).unwrap(), NEWER);
+        assert_eq!(starts.all(), []);
+    }
+
+    #[gpui_kit::test]
+    fn restart_now_starts_what_another_window_installed_with_the_board(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (target, kind) = appimage(dir.path());
+        let (starts, _claim) = downloaded(kind, dir.path(), cx);
+        update_elsewhere(&target);
+        let board = dir.path().join("a.board");
+        cx.update(|cx| updates::restart_now(cx, Some(board.clone())));
+        cx.quit();
+        assert_eq!(std::fs::read(&target).unwrap(), NEWER);
+        assert_eq!(starts.all(), [(target, vec![], Some(board))]);
+    }
+}

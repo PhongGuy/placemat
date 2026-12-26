@@ -205,3 +205,52 @@ fn a_copy_too_large_to_read_is_offered_and_can_still_be_newer() {
         assert_eq!((all[0].name(), all[0].is_newer()), (None, newer));
     }
 }
+
+/// Runs `act` with the mode of `path` set to `mode`, then puts the one before it back.
+#[cfg(unix)]
+fn with_mode<T>(path: &Path, mode: u32, act: impl FnOnce() -> T) -> T {
+    use std::os::unix::fs::PermissionsExt as _;
+    let before = fs::metadata(path).unwrap().permissions();
+    fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    let result = act();
+    fs::set_permissions(path, before).unwrap();
+    result
+}
+
+// Left out without a word, the work in it would seem lost.
+#[cfg(unix)]
+#[test]
+fn a_lock_file_that_cannot_be_opened_is_an_error_and_every_entry_stays() {
+    let dir = tempfile::tempdir().unwrap();
+    // The good one comes first, so its lock is already taken when the scan fails.
+    let (good, bad) = ("0".repeat(16), "1".repeat(16));
+    for (nonce, time) in [(&good, 1), (&bad, 2)] {
+        put(dir.path(), &format!("{nonce}.board"), &text(nonce, time));
+        put(dir.path(), &format!("{nonce}.lock"), "");
+    }
+    let before = names(dir.path());
+    let lock = dir.path().join(format!("{bad}.lock"));
+    let failed = with_mode(&lock, 0o000, || scan(dir.path()).map(|all| all.len()));
+    assert!(
+        failed.is_err(),
+        "{failed:?} (running as root defeats this test)"
+    );
+    assert_eq!(names(dir.path()), before);
+    let all = found(dir.path(), 2);
+    let order: Vec<_> = all.iter().map(|f| f.name().unwrap()).collect();
+    assert_eq!(order, [format!("{bad}.board"), format!("{good}.board")]);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_lock_file_that_cannot_be_made_is_an_error() {
+    let dir = tempfile::tempdir().unwrap();
+    put(dir.path(), &format!("{NONCE}.board"), &text("one", 1));
+    let failed = with_mode(dir.path(), 0o500, || scan(dir.path()).map(|all| all.len()));
+    assert!(
+        failed.is_err(),
+        "{failed:?} (running as root defeats this test)"
+    );
+    assert_eq!(names(dir.path()), [format!("{NONCE}.board")]);
+    assert_eq!(found(dir.path(), 1).len(), 1);
+}

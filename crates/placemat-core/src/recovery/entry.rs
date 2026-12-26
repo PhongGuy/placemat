@@ -73,7 +73,8 @@ fn make_lock(path: &Path) -> io::Result<File> {
 }
 
 /// Opens the lock file `path`, or makes it; the flag says that this call made it. `None` when
-/// something else is in its place, it cannot be opened, or its folder is gone.
+/// something else is in its place or it is gone. Any other failure is an error, since the entry's
+/// work must not be passed over without a word.
 fn open_lock(path: &Path) -> io::Result<Option<(File, bool)>> {
     // Made first and opened second, since a look beforehand could not say who made it. Other
     // processes may take it away in between.
@@ -92,11 +93,17 @@ fn open_lock(path: &Path) -> io::Result<Option<(File, bool)>> {
         match opened {
             Ok(lock) => return Ok(lock.map(|lock| (lock, false))),
             Err(e) if e.kind() == ErrorKind::NotFound => {}
-            // One unusable lock file must not hide every other entry.
-            Err(_) => return Ok(None),
+            // Windows can refuse access to a file that is being deleted.
+            Err(_) if gone(path) => {}
+            Err(e) => return Err(e),
         }
     }
     Ok(None)
+}
+
+/// Whether nothing has the name `path`.
+fn gone(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_err_and(|e| e.kind() == ErrorKind::NotFound)
 }
 
 /// An entry this process owns: its names, and the lock it holds until dropped.
@@ -180,7 +187,7 @@ impl Entry {
             }
         }
         // Before the lock was ours the file could be removed, and made again by a new owner.
-        if !matches!(self.hold(), Ok(Hold::Ours)) {
+        if self.hold()? != Hold::Ours {
             return Ok(None);
         }
         // Only now is what the folder holds settled: the owner may have removed the entry since it

@@ -52,7 +52,8 @@ impl Found {
 }
 
 /// The copies in `folder` that no process owns, newest first, each now locked. A missing folder
-/// holds none. Fails when the folder is not a real one, cannot be read or cannot lock files.
+/// holds none. Fails when the folder is not a real one, cannot be read or cannot lock files, one
+/// lock file that cannot be opened included; no entry then stays locked.
 pub fn scan(folder: &Path) -> io::Result<Vec<Found>> {
     if !usable(folder)? {
         return Ok(Vec::new());

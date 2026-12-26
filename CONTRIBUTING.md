@@ -65,7 +65,7 @@ From a checkout, plain `make` installs `placemat-app` and the `placemat` command
 Every push to `master` and every pull request runs these jobs of `.github/workflows/ci.yml`:
 
 - **gate:** `make workflows-lint script-test check windows-check icons-check notices-check` with `LOCKED=--locked`, so a stale `Cargo.lock` fails.
-- **macos-clippy:** clippy on macOS.
+- **macos-clippy:** clippy on macOS, and the tests of the MCP server, `placemat mcp`, shell completion and the relaunch through `open`.
 - **pilot:** `make pilot-check` against gpui-pilot on software Vulkan.
 - **windows:** clippy and the whole test suite of the workspace on `windows-latest`.
 

@@ -1,4 +1,5 @@
-//! The command-line grammar the app and the command-line binary share, free of any UI.
+//! How the app is launched, free of any UI: the command-line grammar it shares with the
+//! command-line binary, and which board opens.
 
 use std::ffi::OsString;
 use std::path::PathBuf;

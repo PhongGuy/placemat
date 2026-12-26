@@ -2,6 +2,8 @@
 
 use crate::support::{leftovers, stage};
 use placemat_core::update::{InstallError, InstallKind, Reason, Relaunch, install};
+#[cfg(target_os = "linux")]
+use placemat_core::update::{Os, install_kind, staging_dir};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
@@ -39,6 +41,35 @@ fn install_swaps_the_appimage_and_restarts() {
     #[cfg(unix)]
     assert_eq!(mode(&target), 0o755);
     assert_eq!(leftovers(dir.path()), ["Placemat.AppImage"]);
+}
+
+// A link named `placemat` makes the image the command line, so an update must leave the link and
+// change the file it points at, even when `$APPIMAGE` names the link.
+#[cfg(target_os = "linux")]
+#[test]
+fn install_through_a_link_replaces_the_image_and_keeps_the_link() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path().canonicalize().unwrap();
+    let (apps, bin, mount) = (root.join("apps"), root.join("bin"), root.join("mount"));
+    for dir in [&apps, &bin, &mount] {
+        std::fs::create_dir(dir).unwrap();
+    }
+    let image = executable(&apps, "placemat_x86_64.AppImage");
+    let exe = executable(&mount, "placemat-app");
+    let link = bin.join("placemat");
+    std::os::unix::fs::symlink(&image, &link).unwrap();
+
+    let named = link.canonicalize().unwrap();
+    let kind = install_kind(Os::Linux, true, &exe, Some(&named), Some(&mount));
+    assert_eq!(kind, InstallKind::AppImage(image.clone()));
+    let st = stage(&staging_dir(&kind).unwrap(), "appimage", NEW);
+    assert_eq!(install(&kind, st), Ok(Relaunch::Restart(image.clone())));
+
+    assert_eq!(std::fs::read_link(&link).unwrap(), image);
+    assert_eq!(std::fs::read(&link).unwrap(), NEW);
+    assert_eq!(mode(&image), 0o755);
+    assert_eq!(leftovers(&apps), ["placemat_x86_64.AppImage"]);
+    assert_eq!(leftovers(&bin), ["placemat"]);
 }
 
 #[test]

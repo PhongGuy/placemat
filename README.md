@@ -32,10 +32,12 @@ Three things differ from a `placemat` installed from the `.deb` or from source:
 
 - The AppImage can keep a word that starts with `--appimage-` for itself, wherever it stands on the line. After a `--` it always reaches `placemat`.
 - With standard output closed (`>&-`), `placemat export -o -` exits 0 and the image is lost. Send it to a file or a pipe.
-- With `APPIMAGE_EXTRACT_AND_RUN=1`, which is how an AppImage runs where FUSE is missing, every run unpacks about 70 MB into the temp directory, and a signal sent to the command does not stop an export that is under way. A CI job should use FUSE, or unpack once and link to the unpacked entry point:
+- With `APPIMAGE_EXTRACT_AND_RUN=1`, which is how an AppImage runs where FUSE is missing, every run unpacks about 70 MB into the temp directory, and a signal sent to the command stops neither an export that is under way nor a running `placemat mcp`, which ends when its standard input closes. A CI job should use FUSE, or unpack once and link to the unpacked entry point:
 
       ./placemat_x86_64.AppImage --appimage-extract
       ln -s "$PWD/squashfs-root/AppRun" ~/.local/bin/placemat
+
+  An unpacked entry point believes `APPDIR` and `ARGV0` when they are set, and a terminal that is itself an AppImage sets them for everything it starts. Run it there with `env -u APPDIR -u ARGV0 placemat`.
 
 ## Build and run
 

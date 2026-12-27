@@ -5,7 +5,7 @@
 use gpui_kit::Path;
 use placemat_core::scene::{Op, OpSet, Rect, round_caps};
 
-use crate::viewer::budget::{CULL_PX, stroke_curves};
+use crate::viewer::budget::{CULL_PX, PathCost, cut_cost, stroke_curves, stroke_l1};
 use crate::viewer::outline::{Placing, Seg, Sink};
 use crate::viewer::paint::cubic_lines;
 
@@ -135,6 +135,23 @@ impl Cut {
                 r.y1 + anchor.1 + half,
             )
         })
+    }
+
+    /// The L1 length of the stroked pieces' outlines in device px, for their price.
+    pub(crate) fn outline_l1(&self) -> f64 {
+        let width = f64::from(self.pen.width) * self.pen.scale;
+        let round = round_caps(self.pen.width);
+        stroke_l1(self.l1, width, self.segments(), self.pieces(), 0.0, round)
+    }
+
+    /// The price of painting the cut under `clip` with the item at `anchor`, both device px;
+    /// nothing when it is empty, [`PathCost::MAX`] when a value is not finite.
+    pub(crate) fn cost(&self, anchor: (f64, f64), clip: Rect) -> PathCost {
+        let Some(bounds) = self.bounds(anchor) else {
+            return PathCost::new(0, 0);
+        };
+        let (most, fewest) = self.curves();
+        cut_cost(most, fewest, bounds, self.outline_l1(), clip)
     }
 
     /// The pieces stroked by GPUI with the item at `anchor`, device px, on a canvas whose top
@@ -501,6 +518,27 @@ mod tests {
                 let cut = Cut::new(&set, PEN, anchor, canvas());
                 assert!(cut.place(anchor, (0.0, 0.0)).is_none(), "{anchor:?}");
             }
+        }
+    }
+
+    #[test]
+    fn a_cut_with_no_line_on_the_canvas_costs_nothing() {
+        let cut = cut_of(vec![Op::Move(10.0, 300.0), Op::Line(90.0, 300.0)]);
+        assert_eq!(cut.cost((0.0, 0.0), canvas()), PathCost::new(0, 0));
+    }
+
+    #[test]
+    fn an_anchor_that_is_not_finite_prices_at_the_maximum_and_paints_nothing() {
+        let set = OpSet::new(
+            SetKind::Sketch,
+            vec![Op::Move(0.0, 0.0), Op::Line(9.0, 9.0)],
+        );
+        for x in [f64::NAN, f64::INFINITY] {
+            let cut = Cut::new(&set, PEN, (x, 0.0), canvas());
+            let cost = cut.cost((x, 0.0), canvas());
+            let nothing = cut.segments() == 0 && cost == PathCost::new(0, 0);
+            assert!(nothing || cost == PathCost::MAX, "{x}: {cost:?}");
+            assert!(cut.place((x, 0.0), (0.0, 0.0)).is_none(), "{x}");
         }
     }
 

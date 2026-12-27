@@ -136,6 +136,8 @@ jobs:
       # Locks, folder modes and the drive flush behind a sync all differ from Linux.
       - name: Recovery copy tests
         run: cargo test --locked -p placemat-core --test recovery --no-fail-fast
+      - name: Recovery unit tests
+        run: cargo test --locked -p placemat-core --lib recovery --no-fail-fast
       # A person reads these: a quit waits at most 3 s for its last copy.
       - name: Recovery copy times
         run: cargo test --locked --release -p placemat-core --test recovery copy_times -- --ignored --nocapture

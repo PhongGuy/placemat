@@ -1,7 +1,6 @@
 //! The swap race on Windows: the folder on a board's path is traded for a junction to outside
 //! by renames, as fast as they go, while the read tools run. No answer may carry outside content.
 
-use std::mem::ManuallyDrop;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -109,15 +108,11 @@ fn listing(body: &Value) -> Seen {
 
 #[test]
 fn no_answer_carries_outside_content_while_a_folder_is_swapped_for_a_junction() {
-    // Dropping the runtime waits for its blocking workers, so a stuck one would keep a failure
-    // or a panic from ever being printed. It is never dropped; the process's end stops it.
-    let runtime = ManuallyDrop::new(
-        tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
-            .enable_all()
-            .build()
-            .unwrap(),
-    );
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
     let failed = runtime.block_on(soak());
     assert!(failed.is_empty(), "{failed:#?}");
 }

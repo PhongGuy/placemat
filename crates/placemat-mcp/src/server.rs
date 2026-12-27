@@ -24,6 +24,7 @@ use crate::beneath::Root;
 use crate::blocking::{Hook, READS_MAX, run};
 use crate::error::{ToolError, answer, standard};
 use crate::fence::{IMAGES, NOTICE, caught};
+use crate::lanes::Lanes;
 use crate::read::Query;
 use crate::render;
 #[cfg(unix)]
@@ -36,6 +37,8 @@ use crate::slot;
 pub struct PlacematServer {
     options: McpOptions,
     root: Root,
+    /// Where every call's work runs, shared by every clone so calls made in turn share a thread.
+    lanes: Lanes,
     /// The one render slot, shared by every clone of the server.
     renders: Arc<Semaphore>,
     /// The one write slot, shared by every clone of the server.
@@ -55,6 +58,7 @@ impl PlacematServer {
             root: Root::new(options.root().to_path_buf()),
             tool_router: Self::routes(&options),
             options,
+            lanes: Lanes::default(),
             renders: Arc::new(Semaphore::new(1)),
             #[cfg(unix)]
             writes: Arc::new(Semaphore::new(1)),
@@ -85,12 +89,13 @@ impl PlacematServer {
         &self.options
     }
 
-    /// Answers `work` from a blocking thread under one of the session's read permits.
+    /// Answers `work` from a lane under one of the session's read permits.
     async fn run(
         &self,
         work: impl FnOnce() -> Result<Value, ToolError> + Send + 'static,
     ) -> Result<CallToolResult, ErrorData> {
-        run(Arc::clone(&self.reads), self.hook.clone(), work).await
+        let (lanes, reads) = (self.lanes.clone(), Arc::clone(&self.reads));
+        run(lanes, reads, self.hook.clone(), work).await
     }
 }
 
@@ -206,7 +211,7 @@ impl PlacematServer {
         &self,
         Parameters(args): Parameters<ListArgs>,
     ) -> Result<CallToolResult, ErrorData> {
-        // The open root borrows the root, so a clone moves to the blocking thread and opens there.
+        // The open root borrows the root, so a clone moves to the lane and opens there.
         let root = self.root.clone();
         self.run(move || {
             let under = args.under.as_deref();
@@ -259,8 +264,8 @@ impl PlacematServer {
             root.open()
                 .and_then(|root| render::prepare(&root, &args.path, region, args.max_side))
         };
-        let renders = Arc::clone(&self.renders);
-        render::answer(render::run(prepare, &self.options.render, renders, ct).await)
+        let (lanes, renders) = (self.lanes.clone(), Arc::clone(&self.renders));
+        render::answer(render::run(prepare, &self.options.render, lanes, renders, ct).await)
     }
 }
 
@@ -285,8 +290,8 @@ impl PlacematServer {
             let note = |line| crate::create::note_to(&mut std::io::stderr(), line);
             crate::create::create_board(&root, &args.path, &steps, stop, &note)
         };
-        let writes = Arc::clone(&self.writes);
-        slot::answer(slot::run(work, &self.options.write, writes, ct).await)
+        let (lanes, writes) = (self.lanes.clone(), Arc::clone(&self.writes));
+        slot::answer(slot::run(work, &self.options.write, lanes, writes, ct).await)
     }
 
     #[tool(
@@ -311,8 +316,8 @@ impl PlacematServer {
         let (root, steps) = (self.root.clone(), self.options.steps.clone());
         let work =
             move |stop: &dyn Fn() -> bool| crate::edit::edit_board(&root, &args, &steps, stop);
-        let writes = Arc::clone(&self.writes);
-        slot::answer(slot::run(work, &self.options.write, writes, ct).await)
+        let (lanes, writes) = (self.lanes.clone(), Arc::clone(&self.writes));
+        slot::answer(slot::run(work, &self.options.write, lanes, writes, ct).await)
     }
 }
 
@@ -345,7 +350,10 @@ impl ServerHandler for PlacematServer {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
+    use std::collections::HashSet;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Barrier, Mutex};
+    use std::thread::current;
     use std::time::Duration;
 
     use rmcp::ServiceExt as _;
@@ -354,7 +362,7 @@ mod tests {
     use super::PlacematServer;
     use crate::McpOptions;
     use crate::blocking::tests::{HANG, gate, next};
-    use crate::blocking::{READS_MAX, Stage};
+    use crate::blocking::{Hook, READS_MAX, Stage};
 
     #[tokio::test]
     async fn a_tool_that_panics_answers_internal_and_the_server_keeps_answering() {
@@ -438,5 +446,82 @@ mod tests {
             assert!(text.contains(r#""boards":[]"#), "{text}");
         }
         assert_eq!(reads.available_permits(), READS_MAX);
+    }
+    #[tokio::test]
+    async fn calls_in_turn_share_one_thread_even_after_two_ran_at_once() {
+        const BOARD: &str = r##"placemat-board version=1
+
+rect "a" {
+    at 0 0
+    seed 1
+    size 200 100
+    fill none
+    stroke "#1e1e1e" width=2 roughness=1 dash=solid
+    z "a1"
+}
+"##;
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        std::fs::write(root.join("a.board"), BOARD).unwrap();
+        // Which tool's work was seen, and on which threads.
+        let (kinds, threads) = (Mutex::default(), Mutex::default());
+        let seen = Arc::new((kinds, threads));
+        let saw = |kind: &'static str| {
+            let seen: Arc<(Mutex<HashSet<_>>, Mutex<HashSet<_>>)> = Arc::clone(&seen);
+            move || {
+                seen.0.lock().unwrap().insert(kind);
+                seen.1.lock().unwrap().insert(current().id());
+            }
+        };
+        let options = McpOptions::new(root).render_stop_hook(saw("render"));
+        #[cfg(unix)]
+        let options = options.write_step_hook({
+            let saw = saw("write");
+            move |_| {
+                saw();
+                None
+            }
+        });
+        let mut server = PlacematServer::new(options);
+        // The first two reads wait for each other, so two threads are there to choose from.
+        let (read, reads, both) = (saw("read"), AtomicUsize::new(0), Barrier::new(2));
+        server.hook = Some(Hook(Arc::new(move |stage| {
+            if stage == Stage::Running {
+                read();
+                if reads.fetch_add(1, Ordering::SeqCst) < 2 {
+                    both.wait();
+                }
+            }
+        })));
+        let (server_io, client_io) = tokio::io::duplex(1 << 20);
+        tokio::spawn(async move {
+            if let Ok(running) = server.serve(server_io).await {
+                let _ = running.waiting().await;
+            }
+        });
+        let client = ().serve(client_io).await.unwrap();
+        let call = async |tool: &'static str, path: &str| {
+            let arguments = serde_json::json!({"path": path});
+            let arguments = arguments.as_object().unwrap().clone();
+            let call = CallToolRequestParams::new(tool).with_arguments(arguments);
+            let result = tokio::time::timeout(HANG, client.peer().call_tool(call))
+                .await
+                .unwrap_or_else(|_| panic!("{tool} was never answered"))
+                .unwrap();
+            assert_ne!(result.is_error, Some(true), "{tool}: {:?}", result.content);
+        };
+        tokio::join!(call("read_board", "a.board"), call("read_board", "a.board"));
+        let at_once = std::mem::take(&mut *seen.1.lock().unwrap());
+        assert_eq!(at_once.len(), 2);
+        for round in 0..10 {
+            call("read_board", "a.board").await;
+            call("render_board", "a.board").await;
+            if cfg!(unix) {
+                call("create_board", &format!("made{round}.board")).await;
+            }
+        }
+        let kinds = seen.0.lock().unwrap().len();
+        assert_eq!(kinds, if cfg!(unix) { 3 } else { 2 });
+        assert_eq!(seen.1.lock().unwrap().len(), 1, "threads used");
     }
 }

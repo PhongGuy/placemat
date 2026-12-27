@@ -1,4 +1,4 @@
-//! The write slot: one write runs at a time on a blocking worker, with a wait for the slot,
+//! The write slot: one write runs at a time on a lane, with a wait for the slot,
 //! a deadline from the moment it is taken, and the client's cancel.
 
 use std::sync::Arc;
@@ -11,6 +11,7 @@ use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 
 use crate::error::{self, ToolError};
+use crate::lanes::Lanes;
 
 /// How long a write may run before its call answers `timed_out`.
 pub(crate) const DEADLINE: Duration = Duration::from_secs(10);
@@ -69,13 +70,14 @@ pub(crate) fn answer(ended: Ended) -> Result<CallToolResult, ErrorData> {
     }
 }
 
-/// Runs `work` on a blocking worker once the one permit is free. The wait for the permit ends
+/// Runs `work` on one of `lanes` once the one permit is free. The wait for the permit ends
 /// in `busy`; the deadline starts at the permit and ends the call in `timed_out` at once, while
 /// the worker runs on with the permit. `work` is handed `stop`, true from the deadline or a
 /// cancel on.
 pub(crate) async fn run(
     work: impl FnOnce(&dyn Fn() -> bool) -> Result<Value, Failed> + Send + 'static,
     limits: &Limits,
+    lanes: Lanes,
     permits: Arc<Semaphore>,
     ct: CancellationToken,
 ) -> Ended {
@@ -94,20 +96,18 @@ pub(crate) async fn run(
         move || ct.is_cancelled() || Instant::now() >= deadline
     };
     // The worker owns the permit, so two writes never overlap even after a call has answered.
-    let worker = tokio::task::spawn_blocking(move || {
-        let _permit = permit;
-        work(&stop)
-    });
+    let worker = lanes.run(permit, move || work(&stop));
     tokio::select! {
         biased;
         () = ct.cancelled() => Ended::Cancelled,
         joined = worker => match joined {
-            Ok(Ok(body)) => Ended::Answer(Ok(body)),
+            Ok(Ok(Ok(body))) => Ended::Answer(Ok(body)),
             // The work stops for the deadline and for a cancel alike; the token says which.
-            Ok(Err(Failed::Stopped)) if ct.is_cancelled() => Ended::Cancelled,
-            Ok(Err(Failed::Stopped)) => Ended::Answer(Err(ToolError::TimedOut)),
-            Ok(Err(Failed::Tool(error))) => Ended::Answer(Err(error)),
-            Err(_panicked) => Ended::Answer(Err(ToolError::Internal)),
+            Ok(Ok(Err(Failed::Stopped))) if ct.is_cancelled() => Ended::Cancelled,
+            Ok(Ok(Err(Failed::Stopped))) => Ended::Answer(Err(ToolError::TimedOut)),
+            Ok(Ok(Err(Failed::Tool(error)))) => Ended::Answer(Err(error)),
+            // The work panicked, or its lane could not start.
+            Ok(Err(_)) | Err(_) => Ended::Answer(Err(ToolError::Internal)),
         },
         () = tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)) => {
             Ended::Answer(Err(ToolError::TimedOut))
@@ -129,6 +129,7 @@ mod tests {
     use super::{Ended, Failed, Limits, answer, run};
     use crate::blocking::tests::HANG;
     use crate::error::ToolError;
+    use crate::lanes::Lanes;
 
     fn limits(deadline: Duration, queue_wait: Duration) -> Limits {
         Limits {
@@ -184,7 +185,14 @@ mod tests {
         let permits = slot();
         let ct = CancellationToken::new();
         let work = |stop: &dyn Fn() -> bool| Ok(json!({"stopped": stop()}));
-        let ended = in_time(run(work, &Limits::default(), Arc::clone(&permits), ct)).await;
+        let ended = in_time(run(
+            work,
+            &Limits::default(),
+            Lanes::default(),
+            Arc::clone(&permits),
+            ct,
+        ))
+        .await;
         let Ended::Answer(Ok(body)) = ended else {
             panic!("{ended:?}")
         };
@@ -193,7 +201,14 @@ mod tests {
         // A failure of the work's own is passed on as it is.
         let ct = CancellationToken::new();
         let work = |_: &dyn Fn() -> bool| Err(ToolError::NotFound.into());
-        let ended = in_time(run(work, &Limits::default(), Arc::clone(&permits), ct)).await;
+        let ended = in_time(run(
+            work,
+            &Limits::default(),
+            Lanes::default(),
+            Arc::clone(&permits),
+            ct,
+        ))
+        .await;
         assert!(
             matches!(ended, Ended::Answer(Err(ToolError::NotFound))),
             "{ended:?}"
@@ -207,7 +222,16 @@ mod tests {
         let long = limits(HANG, HANG);
         let first = tokio::spawn({
             let permits = Arc::clone(&permits);
-            async move { run(work, &long, permits, CancellationToken::new()).await }
+            async move {
+                run(
+                    work,
+                    &long,
+                    Lanes::default(),
+                    permits,
+                    CancellationToken::new(),
+                )
+                .await
+            }
         });
         began(&mut heard).await;
         let ran = Arc::new(AtomicBool::new(false));
@@ -223,6 +247,7 @@ mod tests {
         let ended = in_time(run(
             second,
             &short,
+            Lanes::default(),
             Arc::clone(&permits),
             CancellationToken::new(),
         ))
@@ -250,6 +275,7 @@ mod tests {
         let ended = in_time(run(
             work,
             &short,
+            Lanes::default(),
             Arc::clone(&permits),
             CancellationToken::new(),
         ))
@@ -266,6 +292,7 @@ mod tests {
         let ended = in_time(run(
             next,
             &brief,
+            Lanes::default(),
             Arc::clone(&permits),
             CancellationToken::new(),
         ))
@@ -288,6 +315,7 @@ mod tests {
         let ended = in_time(run(
             work,
             &zero,
+            Lanes::default(),
             Arc::clone(&permits),
             CancellationToken::new(),
         ))
@@ -310,7 +338,7 @@ mod tests {
         let ct = CancellationToken::new();
         let call = tokio::spawn({
             let (permits, ct) = (Arc::clone(&permits), ct.clone());
-            async move { run(work, &limits(HANG, HANG), permits, ct).await }
+            async move { run(work, &limits(HANG, HANG), Lanes::default(), permits, ct).await }
         });
         began(&mut heard).await;
         ct.cancel();
@@ -340,7 +368,13 @@ mod tests {
         };
         let ct = CancellationToken::new();
         let long = limits(HANG, HANG);
-        let call = run(work, &long, Arc::clone(&permits), ct.clone());
+        let call = run(
+            work,
+            &long,
+            Lanes::default(),
+            Arc::clone(&permits),
+            ct.clone(),
+        );
         tokio::pin!(call);
         // Poll once: with the permit taken and the token live, pending can only mean queued.
         tokio::select! {
@@ -379,7 +413,14 @@ mod tests {
             panic!("payload that may quote a board")
         };
         let ct = CancellationToken::new();
-        let ended = in_time(run(work, &Limits::default(), Arc::clone(&permits), ct)).await;
+        let ended = in_time(run(
+            work,
+            &Limits::default(),
+            Lanes::default(),
+            Arc::clone(&permits),
+            ct,
+        ))
+        .await;
         assert!(
             matches!(ended, Ended::Answer(Err(ToolError::Internal))),
             "{ended:?}"

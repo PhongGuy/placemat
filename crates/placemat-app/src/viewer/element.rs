@@ -6357,7 +6357,7 @@ mod tests {
     }
 
     /// One monotone curve of a built path: top and bottom ends, quadratic terms, winding sign.
-    #[derive(Clone, Copy, Debug)]
+    #[derive(Clone, Copy, Debug, PartialEq)]
     struct Curve {
         p0: (f64, f64),
         p1: (f64, f64),

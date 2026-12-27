@@ -831,3 +831,423 @@ fn the_canvas_strokes_its_cuts_where_it_sits_in_the_window(cx: &mut gpui_kit::Te
         assert_eq!(cuts.strokes(), strokes, "painted for another corner");
     }
 }
+
+/// The curves `p`'s sets paint in `view`, through `held` and `cuts`.
+fn painted(
+    p: &Planned<'_>,
+    board: &Board,
+    view: View,
+    prices: &PriceCache,
+    held: &mut OutlineCache,
+    cuts: &mut CutStore,
+) -> Vec<Vec<Curve>> {
+    let e = board.get(p.item.id).unwrap();
+    p.sets()
+        .enumerate()
+        .map(|(i, set)| {
+            let culls = prices.culls();
+            let path = set_path(held, cuts, p, culls, i, set, e, view, (0.0, 34.0));
+            path.map_or(Vec::new(), |path| curves_of(&path))
+        })
+        .collect()
+}
+
+#[test]
+fn a_cut_fill_paints_its_priced_cut_and_the_outline_cache_never_holds_it() {
+    let board = cross_hatched_boxes(1, 4000);
+    let scene = Scene::build(&board, &MEASURE);
+    let view = at_notch(&scene, CANVAS, 2.0, 15);
+    let (mut prices, mut cuts) = (PriceCache::default(), CutStore::default());
+    let mut held = OutlineCache::default();
+    let mut frames = Vec::new();
+    // The outline cache traces on a key's second frame, and paints from what it holds after.
+    for _ in 0..3 {
+        let hidden = BTreeSet::new();
+        let planned = plan_cut(&scene, &board, view, None, &hidden, &mut prices, &mut cuts);
+        let p = &planned[0];
+        assert!(
+            p.is_cut(0) && !p.is_cut(1),
+            "one fill set, then the outline"
+        );
+        held.begin(Key::new(scene.generation(), view.camera.zoom, view.scale));
+        frames.push(painted(p, &board, view, &prices, &mut held, &mut cuts));
+        let e = board.get(p.item.id).unwrap();
+        let at = anchor(p.v.origin, view);
+        let fresh = fresh_cut(&p.v.geometry.rough[0], e, p.v.origin, view);
+        let want = curves_of(&fresh.place(at, (0.0, 34.0)).unwrap());
+        assert!(
+            frames.last().unwrap()[0] == want,
+            "the path is the priced cut's"
+        );
+    }
+    assert!(frames[0] == frames[1] && frames[1] == frames[2]);
+    assert_eq!(
+        (cuts.made(), cuts.strokes()),
+        (1, 1),
+        "one cut, stroked once"
+    );
+    assert!(held.traces() < frames[0].len(), "{} traced", held.traces());
+}
+
+#[test]
+fn a_fill_built_on_demand_is_cut_as_one_the_scene_holds() {
+    let board = cross_hatched_boxes(1, 4000);
+    let (full, lean) = (
+        Scene::build(&board, &MEASURE),
+        Scene::outline(&board, &MEASURE),
+    );
+    let view = at_notch(&full, CANVAS, 2.0, 15);
+    let (planned, prices, mut cuts) = fresh_plan(&full, &board, view);
+    let mut held = OutlineCache::default();
+    let want = painted(&planned[0], &board, view, &prices, &mut held, &mut cuts);
+    let (mut prices, mut cuts) = (PriceCache::default(), CutStore::default());
+    let (mut fills, hidden) = (FillStore::default(), BTreeSet::new());
+    let built = super::super::plan(
+        &lean,
+        &board,
+        view,
+        None,
+        &hidden,
+        &mut prices,
+        &mut fills,
+        &mut cuts,
+    );
+    assert_eq!(
+        (built[0].route, built[0].cost),
+        (Route::Cut, planned[0].cost)
+    );
+    let got = painted(&built[0], &board, view, &prices, &mut held, &mut cuts);
+    assert!(got == want, "both scenes paint the same curves");
+}
+
+/// How many of `planned` paint hatched, as an outline and as a dot.
+fn details(planned: &[Planned<'_>]) -> [usize; 3] {
+    [Detail::Full, Detail::Simple, Detail::Dot]
+        .map(|d| planned.iter().filter(|p| p.grant.detail == d).count())
+}
+
+#[test]
+fn a_pool_cut_never_costs_a_stack_its_outlines() {
+    let board = stacked_hachure_boxes(1000);
+    let scene = Scene::build(&board, &MEASURE);
+    for (scale, want) in [(1.0, [9, 17, 74]), (2.0, [1, 31, 68])] {
+        let mut view = fitted(&scene);
+        view.scale = scale;
+        for (dx, dy) in &STEPS[..3] {
+            view.camera.pan(*dx, *dy);
+        }
+        let (planned, ..) = fresh_plan(&scene, &board, view);
+        assert_eq!(details(&planned), want, "scale {scale}");
+        assert_the_rule(&format!("small stacked, third pan, x{scale}"), &planned);
+    }
+}
+
+#[test]
+fn a_stack_zoomed_in_shows_every_box_that_is_cheap_to_cut() {
+    let board = stacked_hachure_boxes(1000);
+    let scene = Scene::build(&board, &MEASURE);
+    for (scale, want) in [(1.0, 35..=37), (2.0, 9..=9)] {
+        let mut view = at_max_zoom(&scene);
+        view.scale = scale;
+        let (planned, ..) = fresh_plan(&scene, &board, view);
+        let shades: Vec<u64> = planned
+            .iter()
+            .filter(|p| p.route == Route::Cut)
+            .map(|p| p.cost.full_shade)
+            .collect();
+        assert!(
+            want.contains(&shades.len()),
+            "x{scale}: {} cuts, {shades:?}",
+            shades.len()
+        );
+        assert_the_rule(&format!("small stacked at zoom 30, x{scale}"), &planned);
+    }
+}
+
+#[test]
+fn a_sliver_of_hatching_leaves_the_box_beneath_its_own_cut() {
+    let over = Shaped {
+        at: (100, 100),
+        size: (4000, 4000),
+        style: FillStyle::Hachure,
+        tenths: 10,
+    };
+    // One box of the small stack, whose cut charges under the cap at this zoom.
+    let mut board = hachured_box(1000);
+    board.insert(over.item("over")).unwrap();
+    let scene = Scene::build(&board, &MEASURE);
+    let mut slivers = 0;
+    // The canvas is 42 x 25 units here; its bottom right reaches a little over the upper box's
+    // top left corner, where the hatch lines are short.
+    for step in 1..=24 {
+        let reach = f64::from(step) * 0.5;
+        let centre = (
+            100.0 - CANVAS.0 / 60.0 + reach,
+            100.0 - CANVAS.1 / 60.0 + reach,
+        );
+        let view = centred(CANVAS, 2.0, 30.0, centre);
+        let (planned, _, cuts) = fresh_plan(&scene, &board, view);
+        let [under, over] = &planned[..] else {
+            panic!("both boxes are in view")
+        };
+        let e = board.get(over.item.id).unwrap();
+        let lines = fresh_cut(&over.v.geometry.rough[0], e, over.v.origin, view).segments();
+        if over.route == Route::Cut && (1..=2).contains(&lines) {
+            slivers += 1;
+            assert_ne!(fill_price(over), PathCost::MAX);
+            assert_eq!(
+                under.route,
+                Route::Cut,
+                "at {reach} units: {:?}",
+                under.cost
+            );
+            assert_eq!(cuts.made(), 2);
+        }
+    }
+    assert!(
+        slivers > 0,
+        "no view showed only a line or two of the upper box"
+    );
+}
+
+#[test]
+fn a_frame_tries_at_most_one_cut_it_does_not_paint() {
+    let board = cross_hatched_boxes(13, 4000);
+    let scene = Scene::build(&board, &MEASURE);
+    let (mut refused, mut several) = (0, 0);
+    for scale in [1.0, 2.0] {
+        for notch in (1..=54).step_by(4) {
+            let view = at_notch(&scene, CANVAS, scale, notch);
+            let (planned, _, cuts) = fresh_plan(&scene, &board, view);
+            let painted = cut_items(&planned);
+            assert!(
+                (painted..=painted + 1).contains(&cuts.made()),
+                "notch {notch} x{scale}: {} cuts for {painted} painted",
+                cuts.made()
+            );
+            assert_the_rule(&format!("13 boxes at notch {notch} x{scale}"), &planned);
+            refused += cuts.made() - painted;
+            several += usize::from(painted > 1);
+        }
+    }
+    assert!(
+        refused > 0 && several > 0,
+        "{refused} refused, {several} views with several cuts"
+    );
+}
+
+#[test]
+fn an_identical_repaint_cuts_nothing_and_a_pan_a_resize_and_a_zoom_do() {
+    let board = cross_hatched_boxes(13, 4000);
+    let scene = Scene::build(&board, &MEASURE);
+    let view = at_notch(&scene, CANVAS, 2.0, 13);
+    let (mut prices, mut cuts) = (PriceCache::default(), CutStore::default());
+    let mut made = |view: View| {
+        let before = cuts.made();
+        let hidden = BTreeSet::new();
+        plan_cut(&scene, &board, view, None, &hidden, &mut prices, &mut cuts);
+        cuts.made() - before
+    };
+    let first = made(view);
+    assert!(first > 1, "one painted and one refused");
+    assert_eq!(
+        made(view),
+        0,
+        "an identical repaint, the refused cut included"
+    );
+    assert_eq!(made(panned(view, 1.0, 0.0)), first, "a pan");
+    let mut wider = panned(view, 1.0, 0.0);
+    wider.viewport.0 += 1.0;
+    assert_eq!(made(wider), first, "a resize");
+    let zoom = wider.camera.zoom.next_up();
+    wider.camera = Camera::new(wider.camera.origin, zoom);
+    assert_eq!(made(wider), first, "a zoom");
+    assert_eq!(made(wider), 0);
+}
+
+/// What one view of the lone box really costs GPUI on the route the plan took.
+#[derive(Clone, Copy, Debug)]
+struct Real {
+    view: View,
+    cut: bool,
+    /// The whole item's e1 on that route.
+    e1: f64,
+    /// Its e1 painted whole, when an empty frame would grant that.
+    whole: Option<f64>,
+}
+
+/// What `p`'s fill sets and its outline sets cost GPUI, as the frame paints them.
+fn set_e1s(
+    p: &Planned<'_>,
+    e: &BoardItem,
+    view: View,
+    prices: &PriceCache,
+    cuts: &mut CutStore,
+) -> [f64; 2] {
+    let (culls, mut held) = (prices.culls(), OutlineCache::default());
+    let mut sets = [0.0; 2];
+    for (i, set) in p.sets().enumerate() {
+        let path = set_path(&mut held, cuts, p, culls, i, set, e, view, (0.0, 0.0));
+        sets[usize::from(i >= p.fill_sets())] += path.map_or(0.0, |path| bin(path, view).1);
+    }
+    sets
+}
+
+fn real_cost(scene: &Scene, board: &Board, view: View) -> Real {
+    let (planned, prices, mut cuts) = fresh_plan(scene, board, view);
+    let p = &planned[0];
+    let e = board.get(p.item.id).unwrap();
+    assert_eq!(p.grant.detail, Detail::Full, "{view:?}: {:?}", p.cost);
+    let sets = set_e1s(p, e, view, &prices, &mut cuts);
+    let cut = p.route == Route::Cut;
+    let whole = if cut {
+        let (fill, path) = whole_fill(p, e, view, &mut PriceCache::default());
+        let rest = total(&p.rough[p.fill_sets()..]);
+        Pools::default()
+            .fits(fill.bytes + rest.bytes, fill.shade + rest.shade)
+            .then(|| path.map_or(0.0, |path| bin(path, view).1) + sets[1])
+    } else {
+        Some(sets[0] + sets[1])
+    };
+    Real {
+        view,
+        cut,
+        e1: sets[0] + sets[1],
+        whole,
+    }
+}
+
+/// 8 ms at the slowest rate measured, 1.6e11 evaluations a second.
+const REAL_MAX: f64 = 1.28e9;
+
+/// The most a view that paints whole today may cost over today.
+const OVER_WHOLE_MAX: f64 = 1.02;
+
+/// Where the middle of the canvas lies from the box's.
+#[derive(Clone, Copy, Debug)]
+enum Pan {
+    /// In canvas sizes.
+    Canvas(f64, f64),
+    /// In box widths.
+    Box(f64, f64),
+}
+
+/// `real_cost` of the lone box at each of `zooms` and each of `pans`.
+fn real_costs(canvas: (f64, f64), scale: f64, zooms: &[f64], pans: &[Pan]) -> Vec<Real> {
+    let board = cross_hatched_boxes(1, 4000);
+    let scene = Scene::build(&board, &MEASURE);
+    let at = |zoom: f64, pan: Pan| match pan {
+        Pan::Canvas(x, y) => (x * canvas.0 / zoom, y * canvas.1 / zoom),
+        Pan::Box(x, y) => (x * 4000.0, y * 4000.0),
+    };
+    let mut views = Vec::new();
+    for &zoom in zooms {
+        views.extend(
+            pans.iter()
+                .map(|&pan| centred(canvas, scale, zoom, at(zoom, pan))),
+        );
+    }
+    let costs = on_every_core(&views, |&view| real_cost(&scene, &board, view));
+    let most = |v: &mut dyn Iterator<Item = f64>| v.fold(0.0, f64::max);
+    println!(
+        "PERF real {canvas:?} x{scale}: {} views, {} cut, most e1 {:.3e}, most over whole {:.4}",
+        costs.len(),
+        costs.iter().filter(|r| r.cut).count(),
+        most(&mut costs.iter().map(|r| r.e1)),
+        most(&mut costs.iter().filter_map(|r| Some(r.e1 / r.whole?)))
+    );
+    let dearest = costs.iter().max_by(|a, b| a.e1.total_cmp(&b.e1)).unwrap();
+    println!(
+        "PERF dearest: {}, zoom {}, camera origin {:?}",
+        if dearest.cut { "cut" } else { "whole" },
+        dearest.view.camera.zoom,
+        dearest.view.camera.origin
+    );
+    costs
+}
+
+fn assert_real_costs(canvas: (f64, f64), costs: &[Real]) {
+    assert!(
+        costs.iter().any(|r| r.cut && r.whole.is_some()),
+        "no route changed"
+    );
+    for r in costs {
+        if canvas == CANVAS {
+            assert!(r.e1 <= REAL_MAX, "{:?}: {r:?}", r.view);
+        }
+        if let Some(whole) = r.whole.filter(|_| canvas != CANVAS) {
+            assert!(r.e1 <= whole * OVER_WHOLE_MAX, "{:?}: {r:?}", r.view);
+        }
+    }
+}
+
+/// The seventeen pans the limits were measured over: a quarter canvas apart from the middle
+/// outward, then the box's corner at mid canvas.
+fn pans() -> Vec<Pan> {
+    let steps = [0.0, 0.25, 0.5, 0.75];
+    let grid = steps.iter().flat_map(|y| steps.map(|x| Pan::Canvas(x, *y)));
+    grid.chain([Pan::Box(-0.5, -0.5)]).collect()
+}
+
+/// Seventeen more, placed on the box; the 1.252e9 view pinned below is one of them.
+fn more_pans() -> Vec<Pan> {
+    let steps = [-0.37, -0.13, 0.11, 0.41];
+    let grid = steps.iter().flat_map(|x| steps.map(|y| Pan::Box(*x, y)));
+    grid.chain([Pan::Box(0.0, 0.0)]).collect()
+}
+
+/// The zooms from one to the other, 1% apart.
+fn zooms(from: f64, to: f64) -> Vec<f64> {
+    let steps = (0..).map(|n| from * 1.01_f64.powi(n));
+    steps.take_while(|z| *z < to).chain([to]).collect()
+}
+
+/// How many places of the box `box_grid` takes along each side.
+const GRID: i32 = 32;
+
+/// The box's places, evenly over it, for the zooms where a whole fill just under the route's
+/// limit costs the most.
+fn box_grid() -> Vec<(f64, f64)> {
+    let place = |i: i32| f64::from(i) / f64::from(GRID - 1) - 0.5;
+    let grid = (0..GRID).flat_map(|x| (0..GRID).map(move |y| (place(x), place(y))));
+    grid.collect()
+}
+
+#[test]
+fn the_lone_box_costs_no_more_than_the_limits_measured_for_it() {
+    // The dearest places of the full sweep at scale 2: about where a cut first needs 32 px
+    // cells, and where today's viewer last paints whole.
+    for canvas in [CANVAS, (1280.0, 800.0)] {
+        let costs = real_costs(canvas, 2.0, &[0.2816, 0.358, 0.455], &pans()[..3]);
+        assert_real_costs(canvas, &costs);
+    }
+}
+
+#[test]
+fn a_dear_view_paints_whole_within_the_limit() {
+    let board = cross_hatched_boxes(1, 4000);
+    let scene = Scene::build(&board, &MEASURE);
+    let mut view = centred(CANVAS, 2.0, 0.263_156_664_911_718_13, (0.0, 0.0));
+    view.camera = Camera::new(
+        (-1_992.011_365_604_981_2, 184.593_198_395_769_15),
+        view.camera.zoom,
+    );
+    let real = real_cost(&scene, &board, view);
+    assert!(!real.cut, "{real:?}");
+    assert!((1.2e9..=REAL_MAX).contains(&real.e1), "{real:?}");
+}
+
+#[test]
+#[ignore = "the full sweep of the samples above; run in release"]
+fn the_lone_box_costs_no_more_than_the_limits_anywhere() {
+    let all = zooms(0.175, Camera::MAX_ZOOM);
+    let pans = [pans(), more_pans()].concat();
+    for scale in [1.0, 2.0] {
+        assert_real_costs(CANVAS, &real_costs(CANVAS, scale, &all, &pans));
+    }
+    let tall = (1280.0, 800.0);
+    let notches: Vec<f64> = (0..=54).map(|n| 0.175 * NOTCH_ZOOM.powi(n)).collect();
+    assert_real_costs(tall, &real_costs(tall, 2.0, &notches, &pans));
+    let grid: Vec<Pan> = box_grid().iter().map(|at| Pan::Box(at.0, at.1)).collect();
+    assert_real_costs(CANVAS, &real_costs(CANVAS, 2.0, &zooms(0.25, 0.30), &grid));
+}

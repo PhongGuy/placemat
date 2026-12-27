@@ -1,16 +1,17 @@
 //! The keeper of the current board's copy: callers hand it work and one thread does all file
 //! work, in order.
 
+use std::io::ErrorKind;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
-use super::Origin;
 use super::entry::{Entry, Hold, prepare};
 use super::line::line;
-use crate::board::{Board, SaveError, save_bytes_exact, write};
+use super::{Found, Origin};
+use crate::board::{Board, OpenError, SaveError, save_bytes_exact, write};
 
 /// How copying goes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -64,35 +65,49 @@ impl Keeper {
         // Held to the end, or a clear on another thread could withdraw nothing and yet be queued
         // behind this copy, and remove it.
         let mut jobs = self.jobs();
-        let turn = {
-            let mut state = self.shared.state();
-            if state.copies > 0 {
-                return false;
-            }
-            state.copies += 1;
-            state.turn
-        };
-        let work = Work {
-            board,
-            origin,
-            turn,
-        };
-        if let Err(reason) = self.send(&mut jobs, Job::Copy(Box::new(work))) {
-            self.shared.ended(turn, Err(reason));
+        if self.shared.state().copies > 0 {
+            return false;
         }
+        self.ask(&mut jobs, board, origin);
         true
     }
 
     /// Lets go of the copy, once its board is saved or given up: withdraws one that is being made,
     /// forgets a failure and removes what is there. The next copy is a new entry.
     pub fn clear(&self) {
-        let jobs = self.jobs();
+        self.let_go(self.jobs().as_ref());
+    }
+
+    /// [`clear`](Self::clear), then `found`, whose board was given back, is the current entry. It
+    /// stays as it is until the next copy is complete. One of a newer Placemat, or whose board
+    /// is damaged or cut short, is only let go: it stays and can be found again.
+    pub fn adopt(&self, found: Found) {
+        let mut jobs = self.jobs();
+        self.let_go(jobs.as_ref());
+        // Without a thread the entry is let go of, and the next copy tells why there is none.
+        let _ = self.send(&mut jobs, Job::Adopt(Box::new(found)));
+    }
+
+    /// Does everything asked for so far, then copies `last` if given, then tries the removals that
+    /// failed again. Waits at most `wait` and returns how copying went, [`Status::Working`] when
+    /// that was not enough; the work then goes on.
+    pub fn finish(&self, last: Option<(Board, Origin)>, wait: Duration) -> Status {
+        let (sender, answer) = mpsc::sync_channel(1);
         {
-            let mut state = self.shared.state();
-            state.turn += 1;
-            state.failure = None;
+            // Let go of before the wait, which would hold up every other caller.
+            let mut jobs = self.jobs();
+            if let Some((board, origin)) = last {
+                self.ask(&mut jobs, board, origin);
+            }
+            Self::tell(jobs.as_ref(), Job::Retry);
+            Self::tell(jobs.as_ref(), Job::Answer(sender));
         }
-        Self::tell(jobs.as_ref(), Job::Clear);
+        // Not a join: a disk that hangs would hold up the quit. Without a thread the sender is
+        // gone already, which ends the wait too.
+        match answer.recv_timeout(wait) {
+            Err(RecvTimeoutError::Timeout) => Status::Working,
+            Ok(()) | Err(RecvTimeoutError::Disconnected) => self.status(),
+        }
     }
 
     /// Tries again to remove the copies let go of that are still there, never the current one.
@@ -119,6 +134,33 @@ impl Keeper {
         self.jobs.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Asks for a copy, also while another one runs.
+    fn ask(&self, jobs: &mut Option<Sender<Job>>, board: Board, origin: Origin) {
+        let turn = {
+            let mut state = self.shared.state();
+            state.copies += 1;
+            state.turn
+        };
+        let work = Work {
+            board,
+            origin,
+            turn,
+        };
+        if let Err(reason) = self.send(jobs, Job::Copy(Box::new(work))) {
+            self.shared.ended(turn, Err(reason));
+        }
+    }
+
+    /// Withdraws the copies asked for so far, forgets a failure and has the entry removed.
+    fn let_go(&self, jobs: Option<&Sender<Job>>) {
+        {
+            let mut state = self.shared.state();
+            state.turn += 1;
+            state.failure = None;
+        }
+        Self::tell(jobs, Job::Clear);
+    }
+
     /// Hands `job` to the thread if there is one: without it no copy was ever made.
     fn tell(jobs: Option<&Sender<Job>>, job: Job) {
         if let Some(sender) = jobs {
@@ -137,6 +179,7 @@ impl Keeper {
                     folder: self.folder.clone(),
                     shared: Arc::clone(&self.shared),
                     current: None,
+                    adopted: None,
                     waiting: Vec::new(),
                 };
                 std::thread::Builder::new()
@@ -157,8 +200,12 @@ enum Job {
     Copy(Box<Work>),
     /// Let go of the current entry and remove it.
     Clear,
+    /// Take over an entry; always sent right after a `Clear`.
+    Adopt(Box<Found>),
     /// Try the entries let go of again.
     Retry,
+    /// Say that every job before this one is done.
+    Answer(SyncSender<()>),
 }
 
 /// A copy to make.
@@ -183,7 +230,7 @@ struct State {
     failure: Option<String>,
     /// The longest waiting entry that could not be removed.
     stuck: Option<Stuck>,
-    /// Makes the thread's next copy or removal panic.
+    /// Makes the thread's next copy, adoption or removal panic.
     #[cfg(test)]
     fault: bool,
 }
@@ -216,7 +263,7 @@ struct Held {
 
 /// `job` under `catch_unwind`, a panic being a failure. One that ended the thread would drop its
 /// locks, and another window could then be offered the only copy.
-fn guarded(job: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+fn guarded<T>(job: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
     catch_unwind(AssertUnwindSafe(job))
         .unwrap_or_else(|_| Err("Placemat hit an internal error".to_owned()))
 }
@@ -225,8 +272,10 @@ fn guarded(job: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
 struct Worker {
     folder: Option<PathBuf>,
     shared: Arc<Shared>,
-    /// The entry each copy replaces, made by the first.
+    /// The entry each copy replaces, made by the first or adopted.
     current: Option<Held>,
+    /// An adopted entry that no copy may be written into. It is let go of with the current one.
+    adopted: Option<Held>,
     /// The entries let go of and not yet removed, oldest first. Nothing else is ever removed.
     waiting: Vec<Held>,
 }
@@ -242,11 +291,46 @@ impl Worker {
                     shared.ended(turn, result);
                 }
                 Job::Clear => {
+                    self.waiting.extend(self.adopted.take());
                     self.waiting.extend(self.current.take());
                     self.remove_waiting();
                 }
+                Job::Adopt(found) => self.adopt(*found),
                 Job::Retry => self.remove_waiting(),
+                Job::Answer(sender) => {
+                    // Nobody waits any more once the time is up.
+                    let _ = sender.send(());
+                }
             }
+        }
+    }
+
+    /// Takes over `found`, or drops it, lock and all, if its board can never be given back.
+    fn adopt(&mut self, found: Found) {
+        // The caller has seen the board, but only a load tells a newer one for sure. A file that
+        // merely cannot be read now stays ours: free, another window could discard it.
+        let judged = guarded(|| {
+            #[cfg(test)]
+            self.shared.fault();
+            Ok(match found.restore() {
+                Ok(_) => Some(found.is_only_a_copy()),
+                Err(OpenError::Load(_) | OpenError::TooLarge) => None,
+                Err(OpenError::Io(e)) if e.kind() == ErrorKind::UnexpectedEof => None,
+                Err(_) => Some(false),
+            })
+        });
+        if judged == Ok(None) {
+            return;
+        }
+        let name = found.name().map(str::to_owned);
+        let entry = found.into_entry();
+        let held = Some(Held { entry, name });
+        // Otherwise a copy written here could replace a file that was not read, or be taken for
+        // older than one by a later scan. The next copy then makes an entry of its own.
+        if judged == Ok(Some(true)) {
+            self.current = held;
+        } else {
+            self.adopted = held;
         }
     }
 
@@ -333,18 +417,21 @@ mod tests {
     use std::cell::Cell;
     use std::fs::{self, File, TryLockError};
     use std::path::Path;
-    use std::sync::Arc;
+    use std::sync::{Arc, mpsc};
     use std::time::{Duration, Instant};
 
-    use super::{Keeper, Shared, Status, Work, Worker};
+    use super::{Job, Keeper, Shared, Status, Work, Worker};
     use crate::board::Board;
-    use crate::recovery::Origin;
+    use crate::recovery::{Origin, scan};
+
+    const LONG: Duration = Duration::from_secs(20);
 
     fn worker(folder: &Path) -> Worker {
         Worker {
             folder: Some(folder.to_path_buf()),
             shared: Arc::default(),
             current: None,
+            adopted: None,
             waiting: Vec::new(),
         }
     }
@@ -518,5 +605,54 @@ mod tests {
             "{texts:?}"
         );
         assert_eq!(locks(dir.path()), [true]);
+    }
+
+    #[test]
+    fn a_panic_during_an_adoption_keeps_the_entry_and_its_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let earlier = Keeper::new(Some(dir.path().to_path_buf()));
+        copied(&earlier, "adopted");
+        drop(earlier);
+        until("the entry is free", || locks(dir.path()) == [false]);
+        let offer = scan(dir.path()).unwrap().remove(0);
+
+        let keeper = Keeper::new(Some(dir.path().to_path_buf()));
+        keeper.shared.state().fault = true;
+        keeper.adopt(offer);
+        assert_eq!(keeper.finish(None, LONG), Status::Idle);
+        assert!(!keeper.shared.state().fault, "no panic");
+        assert_eq!(locks(dir.path()), [true]);
+
+        assert_eq!(copied(&keeper, "next"), Status::Idle);
+        let texts = texts(dir.path());
+        for name in ["\"adopted\"", "\"next\""] {
+            assert!(texts.iter().any(|text| text.contains(name)), "{texts:?}");
+        }
+        assert_eq!(locks(dir.path()), [true, true]);
+    }
+
+    // Here the test is the thread, so it can look while the answer is still due.
+    #[test]
+    fn finish_asks_in_order_and_holds_nobody_up_while_it_waits() {
+        let keeper = Keeper::new(None);
+        let (sender, jobs) = mpsc::channel();
+        *keeper.jobs() = Some(sender);
+        let Work { board, origin, .. } = work("last");
+        std::thread::scope(|scope| {
+            let finish = scope.spawn(|| keeper.finish(Some((board, origin)), LONG * 3));
+            let next = || jobs.recv_timeout(LONG).unwrap();
+            let Job::Copy(work) = next() else {
+                panic!("no copy first")
+            };
+            assert!(matches!(next(), Job::Retry), "no retry second");
+            let Job::Answer(answer) = next() else {
+                panic!("no answer last")
+            };
+            until("the jobs are free", || keeper.jobs.try_lock().is_ok());
+            assert_eq!(keeper.status(), Status::Working);
+            keeper.shared.ended(work.turn, Ok(()));
+            answer.send(()).unwrap();
+            assert_eq!(finish.join().unwrap(), Status::Idle);
+        });
     }
 }

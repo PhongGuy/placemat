@@ -108,6 +108,17 @@ impl Found {
     pub fn discard(&self) -> io::Result<()> {
         self.entry.remove()
     }
+
+    /// Whether the offered file is the entry's copy, with no temp file beside it. `false` when that
+    /// cannot be told.
+    pub(super) fn is_only_a_copy(&self) -> bool {
+        self.file == self.entry.copy() && self.entry.temps().is_ok_and(|temps| temps.is_empty())
+    }
+
+    /// The entry, still locked.
+    pub(super) fn into_entry(self) -> Entry {
+        self.entry
+    }
 }
 
 /// The copies in `folder` that no process owns, newest first, each now locked. What a write that

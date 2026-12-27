@@ -377,7 +377,8 @@ mod tests {
             .await
             .expect("the idle lane never ended");
         assert_ne!(next_thread(&lanes).await, first);
-        assert_eq!(open(&lanes), 1);
+        // Counted with ended lanes, so it holds even if this one has ended by now.
+        assert_eq!(lock(&lanes.table).len(), 1, "the number was not used again");
     }
 
     #[tokio::test]

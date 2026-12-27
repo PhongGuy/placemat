@@ -447,6 +447,7 @@ mod tests {
         }
         assert_eq!(reads.available_permits(), READS_MAX);
     }
+
     #[tokio::test]
     async fn calls_in_turn_share_one_thread_even_after_two_ran_at_once() {
         const BOARD: &str = r##"placemat-board version=1

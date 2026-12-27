@@ -4,7 +4,7 @@ use std::fs;
 use std::path::Path;
 use std::time::Duration;
 
-use placemat_core::board::{LoadError, OpenError, write};
+use placemat_core::board::{LoadError, OpenError, load, write};
 
 use crate::board_util::newer_board;
 #[cfg(unix)]
@@ -213,6 +213,45 @@ fn a_copy_beside_a_newer_temp_file_is_not_restored() {
             assert_eq!(fs::read_to_string(&temp).unwrap(), newer);
         }
     }
+}
+
+/// Scans an entry with a copy this build can read and a file of a newer Placemat it cannot load,
+/// the later of the two in a temp file. Both must stay as they are.
+fn newer_file_stays(newer_is_copy: bool) {
+    for rest in ["hologram {{", "}", "rect \"a\""] {
+        // The loader reads this header, unlike the check that looks for the one Placemat writes.
+        let newer = copy_text(&format!("placemat-board  version=2\n{rest}\n"), "n", 1);
+        let got = load(newer.as_bytes());
+        assert!(
+            matches!(&got, Err(e) if !matches!(e, LoadError::Newer { .. })),
+            "{got:?}"
+        );
+        let ours = text("ours", 2);
+        let files = if newer_is_copy {
+            [newer, ours]
+        } else {
+            [ours, newer]
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let copy = dir.path().join(format!("{NONCE}.board"));
+        put(dir.path(), &files[0]);
+        age(&copy, HOUR);
+        let temp = leave_temp(dir.path(), NONCE, &files[1]);
+        let all = found(dir.path(), 1);
+        let after = [&copy, &temp].map(|file| fs::read_to_string(file).unwrap_or_default());
+        assert_eq!(after, files, "{rest}");
+        assert!(all[0].is_newer(), "{rest}");
+    }
+}
+
+#[test]
+fn a_newer_temp_file_this_build_cannot_load_is_not_removed() {
+    newer_file_stays(false);
+}
+
+#[test]
+fn a_newer_copy_this_build_cannot_load_is_not_replaced() {
+    newer_file_stays(true);
 }
 
 // What cannot be read now may be read later, and may be the best there is.

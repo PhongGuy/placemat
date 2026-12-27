@@ -100,7 +100,7 @@ fn a_failed_removal_at_adoption_is_retried_alone() {
     assert_eq!((keeper.stuck(), only_copy(dir.path())), (None, adopted));
 }
 
-// Only the loader knows this header, so the scan alone does not see that it is newer.
+// Another Placemat can put a newer file in the entry's place after the scan.
 #[test]
 fn an_entry_found_newer_only_when_loaded_is_not_adopted() {
     let newer = newer_board(&write(&board("theirs")).unwrap());
@@ -118,7 +118,7 @@ fn an_entry_found_newer_only_when_loaded_is_not_adopted() {
             fs::write(&copy, &text).unwrap();
             found(dir.path(), 1).remove(0)
         };
-        assert!(!offer.is_newer(), "the scan saw it");
+        assert_eq!(offer.is_newer(), !replaced, "what the scan saw");
         let keeper = Keeper::new(Some(dir.path().to_path_buf()));
         keeper.adopt(offer);
         copied(&keeper, board("one"), Origin::default());
@@ -185,9 +185,9 @@ fn an_entry_that_cannot_be_read_at_its_adoption_stays_locked() {
 #[cfg(unix)]
 #[test]
 fn an_entry_never_given_back_that_cannot_be_read_at_its_adoption_is_only_let_go() {
-    // Only the loader knows this header, and it refuses the rest: the scan sees a broken file.
+    // Only the loader knows this header, and it refuses the rest.
     let newer = "placemat-board  version=2\nhologram {{\n";
-    for beside in [Some(newer), None] {
+    for beside in [Some(newer), Some("cut"), None] {
         let dir = tempfile::tempdir().unwrap();
         let copy = earlier(dir.path());
         let mut files = vec![copy.clone()];
@@ -197,7 +197,8 @@ fn an_entry_never_given_back_that_cannot_be_read_at_its_adoption_is_only_let_go(
         let keeper = Keeper::new(Some(dir.path().to_path_buf()));
         with_mode(&copy, 0o000, || {
             let offer = found(dir.path(), 1).remove(0);
-            assert!(offer.file() == copy && !offer.is_newer());
+            assert_eq!(offer.file(), copy);
+            assert_eq!(offer.is_newer(), beside == Some(newer));
             assert!(offer.restore().is_err(), "(root defeats this test)");
             keeper.adopt(offer);
             assert_eq!(keeper.finish(None, LONG), Status::Idle);

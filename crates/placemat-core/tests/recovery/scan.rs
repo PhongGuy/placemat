@@ -197,14 +197,23 @@ fn an_entry_another_scan_took_is_left_to_it() {
 // A later version may allow bigger boards: such a copy is not a damaged one.
 #[test]
 fn a_copy_too_large_to_read_is_offered_and_can_still_be_newer() {
-    for (version, newer) in [(1, false), (2, true)] {
+    // The two spaces are a spelling that only the loader reads.
+    for (header, newer) in [
+        (" version=1", false),
+        (" version=2", true),
+        ("  version=2", true),
+    ] {
         let dir = tempfile::tempdir().unwrap();
         let copy = dir.path().join(format!("{NONCE}.board"));
-        fs::write(&copy, format!("placemat-board version={version}\n")).unwrap();
+        fs::write(&copy, format!("placemat-board{header}\n")).unwrap();
         let file = fs::File::options().write(true).open(&copy).unwrap();
         file.set_len(17 << 20).unwrap();
         let all = found(dir.path(), 1);
-        assert_eq!((all[0].name(), all[0].is_newer()), (None, newer));
+        assert_eq!(
+            (all[0].name(), all[0].is_newer()),
+            (None, newer),
+            "{header}"
+        );
     }
 }
 

@@ -11,7 +11,7 @@ use std::time::SystemTime;
 use super::entry::{Entry, nonce_of, usable};
 use super::line::{LINE_MAX, Meta, split};
 use crate::board::{
-    Access, DiskStamp, LIMITS, LoadError, Loaded, OpenError, load, newer_than_build,
+    Access, DiskStamp, LIMITS, LoadError, Loaded, OpenError, load, newer_header, newer_than_build,
 };
 
 /// A recovery copy nobody else owns. It stays locked, so no other window is offered it, until
@@ -103,7 +103,7 @@ impl Found {
             return Err(io::Error::new(ErrorKind::UnexpectedEof, cut).into());
         }
         let loaded = load(board)?;
-        // The loader knows more spellings of the header than the check above.
+        // Whatever the check above saw, only what the loader lets this build save is given back.
         if let Access::ReadOnly { found } = loaded.access {
             return Err(LoadError::Newer { found }.into());
         }
@@ -229,7 +229,7 @@ impl Seen {
     fn prove(&mut self, board: &[u8]) {
         self.proof = match load(board).map(|loaded| loaded.access) {
             Ok(Access::ReadWrite) => Proof::Loads,
-            // The loader knows more spellings of the header than the check in `newer`.
+            // `newer` sees such a header first, but the loader has the last word.
             Ok(Access::ReadOnly { found }) => {
                 self.newer = Some(found);
                 Proof::Unknown
@@ -250,10 +250,12 @@ impl Seen {
     }
 }
 
-/// The version of a newer Placemat that wrote the line `meta` or the header of `board`.
+/// The version of a newer Placemat that wrote the line `meta` or the header of `board`. A header
+/// is enough: a newer board this build cannot load must not pass for a broken one.
 fn newer(board: &[u8], meta: Option<&Meta>) -> Option<u32> {
     meta.and_then(|m| m.newer)
         .or_else(|| newer_than_build(board))
+        .or_else(|| newer_header(board))
 }
 
 /// What the claimed `entry` offers and the time to sort it by, once its temp files are settled.
@@ -337,7 +339,7 @@ fn read(path: &Path) -> Result<Vec<u8>, OpenError> {
     if bytes.len() <= max {
         return Ok(bytes);
     }
-    Err(match newer_than_build(&bytes) {
+    Err(match newer(&bytes, None) {
         Some(found) => LoadError::Newer { found }.into(),
         None => OpenError::TooLarge,
     })

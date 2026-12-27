@@ -8,6 +8,9 @@
     deny(clippy::print_stdout, clippy::print_stderr, clippy::dbg_macro)
 )]
 
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+mod trim;
+
 use std::ffi::{OsStr, OsString};
 use std::io::{self, IsTerminal as _, Write as _};
 use std::path::Path;
@@ -209,7 +212,11 @@ fn run_mcp(root: Option<&OsStr>, read_only: bool) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let server = PlacematServer::new(McpOptions::new(root).read_only(read_only));
+    let options = McpOptions::new(root).read_only(read_only);
+    // glibc keeps the memory of large boards after they are freed, so an idle server returns it.
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    let options = options.when_idle(trim::free_memory);
+    let server = PlacematServer::new(options);
     let code = runtime.block_on(async {
         // Watched before serving, so a signal during the handshake is not lost.
         let signalled = signalled();

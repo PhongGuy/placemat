@@ -57,8 +57,8 @@ impl PlacematServer {
         PlacematServer {
             root: Root::new(options.root().to_path_buf()),
             tool_router: Self::routes(&options),
+            lanes: Lanes::new(options.idle, options.release),
             options,
-            lanes: Lanes::default(),
             renders: Arc::new(Semaphore::new(1)),
             #[cfg(unix)]
             writes: Arc::new(Semaphore::new(1)),

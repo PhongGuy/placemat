@@ -23,13 +23,16 @@ use placemat_core::board::{Align, Appearance, Board, Element as BoardItem, Fill,
 use placemat_core::edit::{OUTLINE_GAP_PX, Selection};
 use placemat_core::scene::{
     Camera, Detail, Draft, Geometry, Label, LabelLine, Op, OpSet, Paint, Rect, Scene, SetKind,
-    Visible, dash_array, fill_of, label_px, round_caps, set_colour, set_paint, stroke_px,
+    Visible, dash_array, fill_of, label_px, round_caps, set_colour, set_paint, sketch_px,
+    stroke_px,
 };
 
 use crate::console;
 use crate::viewer::budget::{
-    CULL_PX, Cost, Grant, PathCost, Pools, label_cost, stroke_curves, stroke_l1, whole,
+    CULL_PX, Cost, Grant, PathCost, Pools, SHADE_WHOLE_MAX, label_cost, stroke_curves, stroke_l1,
+    whole,
 };
+use crate::viewer::cut::{Cut, Pen};
 use crate::viewer::cuts::CutStore;
 use crate::viewer::editor::{BoardEditor, ViewState};
 use crate::viewer::fills::{FAILED_SUBPATHS, FillStore};
@@ -731,9 +734,10 @@ fn plan<'a>(
         .map(|(v, item)| {
             let natural = item.detail;
             let lookup = || board.get(v.id);
-            let priced = price_sets(
+            let mut priced = price_sets(
                 &v, natural, lookup, view, prices, fills, &mut culls, &mut pools,
             );
+            let route = route(&v, &mut priced, lookup, view, cuts, &mut pools);
             let simple: Vec<Priced> = v
                 .geometry
                 .outline
@@ -764,7 +768,7 @@ fn plan<'a>(
             let mut planned = Planned {
                 v,
                 item,
-                route: Route::Whole,
+                route,
                 cost,
                 grant: Grant::new(Detail::Dot, false),
                 fill: priced.fill,
@@ -862,6 +866,66 @@ fn price_sets<'b>(
     item.rough = priced(prices, List::Fill, lines);
     item.rough.append(&mut rough);
     item
+}
+
+/// Picks how `v`'s fill lines paint with what `pools` has left, and on the cut route replaces
+/// their prices in `priced` by the cut's. Whole while that fits and is cheap; else cut, if the item
+/// reaches off the canvas and `pools` grants the cut; else whole again, for the pools to grant or
+/// step down. The first cut refused ends cutting for the frame.
+fn route<'b>(
+    v: &Visible<'_>,
+    priced: &mut ItemPrices,
+    lookup: impl Fn() -> Option<&'b BoardItem>,
+    view: View,
+    cuts: &mut CutStore,
+    pools: &mut Pools,
+) -> Route {
+    let lines = fill_lines(v.geometry, priced.lines.as_deref());
+    // A skipped fill, or one that would not build, has no line prices to replace.
+    if !matches!(priced.fill, FillLook::Looked { .. }) || lines.is_empty() {
+        return Route::Whole;
+    }
+    let whole = total(&priced.rough);
+    let cheap = whole.shade <= SHADE_WHOLE_MAX && pools.fits(whole.bytes, whole.shade);
+    if cheap || priced.inside || !pools.may_cut() {
+        return Route::Whole;
+    }
+    let Some(e) = lookup() else {
+        return Route::Whole;
+    };
+    let (x, y) = view.camera.to_screen(v.origin);
+    let anchor = (x * view.scale, y * view.scale);
+    let clip = clip_of(view);
+    let pen = Pen {
+        width: sketch_px(e.stroke.width, view.camera.zoom),
+        zoom: view.camera.zoom,
+        scale: view.scale,
+    };
+    let make = || {
+        let cut = |set| {
+            let cut = Cut::new(set, pen, anchor, clip);
+            let cost = cut.cost(anchor, clip);
+            (cut, cost)
+        };
+        lines.iter().map(cut).collect()
+    };
+    let cut: Vec<Priced> = cuts
+        .prices(v.rank, anchor, make)
+        .map(|c| Priced {
+            bytes: c.bytes,
+            shade: c.shade,
+            culled: Culled::WHOLE,
+            dash: [0.0; 2],
+        })
+        .collect();
+    let (fill, rest) = (total(&cut), total(&priced.rough[lines.len()..]));
+    let bytes = fill.bytes.saturating_add(rest.bytes);
+    if !pools.fits_cut(bytes, fill.shade.saturating_add(rest.shade)) {
+        pools.end_cuts();
+        return Route::Whole;
+    }
+    priced.rough.splice(..lines.len(), cut);
+    Route::Cut
 }
 
 /// Prices `sets`, `v`'s sets of `list`, in list order through `prices`. A miss walks every set
@@ -2074,8 +2138,8 @@ mod tests {
     use super::*;
     use crate::theme::THEME_JSON;
     use crate::viewer::budget::{
-        FILL_SUBPATHS_MAX, GLYPHS_MAX, PATH_BYTES_MAX, SHADE_MAX, SHADE_SOLO_MAX, allocate,
-        allocate_within, path_cost_near,
+        FILL_SUBPATHS_MAX, GLYPHS_MAX, PATH_BYTES_MAX, SHADE_CUT_MAX, SHADE_MAX, SHADE_SOLO_MAX,
+        allocate, allocate_within, path_cost_near,
     };
     use crate::viewer::measure::{HAND_FACE, PLAIN_FACE};
     use crate::viewer::prices::{L1_EPS, Record};
@@ -3324,23 +3388,42 @@ mod tests {
     }
 
     #[test]
-    fn the_largest_box_at_fit_drops_to_its_outline_when_full_overflows_the_pool() {
+    fn the_largest_box_is_cut_to_the_canvas_and_hatched() {
         let board = hachured_box(1 << 24);
         let scene = Scene::build(&board, &MEASURE);
+        let hidden = BTreeSet::new();
+        let view = fitted(&scene);
         let planned = plan(
             &scene,
             &board,
-            fitted(&scene),
+            view,
             None,
-            &BTreeSet::new(),
+            &hidden,
             &mut PriceCache::default(),
         );
+        let p = &planned[0];
+        assert_eq!(p.route, Route::Cut, "{:?}", p.cost);
+        assert_eq!(p.grant.detail, Detail::Full, "{:?}", p.cost);
+    }
+
+    #[test]
+    fn a_box_inside_the_canvas_drops_to_its_outline_when_full_overflows_the_pool() {
+        let board = cross_hatched_boxes(1, 7000);
+        let scene = Scene::build(&board, &MEASURE);
+        let (hidden, view) = (BTreeSet::new(), fitted(&scene));
+        let (mut prices, mut cuts) = (PriceCache::default(), CutStore::default());
+        let planned = plan_cut(&scene, &board, view, None, &hidden, &mut prices, &mut cuts);
         let p = &planned[0];
         assert_eq!(p.grant.detail, Detail::Simple, "{:?}", p.cost);
         assert!(
             p.cost.full > PATH_BYTES_MAX,
             "Full would have fit: {:?}",
             p.cost
+        );
+        assert_eq!(
+            cuts.made(),
+            0,
+            "inside the canvas there is nothing to cut away"
         );
     }
 
@@ -3394,6 +3477,11 @@ mod tests {
                 );
             }
             let (b, s) = (granted_bytes(p), granted_shade(p));
+            assert!(
+                p.route == Route::Whole || solo || s <= SHADE_CUT_MAX,
+                "{name} {}: a cut took {s} shade from the pool",
+                p.item.id
+            );
             assert!(
                 b <= bytes && s <= left,
                 "{name} {} overdrew a pool",
@@ -6871,25 +6959,33 @@ mod tests {
             "past the cap a dropped set is re-walked"
         );
         let culls = capped.culls();
+        let (mut cut, mut whole) = (0, 0);
         for p in again {
             let e = board.get(p.item.id).unwrap();
             let spine = p.v.geometry.spine.as_ref();
             let (sx, sy) = view.camera.to_screen(p.v.origin);
             let anchor = (sx * view.scale, sy * view.scale);
-            // Every priced set, whatever detail the item was granted, prices as today's whole entry.
+            // Every priced set, whatever detail the item was granted, prices as today's whole entry
+            // or as its own cut.
             let rough = p.v.geometry.rough.iter().zip(&p.rough);
             let outline =
                 p.v.geometry
                     .outline
                     .iter()
                     .filter(|s| paint::simple_paints(s.kind));
-            for (set, priced) in rough.chain(outline.zip(&p.simple)) {
-                let sh = shape(set, spine, &e.stroke, p.v.origin, view);
-                let whole = Entry::new(sh.curves, sh.bounds, sh.l1, anchor).cost(anchor, clip);
+            for (i, (set, priced)) in rough.chain(outline.zip(&p.simple)).enumerate() {
+                let want = if p.is_cut(i) {
+                    cut += 1;
+                    hatch_cut::fresh_cut(set, e, p.v.origin, view).cost(anchor, clip)
+                } else {
+                    whole += 1;
+                    let sh = shape(set, spine, &e.stroke, p.v.origin, view);
+                    Entry::new(sh.curves, sh.bounds, sh.l1, anchor).cost(anchor, clip)
+                };
                 assert_eq!(
                     (priced.bytes, priced.shade),
-                    (whole.bytes, whole.shade),
-                    "{}: priced on its whole box",
+                    (want.bytes, want.shade),
+                    "{} set {i}: priced on its whole box or its own cut",
                     p.item.id
                 );
             }
@@ -6901,6 +6997,7 @@ mod tests {
                 );
             }
         }
+        assert!(cut > 0 && whole > 0, "{cut} sets cut, {whole} whole");
     }
 
     #[test]
@@ -7187,23 +7284,139 @@ mod tests {
     /// Pans in logical px, each from the view before it.
     const STEPS: [(f64, f64); 4] = [(0.0, 0.0), (60.0, 0.0), (-37.5, 60.0), (-400.0, 250.0)];
 
+    /// Asserts `planned` took the routes, grants and costs the three steps give, worked out here
+    /// from whole and cut prices computed fresh. `full` and `culls` are as in
+    /// `assert_as_with_every_fill`. Returns how many items it cut.
+    fn assert_as_the_three_steps(
+        name: &str,
+        planned: &[Planned<'_>],
+        culls: &Culls,
+        board: &Board,
+        view: View,
+        full: &mut PriceCache,
+    ) -> usize {
+        let clip = clip_of(view);
+        let mut table = Culls::default();
+        let sum = |costs: &mut dyn Iterator<Item = PathCost>| {
+            costs.fold((0_u64, 0_u64), |(b, s), c| {
+                (b.saturating_add(c.bytes), s.saturating_add(c.shade))
+            })
+        };
+        let mut pools = Pools::default();
+        let (mut cutting, mut cuts) = (true, 0);
+        let mut wholes = Vec::new();
+        let mut above = 0;
+        for p in planned.iter().rev() {
+            let id = p.item.id;
+            let sets = every_set(p, board, view, full, &mut table);
+            let whole = full_cost(p, &sets);
+            wholes.push(whole);
+            let fills = list_sets(p.v.geometry, List::Fill);
+            let mut lines = 0;
+            let mut want = (Route::Whole, whole);
+            let mut offered = whole;
+            if whole.natural == Detail::Full && !fills.is_empty() {
+                lines = fills.len();
+                let rest = &sets.0[lines..];
+                let rest = sum(&mut rest.iter().map(|p| PathCost::new(p.bytes, p.shade)));
+                if !pools.fits(rest.0, rest.1) {
+                    // The outline alone does not fit, so the fill is never looked at.
+                    (want.1.full, want.1.full_shade) = rest;
+                    offered = want.1;
+                    offered.natural = Detail::Simple;
+                } else if (whole.full_shade > SHADE_WHOLE_MAX
+                    || !pools.fits(whole.full, whole.full_shade))
+                    && !within(item_reach(&p.v, view), clip)
+                    && cutting
+                {
+                    let e = board.get(id).unwrap();
+                    let at = hatch_cut::anchor(p.v.origin, view);
+                    let cut = |s| hatch_cut::fresh_cut(s, e, p.v.origin, view).cost(at, clip);
+                    let cut = sum(&mut fills.iter().map(cut));
+                    let all = sum(&mut [cut, rest].iter().map(|c| PathCost::new(c.0, c.1)));
+                    if pools.fits_cut(all.0, all.1) {
+                        want.0 = Route::Cut;
+                        (want.1.full, want.1.full_shade) = all;
+                        offered = want.1;
+                    } else {
+                        cutting = false;
+                    }
+                }
+            }
+            let grant = pools.grant(&offered);
+            assert_eq!((p.route, p.cost), want, "{name} {id}");
+            assert_eq!(p.grant, grant, "{name} {id}: {:?}", p.cost);
+            // Every set that is not cut keeps the price and the kept lines it always had.
+            let from = if want.0 == Route::Cut { lines } else { 0 };
+            if !matches!(p.fill, FillLook::Skipped { .. }) {
+                assert_eq!(
+                    price_rows(&p.rough[from..], culls),
+                    price_rows(&sets.0[from..], &table),
+                    "{name} {id}"
+                );
+            }
+            assert_eq!(
+                price_rows(&p.simple, culls),
+                price_rows(&sets.1, &table),
+                "{name} {id}"
+            );
+            above += usize::from(cuts == 0);
+            cuts += usize::from(want.0 == Route::Cut);
+        }
+        // Down to the first cut the frame is what whole prices alone would give, and that cut
+        // item loses nothing by it.
+        wholes.reverse();
+        let detail = |g: &Grant| match g.detail {
+            Detail::Full => 2,
+            Detail::Simple => 1,
+            Detail::Dot | _ => 0,
+        };
+        let old = allocate(&wholes);
+        for (i, (p, old)) in planned
+            .iter()
+            .rev()
+            .zip(old.iter().rev())
+            .take(above)
+            .enumerate()
+        {
+            if p.route == Route::Cut {
+                assert_eq!(i + 1, above, "{name}: only the last of these is cut");
+                assert!(detail(&p.grant) >= detail(old), "{name} {}", p.item.id);
+            } else {
+                assert_eq!(p.grant, *old, "{name} {}", p.item.id);
+            }
+        }
+        cuts
+    }
+
     #[test]
     fn a_view_under_the_fill_limit_grants_and_paints_as_with_every_fill_priced() {
-        let (mut fills, mut skipped) = (0, 0);
+        let (mut fills, mut skipped, mut cut) = (0, 0, 0);
         for (name, board) in &fixtures() {
             let scene = Scene::build(board, &MEASURE);
             for (at, frame) in [FIT, ("zoom 30 on element", on_first_element), ZOOM] {
                 let mut view = frame(&scene);
                 let (mut prices, mut full) = (PriceCache::default(), PriceCache::default());
+                let mut cuts = CutStore::default();
                 full.begin(Key::new(scene.generation(), view.camera.zoom, view.scale));
                 for (dx, dy) in STEPS {
                     view.camera.pan(dx, dy);
-                    let planned = plan(&scene, board, view, None, &BTreeSet::new(), &mut prices);
+                    let hidden = BTreeSet::new();
+                    let planned =
+                        plan_cut(&scene, board, view, None, &hidden, &mut prices, &mut cuts);
                     let label = format!("{name} at {at} panned ({dx}, {dy})");
                     let total: u64 = looked(&planned).iter().sum();
                     assert!(total < FILL_SUBPATHS_MAX, "{label} looked at {total}");
                     let culls = prices.culls();
-                    assert_as_with_every_fill(&label, &planned, culls, board, view, &mut full);
+                    // At fit every fill is granted or refused whole, exactly as before.
+                    if at == FIT.0 && (dx, dy) == (0.0, 0.0) {
+                        assert_eq!(cuts.made(), 0, "{label} cut a fill");
+                        assert_as_with_every_fill(&label, &planned, culls, board, view, &mut full);
+                    } else {
+                        cut += assert_as_the_three_steps(
+                            &label, &planned, culls, board, view, &mut full,
+                        );
+                    }
                     fills += looked(&planned).len();
                     let skips = |p: &&Planned<'_>| matches!(p.fill, FillLook::Skipped { .. });
                     skipped += planned.iter().filter(skips).count();
@@ -7211,8 +7424,8 @@ mod tests {
             }
         }
         assert!(
-            fills > 0 && skipped > 0,
-            "{fills} looked at, {skipped} skipped"
+            fills > 0 && skipped > 0 && cut > 0,
+            "{fills} looked at, {skipped} skipped, {cut} cut"
         );
     }
 

@@ -1,13 +1,17 @@
 //! Fills cut to the canvas, checked against the whole fill and against what GPUI really does.
 
+use gpui_kit::{
+    AppContext as _, Context, IntoElement, ParentElement as _, Render, Styled as _, div,
+};
 use placemat_core::board::{Boxed, Kind, Point as At, Size as Side};
 use placemat_core::scene::sketch_px;
 
 use super::*;
-use crate::viewer::budget::cut_bracket;
 use crate::viewer::budget::tests::gpui_pick;
+use crate::viewer::budget::{SHADE_WHOLE_MAX, cut_bracket};
 use crate::viewer::cut::{Cut, Pen};
 use crate::viewer::input::NOTCH_ZOOM;
+use crate::viewer::open::OpenedBoard;
 
 /// The canvas of a 1280 x 800 window, in logical px.
 const CANVAS: (f64, f64) = (1280.0, 766.0);
@@ -587,4 +591,175 @@ fn a_repaint_after_the_canvas_moved_paints_the_stored_cut_where_the_canvas_is() 
         "only a moved canvas strokes again"
     );
     assert_eq!(cuts.made(), 1, "the cut itself holds");
+}
+
+/// One frame of `board` in `view` with the caches a fresh editor starts with.
+fn fresh_plan<'a>(
+    scene: &'a Scene,
+    board: &Board,
+    view: View,
+) -> (Vec<Planned<'a>>, PriceCache, CutStore) {
+    let (mut prices, mut cuts) = (PriceCache::default(), CutStore::default());
+    let hidden = BTreeSet::new();
+    let planned = plan_cut(scene, board, view, None, &hidden, &mut prices, &mut cuts);
+    (planned, prices, cuts)
+}
+
+/// How many of `planned` took the cut.
+fn cut_items(planned: &[Planned<'_>]) -> usize {
+    planned.iter().filter(|p| p.route == Route::Cut).count()
+}
+
+/// The last wheel notch before zoom 30 clamps, from `scene`'s fit.
+fn last_notch(scene: &Scene, canvas: (f64, f64)) -> i32 {
+    let zoom = |n| at_notch(scene, canvas, 1.0, n).camera.zoom;
+    (0..200).find(|n| zoom(*n) >= Camera::MAX_ZOOM).unwrap()
+}
+
+#[test]
+fn a_4000_box_keeps_its_hatching_at_every_wheel_notch() {
+    let board = cross_hatched_boxes(1, 4000);
+    let scene = Scene::build(&board, &MEASURE);
+    let last = last_notch(&scene, CANVAS);
+    assert!(last > 50, "{last} notches to zoom 30");
+    for scale in [1.0, 2.0] {
+        let mut cut = 0;
+        for notch in 0..=last {
+            let view = at_notch(&scene, CANVAS, scale, notch);
+            let (planned, ..) = fresh_plan(&scene, &board, view);
+            let p = &planned[0];
+            let zoom = view.camera.zoom;
+            assert_eq!(
+                p.grant.detail,
+                Detail::Full,
+                "zoom {zoom} x{scale}: {:?}",
+                p.cost
+            );
+            assert!(whole(&p.cost, &p.grant), "no budget notice at zoom {zoom}");
+            cut += cut_items(&planned);
+        }
+        assert!(
+            cut > 10,
+            "only {cut} of the views at scale {scale} were cut"
+        );
+    }
+}
+
+/// `p`'s fill set as this frame prices it.
+fn fill_price(p: &Planned<'_>) -> PathCost {
+    PathCost::new(p.rough[0].bytes, p.rough[0].shade)
+}
+
+#[test]
+fn a_dear_fill_is_cut_even_when_its_cut_charges_more() {
+    let board = cross_hatched_boxes(1, 4000);
+    let scene = Scene::build(&board, &MEASURE);
+    let view = centred(CANVAS, 2.0, 0.3756, (0.0, 0.0));
+    let (planned, ..) = fresh_plan(&scene, &board, view);
+    let p = &planned[0];
+    let e = board.get(p.item.id).unwrap();
+    let (whole, _) = whole_fill(p, e, view, &mut PriceCache::default());
+    assert!(whole.shade > SHADE_WHOLE_MAX, "{whole:?}");
+    assert!(Pools::default().fits(whole.bytes, whole.shade), "{whole:?}");
+    assert_eq!(p.route, Route::Cut);
+    assert!(fill_price(p).shade > whole.shade, "{:?}", fill_price(p));
+}
+
+#[test]
+fn a_cut_at_notch_5_bins_in_32_px_cells_where_the_whole_fill_needs_64() {
+    let board = cross_hatched_boxes(1, 4000);
+    let scene = Scene::build(&board, &MEASURE);
+    let view = at_notch(&scene, CANVAS, 2.0, 5);
+    let (planned, _, mut cuts) = fresh_plan(&scene, &board, view);
+    let p = &planned[0];
+    assert_eq!(p.route, Route::Cut);
+    let cell = |path: Path| cell_of(&binned(path, view).2);
+    let cut = cuts.path(p.v.rank, 0, (0.0, 0.0)).unwrap();
+    assert_eq!(cell(cut), Some(32.0));
+    let e = board.get(p.item.id).unwrap();
+    let (_, whole) = whole_fill(p, e, view, &mut PriceCache::default());
+    assert_eq!(cell(whole.unwrap()), Some(64.0));
+}
+
+#[test]
+fn a_dear_fill_whose_cut_does_not_fit_still_paints_whole() {
+    let board = cross_hatched_boxes(1, 4000);
+    let scene = Scene::build(&board, &MEASURE);
+    let view = centred((1280.0, 800.0), 2.0, 0.3255, (0.0, 0.0));
+    let (planned, prices, cuts) = fresh_plan(&scene, &board, view);
+    let p = &planned[0];
+    assert_eq!((p.route, p.grant.detail), (Route::Whole, Detail::Full));
+    assert!(p.cost.full_shade > SHADE_WHOLE_MAX, "{:?}", p.cost);
+    assert_eq!(
+        (cuts.made(), cuts.len()),
+        (1, 1),
+        "one cut was tried and its price kept"
+    );
+    let e = board.get(p.item.id).unwrap();
+    let (whole, _) = whole_fill(p, e, view, &mut PriceCache::default());
+    assert_eq!(fill_price(p), whole, "priced on the whole fill");
+    drop(prices);
+}
+
+/// The editor's canvas at a fixed size, `above` px down its window as under a banner.
+struct Lowered {
+    editor: Entity<BoardEditor>,
+    view: Rc<ViewState>,
+    above: f32,
+}
+
+impl Render for Lowered {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let canvas = BoardElement::new(self.editor.clone(), Rc::clone(&self.view));
+        let sized = div().w(px(640.0)).h(px(400.0)).child(canvas);
+        div().size_full().pt(px(self.above)).child(sized)
+    }
+}
+
+/// The store strokes only for a corner it has not just painted at, so asking for the path where
+/// the canvas really is must find it stroked already.
+#[gpui_kit::test]
+fn the_canvas_strokes_its_cuts_where_it_sits_in_the_window(cx: &mut gpui_kit::TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+
+    cx.update(|cx| {
+        crate::theme::init_kit(cx);
+        crate::theme::install(cx);
+        crate::viewer::init(cx);
+    });
+    let mut opened = OpenedBoard::empty(&MEASURE);
+    opened.loaded.board = cross_hatched_boxes(1, 4000);
+    opened.scene = Scene::outline(&opened.loaded.board, &MEASURE);
+    let camera = at_notch(&opened.scene, (640.0, 400.0), 1.0, 20).camera;
+    let editor = cx.new(|cx| BoardEditor::new(opened, Arc::new(MEASURE), cx));
+    let view = Rc::new(ViewState::default());
+    view.framing.set(Framing::Placed(camera));
+    let lowered = cx.new(|_| Lowered {
+        editor,
+        view: Rc::clone(&view),
+        above: 34.0,
+    });
+    let shown = lowered.clone();
+    let opening =
+        cx.update(|cx| gpui_kit::open_window(gpui_kit::WindowOptions::default(), cx, |_, _| shown));
+    cx.run_until_parked();
+    drop(opening);
+    let win = cx.windows()[0];
+    for (above, strokes) in [(34.0, 1), (74.0, 2)] {
+        lowered.update(cx, |l, cx| {
+            l.above = above;
+            cx.notify();
+        });
+        cx.update_window(win, |_, w, cx| w.render_frame(cx))
+            .unwrap();
+        cx.run_until_parked();
+        let at = view.canvas.get().unwrap().origin;
+        assert_eq!(f32::from(at.y), above, "where the canvas sits");
+        let mut cuts = view.cuts.borrow_mut();
+        assert_eq!((cuts.len(), cuts.made()), (1, 1), "the box is cut once");
+        assert_eq!(cuts.strokes(), strokes, "stroked once at each place");
+        let corner = (f32::from(at.x), f32::from(at.y));
+        assert!(cuts.path(0, 0, corner).is_some());
+        assert_eq!(cuts.strokes(), strokes, "painted for another corner");
+    }
 }

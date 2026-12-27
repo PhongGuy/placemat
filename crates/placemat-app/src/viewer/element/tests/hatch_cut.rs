@@ -6,7 +6,7 @@ use gpui_kit::{
 use placemat_core::board::{Boxed, Kind, Point as At, Size as Side};
 use placemat_core::scene::sketch_px;
 
-use super::board_util::cross_hatched_box;
+use super::board_util::{cross_hatched_box, cross_hatched_box_with_a_mark};
 use super::*;
 use crate::viewer::budget::tests::gpui_pick;
 use crate::viewer::budget::{SHADE_WHOLE_MAX, cut_bracket};
@@ -1354,4 +1354,56 @@ fn the_dearest_whole_view_of_any_seed_is_within_the_limit() {
         centred(CANVAS, 2.0, w.zoom, w.centre).camera.origin
     );
     assert!(w.e1 <= TIMED_MAX, "seed {seed}: {w:?}");
+}
+
+#[test]
+fn the_gpu_frames_take_the_route_they_are_timed_for() {
+    let board = cross_hatched_boxes(1, 4000);
+    let scene = Scene::build(&board, &MEASURE);
+    let tall = (1280.0, 800.0);
+    for (canvas, notch) in [(CANVAS, 4), (CANVAS, 5), (CANVAS, 8), (tall, 7), (tall, 12)] {
+        let view = at_notch(&scene, canvas, 2.0, notch);
+        let (planned, ..) = fresh_plan(&scene, &board, view);
+        let p = &planned[0];
+        assert_eq!(
+            (p.route, p.grant.detail),
+            (Route::Cut, Detail::Full),
+            "canvas {canvas:?} notch {notch}, zoom {}: {:?}",
+            view.camera.zoom,
+            p.cost
+        );
+    }
+}
+
+/// What `the_dearest_whole_view_of_any_seed_is_within_the_limit` found, for seed 1 at zoom 0.25589
+/// with the camera at (-2051.5, 59.7).
+const DEAREST_E1: f64 = 1.3128e9;
+
+/// The burst's drag from the zoomed view to the dearest one, in logical px.
+const DRAG: (f64, f64) = (-115.0, -451.0);
+
+#[test]
+fn the_gpu_frames_off_the_middle_are_the_dearest_view() {
+    // The burst's own steps: fit, five notches in at the middle, a drag, then the timed pan. The
+    // dear band is narrow: a pan down would leave it for the cut on its first step.
+    let board = cross_hatched_box_with_a_mark();
+    let scene = Scene::build(&board, &MEASURE);
+    let mut camera = Framing::default().camera_for(scene.bounds(), CANVAS);
+    camera.zoom_about((CANVAS.0 / 2.0, CANVAS.1 / 2.0), NOTCH_ZOOM.powi(5));
+    camera.pan(DRAG.0, DRAG.1);
+    let mut view = centred(CANVAS, 2.0, camera.zoom, (0.0, 0.0));
+    view.camera = camera;
+    for step in 0..=30 {
+        let view = panned(view, f64::from(step), 0.0);
+        let (planned, prices, mut cuts) = fresh_plan(&scene, &board, view);
+        let p = planned.last().unwrap();
+        assert_eq!((p.route, p.grant.detail), (Route::Whole, Detail::Full));
+        let e = board.get(p.item.id).unwrap();
+        let e1: f64 = set_e1s(p, e, view, &prices, &mut cuts).iter().sum();
+        assert!(
+            (e1 / DEAREST_E1 - 1.0).abs() < 0.01,
+            "step {step}, zoom {}, e1 {e1:.4e}",
+            camera.zoom
+        );
+    }
 }

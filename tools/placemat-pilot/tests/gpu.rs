@@ -268,6 +268,106 @@ async fn board_gpu_calibration() {
     pilot.ok("close", json!({})).await;
 }
 
+/// Times one 4,000-unit cross-hatched box at scale 2 in short pans, each on a fresh launch: the
+/// GPU leaves full clocks a few seconds after one. Prints every run and judges none.
+#[tokio::test]
+#[ignore = "records GPU queries; run alone with heavy make pilot-gpu"]
+async fn hatched_burst() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let centred = board_util::cross_hatched_boxes(1, 4000);
+    let centred = written(dir.path(), "hatched-box.board", &centred);
+    let marked = board_util::cross_hatched_box_with_a_mark();
+    let marked = written(dir.path(), "marked-box.board", &marked);
+    let pilot = Pilot::start().await;
+    // BURST_ONLY keeps the cells of one notch count.
+    let only = std::env::var("BURST_ONLY").map(|n| n.parse::<u32>().unwrap());
+    for round in 0..BURSTS {
+        for (canvas, notches, off) in [
+            (766, 4, false),
+            (766, 5, false),
+            (766, 8, false),
+            (766, 5, true),
+            (800, 7, false),
+            (800, 12, false),
+        ] {
+            if only.as_ref().is_ok_and(|n| *n != notches) {
+                continue;
+            }
+            let mut args = launch_scaled("headless", &[if off { &marked } else { &centred }], 2.0);
+            args["width"] = json!(1280);
+            args["height"] = json!(canvas + BARS);
+            let tree = open(&pilot, args).await;
+            let height = rect(node(&tree, "board")).3;
+            assert!(
+                (height - f64::from(canvas)).abs() < 0.5,
+                "canvas {height} px high"
+            );
+            let (x, y) = centre(&tree);
+            let zoom = json!({"target": {"x": x, "y": y}, "notches": -i64::from(notches)});
+            pilot.ok("scroll", zoom).await;
+            if off {
+                // To the dearest view that paints whole, zoom 0.2558, camera at (-2051, 60).
+                let to = json!({"x": x - 115.0, "y": y - 226.0});
+                let from = json!({"x": x, "y": y + 225.0});
+                let drag =
+                    json!({"from": from, "to": to, "button": "middle", "steps": 2, "settle_ms": 0});
+                pilot.ok("drag", drag).await;
+            }
+            let cell = format!("canvas={canvas} notch={notches} off={off}");
+            if round == 0
+                && let Ok(dir) = std::env::var("GPU_SHOTS")
+            {
+                let path = Path::new(&dir).join(format!("{canvas}-{notches}-{off}.png"));
+                pilot.ok("screenshot", json!({"save_to": path})).await;
+            }
+            // A pan down would leave the dearest view for the cut on its first step.
+            let to = if off { (x + 30.0, y) } else { (x, y + 30.0) };
+            burst(&pilot, &format!("{cell} round={round}"), (x, y), to).await;
+        }
+    }
+    pilot.ok("close", json!({})).await;
+}
+
+/// Launches per cell in `hatched_burst`.
+const BURSTS: usize = 10;
+
+/// The window's height less the board canvas's, in logical px.
+const BARS: i32 = 34;
+
+/// Records one pan of thirty 1 px steps from `from` to `to`, its clocks sampled every 20 ms.
+async fn burst(pilot: &Pilot, cell: &str, from: (f64, f64), to: (f64, f64)) {
+    let sampler = std::process::Command::new("nvidia-smi")
+        .args(["--query-gpu=pstate,clocks.sm,clocks.mem"])
+        .args(["--format=csv,noheader,nounits", "-i", "0", "-lms", "20"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn();
+    let mut sampler = Sampler(sampler.unwrap());
+    pilot.ok("frames", json!({"action": "start"})).await;
+    let pan = json!({"from": {"x": from.0, "y": from.1}, "to": {"x": to.0, "y": to.1},
+        "button": "middle", "steps": 30, "settle_ms": 0});
+    pilot.ok("drag", pan).await;
+    let report = pilot.ok("frames", json!({"action": "stop"})).await;
+    let stdout = sampler.0.stdout.take();
+    drop(sampler);
+    let mut output = String::new();
+    std::io::Read::read_to_string(&mut stdout.unwrap(), &mut output).unwrap();
+    let clocks = clocks(&output).expect("nvidia-smi gave no parsable sample");
+    let steady = clocks.p0 == clocks.samples && clocks.sm[0] >= STEADY_SM_MHZ;
+    println!(
+        "BURST {cell} {} time={} fragments={} {} warnings={}",
+        if steady { "steady" } else { "unsteady" },
+        report["gpu"]["time"],
+        report["gpu"]["fragments"],
+        clocks.summary(),
+        report["warnings"]
+    );
+}
+
+/// The dev GPU's full SM clock in MHz.
+const STEADY_SM_MHZ: u32 = 2730;
+
 /// The clock states nvidia-smi sampled during one run: sample count, P0 count, and the
 /// min/median/max SM and memory clocks in MHz.
 #[derive(Debug, PartialEq)]

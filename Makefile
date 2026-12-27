@@ -69,9 +69,10 @@ pilot-perf:
 
 # GPU time and fragment counts of the perf boards on this machine's GPU, never in CI. Recording
 # GPU queries from several test threads crashed the NVIDIA driver, so the test runs on one.
+# GPU_FILTER names one test; empty runs them all.
 pilot-gpu:
 	$(CARGO) clippy $(LOCKED) $(PILOT) --all-targets --features gpu-stats -- -Dwarnings
-	env -u WAYLAND_DISPLAY -u DISPLAY $(CARGO) test $(LOCKED) $(PILOT) --features gpu-stats --test gpu -- --ignored --nocapture --test-threads=1
+	env -u WAYLAND_DISPLAY -u DISPLAY $(CARGO) test $(LOCKED) $(PILOT) --features gpu-stats --test gpu -- --ignored --nocapture --test-threads=1 $(GPU_FILTER)
 
 # The scene's scan benchmark, timed in release on this machine and never in CI.
 core-perf:

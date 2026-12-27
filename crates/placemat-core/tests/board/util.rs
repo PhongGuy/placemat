@@ -428,3 +428,12 @@ pub fn cross_hatched_box(seed: u32) -> Board {
     b.insert(stack.elements().last().unwrap().clone()).unwrap();
     b
 }
+
+/// One 4,000-unit cross-hatched box over a small rect above it, which makes the board taller:
+/// five wheel notches in from its fit in a 1280 x 766 canvas is zoom 0.2558.
+pub fn cross_hatched_box_with_a_mark() -> Board {
+    let mut b = cross_hatched_box(1);
+    let mark = Boxed::new(Point::new(-2000, -2415), Size::new(10, 10));
+    b.insert(el("a", 1, "a1", Kind::Rect(mark))).unwrap();
+    b
+}

@@ -11,6 +11,8 @@ use crate::console;
 
 pub mod budget;
 pub mod clipboard;
+#[cfg_attr(not(test), expect(dead_code, reason = "the planner uses it next"))]
+mod cut;
 pub mod editor;
 pub mod element;
 mod fills;

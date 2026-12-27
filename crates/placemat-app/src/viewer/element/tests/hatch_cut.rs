@@ -7,6 +7,7 @@ use super::*;
 use crate::viewer::budget::cut_bracket;
 use crate::viewer::budget::tests::gpui_pick;
 use crate::viewer::cut::{Cut, Pen};
+use crate::viewer::input::NOTCH_ZOOM;
 
 /// The canvas of a 1280 x 800 window, in logical px.
 const CANVAS: (f64, f64) = (1280.0, 766.0);
@@ -394,4 +395,144 @@ fn a_round_capped_specks_price_covers_the_dot_it_draws() {
             "{length}: {cost:?}"
         );
     }
+}
+
+/// `scene` fitted to `canvas`, then `notch` wheel notches in about the middle.
+fn at_notch(scene: &Scene, canvas: (f64, f64), scale: f64, notch: i32) -> View {
+    let fit = Framing::default().camera_for(scene.bounds(), canvas).zoom;
+    centred(canvas, scale, fit * NOTCH_ZOOM.powi(notch), (0.0, 0.0))
+}
+
+fn panned(mut view: View, dx: f64, dy: f64) -> View {
+    view.camera.pan(dx, dy);
+    view
+}
+
+/// How far `(x, y)` is from the nearest place where the winding of `curves` steps, along the row
+/// and across it.
+fn to_edge(curves: &[Curve], (x, y): (f64, f64)) -> f64 {
+    let mut near = f64::INFINITY;
+    for c in curves {
+        let (dy, dx) = (c.p1.1 - c.p0.1, c.p1.0 - c.p0.0);
+        // The cut's curves are lines; a round cap's are short enough to stand for their chords.
+        let t = (((x - c.p0.0) * dx + (y - c.p0.1) * dy) / (dx * dx + dy * dy)).clamp(0.0, 1.0);
+        near = near.min((c.p0.0 + dx * t - x).hypot(c.p0.1 + dy * t - y));
+    }
+    near
+}
+
+/// `p`'s fill as it paints without a cut: its price through `prices` and its path.
+fn whole_fill(
+    p: &Planned<'_>,
+    e: &BoardItem,
+    view: View,
+    prices: &mut PriceCache,
+) -> (PathCost, Option<Path>) {
+    let mut culls = Culls::default();
+    let sets = list_sets(p.v.geometry, List::Fill);
+    prices.begin(Key::new(1, view.camera.zoom, view.scale));
+    let inside = within(item_reach(&p.v, view), clip_of(view));
+    let priced = cached_list(
+        prices,
+        (List::Fill, sets),
+        &p.v,
+        || Some(e),
+        view,
+        inside,
+        &mut culls,
+    );
+    let (kept, starts) = (culls.kept(priced[0].culled), culls.starts(priced[0].culled));
+    let path = path_kept(
+        &sets[0],
+        None,
+        &e.stroke,
+        p.v.origin,
+        view.camera,
+        (0.0, 0.0),
+        view.scale,
+        kept,
+        starts,
+        None,
+    );
+    (PathCost::new(priced[0].bytes, priced[0].shade), path)
+}
+
+/// A point closer than this to an edge may fall on either side of it: the whole path's points
+/// are f32 sums up to 2^17 px from the item, where f32 steps by 1/128 px.
+const EDGE_PX: f64 = 1.0 / 64.0;
+
+/// Asserts cut and whole fill of the 4,000-unit box wind alike at `points` places on the canvas
+/// in each view, but at an edge. Returns the views' points and how many sat at an edge.
+fn assert_winds_alike(scales: &[f64], notches: &[i32], pans: &[(f64, f64)], points: u32) {
+    let board = cross_hatched_boxes(1, 4000);
+    let scene = Scene::build(&board, &MEASURE);
+    let (mut tried, mut inked, mut at_edge) = (0, 0, 0);
+    let mut x = 0.5_f64;
+    for (&scale, &notch) in scales
+        .iter()
+        .flat_map(|s| notches.iter().map(move |n| (s, n)))
+    {
+        for &(dx, dy) in pans {
+            let view = panned(at_notch(&scene, CANVAS, scale, notch), dx, dy);
+            let hidden = BTreeSet::new();
+            let planned = plan(
+                &scene,
+                &board,
+                view,
+                None,
+                &hidden,
+                &mut PriceCache::default(),
+            );
+            let (p, e) = (&planned[0], board.get(planned[0].item.id).unwrap());
+            let (_, whole) = whole_fill(p, e, view, &mut PriceCache::default());
+            let set = &p.v.geometry.rough[0];
+            let cut = fresh_cut(set, e, p.v.origin, view);
+            let (a, b) = (
+                curves_of(&whole.unwrap()),
+                curves_of(&cut.place(anchor(p.v.origin, view), (0.0, 0.0)).unwrap()),
+            );
+            assert!(b.len() < a.len(), "notch {notch}: the cut dropped nothing");
+            let mut next = || {
+                x = (x * 1_103.515_245 + 0.123_45).fract();
+                x
+            };
+            for _ in 0..points {
+                let at = (next() * CANVAS.0, next() * CANVAS.1);
+                let (whole, cut) = (winding(&a, at), winding(&b, at));
+                tried += 1;
+                inked += u32::from(whole != 0);
+                if whole == cut {
+                    continue;
+                }
+                let near = (to_edge(&a, at), to_edge(&b, at));
+                println!(
+                    "PERF winding scale {scale} notch {notch} {at:?}: {whole}, cut {cut}, edges {near:?} px off"
+                );
+                assert!(
+                    near.0.max(near.1) < EDGE_PX,
+                    "{at:?} winds {whole}, cut {cut}"
+                );
+                at_edge += 1;
+            }
+        }
+    }
+    println!("PERF winding: {tried} points, {inked} inked, {at_edge} at an edge");
+    assert!(inked * 4 > tried, "{inked} of {tried} points inked");
+    assert!(
+        at_edge * 1000 <= tried,
+        "{at_edge} of {tried} points at an edge"
+    );
+}
+
+#[test]
+fn a_cut_winds_as_the_whole_fill_does_on_the_canvas() {
+    assert_winds_alike(&[2.0], &[8, 20, 54], &[(311.3, 127.7)], 400);
+}
+
+#[test]
+#[ignore = "the full sweep of the sample above; run in release"]
+fn a_cut_winds_as_the_whole_fill_does_at_every_fifth_notch() {
+    let notches: Vec<i32> = (1..=11).map(|n| n * 5).collect();
+    let pans = [(0.0, 0.0), (311.3, 127.7), (-640.0, 383.0)];
+    assert_winds_alike(&[1.0, 2.0], &notches, &pans, 1000);
 }

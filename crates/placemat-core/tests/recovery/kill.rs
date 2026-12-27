@@ -93,7 +93,7 @@ impl Running {
     }
 
     /// Ends the process, by force or as a session manager asks it to. Elsewhere than on Unix there
-    /// is only force.
+    /// is only force. Fails if the child had ended by a panic of its own.
     fn end(mut self, force: bool) -> ExitStatus {
         if force || cfg!(not(unix)) {
             self.0.kill().unwrap();
@@ -107,7 +107,10 @@ impl Running {
             ended = self.0.try_wait().unwrap();
             ended.is_some()
         });
-        ended.unwrap()
+        let ended = ended.unwrap();
+        // What a test binary exits with when a test in it failed.
+        assert_ne!(ended.code(), Some(101), "the child panicked");
+        ended
     }
 }
 

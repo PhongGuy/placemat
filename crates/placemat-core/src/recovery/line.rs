@@ -285,6 +285,18 @@ mod tests {
         }
     }
 
+    // An editor may add them when a copy is saved by hand.
+    #[test]
+    fn blank_lines_after_the_last_line_are_ignored() {
+        let last = line(&Origin::default(), at(7));
+        for blank in ["\n", "\r\n", "\n\n", " \t\n"] {
+            let copy = format!("board\n{last}{blank}");
+            let (board, meta) = split(copy.as_bytes());
+            assert_eq!(board, b"board\n", "{blank:?}");
+            assert_eq!(meta.unwrap().time, Some(at(7)), "{blank:?}");
+        }
+    }
+
     #[test]
     fn a_copy_without_the_line_is_all_board() {
         for copy in [&b""[..], b"\n", b"board", b"board\n// mine\n", b"\xff\xfe"] {

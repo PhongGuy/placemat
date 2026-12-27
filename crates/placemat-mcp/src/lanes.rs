@@ -11,7 +11,7 @@ use std::time::Duration;
 use tokio::sync::{OwnedSemaphorePermit, oneshot};
 
 /// How long a lane waits for its next job before its thread ends.
-const IDLE: Duration = Duration::from_secs(10);
+pub(crate) const IDLE: Duration = Duration::from_secs(10);
 
 /// The stack of a lane's thread, the size tokio gives its blocking threads.
 const STACK: usize = 2 << 20;
@@ -39,11 +39,12 @@ pub(crate) struct Lanes {
     table: Arc<Table>,
     idle: Duration,
     stack: usize,
+    release: fn(),
 }
 
 impl Default for Lanes {
     fn default() -> Self {
-        Lanes::with(IDLE, STACK)
+        Lanes::new(IDLE, || {})
     }
 }
 
@@ -54,12 +55,19 @@ impl fmt::Debug for Lanes {
 }
 
 impl Lanes {
-    /// Lanes that end after `idle` without a job and run on `stack` bytes of stack.
-    fn with(idle: Duration, stack: usize) -> Self {
+    /// Lanes that end after `idle` without a job. `release` runs on the last one's thread each
+    /// time none is left; a job may arrive, or another release run, while it does.
+    pub(crate) fn new(idle: Duration, release: fn()) -> Self {
+        Lanes::with(idle, STACK, release)
+    }
+
+    /// The same, on `stack` bytes of stack.
+    fn with(idle: Duration, stack: usize, release: fn()) -> Self {
         Lanes {
             table: Arc::default(),
             idle,
             stack,
+            release,
         }
     }
 
@@ -95,11 +103,11 @@ impl Lanes {
         let number = table.iter().position(Option::is_none);
         let number = number.unwrap_or(table.len());
         let (jobs, queue) = channel();
-        let (shared, idle) = (Arc::clone(&self.table), self.idle);
+        let (shared, idle, release) = (Arc::clone(&self.table), self.idle, self.release);
         let started = std::thread::Builder::new()
             .name(format!("lane-{number}"))
             .stack_size(self.stack)
-            .spawn(move || serve(number, &shared, &queue, idle));
+            .spawn(move || serve(number, &shared, &queue, idle, release));
         if started.is_err() {
             return Some(job);
         }
@@ -122,8 +130,9 @@ fn hand(slot: &mut Option<Lane>, job: Job) -> Option<Job> {
     Some(refused.0)
 }
 
-/// A lane's thread: runs its jobs one by one until none comes for `idle`.
-fn serve(number: usize, table: &Table, queue: &Receiver<Job>, idle: Duration) {
+/// A lane's thread: runs its jobs one by one until none comes for `idle`, then calls `release` if
+/// it was the last lane.
+fn serve(number: usize, table: &Table, queue: &Receiver<Job>, idle: Duration, release: fn()) {
     let free = || {
         if let Some(Some(lane)) = lock(table).get_mut(number) {
             lane.busy = false;
@@ -140,6 +149,12 @@ fn serve(number: usize, table: &Table, queue: &Receiver<Job>, idle: Duration) {
                 let Ok(job) = queue.try_recv() else {
                     if let Some(lane) = table.get_mut(number) {
                         *lane = None;
+                    }
+                    let last = table.iter().all(Option::is_none);
+                    // Unlocked first, so a call that comes during the release is not held up.
+                    drop(table);
+                    if last {
+                        release();
                     }
                     return;
                 };
@@ -160,10 +175,10 @@ mod tests {
     use std::collections::HashSet;
     use std::pin::pin;
     use std::sync::mpsc::{Receiver, Sender, channel};
-    use std::sync::{Arc, Mutex};
+    use std::sync::{Arc, Mutex, OnceLock};
     use std::task::{Context, Wake, Waker};
     use std::thread::{ThreadId, current};
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use tokio::sync::{OwnedSemaphorePermit, Semaphore, oneshot};
 
@@ -365,7 +380,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_idle_lane_ends_and_the_next_job_gets_a_new_one() {
-        let lanes = Lanes::with(Duration::from_millis(20), STACK);
+        let lanes = Lanes::with(Duration::from_millis(20), STACK, || {});
         let first = next_thread(&lanes).await;
         let ended = async {
             while open(&lanes) > 0 {
@@ -380,9 +395,85 @@ mod tests {
         assert_eq!(lock(&lanes.table).len(), 1, "the number was not used again");
     }
 
+    /// The lanes' idle time in the tests that wait for a release.
+    const SHORT: Duration = Duration::from_millis(50);
+
+    /// What a release noted, in a static of its own test: a release is a plain function.
+    type Noted<T> = Mutex<Vec<T>>;
+
+    /// Waits for the first note, then one more idle time for any that should not follow.
+    async fn noted<T: Clone>(notes: &Noted<T>) -> Vec<T> {
+        let first = async {
+            while notes.lock().unwrap().is_empty() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        tokio::time::timeout(HANG, first)
+            .await
+            .expect("nothing was released");
+        tokio::time::sleep(SHORT).await;
+        notes.lock().unwrap().clone()
+    }
+
+    #[tokio::test]
+    async fn the_release_runs_once_when_the_last_of_two_lanes_ends() {
+        static NOTES: Noted<ThreadId> = Mutex::new(Vec::new());
+        let lanes = Lanes::with(SHORT, STACK, || NOTES.lock().unwrap().push(current().id()));
+        let (held, release, answer) = hold(&lanes, permit());
+        assert_ne!(next_thread(&lanes).await, held);
+        let ended = async {
+            while open(&lanes) > 1 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        tokio::time::timeout(HANG, ended)
+            .await
+            .expect("the free lane never ended");
+        release.send(()).unwrap();
+        self::answer(answer).await.unwrap();
+        assert_eq!(noted(&NOTES).await, [held]);
+    }
+
+    #[tokio::test]
+    async fn a_job_sent_from_the_release_runs() {
+        static LANES: OnceLock<Lanes> = OnceLock::new();
+        static NOTES: Noted<bool> = Mutex::new(Vec::new());
+        // The job's own lane ends and releases again, so only the first release sends one.
+        fn release() {
+            static SENT: OnceLock<()> = OnceLock::new();
+            if SENT.set(()).is_ok() {
+                let (tell, told) = channel();
+                drop(LANES.get().unwrap().run(permit(), move || tell.send(())));
+                let ran = told.recv_timeout(HANG).is_ok();
+                NOTES.lock().unwrap().push(ran);
+            }
+        }
+        let lanes = LANES.get_or_init(|| Lanes::with(SHORT, STACK, release));
+        next_thread(lanes).await;
+        assert_eq!(noted(&NOTES).await, [true]);
+    }
+
+    #[tokio::test]
+    async fn the_release_waits_for_the_running_job_and_then_the_idle_time() {
+        static NOTES: Noted<Instant> = Mutex::new(Vec::new());
+        let lanes = Lanes::with(SHORT, STACK, || NOTES.lock().unwrap().push(Instant::now()));
+        let ended = answer(lanes.run(permit(), || {
+            std::thread::sleep(4 * SHORT);
+            Instant::now()
+        }))
+        .await
+        .unwrap();
+        let released = noted(&NOTES).await;
+        assert_eq!(released.len(), 1, "released more than once");
+        assert!(
+            released[0] >= ended + SHORT,
+            "released before the lane had been idle long enough"
+        );
+    }
+
     #[tokio::test]
     async fn a_job_sent_as_its_lane_gives_up_waiting_still_runs() {
-        let lanes = Lanes::with(Duration::ZERO, STACK);
+        let lanes = Lanes::with(Duration::ZERO, STACK, || {});
         for n in 0..2000 {
             assert_eq!(answer(lanes.run(permit(), move || n)).await, Ok(n));
         }
@@ -394,7 +485,7 @@ mod tests {
     async fn a_lane_that_cannot_start_closes_the_answer_and_frees_the_permit() {
         use std::sync::atomic::{AtomicBool, Ordering};
 
-        let lanes = Lanes::with(HANG, 1 << 60);
+        let lanes = Lanes::with(HANG, 1 << 60, || {});
         let permits = Arc::new(Semaphore::new(1));
         let taken = Arc::clone(&permits).try_acquire_owned().unwrap();
         let ran = Arc::new(AtomicBool::new(false));

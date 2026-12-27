@@ -337,6 +337,34 @@ fn an_adopted_entry_whose_files_were_all_read_goes_whole() {
     assert!(names(dir.path()).is_empty(), "{:?}", names(dir.path()));
 }
 
+// No copy is written over a link, so each one after the adoption would fail.
+#[cfg(unix)]
+#[test]
+fn the_first_copy_after_adopting_a_link_makes_a_new_entry() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("r");
+    fs::create_dir(&folder).unwrap();
+    let link = earlier(&folder);
+    let mine = dir.path().join("mine");
+    fs::rename(&link, &mine).unwrap();
+    std::os::unix::fs::symlink(&mine, &link).unwrap();
+    let before = fs::read_to_string(&mine).unwrap();
+    let keeper = Keeper::new(Some(folder.clone()));
+    keeper.adopt(given_back(&folder));
+    for label in ["one", "two"] {
+        let status = copied(&keeper, board(label), Origin::default());
+        assert_eq!(status, Status::Idle, "{label}");
+        assert!(holding(&folder, label).is_some(), "{label}: no copy");
+        assert_eq!(names(&folder).len(), 4, "{:?}", names(&folder));
+        assert_eq!(fs::read_link(&link).unwrap(), mine, "{label}");
+        assert_eq!(fs::read_to_string(&mine).unwrap(), before, "{label}");
+    }
+    keeper.clear();
+    assert_eq!(keeper.finish(None, LONG), Status::Idle);
+    assert!(names(&folder).is_empty(), "{:?}", names(&folder));
+    assert_eq!(fs::read_to_string(&mine).unwrap(), before);
+}
+
 /// Scans until the entry whose copy is `copy` is offered.
 fn offered(folder: &Path, copy: &Path) -> Found {
     let mut offer = None;

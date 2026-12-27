@@ -332,8 +332,8 @@ impl Worker {
         }
         let name = found.name().map(str::to_owned);
         let (entry, files) = found.into_parts();
-        // Otherwise a copy written here could replace a file that was not read, or be taken for
-        // older than one by a later scan. The next copy then makes an entry of its own.
+        // Otherwise a copy written here could replace a file that was not read, be taken for older
+        // than one by a later scan, or fail over a link. The next copy then makes its own entry.
         if judged == Ok(Some(true)) {
             let only = None;
             self.current = Some(Held { entry, name, only });

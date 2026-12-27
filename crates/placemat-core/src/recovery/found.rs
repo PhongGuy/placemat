@@ -133,10 +133,12 @@ impl Found {
         self.entry.remove_only(&self.files())
     }
 
-    /// Whether the offered file is the entry's copy, with no temp file beside it. `false` when that
-    /// cannot be told.
+    /// Whether the offered file is the entry's copy and a regular file, not a link to one, with
+    /// no temp file beside it. `false` when that cannot be told.
     pub(super) fn is_only_a_copy(&self) -> bool {
-        self.file == self.entry.copy() && self.entry.temps().is_ok_and(|temps| temps.is_empty())
+        self.file == self.entry.copy()
+            && fs::symlink_metadata(&self.file).is_ok_and(|meta| meta.is_file())
+            && self.entry.temps().is_ok_and(|temps| temps.is_empty())
     }
 
     /// Whether [`restore`](Self::restore) has given its board back.

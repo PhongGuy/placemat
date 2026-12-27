@@ -528,6 +528,35 @@ mod tests {
     }
 
     #[test]
+    fn a_visible_lines_curves_outline_and_price_match_the_hand_count() {
+        // Two segments in one piece, with round caps: only then do segments and pieces weigh
+        // differently in the outline. The line is 6 device px wide, from (40, 40) to (240, 240).
+        let ops = vec![
+            Op::Move(20.0, 20.0),
+            Op::Line(70.0, 70.0),
+            Op::Line(120.0, 120.0),
+        ];
+        let pen = Pen {
+            width: 3.0,
+            zoom: 1.0,
+            scale: 2.0,
+        };
+        let clip = Rect::new(0.0, 0.0, 1000.0, 1000.0);
+        let cut = Cut::new(&OpSet::new(SetKind::Sketch, ops), pen, (0.0, 0.0), clip);
+        // Five curves a segment, eight a cap and one to close; two a segment for certain.
+        assert_eq!(cut.curves(), (5 * 2 + 2 * 8 + 1, 2 * 2));
+        // Both sides of 400 px, then three widths a segment and four for the piece's ends.
+        assert_eq!(cut.outline_l1(), 2.0 * 400.0 + 6.0 * (3.0 * 2.0 + 4.0));
+        // GPUI's own cost is least at 32 px: (27 + 860 / 32) (320 + 512) + 49 * 95. Four certain
+        // curves let it pick up to 128 px, where that cost bounds the shade; 210 x 210 shows.
+        let own = 49_479;
+        let shade = 2 * own + 2 * 27 * 128 * 128 + 210 * 210;
+        // At 16 px: 3 * 27 listings and 860 / 16 crossings, in 14 x 14 tiles.
+        let bytes = 112 + 40 * (81 + 54) + 56 * 14 * 14;
+        assert_eq!(cut.cost((0.0, 0.0), clip), PathCost::new(bytes, shade));
+    }
+
+    #[test]
     fn an_anchor_that_is_not_finite_prices_at_the_maximum_and_paints_nothing() {
         let set = OpSet::new(
             SetKind::Sketch,

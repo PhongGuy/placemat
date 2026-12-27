@@ -42,6 +42,8 @@ pub use server::PlacematServer;
 pub struct McpOptions {
     root: PathBuf,
     read_only: bool,
+    idle: Duration,
+    release: fn(),
     render: render::Limits,
     #[cfg(unix)]
     write: slot::Limits,
@@ -55,6 +57,8 @@ impl McpOptions {
         McpOptions {
             root,
             read_only: false,
+            idle: lanes::IDLE,
+            release: || {},
             render: render::Limits::default(),
             #[cfg(unix)]
             write: slot::Limits::default(),
@@ -67,6 +71,22 @@ impl McpOptions {
     /// protocol error, as for any unknown tool.
     pub fn read_only(mut self, on: bool) -> Self {
         self.read_only = on;
+        self
+    }
+
+    /// Calls `release` each time the server has had no board work for a while, about ten seconds,
+    /// so the caller can give free memory back to the system. It runs on a thread of the server's
+    /// own, and calls are still served, so it must be safe to run beside them and beside itself.
+    /// Without this nothing is called.
+    pub fn when_idle(mut self, release: fn()) -> Self {
+        self.release = release;
+        self
+    }
+
+    /// Sets how long a worker thread waits for its next call before it ends. For tests.
+    #[doc(hidden)]
+    pub fn lane_idle(mut self, idle: Duration) -> Self {
+        self.idle = idle;
         self
     }
 

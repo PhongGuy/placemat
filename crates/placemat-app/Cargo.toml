@@ -31,10 +31,12 @@ sysinfo.workspace = true
 
 [dev-dependencies]
 base64.workspace = true
+flate2.workspace = true
 gpui-kit = { workspace = true, features = ["test-support"] }
 hex.workspace = true
 minisign.workspace = true
 sha2.workspace = true
+tar.workspace = true
 tempfile.workspace = true
 ttf-parser.workspace = true
 object = { version = "=0.41.0", default-features = false, features = ["read_core", "pe", "std"] }
@@ -89,16 +91,29 @@ Section PlacematWaitForWindows
   ${EndIf}
 SectionEnd
 
-; v0.2.0 kept its GUI at placemat.exe, and that process may still be exiting when this
-; installer writes the command line to the same name. A locked file is moved aside, never
-; deleted in place, and the next update sweeps it.
+; `placemat mcp` servers, or a v0.2.0 window, may still run from placemat.exe. A locked file is
+; moved aside to the first free name, never deleted in place, and a later update sweeps it. One
+; that cannot be moved stops the update here, before the new app lands beside the old command.
 Section PlacematMoveOldGui
-  Delete "$INSTDIR\placemat.exe.old"
+  Delete "$INSTDIR\placemat.exe.old*"
+  placemat_move:
   ${If} ${FileExists} "$INSTDIR\placemat.exe"
     ClearErrors
     FileOpen $0 "$INSTDIR\placemat.exe" a
     ${If} ${Errors}
-      Rename "$INSTDIR\placemat.exe" "$INSTDIR\placemat.exe.old"
+      StrCpy $1 ""
+      placemat_name:
+      ${If} ${FileExists} "$INSTDIR\placemat.exe.old$1"
+        IntOp $1 $1 + 1
+        Goto placemat_name
+      ${EndIf}
+      ClearErrors
+      Rename "$INSTDIR\placemat.exe" "$INSTDIR\placemat.exe.old$1"
+      ${If} ${Errors}
+        MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "Another program is using placemat.exe, so Placemat cannot be updated. Close programs that use Placemat, such as AI clients, then choose Retry." /SD IDCANCEL IDRETRY placemat_move
+        SetErrorLevel 2
+        Quit
+      ${EndIf}
     ${Else}
       FileClose $0
     ${EndIf}
@@ -125,9 +140,9 @@ Section un.PlacematWaitForWindows
 SectionEnd
 
 ; NSIS runs an "un." section when uninstalling. This one is defined before the template's own
-; Uninstall section, so the moved file is gone when that one removes the empty folder.
+; Uninstall section, so the moved files are gone when that one removes the empty folder.
 Section un.PlacematSweepOldGui
-  Delete "$INSTDIR\placemat.exe.old"
+  Delete "$INSTDIR\placemat.exe.old*"
   ClearErrors
 SectionEnd
 '''

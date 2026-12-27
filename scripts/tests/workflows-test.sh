@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Structural checks on release.yml that actionlint does not make: the release notes job, where
-# notes.json joins the release, and the attest binding of notes_asset before anything is signed.
+# Structural checks on the workflows that actionlint does not make: which runs start and save build caches,
+# the release notes job, where notes.json joins the release, and the attest binding of notes_asset
+# before anything is signed.
 set -euo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 RELEASE=$ROOT/.github/workflows/release.yml
@@ -102,6 +103,49 @@ test_the_draft_uses_the_notes_artifact() {
   if grep -qF 'release-notes.sh' <<<"$draft"; then fail "draft still generates its own notes"; fi
   if grep -qF -- '--generate-notes' "$RELEASE"; then fail "release.yml asks gh to generate notes"; fi
   [[ $(grep -c 'release-notes.sh' "$RELEASE") == 1 ]] || fail "release-notes.sh runs more than once"
+}
+
+# No other pull request can read a cache one saved, and GitHub keeps 10 GB per repository, so
+# those copies would push out the ones from master that every run starts from.
+test_only_master_saves_build_caches() {
+  local file steps saves
+  for file in "$ROOT"/.github/workflows/*.yml; do
+    steps=$(grep -c 'uses: Swatinem/rust-cache@' "$file") || true
+    # Counts the condition only inside a rust-cache step, which ends where the next step starts.
+    saves=$(awk '/^      - / { on = /uses: Swatinem\/rust-cache@/ }
+                 on && $0 == "          save-if: ${{ github.ref == \047refs/heads/master\047 }}" { n++ }
+                 END { print n + 0 }' "$file")
+    [[ $steps == "$saves" ]] || fail "$(basename "$file"): $saves of $steps rust-cache steps save only on master"
+  done
+}
+
+# Print the trigger EVENT of FILE: its lines under on:, up to the next trigger.
+trigger() {
+  awk -v event="  $2:" '/^[a-z]/ { in_on = ($0 == "on:"); next }
+       in_on && /^  [a-z_]+:/ { on = (index($0, event) == 1) }
+       in_on && on' "$1"
+}
+
+# Every pull request runs CI on the merged result, so master repeats it only to refresh the build
+# caches: when a file behind their key changes, and weekly for a new Rust or new system packages.
+test_master_runs_ci_only_to_refresh_caches() {
+  local ci=$ROOT/.github/workflows/ci.yml push path
+  push=$(trigger "$ci" push)
+  grep -qxF '    branches: [master]' <<<"$push" || fail "ci.yml does not run on master"
+  for path in '**/Cargo.toml' '**/Cargo.lock' .github/workflows/ci.yml; do
+    grep -qE "^      - [\"']?${path//\*/\\*}[\"']?\$" <<<"$push" || fail "ci.yml on master does not wait for a change to $path"
+  done
+  grep -qE '^    - cron: ' <<<"$(trigger "$ci" schedule)" || fail "ci.yml has no weekly run"
+  [[ -n $(trigger "$ci" workflow_dispatch) ]] || fail "ci.yml cannot be started by hand"
+  [[ $(trigger "$ci" pull_request) == '  pull_request:' ]] || fail "ci.yml filters pull requests"
+}
+
+# A scheduled or hand-started run on master refreshes the system packages too, and nothing else may.
+test_any_master_run_saves_the_system_packages() {
+  local ci=$ROOT/.github/workflows/ci.yml
+  if grep -n "github.event_name == 'push'" "$ci"; then fail "ci.yml saves packages only on a push"; fi
+  [[ $(grep -cF "        if: always() && github.ref == 'refs/heads/master' && steps.apt-restore" "$ci") == 4 ]] \
+    || fail "the package cache steps are not limited to master"
 }
 
 for t in $(declare -F | awk '{print $3}' | grep '^test_'); do "$t"; done

@@ -1,4 +1,4 @@
-//! `render_board`: once the one render permit is free, a blocking worker reads the board and
+//! `render_board`: once the one render permit is free, a worker lane reads the board and
 //! draws it as a PNG, giving up at its deadline or when the call is cancelled, and the call is
 //! answered as an image and its notice.
 
@@ -18,6 +18,7 @@ use tokio_util::sync::CancellationToken;
 use crate::beneath::OpenRoot;
 use crate::error::{ToolError, answer as text_answer};
 use crate::fence::{IMAGE_NOTICE, fence};
+use crate::lanes::Lanes;
 use crate::read::{open_board, revision};
 use crate::shape;
 
@@ -156,14 +157,15 @@ impl Default for Limits {
     }
 }
 
-/// Once the server's one permit is free, runs `prepare` and renders its job on a blocking
-/// worker, both within the deadline, unless the client cancels. A queued call holds only
+/// Once the server's one permit is free, runs `prepare` and renders its job on one of
+/// `lanes`, both within the deadline, unless the client cancels. A queued call holds only
 /// `prepare`. The worker stops only between elements and encodings, so a render abandoned at
 /// its deadline or on a cancel keeps the permit through `prepare` and the outline build, then
 /// up to one element's draw or one encoding.
 pub(crate) async fn run(
     prepare: impl FnOnce() -> Result<Job, ToolError> + Send + 'static,
     limits: &Limits,
+    lanes: Lanes,
     permits: Arc<Semaphore>,
     ct: CancellationToken,
 ) -> Ended {
@@ -186,23 +188,23 @@ pub(crate) async fn run(
             ct.is_cancelled() || std::time::Instant::now() >= deadline
         }
     };
-    // The worker owns the permit, so the slot stays taken until its thread really stops,
+    // The worker owns the permit, so the slot stays taken until its work really stops,
     // even after the call has answered.
     let png_bytes_max = limits.png_bytes_max;
-    let worker = tokio::task::spawn_blocking(move || {
-        let _permit = permit;
+    let worker = lanes.run(permit, move || {
         draw(prepare().map_err(Failed::Tool)?, png_bytes_max, &stop)
     });
     tokio::select! {
         biased;
         () = ct.cancelled() => Ended::Cancelled,
         joined = worker => match joined {
-            Ok(Ok(rendered)) => Ended::Answer(Ok(rendered)),
+            Ok(Ok(Ok(rendered))) => Ended::Answer(Ok(rendered)),
             // The core stops for the deadline and for a cancel alike; the token says which.
-            Ok(Err(Failed::Stopped)) if ct.is_cancelled() => Ended::Cancelled,
-            Ok(Err(Failed::Stopped)) => Ended::Answer(Err(ToolError::TimedOut)),
-            Ok(Err(Failed::Tool(error))) => Ended::Answer(Err(error)),
-            Err(_panicked) => Ended::Answer(Err(ToolError::Internal)),
+            Ok(Ok(Err(Failed::Stopped))) if ct.is_cancelled() => Ended::Cancelled,
+            Ok(Ok(Err(Failed::Stopped))) => Ended::Answer(Err(ToolError::TimedOut)),
+            Ok(Ok(Err(Failed::Tool(error)))) => Ended::Answer(Err(error)),
+            // The work panicked, or its lane could not start.
+            Ok(Err(_)) | Err(_) => Ended::Answer(Err(ToolError::Internal)),
         },
         () = tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)) => {
             Ended::Answer(Err(ToolError::TimedOut))
@@ -247,6 +249,7 @@ mod tests {
     use crate::beneath::Root;
     use crate::blocking::tests::HANG;
     use crate::error::ToolError;
+    use crate::lanes::Lanes;
 
     const BOX: &str = r##"placemat-board version=1
 
@@ -307,7 +310,13 @@ rect "a" {
     }
 
     async fn finish(limits: &Limits, permits: &Arc<Semaphore>, ct: &CancellationToken) -> Ended {
-        let call = run(|| Ok(job()), limits, Arc::clone(permits), ct.clone());
+        let call = run(
+            || Ok(job()),
+            limits,
+            Lanes::default(),
+            Arc::clone(permits),
+            ct.clone(),
+        );
         tokio::time::timeout(HANG, call)
             .await
             .expect("run did not end in time")
@@ -372,7 +381,7 @@ rect "a" {
         let ct = CancellationToken::new();
         let call = tokio::spawn({
             let (permits, ct) = (Arc::clone(&permits), ct.clone());
-            async move { run(|| Ok(job()), &limits, permits, ct).await }
+            async move { run(|| Ok(job()), &limits, Lanes::default(), permits, ct).await }
         });
         first_check(&mut heard).await;
         ct.cancel();
@@ -400,7 +409,7 @@ rect "a" {
         let ct = CancellationToken::new();
         let call = tokio::spawn({
             let (permits, ct) = (Arc::clone(&permits), ct.clone());
-            async move { run(|| Ok(job()), &long, permits, ct).await }
+            async move { run(|| Ok(job()), &long, Lanes::default(), permits, ct).await }
         });
         ct.cancel();
         let ended = ended_in_time(call).await;
@@ -502,6 +511,7 @@ rect "a" {
         let call = run(
             || Ok(many()),
             &limits,
+            Lanes::default(),
             Arc::clone(&permits),
             CancellationToken::new(),
         );
@@ -523,7 +533,7 @@ rect "a" {
         let ct = CancellationToken::new();
         let call = tokio::spawn({
             let (permits, ct) = (Arc::clone(&permits), ct.clone());
-            async move { run(|| Ok(many()), &limits, permits, ct).await }
+            async move { run(|| Ok(many()), &limits, Lanes::default(), permits, ct).await }
         });
         first_check(&mut heard).await;
         ct.cancel();
@@ -553,6 +563,7 @@ rect "a" {
                 }
             },
             &limits,
+            Lanes::default(),
             Arc::clone(&permits),
             CancellationToken::new(),
         );
@@ -596,6 +607,7 @@ rect "a" {
         let call = run(
             read,
             &limits,
+            Lanes::default(),
             Arc::clone(&permits),
             CancellationToken::new(),
         );

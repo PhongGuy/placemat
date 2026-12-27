@@ -30,6 +30,8 @@ jobs:
           toolchain: beta
           components: clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/master' }}
       - name: Install build dependencies
         run: |
           # The runner's Microsoft source has failed with 403; nothing here needs it.
@@ -50,6 +52,8 @@ jobs:
         with:
           toolchain: stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/master' }}
       - name: Install build dependencies
         run: |
           # The runner's Microsoft source has failed with 403; nothing here needs it.

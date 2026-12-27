@@ -11,7 +11,7 @@ use base64::engine::general_purpose::STANDARD;
 use placemat_app::updates::{
     Handoff, Launcher, NoHandoff, Notice, Offer, OtherWindows, QuitInstall, StagedHandoff,
     UpdateModel, Windows, ask_restart, handoff_for, install_at_quit, installer_command,
-    relaunch_command,
+    keep_for_later, relaunch_command,
 };
 use placemat_core::launch::REOPEN_VAR;
 use placemat_core::update::{
@@ -665,6 +665,37 @@ fn a_window_without_an_update_leaves_the_waiting_one_alone() {
     assert!(launcher.calls.borrow().is_empty());
 }
 
+#[test]
+fn a_kept_update_waits_and_nothing_starts() {
+    for restart in [false, true] {
+        let mut m = staged(InstallKind::WindowsNsis, Format::Nsis, restart);
+        let left = Left::default();
+        assert_eq!(keep_for_later(&mut m, &left), QuitInstall::Kept);
+        assert_eq!(*left.held.borrow(), ["staged-file"]);
+        assert!(m.take_armed().is_none(), "kept once");
+        // The next plain quit installs it, and knows nothing of an earlier restart.
+        let launcher = FakeLauncher::default();
+        let got = quit(&left, &launcher, OtherWindows::None);
+        assert_eq!(got, QuitInstall::Installed);
+        let call = Call::Installer("staged-file".into(), vec!["/P".into()]);
+        assert_eq!(*launcher.calls.borrow(), [call]);
+        assert_eq!(*launcher.reopens.borrow(), [None]);
+    }
+}
+
+#[test]
+fn keeping_reports_a_failure_and_ignores_having_nothing() {
+    let mut m = staged(InstallKind::WindowsNsis, Format::Nsis, false);
+    let left = Left {
+        refuses: true,
+        ..Left::default()
+    };
+    let why = InstallError::HashMismatch.to_string();
+    assert_eq!(keep_for_later(&mut m, &left), QuitInstall::HoldFailed(why));
+    let mut m = Model::new(InstallKind::WindowsNsis);
+    assert_eq!(keep_for_later(&mut m, &left), QuitInstall::Nothing);
+}
+
 /// A well-formed public key line, with nothing signed by it here.
 const KEY_LINE: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDQwNzg2RTk3RUEyNjRCQzUKUldURlN5YnFsMjU0UUNFdy9pcDlBaWEyaGQ5WFd2L0tsckE2KzhQd0RFa0ZVMTJaVTllbDhMVngK";
 
@@ -685,17 +716,35 @@ pub const BODY: &[u8] = b"a setup program";
 
 /// The configuration of a 1.0.0 on Windows that reads `feed` and trusts `pair`.
 pub fn config(feed: &str, pair: &minisign::KeyPair) -> UpdateConfig {
+    config_for("app-windows-x86_64", feed, pair)
+}
+
+/// The configuration of a 1.0.0 for the manifest's `target` that reads `feed` and trusts `pair`.
+pub fn config_for(target: &str, feed: &str, pair: &minisign::KeyPair) -> UpdateConfig {
     let key = STANDARD.encode(pair.pk.to_box().unwrap().to_string());
-    let target = Some("app-windows-x86_64");
-    build_config_with(false, None, Some(feed), Some(&key), "", "1.0.0", target).unwrap()
+    let (feed, key, target) = (Some(feed), Some(&*key), Some(target));
+    build_config_with(false, None, feed, key, "", "1.0.0", target).unwrap()
 }
 
 /// A manifest offering `BODY` at `url` as the setup of `version`, and its signature by `pair`.
 pub fn signed(version: &str, url: &str, pair: &minisign::KeyPair) -> (Vec<u8>, Vec<u8>) {
+    signed_for("app-windows-x86_64", "nsis", version, url, BODY, pair)
+}
+
+/// A manifest offering `body` at `url` as `version` for `target`, packaged as `format`, and its
+/// signature by `pair`.
+pub fn signed_for(
+    target: &str,
+    format: &str,
+    version: &str,
+    url: &str,
+    body: &[u8],
+    pair: &minisign::KeyPair,
+) -> (Vec<u8>, Vec<u8>) {
     let manifest = format!(
-        r#"{{"version":"{version}","targets":{{"app-windows-x86_64":{{"url":"{url}","format":"nsis","size":{},"sha256":"{}"}}}}}}"#,
-        BODY.len(),
-        hex::encode(sha2::Sha256::digest(BODY))
+        r#"{{"version":"{version}","targets":{{"{target}":{{"url":"{url}","format":"{format}","size":{},"sha256":"{}"}}}}}}"#,
+        body.len(),
+        hex::encode(sha2::Sha256::digest(body))
     );
     let signature =
         minisign::sign(Some(&pair.pk), &pair.sk, manifest.as_bytes(), None, None).unwrap();

@@ -47,7 +47,7 @@ fn main() {
             placemat_app::app::init(cx);
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
-                    cx.quit();
+                    placemat_app::updates::quit_app(cx);
                 }
             })
             .detach();
@@ -58,7 +58,7 @@ fn main() {
                 Ok(_) => cx.update(|cx| cx.activate(true)),
                 Err(e) => {
                     console::err(format_args!("placemat: {e}"));
-                    cx.update(|cx| cx.quit());
+                    cx.update(placemat_app::updates::quit_app);
                 }
             })
             .detach();

@@ -16,6 +16,7 @@ mod create;
 mod edit;
 mod error;
 mod fence;
+mod lanes;
 mod read;
 mod render;
 mod server;

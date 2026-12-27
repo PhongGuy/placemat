@@ -1,5 +1,5 @@
-//! Runs a tool body on a blocking thread under a read permit, so a slow read never holds the
-//! runtime thread and at most `READS_MAX` reads run at once.
+//! Runs a tool body on a lane under a read permit, so a slow read never holds the runtime
+//! thread and at most `READS_MAX` reads run at once.
 
 use std::fmt;
 use std::sync::Arc;
@@ -10,6 +10,7 @@ use serde_json::Value;
 use tokio::sync::Semaphore;
 
 use crate::error::{ToolError, answer};
+use crate::lanes::Lanes;
 
 /// The most tool bodies that run at once; the rest wait for a permit.
 pub(crate) const READS_MAX: usize = 2;
@@ -19,7 +20,7 @@ pub(crate) const READS_MAX: usize = 2;
 pub(crate) enum Stage {
     /// Asked for a permit.
     Queued,
-    /// Holds a permit, on a blocking thread, before the work.
+    /// Holds a permit, on a lane, before the work.
     Running,
 }
 
@@ -33,10 +34,12 @@ impl fmt::Debug for Hook {
     }
 }
 
-/// Runs `work` on a blocking thread once a permit from `reads` is free and answers its result.
-/// The permit moves into the blocking closure, so a caller that stops waiting does not free it
-/// before the work ends. A closed semaphore or a panic in the work answers `internal`.
+/// Runs `work` on one of `lanes` once a permit from `reads` is free and answers its result.
+/// The permit goes with the work, so a caller that stops waiting does not free it before the
+/// work ends. A closed semaphore, a panic in the work or a lane that cannot start answers
+/// `internal`.
 pub(crate) async fn run(
+    lanes: Lanes,
     reads: Arc<Semaphore>,
     hook: Option<Hook>,
     work: impl FnOnce() -> Result<Value, ToolError> + Send + 'static,
@@ -47,15 +50,16 @@ pub(crate) async fn run(
     let Ok(permit) = reads.acquire_owned().await else {
         return answer(Err(ToolError::Internal));
     };
-    let joined = tokio::task::spawn_blocking(move || {
-        let _permit = permit;
+    let worker = lanes.run(permit, move || {
         if let Some(hook) = &hook {
             (hook.0)(Stage::Running);
         }
         work()
+    });
+    answer(match worker.await {
+        Ok(Ok(result)) => result,
+        Ok(Err(_)) | Err(_) => Err(ToolError::Internal),
     })
-    .await;
-    answer(joined.unwrap_or(Err(ToolError::Internal)))
 }
 
 #[cfg(test)]
@@ -70,6 +74,7 @@ pub(crate) mod tests {
     use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
     use super::{Hook, READS_MAX, Stage, run};
+    use crate::lanes::Lanes;
 
     /// Only guards against a hang.
     pub(crate) const HANG: Duration = Duration::from_secs(20);
@@ -111,9 +116,12 @@ pub(crate) mod tests {
         let reads = reads();
         let calls: Vec<_> = (0..3)
             .map(|n| {
-                tokio::spawn(run(Arc::clone(&reads), Some(hook.clone()), move || {
-                    Ok(json!({"n": n}))
-                }))
+                tokio::spawn(run(
+                    Lanes::default(),
+                    Arc::clone(&reads),
+                    Some(hook.clone()),
+                    move || Ok(json!({"n": n})),
+                ))
             })
             .collect();
         let (mut queued, mut running) = (0, 0);
@@ -145,7 +153,12 @@ pub(crate) mod tests {
     async fn a_read_whose_caller_left_keeps_its_permit_until_the_work_ends() {
         let (hook, release, mut heard) = gate();
         let reads = reads();
-        let call = tokio::spawn(run(Arc::clone(&reads), Some(hook), || Ok(json!({}))));
+        let call = tokio::spawn(run(
+            Lanes::default(),
+            Arc::clone(&reads),
+            Some(hook),
+            || Ok(json!({})),
+        ));
         while next(&mut heard).await != Stage::Running {}
         call.abort();
         assert!(
@@ -161,7 +174,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn a_panic_in_the_work_answers_internal_and_frees_its_permit() {
         let reads = reads();
-        let result = run(Arc::clone(&reads), None, || {
+        let result = run(Lanes::default(), Arc::clone(&reads), None, || {
             panic!("payload that may quote a board")
         })
         .await

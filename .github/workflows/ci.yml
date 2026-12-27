@@ -5,9 +5,17 @@
 # test suite on windows-latest, so Windows-only code is compiled and tested on every change.
 name: CI
 
+# Pull requests test the merged result, so master runs only to refresh the caches they restore: when
+# a file behind the cache key changes, and weekly for a new Rust version or new system packages.
 on:
   push:
     branches: [master]
+    paths:
+      - "**/Cargo.toml"
+      - "**/Cargo.lock"
+      - .github/workflows/ci.yml
+  schedule:
+    - cron: "43 3 * * 1"
   pull_request:
   workflow_dispatch:
 
@@ -44,6 +52,8 @@ jobs:
           components: rustfmt, clippy
           targets: x86_64-pc-windows-gnu
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/master' }}
       # The mirror can serve debs at dial-up speed, so they are cached under a hash of apt's
       # install plan: a new package or version misses, and a near miss restores the rest.
       - name: Plan build dependencies
@@ -82,7 +92,7 @@ jobs:
       # The cache action tars as the runner user, so apt's root-owned lock and half-fetched
       # files go and the rest changes hands.
       - name: Prepare build dependencies for saving
-        if: always() && github.event_name == 'push' && steps.apt-restore.outputs.cache-hit != 'true' && steps.apt-plan.outcome == 'success'
+        if: always() && github.ref == 'refs/heads/master' && steps.apt-restore.outputs.cache-hit != 'true' && steps.apt-plan.outcome == 'success'
         timeout-minutes: 2
         env:
           DEBS: ${{ runner.temp }}/apt-debs
@@ -94,7 +104,7 @@ jobs:
       # unfinished download saves under a partial key that the restore prefix picks up next
       # run, so an exact hit always means every deb is there.
       - name: Save build dependencies
-        if: always() && github.event_name == 'push' && steps.apt-restore.outputs.cache-hit != 'true' && steps.apt-plan.outcome == 'success'
+        if: always() && github.ref == 'refs/heads/master' && steps.apt-restore.outputs.cache-hit != 'true' && steps.apt-plan.outcome == 'success'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/apt-debs
@@ -121,6 +131,8 @@ jobs:
           toolchain: stable
           components: clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/master' }}
       - name: Clippy
         run: cargo clippy --workspace --all-targets --all-features --locked -- -Dwarnings
       # The server opens beneath a handle through openat, which macOS answers differently from
@@ -161,6 +173,8 @@ jobs:
           toolchain: stable
           components: clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/master' }}
       - name: Clippy
         run: cargo clippy --locked --workspace --all-targets --all-features -- -Dwarnings
       # Clippy fetched only this host's crates; the xtask graph test reads every target's offline.
@@ -191,6 +205,7 @@ jobs:
       # The timing app builds in the root workspace, the pilot and its tests in their own.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
+          save-if: ${{ github.ref == 'refs/heads/master' }}
           workspaces: |
             . -> target
             tools/placemat-pilot -> target
@@ -233,7 +248,7 @@ jobs:
       # The cache action tars as the runner user, so apt's root-owned lock and half-fetched
       # files go and the rest changes hands.
       - name: Prepare build dependencies for saving
-        if: always() && github.event_name == 'push' && steps.apt-restore.outputs.cache-hit != 'true' && steps.apt-plan.outcome == 'success'
+        if: always() && github.ref == 'refs/heads/master' && steps.apt-restore.outputs.cache-hit != 'true' && steps.apt-plan.outcome == 'success'
         timeout-minutes: 2
         env:
           DEBS: ${{ runner.temp }}/apt-debs
@@ -245,7 +260,7 @@ jobs:
       # unfinished download saves under a partial key that the restore prefix picks up next
       # run, so an exact hit always means every deb is there.
       - name: Save build dependencies
-        if: always() && github.event_name == 'push' && steps.apt-restore.outputs.cache-hit != 'true' && steps.apt-plan.outcome == 'success'
+        if: always() && github.ref == 'refs/heads/master' && steps.apt-restore.outputs.cache-hit != 'true' && steps.apt-plan.outcome == 'success'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/apt-debs

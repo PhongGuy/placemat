@@ -9,12 +9,19 @@ use std::path::Path;
 use sha2::{Digest as _, Sha256};
 
 use super::bundle::{failed, install_bundle};
-use super::{InstallError, InstallKind, Relaunch, Staged};
+use super::{InstallError, InstallKind, Installed, Relaunch, Staged};
 
 /// Installs `staged` for `kind` and says how the new version starts. Refuses `NotOwned` first,
 /// then a format the kind does not accept, then a staged file that no longer hashes to
 /// `staged.sha256()`. The target is unchanged and the staged file removed on every error.
-pub fn install(kind: &InstallKind, staged: Staged) -> Result<Relaunch, InstallError> {
+///
+/// An install that is no longer the one in `installed` was updated by someone else, perhaps to
+/// a newer version: it stays, the staged file is removed, and the answer is still to restart it.
+pub fn install(
+    kind: &InstallKind,
+    staged: Staged,
+    installed: &Installed,
+) -> Result<Relaunch, InstallError> {
     // Refusals first, in the order a user can act on: an install the updater leaves alone,
     // then a package that does not fit it, then bytes that changed since the download.
     if let InstallKind::NotOwned(reason) = kind {
@@ -26,13 +33,20 @@ pub fn install(kind: &InstallKind, staged: Staged) -> Result<Relaunch, InstallEr
     if let Err(e) = rehash(&staged) {
         return Err(discard(&staged, e));
     }
+    let replaced = || installed.replaced(kind);
     match kind {
         InstallKind::AppImage(target) => {
-            replace_file(&staged, target)?;
+            replace_file(&staged, target, replaced)?;
             Ok(Relaunch::Restart(target.clone()))
         }
         InstallKind::MacApp(bundle) => {
-            install_bundle(staged.path(), staged.nonce(), staged.version(), bundle)?;
+            install_bundle(
+                staged.path(),
+                staged.nonce(),
+                staged.version(),
+                bundle,
+                replaced,
+            )?;
             Ok(Relaunch::Restart(bundle.clone()))
         }
         InstallKind::WindowsNsis => hand_off_installer(&staged),
@@ -81,13 +95,24 @@ pub(super) fn rehash(staged: &Staged) -> Result<(), InstallError> {
 }
 
 /// Swaps `staged` over `target`. Only a regular file beside the target is accepted, which
-/// keeps the swap a same-directory rename; the target itself is never removed on failure.
-fn replace_file(staged: &Staged, target: &Path) -> Result<(), InstallError> {
+/// keeps the swap a same-directory rename; the target itself is never removed on failure. When
+/// `replaced` says the target was updated meanwhile, it stays and `staged` is removed.
+fn replace_file(
+    staged: &Staged,
+    target: &Path,
+    replaced: impl FnOnce() -> bool,
+) -> Result<(), InstallError> {
     let path = staged.path();
     let beside = path.parent().is_some() && path.parent() == target.parent() && path != target;
     let regular = std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file());
     let result = if beside && regular {
-        swap(path, target)
+        // Asked last, so an update that landed during the checks above still counts.
+        if replaced() {
+            let _ = std::fs::remove_file(path);
+            Ok(())
+        } else {
+            swap(path, target)
+        }
     } else {
         Err(InstallError::Io {
             path: path.to_path_buf(),

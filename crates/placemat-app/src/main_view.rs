@@ -398,7 +398,7 @@ impl MainView {
             }
             Then::Close => window.remove_window(),
             // Quitting skips every window's close check, so it only ever runs past the guard.
-            Then::Quit => cx.quit(),
+            Then::Quit => updates::quit_app(cx),
             Then::Restart => {
                 // Read only now, so a board saved on the way out reopens from its new file.
                 let board = self.file.as_ref().map(|f| f.path.as_path());

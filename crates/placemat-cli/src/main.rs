@@ -196,7 +196,7 @@ fn run_mcp(root: Option<&OsStr>, read_only: bool) -> ExitCode {
         }
     };
     // Built on this arm only, so no other subcommand pays for a runtime. Tool bodies run on
-    // blocking threads and signals are looked for after every task, so the runtime thread sees
+    // threads of their own and signals are looked for after every task, so the runtime thread sees
     // a signal at once even with many calls queued.
     let runtime = match tokio::runtime::Builder::new_current_thread()
         .enable_all()

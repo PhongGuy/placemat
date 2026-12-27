@@ -18,6 +18,7 @@ mod download;
 mod error;
 mod fetch;
 mod install;
+mod installed;
 mod manifest;
 mod notes;
 mod pending;
@@ -33,6 +34,7 @@ pub use download::download;
 pub use error::{CheckError, DownloadError, InstallError, NotesError};
 pub use fetch::check;
 pub use install::{InstallKind, Reason, install_kind, staging_dir};
+pub use installed::Installed;
 pub use manifest::evaluate;
 pub use notes::{
     Between, Group, Item, NOTES_CAP, NotesAsset, NotesKind, ReleaseEntry, ReleaseNotes,

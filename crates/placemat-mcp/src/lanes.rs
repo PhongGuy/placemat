@@ -159,7 +159,6 @@ fn lock(table: &Table) -> MutexGuard<'_, Vec<Option<Lane>>> {
 mod tests {
     use std::collections::HashSet;
     use std::pin::pin;
-    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::mpsc::{Receiver, Sender, channel};
     use std::sync::{Arc, Mutex};
     use std::task::{Context, Wake, Waker};
@@ -393,6 +392,8 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn a_lane_that_cannot_start_closes_the_answer_and_frees_the_permit() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
         let lanes = Lanes::with(HANG, 1 << 60);
         let permits = Arc::new(Semaphore::new(1));
         let taken = Arc::clone(&permits).try_acquire_owned().unwrap();

@@ -5,14 +5,14 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use placemat_core::board::{load, write};
-use placemat_core::recovery::{Keeper, Origin, Status, scan};
+use placemat_core::recovery::{Found, Keeper, Origin, Status, scan};
 
 use crate::board_util::newer_board;
 use crate::util::{
     NONCE, board, copied, copy_text, found, leave_temp, named, names, only_copy, until,
 };
 #[cfg(unix)]
-use crate::util::{age, with_mode};
+use crate::util::{age, take_over, with_mode};
 
 const LONG: Duration = Duration::from_secs(20);
 
@@ -184,12 +184,106 @@ fn the_first_copy_after_an_adoption_leaves_a_file_that_was_not_read() {
         }
         keeper.clear();
         assert_eq!(keeper.finish(None, LONG), Status::Idle);
-        assert!(names(dir.path()).is_empty(), "{:?}", names(dir.path()));
+        assert!(!read.exists(), "the file given back stayed");
+        let all = found(dir.path(), 1);
+        assert_eq!(all[0].file(), copy, "the file not read is not offered");
+        let text = &before[usize::from(!copy_is_unread)];
+        assert_eq!(&fs::read_to_string(&copy).unwrap(), text);
+        assert_eq!(names(dir.path()).len(), 2, "{:?}", names(dir.path()));
     }
 }
 
+/// Puts an entry in `folder` with a copy that is offered and a temp file no scan could read.
+/// Gives both paths and the offer.
+#[cfg(unix)]
+fn half_read(folder: &Path) -> (PathBuf, PathBuf, Found) {
+    let copy = earlier(folder);
+    let text = copy_text(&write(&board("unread")).unwrap(), "u.board", 2);
+    let temp = leave_temp(folder, NONCE, &text);
+    let offer = with_mode(&temp, 0o000, || found(folder, 1).remove(0));
+    assert_eq!(offer.file(), copy, "(running as root defeats this test)");
+    (copy, temp, offer)
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_removal_of_an_adopted_entry_ends_later_without_its_unread_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let (copy, temp, offer) = half_read(dir.path());
+    let text = fs::read_to_string(&temp).unwrap();
+    let next = dir.path().join("fedcba9876543210.board");
+    fs::write(&next, copy_text(&write(&board("next")).unwrap(), "n", 1)).unwrap();
+    let keeper = Keeper::new(Some(dir.path().to_path_buf()));
+    keeper.adopt(offer);
+    assert_eq!(keeper.finish(None, LONG), Status::Idle);
+    fs::remove_file(&copy).unwrap();
+    fs::create_dir(&copy).unwrap();
+    // Another adoption lets go of the first entry.
+    keeper.adopt(found(dir.path(), 1).remove(0));
+    assert_eq!(keeper.finish(None, LONG), Status::Idle);
+    assert_eq!(keeper.stuck().unwrap().file, copy);
+    assert!(scan(dir.path()).unwrap().is_empty(), "a free entry");
+    assert_eq!(fs::read_to_string(&temp).unwrap(), text);
+
+    fs::remove_dir(&copy).unwrap();
+    assert_eq!(keeper.finish(None, LONG), Status::Idle);
+    assert_eq!(keeper.stuck(), None);
+    assert!(label_of(&next, "next"), "the current entry changed");
+    let all = found(dir.path(), 1);
+    assert_eq!(all[0].name(), Some("u.board"));
+    assert_eq!(fs::read_to_string(&copy).unwrap(), text);
+}
+
+#[cfg(unix)]
+#[test]
+fn clear_leaves_an_adopted_entry_another_window_took() {
+    let dir = tempfile::tempdir().unwrap();
+    let (copy, temp, offer) = half_read(dir.path());
+    let keeper = Keeper::new(Some(dir.path().to_path_buf()));
+    keeper.adopt(offer);
+    assert_eq!(keeper.finish(None, LONG), Status::Idle);
+    let _theirs = take_over(&copy);
+    let before = names(dir.path());
+    keeper.clear();
+    assert_eq!(keeper.finish(None, LONG), Status::Idle);
+    assert_eq!((names(dir.path()), keeper.stuck()), (before, None));
+    assert!(copy.exists() && temp.exists());
+}
+
+// The scan could read every file but settle nothing, so all of them are still there.
+#[cfg(unix)]
+#[test]
+fn an_adopted_entry_whose_files_were_all_read_goes_whole() {
+    let dir = tempfile::tempdir().unwrap();
+    let copy = earlier(dir.path());
+    age(&copy, LONG);
+    fs::write(copy.with_extension("lock"), "").unwrap();
+    leave_temp(dir.path(), NONCE, "cut");
+    let text = copy_text(&write(&board("temp")).unwrap(), "t.board", 2);
+    let temp = leave_temp(dir.path(), NONCE, &text);
+    let offer = with_mode(dir.path(), 0o500, || found(dir.path(), 1).remove(0));
+    assert_eq!(offer.file(), temp, "(running as root defeats this test)");
+    assert_eq!(names(dir.path()).len(), 4, "settled");
+    let keeper = Keeper::new(Some(dir.path().to_path_buf()));
+    keeper.adopt(offer);
+    keeper.clear();
+    assert_eq!(keeper.finish(None, LONG), Status::Idle);
+    assert!(names(dir.path()).is_empty(), "{:?}", names(dir.path()));
+}
+
+/// Scans until the entry whose copy is `copy` is offered.
+fn offered(folder: &Path, copy: &Path) -> Found {
+    let mut offer = None;
+    until("the entry is offered", || {
+        let all = scan(folder).unwrap();
+        offer = all.into_iter().find(|found| found.file() == copy);
+        offer.is_some()
+    });
+    offer.unwrap()
+}
+
 // Random runs of everything the app can ask for. While a board is unsaved its copy exists,
-// holds the last board copied, and belongs to nobody else.
+// holds the last board copied, and belongs to nobody else. A file no scan could read is never lost.
 #[test]
 fn no_order_of_calls_removes_the_current_copy() {
     for seed in 0..40 {
@@ -198,8 +292,11 @@ fn no_order_of_calls_removes_the_current_copy() {
         let keeper = Keeper::new(Some(dir.path().to_path_buf()));
         let mut unsaved: Option<String> = None;
         let mut blocked = Vec::new();
+        // Only Unix has a mode that keeps a file from being read.
+        #[cfg_attr(not(unix), allow(unused_mut))]
+        let mut unread: Vec<PathBuf> = Vec::new();
         for step in 0..30 {
-            let what = rng.u8(..5);
+            let what = rng.u8(..if cfg!(unix) { 7 } else { 6 });
             match what {
                 0 | 1 => {
                     let label = format!("{seed}.{step}");
@@ -217,11 +314,26 @@ fn no_order_of_calls_removes_the_current_copy() {
                     }
                     keeper.clear();
                 }
+                4 => {
+                    // The one before stays, so nothing changes.
+                    let newer = newer_board(&write(&board("newer")).unwrap());
+                    let unwritable = load(newer.as_bytes()).unwrap().board;
+                    let status = copied(&keeper, unwritable, Origin::default());
+                    assert!(matches!(status, Status::Failed(_)), "{status:?}");
+                }
                 _ => {
                     let label = format!("{seed}.{step}");
                     let text = copy_text(&write(&board(&label)).unwrap(), &label, 1);
-                    leave_temp(dir.path(), &format!("{:016x}", rng.u64(..)), &text);
-                    keeper.adopt(found(dir.path(), 1).remove(0));
+                    let nonce = format!("{:016x}", rng.u64(..));
+                    let copy = dir.path().join(format!("{nonce}.board"));
+                    leave_temp(dir.path(), &nonce, &text);
+                    #[cfg(unix)]
+                    if what == 6 {
+                        let temp = leave_temp(dir.path(), &nonce, "unread");
+                        set_mode(&temp, 0o000);
+                        unread.push(temp);
+                    }
+                    keeper.adopt(offered(dir.path(), &copy));
                     unsaved = Some(label);
                 }
             }
@@ -232,22 +344,37 @@ fn no_order_of_calls_removes_the_current_copy() {
                 let copy = holding(dir.path(), label);
                 assert!(copy.is_some(), "seed {seed} step {step} ({what}): no copy");
             }
-            assert!(
-                scan(dir.path()).unwrap().is_empty(),
-                "seed {seed} step {step}: a free entry"
-            );
+            // An entry let go of offers what no scan could read, and nothing else.
+            for free in scan(dir.path()).unwrap() {
+                let file = free.file();
+                assert!(
+                    unread.iter().any(|temp| temp == file),
+                    "seed {seed} step {step} ({what}): a free entry"
+                );
+            }
+            for temp in &unread {
+                assert!(temp.exists(), "seed {seed} step {step} ({what}): lost");
+            }
         }
         keeper.clear();
         for copy in blocked {
             fs::remove_dir(copy).unwrap();
         }
         keeper.finish(None, LONG);
-        assert!(
-            names(dir.path()).is_empty(),
-            "seed {seed}: {:?}",
-            names(dir.path())
-        );
+        let left = names(dir.path());
+        assert_eq!(left.len(), unread.len() * 2, "seed {seed}: {left:?}");
+        #[cfg(unix)]
+        for temp in unread {
+            set_mode(&temp, 0o600);
+            assert_eq!(fs::read_to_string(&temp).unwrap(), "unread");
+        }
     }
+}
+
+#[cfg(unix)]
+fn set_mode(path: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt as _;
+    fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
 }
 
 /// The copy in `folder` that holds the board labelled `label`. One let go may vanish meanwhile.

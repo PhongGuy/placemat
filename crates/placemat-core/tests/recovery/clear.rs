@@ -1,13 +1,13 @@
 //! `Keeper::clear`, `retry` and `stuck`: letting go of a copy, and never of the one still needed.
 
-use std::fs::{self, File};
-use std::path::{Path, PathBuf};
+use std::fs;
+use std::path::PathBuf;
 
 use placemat_core::board::{load, write};
 use placemat_core::recovery::{Keeper, Origin, Status};
 
 use crate::board_util::{limits_board, newer_board};
-use crate::util::{board, copied, named, names, only_copy, until};
+use crate::util::{board, copied, named, names, only_copy, take_over, until};
 
 #[test]
 fn clear_removes_the_copy_and_the_next_one_is_a_new_entry() {
@@ -137,18 +137,6 @@ fn a_failed_removal_is_retried_alone_and_never_touches_the_current_entry() {
     keeper.retry();
     until("the old entry goes", || keeper.stuck().is_none());
     assert_eq!(names(dir.path()), new, "only the current entry is left");
-}
-
-/// Plays another window that finds `copy` without its lock file and takes the entry: gives the
-/// lock file it made and holds.
-fn take_over(copy: &Path) -> File {
-    // Long enough for the new lock file to get another time than the old one.
-    std::thread::sleep(std::time::Duration::from_millis(50));
-    let path = copy.with_extension("lock");
-    fs::remove_file(&path).unwrap();
-    let lock = File::create_new(&path).unwrap();
-    lock.try_lock().unwrap();
-    lock
 }
 
 #[test]

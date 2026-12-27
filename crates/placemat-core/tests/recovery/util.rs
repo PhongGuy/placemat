@@ -90,6 +90,18 @@ pub fn age(path: &Path, ago: Duration) {
     file.set_modified(SystemTime::now() - ago).unwrap();
 }
 
+/// Plays another window that finds `copy` without its lock file and takes the entry: gives the
+/// lock file it made and holds.
+pub fn take_over(copy: &Path) -> std::fs::File {
+    // Long enough for the new lock file to get another time than the old one.
+    std::thread::sleep(Duration::from_millis(50));
+    let path = copy.with_extension("lock");
+    std::fs::remove_file(&path).unwrap();
+    let lock = std::fs::File::create_new(&path).unwrap();
+    lock.try_lock().unwrap();
+    lock
+}
+
 /// Scans until `want` entries are free. A keeper's thread, or a child another test is just
 /// starting, may hold a lock a moment longer.
 pub fn found(folder: &Path, want: usize) -> Vec<Found> {

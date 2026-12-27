@@ -73,7 +73,8 @@ impl Keeper {
     }
 
     /// Lets go of the copy, once its board is saved or given up: withdraws one that is being made,
-    /// forgets a failure and removes what is there. The next copy is a new entry.
+    /// forgets a failure and removes what is there. The next copy is a new entry. Of an adopted
+    /// entry a file that could not be read stays, for the next scan to offer.
     pub fn clear(&self) {
         self.let_go(self.jobs().as_ref());
     }
@@ -259,6 +260,8 @@ impl Shared {
 struct Held {
     entry: Entry,
     name: Option<String>,
+    /// The only files that may be removed, when others in the entry were never read.
+    only: Option<Vec<PathBuf>>,
 }
 
 /// `job` under `catch_unwind`, a panic being a failure. One that ended the thread would drop its
@@ -312,7 +315,7 @@ impl Worker {
         let judged = guarded(|| {
             #[cfg(test)]
             self.shared.fault();
-            Ok(match found.restore() {
+            Ok(match found.load() {
                 Ok(_) => Some(found.is_only_a_copy()),
                 Err(OpenError::Load(_) | OpenError::TooLarge) => None,
                 Err(OpenError::Io(e)) if e.kind() == ErrorKind::UnexpectedEof => None,
@@ -323,25 +326,31 @@ impl Worker {
             return;
         }
         let name = found.name().map(str::to_owned);
-        let entry = found.into_entry();
-        let held = Some(Held { entry, name });
+        let (entry, files) = found.into_parts();
         // Otherwise a copy written here could replace a file that was not read, or be taken for
         // older than one by a later scan. The next copy then makes an entry of its own.
         if judged == Ok(Some(true)) {
-            self.current = held;
+            let only = None;
+            self.current = Some(Held { entry, name, only });
         } else {
-            self.adopted = held;
+            let only = Some(files);
+            self.adopted = Some(Held { entry, name, only });
         }
     }
 
-    /// Tries to remove every waiting entry. One that fails keeps its lock and its place.
+    /// Tries to remove every waiting entry, or what may go of it: the rest is free for the next
+    /// scan to offer. One that fails keeps its lock and its place.
     fn remove_waiting(&mut self) {
         let mut stuck = None;
         self.waiting.retain(|held| {
             let removed = guarded(|| {
                 #[cfg(test)]
                 self.shared.fault();
-                held.entry.remove().map_err(|e| e.to_string())
+                match &held.only {
+                    Some(files) => held.entry.remove_only(files),
+                    None => held.entry.remove(),
+                }
+                .map_err(|e| e.to_string())
             });
             let Err(reason) = removed else {
                 return false;
@@ -383,6 +392,7 @@ impl Worker {
             none => none.insert(Held {
                 entry: Entry::create(folder).map_err(|e| e.to_string())?,
                 name: work.origin.name.clone(),
+                only: None,
             }),
         };
         #[cfg(test)]
@@ -421,8 +431,9 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::{Job, Keeper, Shared, Status, Work, Worker};
-    use crate::board::Board;
-    use crate::recovery::{Origin, scan};
+    use crate::board::{Board, DiskStamp};
+    use crate::recovery::found::ORIGINALS;
+    use crate::recovery::{Found, Origin, scan};
 
     const LONG: Duration = Duration::from_secs(20);
 
@@ -464,7 +475,7 @@ mod tests {
         }
     }
 
-    fn until(what: &str, done: impl Fn() -> bool) {
+    fn until(what: &str, mut done: impl FnMut() -> bool) {
         let deadline = Instant::now() + Duration::from_secs(20);
         while !done() {
             assert!(Instant::now() < deadline, "never happened: {what}");
@@ -478,6 +489,17 @@ mod tests {
         assert!(keeper.copy(board, origin), "another copy was running");
         until("the copy ends", || keeper.status() != Status::Working);
         keeper.status()
+    }
+
+    /// Scans until an entry is offered. A child another test is just starting may hold its lock a
+    /// moment longer.
+    fn offered(folder: &Path) -> Found {
+        let mut offer = None;
+        until("the entry is free", || {
+            offer = scan(folder).unwrap().pop();
+            offer.is_some()
+        });
+        offer.unwrap()
     }
 
     /// Whether each lock file in `folder` is held.
@@ -613,8 +635,7 @@ mod tests {
         let earlier = Keeper::new(Some(dir.path().to_path_buf()));
         copied(&earlier, "adopted");
         drop(earlier);
-        until("the entry is free", || locks(dir.path()) == [false]);
-        let offer = scan(dir.path()).unwrap().remove(0);
+        let offer = offered(dir.path());
 
         let keeper = Keeper::new(Some(dir.path().to_path_buf()));
         keeper.shared.state().fault = true;
@@ -629,6 +650,31 @@ mod tests {
             assert!(texts.iter().any(|text| text.contains(name)), "{texts:?}");
         }
         assert_eq!(locks(dir.path()), [true, true]);
+    }
+
+    // The original may be on a share that hangs, which would stop every later copy.
+    #[test]
+    fn an_adoption_does_not_look_at_the_original() {
+        let dir = tempfile::tempdir().unwrap();
+        let original = dir.path().join("mine.board");
+        fs::write(&original, "mine").unwrap();
+        let folder = dir.path().join("recovery");
+        let mut earlier = worker(&folder);
+        let stamp = DiskStamp::of(&original).unwrap().unwrap();
+        let from_file = Work {
+            origin: Origin::of_file(original, stamp),
+            ..work("")
+        };
+        earlier.copy(from_file, || true).unwrap();
+        drop(earlier);
+        let offer = offered(&folder);
+        offer.restore().unwrap();
+        let before = ORIGINALS.get();
+        assert_eq!(before, 1, "giving the board back looks once");
+        let mut worker = worker(&folder);
+        worker.adopt(offer);
+        assert!(worker.current.is_some(), "not taken over");
+        assert_eq!(ORIGINALS.get(), before);
     }
 
     // Here the test is the thread, so it can look while the answer is still due.

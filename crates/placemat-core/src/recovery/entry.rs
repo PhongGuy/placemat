@@ -302,6 +302,21 @@ impl Entry {
         remove_file(&self.copy())?;
         remove_file(&self.lock_file())
     }
+
+    /// Removes `files`, all of them the entry's own, in that order, and the lock file only if no
+    /// copy or temp file is left. Otherwise as [`remove`](Self::remove).
+    pub(super) fn remove_only(&self, files: &[PathBuf]) -> io::Result<()> {
+        if self.hold()? == Hold::Other {
+            return Ok(());
+        }
+        for file in files {
+            remove_file(file)?;
+        }
+        if self.has_copy()? || !self.temps()?.is_empty() {
+            return Ok(());
+        }
+        remove_file(&self.lock_file())
+    }
 }
 
 /// Removes the file `path`; one that is not there is no error.

@@ -26,6 +26,15 @@ pub struct Found {
     newer: Option<u32>,
     /// `false` when `file` is a temp file whose write was cut short.
     whole: bool,
+    /// Its other files that the scan could read, so that nothing in them is lost unseen. They may
+    /// be gone.
+    judged: Vec<PathBuf>,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How often this thread looked at an original.
+    pub(super) static ORIGINALS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// A board given back from its copy.
@@ -68,6 +77,18 @@ impl Found {
     /// [`is_newer`](Self::is_newer), even if its board could be shown, and with `OpenError::Io` of
     /// kind `UnexpectedEof` when its write was cut short, even if what is left loads.
     pub fn restore(&self) -> Result<Restored, OpenError> {
+        let (loaded, meta) = self.load()?;
+        let (name, file) = meta.map_or((None, None), |m| (m.name, m.file));
+        let file = file.and_then(|(path, hash)| {
+            let stamp = self.original(&path, &hash)?;
+            Some((path, stamp))
+        });
+        Ok(Restored { loaded, name, file })
+    }
+
+    /// The board and what its last line says, by reading the copy alone; fails as
+    /// [`restore`](Self::restore) does.
+    pub(super) fn load(&self) -> Result<(Loaded, Option<Meta>), OpenError> {
         let bytes = read(&self.file)?;
         let (board, meta) = split(&bytes);
         if let Some(found) = self.newer.or_else(|| newer(board, meta.as_ref())) {
@@ -82,17 +103,14 @@ impl Found {
         if let Access::ReadOnly { found } = loaded.access {
             return Err(LoadError::Newer { found }.into());
         }
-        let (name, file) = meta.map_or((None, None), |m| (m.name, m.file));
-        let file = file.and_then(|(path, hash)| {
-            let stamp = self.original(&path, &hash)?;
-            Some((path, stamp))
-        });
-        Ok(Restored { loaded, name, file })
+        Ok((loaded, meta))
     }
 
     /// The stamp of the original at `path` if it still holds the bytes of `hash`. One that cannot
     /// be read counts as changed, so that no save replaces it unasked.
     fn original(&self, path: &Path, hash: &str) -> Option<DiskStamp> {
+        #[cfg(test)]
+        ORIGINALS.set(ORIGINALS.get() + 1);
         let stamp = DiskStamp::of(path).ok().flatten()?;
         // Past the cap nothing is hashed, so a change there would go unseen.
         let whole = usize::try_from(stamp.size()).is_ok_and(|size| size <= LIMITS.hard_bytes);
@@ -115,9 +133,12 @@ impl Found {
         self.file == self.entry.copy() && self.entry.temps().is_ok_and(|temps| temps.is_empty())
     }
 
-    /// The entry, still locked.
-    pub(super) fn into_entry(self) -> Entry {
-        self.entry
+    /// The entry, still locked, and the files that may go once its board is saved or given up:
+    /// those the scan could read, and last the one offered. Any other may hold work nobody saw.
+    pub(super) fn into_parts(self) -> (Entry, Vec<PathBuf>) {
+        let mut files = self.judged;
+        files.push(self.file);
+        (self.entry, files)
     }
 }
 
@@ -237,6 +258,10 @@ fn found(entry: Entry) -> io::Result<Option<(SystemTime, Found)>> {
     // Loading a full board takes a while, so an ordinary start does without.
     let copy = Seen::look(entry.copy(), !temps.is_empty())?;
     let newer = copy.iter().chain(&temps).find_map(|seen| seen.newer);
+    let mut judged: Vec<PathBuf> = (copy.iter().chain(&temps))
+        .filter(|seen| seen.proof != Proof::Unknown)
+        .map(|seen| seen.path.clone())
+        .collect();
     let offer = if newer.is_some() {
         // This build cannot judge such an entry, so all of it stays as it is.
         let temp = temps.into_iter().find(|temp| temp.newer.is_some());
@@ -246,12 +271,14 @@ fn found(entry: Entry) -> io::Result<Option<(SystemTime, Found)>> {
     };
     Ok(offer.map(|(seen, whole)| {
         let time = seen.meta.as_ref().and_then(|m| m.time);
+        judged.retain(|file| *file != seen.path);
         let found = Found {
             entry,
             file: seen.path,
             meta: seen.meta,
             newer,
             whole,
+            judged,
         };
         (time.unwrap_or(seen.modified), found)
     }))

@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::io::{self, ErrorKind, Read as _};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::SystemTime;
 
 use super::entry::{Entry, nonce_of, usable};
@@ -29,6 +30,8 @@ pub struct Found {
     /// Its other files that the scan could read, so that nothing in them is lost unseen. They may
     /// be gone.
     judged: Vec<PathBuf>,
+    /// Whether `restore` gave its board back.
+    given: AtomicBool,
 }
 
 #[cfg(test)]
@@ -83,6 +86,7 @@ impl Found {
             let stamp = self.original(&path, &hash)?;
             Some((path, stamp))
         });
+        self.given.store(true, Ordering::Relaxed);
         Ok(Restored { loaded, name, file })
     }
 
@@ -131,6 +135,11 @@ impl Found {
     /// cannot be told.
     pub(super) fn is_only_a_copy(&self) -> bool {
         self.file == self.entry.copy() && self.entry.temps().is_ok_and(|temps| temps.is_empty())
+    }
+
+    /// Whether [`restore`](Self::restore) has given its board back.
+    pub(super) fn was_given_back(&self) -> bool {
+        self.given.load(Ordering::Relaxed)
     }
 
     /// The entry, still locked, and the files that may go once its board is saved or given up:
@@ -279,6 +288,7 @@ fn found(entry: Entry) -> io::Result<Option<(SystemTime, Found)>> {
             newer,
             whole,
             judged,
+            given: AtomicBool::new(false),
         };
         (time.unwrap_or(seen.modified), found)
     }))

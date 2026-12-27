@@ -81,7 +81,8 @@ impl Keeper {
 
     /// [`clear`](Self::clear), then `found`, whose board was given back, is the current entry. It
     /// stays as it is until the next copy is complete. One of a newer Placemat, or whose board
-    /// is damaged or cut short, is only let go: it stays and can be found again.
+    /// is damaged or cut short, is only let go: it stays and can be found again. So is one that
+    /// cannot be read now, unless [`Found::restore`] has given its board back.
     pub fn adopt(&self, found: Found) {
         let mut jobs = self.jobs();
         self.let_go(jobs.as_ref());
@@ -308,10 +309,12 @@ impl Worker {
         }
     }
 
-    /// Takes over `found`, or drops it, lock and all, if its board can never be given back.
+    /// Takes over `found`, or drops it, lock and all, if its board can never be given back, or
+    /// was not and cannot be loaded now.
     fn adopt(&mut self, found: Found) {
         // The caller has seen the board, but only a load tells a newer one for sure. A file that
-        // merely cannot be read now stays ours: free, another window could discard it.
+        // merely cannot be read now stays ours: free, another window could discard it. If nobody
+        // has seen the board, the next clear would remove the only trace of it.
         let judged = guarded(|| {
             #[cfg(test)]
             self.shared.fault();
@@ -319,10 +322,10 @@ impl Worker {
                 Ok(_) => Some(found.is_only_a_copy()),
                 Err(OpenError::Load(_) | OpenError::TooLarge) => None,
                 Err(OpenError::Io(e)) if e.kind() == ErrorKind::UnexpectedEof => None,
-                Err(_) => Some(false),
+                Err(_) => found.was_given_back().then_some(false),
             })
         });
-        if judged == Ok(None) {
+        if judged == Ok(None) || (judged.is_err() && !found.was_given_back()) {
             return;
         }
         let name = found.name().map(str::to_owned);
@@ -636,6 +639,7 @@ mod tests {
         copied(&earlier, "adopted");
         drop(earlier);
         let offer = offered(dir.path());
+        offer.restore().unwrap();
 
         let keeper = Keeper::new(Some(dir.path().to_path_buf()));
         keeper.shared.state().fault = true;
@@ -650,6 +654,24 @@ mod tests {
             assert!(texts.iter().any(|text| text.contains(name)), "{texts:?}");
         }
         assert_eq!(locks(dir.path()), [true, true]);
+    }
+
+    #[test]
+    fn a_panic_during_an_adoption_lets_go_of_an_entry_never_given_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut earlier = worker(dir.path());
+        earlier.copy(work("adopted"), || true).unwrap();
+        drop(earlier);
+        let before = texts(dir.path());
+        let offer = offered(dir.path());
+        let keeper = Keeper::new(Some(dir.path().to_path_buf()));
+        keeper.shared.state().fault = true;
+        keeper.adopt(offer);
+        keeper.clear();
+        assert_eq!(keeper.finish(None, LONG), Status::Idle);
+        assert!(!keeper.shared.state().fault, "no panic");
+        assert_eq!(texts(dir.path()), before);
+        assert_eq!(offered(dir.path()).name(), Some("adopted"));
     }
 
     // The original may be on a share that hangs, which would stop every later copy.

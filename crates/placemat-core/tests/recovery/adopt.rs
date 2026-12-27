@@ -150,6 +150,36 @@ fn an_entry_that_cannot_be_read_at_its_adoption_stays_locked() {
     assert_eq!(keeper.stuck().unwrap().file, copy);
 }
 
+// Nobody has its board, so letting go of the entry must not take the work along.
+#[cfg(unix)]
+#[test]
+fn an_entry_never_given_back_that_cannot_be_read_at_its_adoption_is_only_let_go() {
+    // Only the loader knows this header, and it refuses the rest: the scan sees a broken file.
+    let newer = "placemat-board  version=2\nhologram {{\n";
+    for beside in [Some(newer), None] {
+        let dir = tempfile::tempdir().unwrap();
+        let copy = earlier(dir.path());
+        let mut files = vec![copy.clone()];
+        files.extend(beside.map(|text| leave_temp(dir.path(), NONCE, text)));
+        let read = || files.iter().map(|file| fs::read_to_string(file).ok());
+        let before: Vec<_> = read().collect();
+        let keeper = Keeper::new(Some(dir.path().to_path_buf()));
+        with_mode(&copy, 0o000, || {
+            let offer = found(dir.path(), 1).remove(0);
+            assert!(offer.file() == copy && !offer.is_newer());
+            assert!(offer.restore().is_err(), "(root defeats this test)");
+            keeper.adopt(offer);
+            assert_eq!(keeper.finish(None, LONG), Status::Idle);
+        });
+        copied(&keeper, board("one"), Origin::default());
+        keeper.clear();
+        assert_eq!(keeper.finish(None, LONG), Status::Idle);
+        assert_eq!(read().collect::<Vec<_>>(), before, "beside {beside:?}");
+        assert_eq!(keeper.stuck(), None);
+        assert_eq!(found(dir.path(), 1)[0].name(), Some("e.board"));
+    }
+}
+
 // Written into such an entry, the next copy would replace the unread file, or have a later scan
 // remove it as out of date.
 #[cfg(unix)]
@@ -333,7 +363,9 @@ fn no_order_of_calls_removes_the_current_copy() {
                         set_mode(&temp, 0o000);
                         unread.push(temp);
                     }
-                    keeper.adopt(offered(dir.path(), &copy));
+                    let offer = offered(dir.path(), &copy);
+                    offer.restore().unwrap();
+                    keeper.adopt(offer);
                     unsaved = Some(label);
                 }
             }

@@ -469,6 +469,26 @@ mod tests {
     }
 
     #[test]
+    fn a_placed_line_lands_at_its_set_its_anchor_and_the_canvas_together() {
+        let mut set = OpSet::new(
+            SetKind::Sketch,
+            vec![Op::Move(10.0, 10.0), Op::Line(50.0, 10.0)],
+        );
+        set.at = (30.0, 20.0);
+        let pen = Pen { scale: 2.0, ..PEN };
+        let anchor = (8.0, 4.0);
+        let cut = Cut::new(&set, pen, anchor, canvas());
+        let placed = cut.place(anchor, (100.0, 40.0)).unwrap();
+        // Logical px: the canvas at 100, the anchor at 8 / 2, the set at 30 and the line from 10;
+        // down, 40, 4 / 2, 20 and 10. Every value is exact in f32, so the paths are equal.
+        let mut want = Placing::stroke(pen.width, None, (0.0, 0.0)).unwrap();
+        want.seg(Seg::Move(144.0, 72.0));
+        want.seg(Seg::Line(184.0, 72.0));
+        let want = want.finish().unwrap();
+        assert_eq!(format!("{placed:?}"), format!("{want:?}"));
+    }
+
+    #[test]
     fn an_anchor_that_is_not_finite_places_nothing() {
         let ops = vec![
             Op::Move(10.0, 10.0),

@@ -3,12 +3,13 @@
 # than checking a stale copy, so never pass --disable-fetch.
 [advisories]
 yanked = "deny"
-# Unmaintained crates with no maintained replacement reachable from our pins. Each names what
-# pulls it in; drop an entry once that parent moves off the crate.
+# Crates that are unmaintained, or vulnerable with no fixed release, and that our pins can't move
+# off. Each names what pulls it in; drop an entry once that parent moves off the crate.
 ignore = [
     { id = "RUSTSEC-2024-0436", reason = "paste: proc-macro used by gpui-component and rav1e (image's AVIF encoder)" },
     { id = "RUSTSEC-2026-0192", reason = "ttf-parser: GPUI (gpui) reads fonts with it directly and through cosmic-text's fontdb" },
     { id = "RUSTSEC-2026-0371", reason = "zbus_names: zbus 5, used by GPUI's portals and accessibility (ashpd, atspi, accesskit_unix)" },
     { id = "RUSTSEC-2026-0370", reason = "zvariant: zbus 5, used by GPUI's portals and accessibility (ashpd, atspi, accesskit_unix)" },
     { id = "RUSTSEC-2026-0372", reason = "zvariant_derive: zbus 5, used by GPUI's portals and accessibility (ashpd, atspi, accesskit_unix)" },
+    { id = "RUSTSEC-2026-0724", reason = "zbus 5 has no fix: a program of the same user can cut Placemat off from D-Bus; used by GPUI's portals and accessibility (ashpd, atspi, accesskit_unix)" },
 ]

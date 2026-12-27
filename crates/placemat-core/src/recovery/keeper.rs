@@ -1,7 +1,6 @@
 //! The keeper of the current board's copy: callers hand it work and one thread does all file
 //! work, in order.
 
-use std::io::ErrorKind;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
@@ -79,10 +78,11 @@ impl Keeper {
         self.let_go(self.jobs().as_ref());
     }
 
-    /// [`clear`](Self::clear), then `found`, whose board was given back, is the current entry. It
-    /// stays as it is until the next copy is complete. One of a newer Placemat, or whose board
-    /// is damaged or cut short, is only let go: it stays and can be found again. So is one that
-    /// cannot be read now, unless [`Found::restore`] has given its board back.
+    /// [`clear`](Self::clear), then `found` is the current entry. It stays as it is until the next
+    /// copy is complete. Only an entry whose board [`Found::restore`] has given back is taken over:
+    /// any other is let go of untouched and can be found again, since the next clear would remove
+    /// a board nobody was given. So is one that a newer Placemat has replaced or that no longer
+    /// loads; one that merely cannot be read now is kept.
     pub fn adopt(&self, found: Found) {
         let mut jobs = self.jobs();
         self.let_go(jobs.as_ref());
@@ -309,23 +309,25 @@ impl Worker {
         }
     }
 
-    /// Takes over `found`, or drops it, lock and all, if its board can never be given back, or
-    /// was not and cannot be loaded now.
+    /// Takes over `found`, or drops it, lock and all, if its board was not given back or the file
+    /// no longer holds one this build can load.
     fn adopt(&mut self, found: Found) {
-        // The caller has seen the board, but only a load tells a newer one for sure. A file that
-        // merely cannot be read now stays ours: free, another window could discard it. If nobody
-        // has seen the board, the next clear would remove the only trace of it.
+        // The next clear would remove the only trace of a board nobody has seen.
+        if !found.was_given_back() {
+            return;
+        }
+        // The file may have changed since. One that merely cannot be read now stays ours: free,
+        // another window could discard it.
         let judged = guarded(|| {
             #[cfg(test)]
             self.shared.fault();
             Ok(match found.load() {
                 Ok(_) => Some(found.is_only_a_copy()),
                 Err(OpenError::Load(_) | OpenError::TooLarge) => None,
-                Err(OpenError::Io(e)) if e.kind() == ErrorKind::UnexpectedEof => None,
-                Err(_) => found.was_given_back().then_some(false),
+                Err(_) => Some(false),
             })
         });
-        if judged == Ok(None) || (judged.is_err() && !found.was_given_back()) {
+        if judged == Ok(None) {
             return;
         }
         let name = found.name().map(str::to_owned);
@@ -654,24 +656,6 @@ mod tests {
             assert!(texts.iter().any(|text| text.contains(name)), "{texts:?}");
         }
         assert_eq!(locks(dir.path()), [true, true]);
-    }
-
-    #[test]
-    fn a_panic_during_an_adoption_lets_go_of_an_entry_never_given_back() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut earlier = worker(dir.path());
-        earlier.copy(work("adopted"), || true).unwrap();
-        drop(earlier);
-        let before = texts(dir.path());
-        let offer = offered(dir.path());
-        let keeper = Keeper::new(Some(dir.path().to_path_buf()));
-        keeper.shared.state().fault = true;
-        keeper.adopt(offer);
-        keeper.clear();
-        assert_eq!(keeper.finish(None, LONG), Status::Idle);
-        assert!(!keeper.shared.state().fault, "no panic");
-        assert_eq!(texts(dir.path()), before);
-        assert_eq!(offered(dir.path()).name(), Some("adopted"));
     }
 
     // The original may be on a share that hangs, which would stop every later copy.

@@ -27,6 +27,13 @@ fn earlier(folder: &Path) -> PathBuf {
     copy
 }
 
+/// The one entry `folder` offers, its board given back as the app does before it adopts.
+fn given_back(folder: &Path) -> Found {
+    let offer = found(folder, 1).remove(0);
+    offer.restore().unwrap();
+    offer
+}
+
 fn label_of(copy: &Path, label: &str) -> bool {
     load(&fs::read(copy).unwrap()).unwrap().board == board(label)
 }
@@ -37,7 +44,7 @@ fn an_adopted_entry_is_renewed_and_the_one_before_it_goes() {
     let keeper = Keeper::new(Some(dir.path().to_path_buf()));
     copied(&keeper, board("before"), Origin::default());
     let adopted = earlier(dir.path());
-    keeper.adopt(found(dir.path(), 1).remove(0));
+    keeper.adopt(given_back(dir.path()));
     assert_eq!(keeper.finish(None, LONG), Status::Idle);
     assert_eq!(only_copy(dir.path()), adopted, "the entry before stayed");
     assert!(
@@ -77,7 +84,7 @@ fn a_failed_removal_at_adoption_is_retried_alone() {
     copied(&keeper, board("before"), named("b.board"));
     let old = only_copy(dir.path());
     let adopted = earlier(dir.path());
-    let offer = found(dir.path(), 1).remove(0);
+    let offer = given_back(dir.path());
     fs::remove_file(&old).unwrap();
     fs::create_dir(&old).unwrap();
     keeper.adopt(offer);
@@ -96,20 +103,45 @@ fn a_failed_removal_at_adoption_is_retried_alone() {
 // Only the loader knows this header, so the scan alone does not see that it is newer.
 #[test]
 fn an_entry_found_newer_only_when_loaded_is_not_adopted() {
-    let dir = tempfile::tempdir().unwrap();
     let newer = newer_board(&write(&board("theirs")).unwrap());
     let odd = newer.replacen("placemat-board ", "placemat-board  ", 1);
     let text = copy_text(&odd, "n", 1);
-    let copy = dir.path().join(format!("{NONCE}.board"));
-    fs::write(&copy, &text).unwrap();
+    // It is there from the start, or takes the place of a copy whose board was given back.
+    for replaced in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let copy = earlier(dir.path());
+        let offer = if replaced {
+            let offer = given_back(dir.path());
+            fs::write(&copy, &text).unwrap();
+            offer
+        } else {
+            fs::write(&copy, &text).unwrap();
+            found(dir.path(), 1).remove(0)
+        };
+        assert!(!offer.is_newer(), "the scan saw it");
+        let keeper = Keeper::new(Some(dir.path().to_path_buf()));
+        keeper.adopt(offer);
+        copied(&keeper, board("one"), Origin::default());
+        keeper.clear();
+        assert_eq!(keeper.finish(None, LONG), Status::Idle);
+        let after = fs::read_to_string(&copy).ok();
+        assert_eq!(after.as_ref(), Some(&text), "replaced {replaced}");
+    }
+}
+
+// Nobody has seen its board, so a clear would remove work without a word.
+#[test]
+fn an_entry_that_loads_but_was_never_given_back_is_only_let_go() {
+    let dir = tempfile::tempdir().unwrap();
+    let copy = earlier(dir.path());
+    let before = fs::read_to_string(&copy).unwrap();
     let keeper = Keeper::new(Some(dir.path().to_path_buf()));
-    let offer = found(dir.path(), 1).remove(0);
-    assert!(!offer.is_newer(), "the scan saw it");
-    keeper.adopt(offer);
+    keeper.adopt(found(dir.path(), 1).remove(0));
     copied(&keeper, board("one"), Origin::default());
     keeper.clear();
     assert_eq!(keeper.finish(None, LONG), Status::Idle);
-    assert_eq!(fs::read_to_string(&copy).unwrap(), text);
+    assert_eq!(fs::read_to_string(&copy).ok(), Some(before));
+    assert_eq!(given_back(dir.path()).name(), Some("e.board"));
 }
 
 // Its board was never given back, so nothing the keeper does may touch it.
@@ -132,8 +164,7 @@ fn an_entry_whose_board_cannot_be_given_back_is_only_let_go() {
 fn an_entry_that_cannot_be_read_at_its_adoption_stays_locked() {
     let dir = tempfile::tempdir().unwrap();
     let copy = earlier(dir.path());
-    let offer = found(dir.path(), 1).remove(0);
-    offer.restore().unwrap();
+    let offer = given_back(dir.path());
     fs::remove_file(&copy).unwrap();
     fs::create_dir(&copy).unwrap();
     let keeper = Keeper::new(Some(dir.path().to_path_buf()));
@@ -199,6 +230,7 @@ fn the_first_copy_after_an_adoption_leaves_a_file_that_was_not_read() {
         };
         let offer = with_mode(unread, 0o000, || found(dir.path(), 1).remove(0));
         assert_eq!(offer.file(), read, "(running as root defeats this test)");
+        offer.restore().unwrap();
 
         let keeper = Keeper::new(Some(dir.path().to_path_buf()));
         keeper.adopt(offer);
@@ -224,7 +256,7 @@ fn the_first_copy_after_an_adoption_leaves_a_file_that_was_not_read() {
 }
 
 /// Puts an entry in `folder` with a copy that is offered and a temp file no scan could read.
-/// Gives both paths and the offer.
+/// Gives both paths and the offer, its board given back.
 #[cfg(unix)]
 fn half_read(folder: &Path) -> (PathBuf, PathBuf, Found) {
     let copy = earlier(folder);
@@ -232,6 +264,7 @@ fn half_read(folder: &Path) -> (PathBuf, PathBuf, Found) {
     let temp = leave_temp(folder, NONCE, &text);
     let offer = with_mode(&temp, 0o000, || found(folder, 1).remove(0));
     assert_eq!(offer.file(), copy, "(running as root defeats this test)");
+    offer.restore().unwrap();
     (copy, temp, offer)
 }
 
@@ -249,7 +282,7 @@ fn a_failed_removal_of_an_adopted_entry_ends_later_without_its_unread_file() {
     fs::remove_file(&copy).unwrap();
     fs::create_dir(&copy).unwrap();
     // Another adoption lets go of the first entry.
-    keeper.adopt(found(dir.path(), 1).remove(0));
+    keeper.adopt(given_back(dir.path()));
     assert_eq!(keeper.finish(None, LONG), Status::Idle);
     assert_eq!(keeper.stuck().unwrap().file, copy);
     assert!(scan(dir.path()).unwrap().is_empty(), "a free entry");
@@ -272,6 +305,7 @@ fn clear_leaves_an_adopted_entry_another_window_took() {
     let keeper = Keeper::new(Some(dir.path().to_path_buf()));
     keeper.adopt(offer);
     assert_eq!(keeper.finish(None, LONG), Status::Idle);
+    assert!(scan(dir.path()).unwrap().is_empty(), "not taken over");
     let _theirs = take_over(&copy);
     let before = names(dir.path());
     keeper.clear();
@@ -293,6 +327,7 @@ fn an_adopted_entry_whose_files_were_all_read_goes_whole() {
     let temp = leave_temp(dir.path(), NONCE, &text);
     let offer = with_mode(dir.path(), 0o500, || found(dir.path(), 1).remove(0));
     assert_eq!(offer.file(), temp, "(running as root defeats this test)");
+    offer.restore().unwrap();
     assert_eq!(names(dir.path()).len(), 4, "settled");
     let keeper = Keeper::new(Some(dir.path().to_path_buf()));
     keeper.adopt(offer);

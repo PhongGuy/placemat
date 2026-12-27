@@ -10,7 +10,9 @@ use placemat_core::recovery::{Keeper, scan};
 use crate::board_util::newer_board;
 #[cfg(unix)]
 use crate::util::with_mode;
-use crate::util::{NONCE, age, board, copied, copy_text, found, named, names, only_copy};
+use crate::util::{
+    NONCE, age, board, copied, copy_text, found, leave_temp, named, names, only_copy,
+};
 
 const HOUR: Duration = Duration::from_secs(3600);
 
@@ -172,6 +174,49 @@ fn a_failed_discard_keeps_the_entry_and_its_lock_for_another_try() {
     assert!(entry.discard().is_err(), "removed a folder");
     assert!(copy.with_extension("lock").is_file(), "let go of its lock");
     fs::remove_dir(&copy).unwrap();
+    entry.discard().unwrap();
+    assert!(names(dir.path()).is_empty(), "{:?}", names(dir.path()));
+}
+
+// The offer says nothing of a file that could not be read, so the user cannot have meant it.
+#[cfg(unix)]
+#[test]
+fn discard_leaves_a_file_the_scan_could_not_read_for_the_next_one() {
+    for copy_is_unread in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let copy = dir.path().join(format!("{NONCE}.board"));
+        fs::write(&copy, text("copy", 1)).unwrap();
+        age(&copy, HOUR);
+        let temp = leave_temp(dir.path(), NONCE, &text("temp", 2));
+        let (unread, read, left) = if copy_is_unread {
+            (&copy, &temp, text("copy", 1))
+        } else {
+            (&temp, &copy, text("temp", 2))
+        };
+        let entry = with_mode(unread, 0o000, || found(dir.path(), 1).remove(0));
+        assert_eq!(entry.file(), read, "(running as root defeats this test)");
+        entry.discard().unwrap();
+        assert!(!read.exists(), "the offered file stayed");
+        let kept = fs::read_to_string(unread).ok();
+        assert_eq!(kept.as_ref(), Some(&left), "copy unread {copy_is_unread}");
+        assert!(scan(dir.path()).unwrap().is_empty(), "let go of its lock");
+        drop(entry);
+
+        let next = found(dir.path(), 1).remove(0);
+        assert_eq!(fs::read_to_string(next.file()).unwrap(), left);
+        next.discard().unwrap();
+        assert!(names(dir.path()).is_empty(), "{:?}", names(dir.path()));
+    }
+}
+
+#[test]
+fn discard_removes_every_file_the_scan_read() {
+    let dir = tempfile::tempdir().unwrap();
+    put(dir.path(), &format!("{NONCE}.board"), "not a board");
+    leave_temp(dir.path(), NONCE, "cut");
+    leave_temp(dir.path(), NONCE, &write(&board("half")).unwrap());
+    let entry = found(dir.path(), 1).remove(0);
+    assert_eq!(names(dir.path()).len(), 4, "settled");
     entry.discard().unwrap();
     assert!(names(dir.path()).is_empty(), "{:?}", names(dir.path()));
 }

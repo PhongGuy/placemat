@@ -125,10 +125,12 @@ impl Found {
         (whole && outside && stamp.sha256() == hash).then_some(stamp)
     }
 
-    /// Removes the copy for good. After an error the entry and its lock stay, for another try. An
-    /// entry another window took, because its lock file was deleted, is left to that window.
+    /// Removes for good the file offered and the entry's others that the scan could read. One it
+    /// could not read stays, for the next scan to offer once this is dropped. After an error the
+    /// entry and its lock stay, for another try. An entry another window took, because its lock
+    /// file was deleted, is left to that window.
     pub fn discard(&self) -> io::Result<()> {
-        self.entry.remove()
+        self.entry.remove_only(&self.files())
     }
 
     /// Whether the offered file is the entry's copy, with no temp file beside it. `false` when that
@@ -142,11 +144,17 @@ impl Found {
         self.given.load(Ordering::Relaxed)
     }
 
-    /// The entry, still locked, and the files that may go once its board is saved or given up:
-    /// those the scan could read, and last the one offered. Any other may hold work nobody saw.
+    /// The files that may go once the board is saved or given up: those the scan could read, and
+    /// last the one offered. Any other may hold work nobody saw.
+    fn files(&self) -> Vec<PathBuf> {
+        let mut files = self.judged.clone();
+        files.push(self.file.clone());
+        files
+    }
+
+    /// The entry, still locked, and the only files of it that may go.
     pub(super) fn into_parts(self) -> (Entry, Vec<PathBuf>) {
-        let mut files = self.judged;
-        files.push(self.file);
+        let files = self.files();
         (self.entry, files)
     }
 }

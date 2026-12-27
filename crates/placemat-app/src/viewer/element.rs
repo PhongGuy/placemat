@@ -2019,6 +2019,8 @@ mod tests {
     use crate::viewer::measure::{HAND_FACE, PLAIN_FACE};
     use crate::viewer::prices::{L1_EPS, Record};
 
+    mod hatch_cut;
+
     /// `super::plan` for a full scene, which leaves the fill store alone.
     fn plan<'a>(
         scene: &'a Scene,
@@ -3831,6 +3833,14 @@ mod tests {
     /// The bytes and e1 GPUI's CPU binning gives `path` under the canvas clip. Bytes are in the
     /// units `path_cost` estimates: one paint, each curve listing and each kept tile.
     fn bin(path: Path, view: View) -> (u64, f64) {
+        let (paints, listings, tiles) = binned(path, view);
+        let bytes = 112 * paints.len() as u64 + 40 * listings + 56 * tiles.len() as u64;
+        (bytes, e1_of(&paints, &tiles))
+    }
+
+    /// `path` as GPUI bins it under the canvas clip: its paint, how many curve listings it
+    /// uploads and its kept tiles.
+    fn binned(path: Path, view: View) -> (Vec<PathPaint>, u64, Vec<PathTile>) {
         let clip = ContentMask {
             bounds: Bounds::new(
                 point(px(0.0), px(0.0)),
@@ -3841,8 +3851,7 @@ mod tests {
         let painted = PaintedPath::new(path, view.scale as f32, clip, ink);
         let (mut paints, mut curves, mut tiles) = (Vec::new(), Vec::new(), Vec::new());
         painted.append_to(&mut paints, &mut curves, &mut tiles);
-        let bytes = 112 * paints.len() as u64 + 40 * curves.len() as u64 + 56 * tiles.len() as u64;
-        (bytes, e1_of(&paints, &tiles))
+        (paints, curves.len() as u64, tiles)
     }
 
     /// The prices of `p`'s rough sets when the frame skipped its fill, and the table their kept

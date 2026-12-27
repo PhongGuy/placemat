@@ -9,7 +9,9 @@ use std::time::SystemTime;
 
 use super::entry::{Entry, nonce_of, usable};
 use super::line::{LINE_MAX, Meta, split};
-use crate::board::{LIMITS, LoadError, OpenError, newer_than_build};
+use crate::board::{
+    Access, DiskStamp, LIMITS, LoadError, Loaded, OpenError, load, newer_than_build,
+};
 
 /// A recovery copy nobody else owns. It stays locked, so no other window is offered it, until
 /// this is dropped.
@@ -21,6 +23,19 @@ pub struct Found {
     /// What its last line says, if that can be read.
     meta: Option<Meta>,
     newer: bool,
+}
+
+/// A board given back from its copy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Restored {
+    /// The board, which this build may save.
+    pub loaded: Loaded,
+    /// The name to show for it. It comes from a file and is not to be trusted.
+    pub name: Option<String>,
+    /// The board's file and what it holds now, only while that is what it held when the copy was
+    /// made. Without it the board is to be treated as one that has no file.
+    pub file: Option<(PathBuf, DiskStamp)>,
 }
 
 impl Found {
@@ -42,6 +57,30 @@ impl Found {
     /// Whether a newer Placemat made the copy, or the board in it.
     pub fn is_newer(&self) -> bool {
         self.newer
+    }
+
+    /// Gives the board back. Changes no file, so the copy stays until it is discarded and this can
+    /// be called again. Fails when the copy cannot be read or loaded, and with
+    /// `LoadError::Newer` when a newer Placemat made it, even if its board could be shown.
+    pub fn restore(&self) -> Result<Restored, OpenError> {
+        let bytes = read(&self.file)?;
+        let (board, meta) = split(&bytes);
+        let newer = meta.as_ref().and_then(|m| m.newer);
+        if let Some(found) = newer.or_else(|| newer_than_build(board)) {
+            return Err(LoadError::Newer { found }.into());
+        }
+        let loaded = load(board)?;
+        // The loader knows more spellings of the header than the check above.
+        if let Access::ReadOnly { found } = loaded.access {
+            return Err(LoadError::Newer { found }.into());
+        }
+        let (name, file) = meta.map_or((None, None), |m| (m.name, m.file));
+        // An original that cannot be read counts as changed, so that no save replaces it unasked.
+        let file = file.and_then(|(path, hash)| {
+            let stamp = DiskStamp::of(&path).ok().flatten()?;
+            (stamp.sha256() == hash).then_some((path, stamp))
+        });
+        Ok(Restored { loaded, name, file })
     }
 
     /// Removes the copy for good. After an error the entry and its lock stay, for another try. An

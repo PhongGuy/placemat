@@ -11,16 +11,9 @@ use crate::update::Os;
 mod entry;
 mod found;
 mod keeper;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the file a copy names is not used until a copy can be restored"
-    )
-)]
 mod line;
 
-pub use found::{Found, scan};
+pub use found::{Found, Restored, scan};
 pub use keeper::{Keeper, Status, Stuck};
 
 /// The recovery folder for `os`, from its environment variables and the home folder. `None`

@@ -1,7 +1,7 @@
 //! What a board file looked like on disk when Placemat last read or wrote it, so a later look
 //! can tell whether something else has changed it since.
 
-use std::fs::Metadata;
+use std::fs::{File, Metadata};
 use std::io::{ErrorKind, Read as _};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -42,6 +42,12 @@ impl DiskStamp {
         hex::encode(self.hash)
     }
 
+    /// Stamps the file a save to `path` would write, reading at most one byte past
+    /// [`LIMITS`]`.hard_bytes`. `None` when it is missing or not a regular file.
+    pub(crate) fn of(path: &Path) -> std::io::Result<Option<Self>> {
+        open_target(path)?.map(Opened::stamp).transpose()
+    }
+
     /// Stamps `target` from the metadata of a handle on it and the bytes it holds.
     pub(crate) fn new(target: PathBuf, meta: &Metadata, bytes: &[u8]) -> Self {
         Self {
@@ -52,6 +58,39 @@ impl DiskStamp {
             ino: std::os::unix::fs::MetadataExt::ino(meta),
             hash: Sha256::digest(bytes).into(),
         }
+    }
+}
+
+/// The file a save would write, opened but not yet read.
+struct Opened {
+    target: PathBuf,
+    file: File,
+    meta: Metadata,
+}
+
+impl Opened {
+    /// Reads and hashes the file.
+    fn stamp(self) -> std::io::Result<DiskStamp> {
+        // Reading one byte past the cap keeps a grown file distinct from its capped prefix.
+        let cap = u64::try_from(LIMITS.hard_bytes)
+            .unwrap_or(u64::MAX)
+            .saturating_add(1);
+        let mut bytes = Vec::new();
+        self.file.take(cap).read_to_end(&mut bytes)?;
+        Ok(DiskStamp::new(self.target, &self.meta, &bytes))
+    }
+}
+
+/// Resolves `path` as a save would and opens what is there. `None` when it is missing or not a
+/// regular file.
+fn open_target(path: &Path) -> std::io::Result<Option<Opened>> {
+    let opened = write_target(path).and_then(|target| {
+        let opened = crate::fsx::open_regular(&target)?;
+        Ok(opened.map(|(file, meta)| Opened { target, file, meta }))
+    });
+    match opened {
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        opened => opened,
     }
 }
 
@@ -86,28 +125,14 @@ pub(crate) fn check_content(path: &Path, known: &DiskStamp) -> std::io::Result<D
 /// The one comparison behind [`check`] and [`check_content`]. `trust_metadata` lets metadata
 /// equal to the stamp answer `Same` without the read.
 fn compare(path: &Path, known: &DiskStamp, trust_metadata: bool) -> std::io::Result<DiskCheck> {
-    let target = match write_target(path) {
-        Ok(target) => target,
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(DiskCheck::Missing),
-        Err(e) => return Err(e),
+    let Some(opened) = open_target(path)? else {
+        return Ok(DiskCheck::Missing);
     };
-    let (file, meta) = match crate::fsx::open_regular(&target) {
-        Ok(Some(opened)) => opened,
-        Ok(None) => return Ok(DiskCheck::Missing),
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(DiskCheck::Missing),
-        Err(e) => return Err(e),
-    };
-    let untouched = target == known.target && same_metadata(&meta, known);
+    let untouched = opened.target == known.target && same_metadata(&opened.meta, known);
     if untouched && trust_metadata {
         return Ok(DiskCheck::Same);
     }
-    // Reading one byte past the cap keeps a grown file distinct from its capped prefix.
-    let cap = u64::try_from(LIMITS.hard_bytes)
-        .unwrap_or(u64::MAX)
-        .saturating_add(1);
-    let mut bytes = Vec::new();
-    file.take(cap).read_to_end(&mut bytes)?;
-    let new = DiskStamp::new(target, &meta, &bytes);
+    let new = opened.stamp()?;
     if new.hash != known.hash || new.target != known.target || new.len != known.len {
         Ok(DiskCheck::Changed(new))
     } else if untouched {

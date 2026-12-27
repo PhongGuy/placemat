@@ -17,6 +17,9 @@ placemat-core = { path = "../placemat-core" }
 placemat-mcp = { path = "../placemat-mcp" }
 tokio = { workspace = true, features = ["rt", "macros", "signal"] }
 
+[target.'cfg(all(target_os = "linux", target_env = "gnu"))'.dependencies]
+libc.workspace = true
+
 [[bin]]
 name = "placemat"
 path = "src/main.rs"

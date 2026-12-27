@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
-use placemat_core::board::Board;
+use placemat_core::board::{Board, save_bytes_exact};
 use placemat_core::recovery::{Found, Keeper, Origin, Status, scan};
 
 use crate::board_util::labelled;
@@ -67,6 +67,21 @@ pub fn copy_text(text: &str, name: &str, time: u64) -> String {
     format!(
         "{text}// placemat-recovery {{\"version\":1,\"name\":\"{name}\",\"path\":null,\"base\":null,\"time\":{time}}}\n"
     )
+}
+
+/// Leaves `text` in a temp file named as a killed write of the entry `nonce` names one.
+pub fn leave_temp(folder: &Path, nonce: &str, text: &str) -> PathBuf {
+    let before = names(folder);
+    let mut temp = None;
+    let target = folder.join(format!("{nonce}.board"));
+    let withdrawn = save_bytes_exact(&target, b"", || {
+        temp = names(folder).into_iter().find(|n| !before.contains(n));
+        false
+    });
+    assert!(withdrawn.is_err(), "{withdrawn:?}");
+    let temp = folder.join(temp.unwrap());
+    std::fs::write(&temp, text).unwrap();
+    temp
 }
 
 /// Sets when `path` was last changed to `ago` before now.

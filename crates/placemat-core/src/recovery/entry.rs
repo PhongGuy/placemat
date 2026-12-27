@@ -213,7 +213,7 @@ impl Entry {
     }
 
     /// The entry's temp files; none when the folder is gone.
-    fn temps(&self) -> io::Result<Vec<PathBuf>> {
+    pub(super) fn temps(&self) -> io::Result<Vec<PathBuf>> {
         let files = match fs::read_dir(&self.folder) {
             Ok(files) => files,
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
@@ -261,6 +261,32 @@ impl Entry {
         #[cfg(not(unix))]
         let same = held.modified()? == there.modified()?;
         Ok(if same { Hold::Ours } else { Hold::Other })
+    }
+
+    /// Makes the entry's temp file `temp` its copy, replacing the one there. After an error both
+    /// are as they were.
+    pub(super) fn promote(&self, temp: &Path) -> io::Result<()> {
+        // A killed write may not have reached the disk, and the copy it replaces has. Writable,
+        // since Windows syncs no other handle.
+        OpenOptions::new().write(true).open(temp)?.sync_all()?;
+        self.still_ours()?;
+        fs::rename(temp, self.copy())
+    }
+
+    /// Removes `temp`, one of the entry's temp files, and nothing else.
+    pub(super) fn remove_temp(&self, temp: &Path) -> io::Result<()> {
+        self.still_ours()?;
+        remove_file(temp)
+    }
+
+    /// An error unless the lock file in place is the one this process holds.
+    fn still_ours(&self) -> io::Result<()> {
+        match self.hold()? {
+            Hold::Ours => Ok(()),
+            Hold::Gone | Hold::Other => Err(io::Error::other(
+                "the copy's lock file was deleted or replaced",
+            )),
+        }
     }
 
     /// Removes the entry's temp files, its copy and its lock file, in that order, so that what is
@@ -393,6 +419,28 @@ mod tests {
         assert!(Entry::claim(dir.path(), NONCE).unwrap().is_none());
         assert!(taken(owner.lock.try_lock()).unwrap(), "the claim kept it");
         assert_eq!(owner.hold().unwrap(), super::Hold::Ours);
+    }
+
+    // Another window may own the entry by now, so its files are no longer ours to settle.
+    #[test]
+    fn a_temp_file_is_neither_renamed_nor_removed_once_the_lock_file_is_lost() {
+        for replaced in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let temp = dir.path().join(format!(".{NONCE}.board.aB3xyz89.tmp"));
+            fs::write(&temp, "temp").unwrap();
+            let entry = Entry::claim(dir.path(), NONCE).unwrap().unwrap();
+            fs::write(entry.copy(), "copy").unwrap();
+            // The wait gives the new lock file another time.
+            std::thread::sleep(Duration::from_millis(50));
+            fs::remove_file(entry.lock_file()).unwrap();
+            if replaced {
+                fs::write(entry.lock_file(), "").unwrap();
+            }
+            assert!(entry.promote(&temp).is_err(), "replaced {replaced}");
+            assert!(entry.remove_temp(&temp).is_err(), "replaced {replaced}");
+            assert_eq!(fs::read_to_string(&temp).unwrap(), "temp");
+            assert_eq!(fs::read_to_string(entry.copy()).unwrap(), "copy");
+        }
     }
 
     #[test]

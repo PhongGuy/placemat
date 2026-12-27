@@ -22,7 +22,10 @@ pub struct Found {
     file: PathBuf,
     /// What its last line says, if that can be read.
     meta: Option<Meta>,
-    newer: bool,
+    /// The version of the first of its files that a newer Placemat made.
+    newer: Option<u32>,
+    /// `false` when `file` is a temp file whose write was cut short.
+    whole: bool,
 }
 
 /// A board given back from its copy.
@@ -45,7 +48,7 @@ impl Found {
         self.meta.as_ref()?.name.as_deref()
     }
 
-    /// The copy's path.
+    /// The path of the copy, or of the temp file offered in its place.
     pub fn file(&self) -> &Path {
         &self.file
     }
@@ -55,20 +58,24 @@ impl Found {
         self.meta.as_ref()?.time
     }
 
-    /// Whether a newer Placemat made the copy, or the board in it.
+    /// Whether a newer Placemat made the copy, the board in it or a temp file beside it.
     pub fn is_newer(&self) -> bool {
-        self.newer
+        self.newer.is_some()
     }
 
     /// Gives the board back. Changes no file, so the copy stays until it is discarded and this can
-    /// be called again. Fails when the copy cannot be read or loaded, and with
-    /// `LoadError::Newer` when a newer Placemat made it, even if its board could be shown.
+    /// be called again. Fails when the copy cannot be read or loaded, with `LoadError::Newer` when
+    /// [`is_newer`](Self::is_newer), even if its board could be shown, and with `OpenError::Io` of
+    /// kind `UnexpectedEof` when its write was cut short, even if what is left loads.
     pub fn restore(&self) -> Result<Restored, OpenError> {
         let bytes = read(&self.file)?;
         let (board, meta) = split(&bytes);
-        let newer = meta.as_ref().and_then(|m| m.newer);
-        if let Some(found) = newer.or_else(|| newer_than_build(board)) {
+        if let Some(found) = self.newer.or_else(|| newer(board, meta.as_ref())) {
             return Err(LoadError::Newer { found }.into());
+        }
+        if !self.whole {
+            let cut = "the write of this copy was cut short";
+            return Err(io::Error::new(ErrorKind::UnexpectedEof, cut).into());
         }
         let loaded = load(board)?;
         // The loader knows more spellings of the header than the check above.
@@ -103,9 +110,10 @@ impl Found {
     }
 }
 
-/// The copies in `folder` that no process owns, newest first, each now locked. A missing folder
-/// holds none. Fails when the folder is not a real one, cannot be read or cannot lock files, one
-/// lock file that cannot be opened included; no entry then stays locked.
+/// The copies in `folder` that no process owns, newest first, each now locked. What a write that
+/// was cut short left is settled first, which never removes the only trace of a board. A missing
+/// folder holds none. Fails when the folder is not a real one, cannot be read or cannot lock files,
+/// one lock file that cannot be opened included; no entry then stays locked.
 pub fn scan(folder: &Path) -> io::Result<Vec<Found>> {
     if !usable(folder)? {
         return Ok(Vec::new());
@@ -125,32 +133,149 @@ pub fn scan(folder: &Path) -> io::Result<Vec<Found>> {
     Ok(all.into_iter().map(|(_, found)| found).collect())
 }
 
-/// What the claimed `entry` offers and the time to sort it by. `None` without a copy.
-fn found(entry: Entry) -> io::Result<Option<(SystemTime, Found)>> {
-    let file = entry.copy();
-    let modified = match fs::symlink_metadata(&file) {
-        Ok(meta) => meta.modified().unwrap_or(SystemTime::UNIX_EPOCH),
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(e),
-    };
-    // One that cannot be read is still offered: it may be all that is left of the work.
-    let (meta, newer) = match read(&file) {
-        Ok(bytes) => {
-            let (board, meta) = split(&bytes);
-            let newer = meta.as_ref().is_some_and(|m| m.newer.is_some())
-                || newer_than_build(board).is_some();
-            (meta, newer)
+/// What is known of a file's board.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Proof {
+    /// Nothing: the file could not be read, is not a regular one, or was not asked to load.
+    Unknown,
+    /// It does not load.
+    Broken,
+    /// It loads, and this build may save it.
+    Loads,
+}
+
+/// One of an entry's files, as a scan sees it.
+struct Seen {
+    path: PathBuf,
+    modified: SystemTime,
+    meta: Option<Meta>,
+    newer: Option<u32>,
+    proof: Proof,
+}
+
+impl Seen {
+    /// Looks at the file `path`, loading its board only if `prove`. `None` when nothing is there.
+    fn look(path: PathBuf, prove: bool) -> io::Result<Option<Self>> {
+        let stat = match fs::symlink_metadata(&path) {
+            Ok(stat) => stat,
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        let mut seen = Self {
+            path,
+            modified: stat.modified()?,
+            meta: None,
+            newer: None,
+            proof: Proof::Unknown,
+        };
+        match read(&seen.path) {
+            Ok(bytes) => {
+                let (board, meta) = split(&bytes);
+                seen.newer = newer(board, meta.as_ref());
+                seen.meta = meta;
+                if prove && stat.is_file() {
+                    seen.prove(board);
+                }
+            }
+            Err(OpenError::Load(LoadError::Newer { found })) => seen.newer = Some(found),
+            // Still offered or kept: it may be all that is left of the work.
+            Err(_) => {}
         }
-        Err(e) => (None, matches!(e, OpenError::Load(LoadError::Newer { .. }))),
+        Ok(Some(seen))
+    }
+
+    /// Finds out whether `board`, the file's own, loads.
+    fn prove(&mut self, board: &[u8]) {
+        self.proof = match load(board).map(|loaded| loaded.access) {
+            Ok(Access::ReadWrite) => Proof::Loads,
+            // The loader knows more spellings of the header than the check in `newer`.
+            Ok(Access::ReadOnly { found }) => {
+                self.newer = Some(found);
+                Proof::Unknown
+            }
+            Err(_) => Proof::Broken,
+        };
+    }
+
+    /// Whether the file is known to be all that was to be written.
+    fn finished(&self) -> bool {
+        self.proof == Proof::Loads && self.meta.is_some()
+    }
+
+    /// Orders an entry's files by age. The line's time decides between two writes within one tick
+    /// of the file system's clock.
+    fn age(&self) -> (SystemTime, Option<SystemTime>) {
+        (self.modified, self.meta.as_ref().and_then(|m| m.time))
+    }
+}
+
+/// The version of a newer Placemat that wrote the line `meta` or the header of `board`.
+fn newer(board: &[u8], meta: Option<&Meta>) -> Option<u32> {
+    meta.and_then(|m| m.newer)
+        .or_else(|| newer_than_build(board))
+}
+
+/// What the claimed `entry` offers and the time to sort it by, once its temp files are settled.
+/// `None` when its files are gone.
+fn found(entry: Entry) -> io::Result<Option<(SystemTime, Found)>> {
+    let mut temps = Vec::new();
+    for temp in entry.temps()? {
+        temps.extend(Seen::look(temp, true)?);
+    }
+    temps.sort_by_key(|temp| Reverse(temp.age()));
+    // Loading a full board takes a while, so an ordinary start does without.
+    let copy = Seen::look(entry.copy(), !temps.is_empty())?;
+    let newer = copy.iter().chain(&temps).find_map(|seen| seen.newer);
+    let offer = if newer.is_some() {
+        // This build cannot judge such an entry, so all of it stays as it is.
+        let temp = temps.into_iter().find(|temp| temp.newer.is_some());
+        copy.or(temp).map(|seen| (seen, true))
+    } else {
+        settle(&entry, copy, temps)
     };
-    let time = meta.as_ref().and_then(|m| m.time).unwrap_or(modified);
-    let found = Found {
-        entry,
-        file,
-        meta,
-        newer,
+    Ok(offer.map(|(seen, whole)| {
+        let time = seen.meta.as_ref().and_then(|m| m.time);
+        let found = Found {
+            entry,
+            file: seen.path,
+            meta: seen.meta,
+            newer,
+            whole,
+        };
+        (time.unwrap_or(seen.modified), found)
+    }))
+}
+
+/// Settles what writes that were cut short left in `entry`: its copy and its temp files, newest
+/// first, none of them newer than this build. Returns the file to offer and whether it is whole.
+/// A step that fails leaves its files to the next scan.
+fn settle(entry: &Entry, copy: Option<Seen>, mut temps: Vec<Seen>) -> Option<(Seen, bool)> {
+    let latest = temps.iter().position(|temp| {
+        // On a tie the temp file was written last.
+        temp.finished() && copy.as_ref().is_none_or(|copy| temp.age() >= copy.age())
+    });
+    let kept = match (latest, copy) {
+        (Some(at), copy) => {
+            let mut temp = temps.remove(at);
+            // A copy that could not be read may be better than its age says, so it is not replaced.
+            let known = copy.is_none_or(|copy| copy.proof != Proof::Unknown);
+            if !known || entry.promote(&temp.path).is_err() {
+                return Some((temp, true));
+            }
+            temp.path = entry.copy();
+            temp
+        }
+        (None, Some(copy)) => copy,
+        (None, None) => return temps.into_iter().next().map(|temp| (temp, false)),
     };
-    Ok(Some((time, found)))
+    // Beside a copy that does not load, a temp file may be the only trace of the work, and one
+    // that could not be read is not known to be worthless.
+    if kept.proof == Proof::Loads {
+        for temp in temps.iter().filter(|temp| temp.proof != Proof::Unknown) {
+            let _ = entry.remove_temp(&temp.path);
+        }
+    }
+    Some((kept, true))
 }
 
 /// Reads a copy: a board of at most the size one may have, and its last line. A longer one is

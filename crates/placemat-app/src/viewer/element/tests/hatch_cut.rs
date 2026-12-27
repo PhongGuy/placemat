@@ -687,7 +687,7 @@ fn a_dear_fill_whose_cut_does_not_fit_still_paints_whole() {
     let board = cross_hatched_boxes(1, 4000);
     let scene = Scene::build(&board, &MEASURE);
     let view = centred((1280.0, 800.0), 2.0, 0.3255, (0.0, 0.0));
-    let (planned, prices, cuts) = fresh_plan(&scene, &board, view);
+    let (planned, _, cuts) = fresh_plan(&scene, &board, view);
     let p = &planned[0];
     assert_eq!((p.route, p.grant.detail), (Route::Whole, Detail::Full));
     assert!(p.cost.full_shade > SHADE_WHOLE_MAX, "{:?}", p.cost);
@@ -699,7 +699,6 @@ fn a_dear_fill_whose_cut_does_not_fit_still_paints_whole() {
     let e = board.get(p.item.id).unwrap();
     let (whole, _) = whole_fill(p, e, view, &mut PriceCache::default());
     assert_eq!(fill_price(p), whole, "priced on the whole fill");
-    drop(prices);
 }
 
 #[test]
@@ -1121,7 +1120,7 @@ fn real_cost(scene: &Scene, board: &Board, view: View) -> Real {
 /// 8 ms at the slowest rate measured, 1.6e11 evaluations a second.
 const REAL_MAX: f64 = 1.28e9;
 
-/// The most a view that paints whole today may cost over today.
+/// The most a view may cost on its route, as a multiple of what it costs painted whole.
 const OVER_WHOLE_MAX: f64 = 1.02;
 
 /// Where the middle of the canvas lies from the box's.
@@ -1217,7 +1216,7 @@ fn box_grid() -> Vec<(f64, f64)> {
 #[test]
 fn the_lone_box_costs_no_more_than_the_limits_measured_for_it() {
     // The dearest places of the full sweep at scale 2: about where a cut first needs 32 px
-    // cells, and where today's viewer last paints whole.
+    // cells, and where the whole fill last fits a frame.
     for canvas in [CANVAS, (1280.0, 800.0)] {
         let costs = real_costs(canvas, 2.0, &[0.2816, 0.358, 0.455], &pans()[..3]);
         assert_real_costs(canvas, &costs);
@@ -1307,8 +1306,8 @@ impl Whole {
     }
 }
 
-/// The most a view that paints whole may cost before the architect decides. The views between
-/// `REAL_MAX` and this must be timed.
+/// The most the dearest view that paints whole may cost. It lies over `REAL_MAX`, which assumes the
+/// slowest rate measured, so a view between the two is within 8 ms only if its own GPU time is.
 const TIMED_MAX: f64 = 1.5e9;
 
 #[test]

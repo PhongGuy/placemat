@@ -1117,8 +1117,10 @@ fn real_cost(scene: &Scene, board: &Board, view: View) -> Real {
     }
 }
 
-/// 8 ms at the slowest rate measured, 1.6e11 evaluations a second.
-const REAL_MAX: f64 = 1.28e9;
+/// The most a view may cost, set from the dearest one that paints whole: 1.3128e9 (seed 1, scale 2,
+/// zoom 0.2558), timed on the GPU at 6.17 ms, the median p95 of 10 steady bursts, where 8 ms is
+/// the limit.
+const REAL_MAX: f64 = 1.5e9;
 
 /// The most a view may cost on its route, as a multiple of what it costs painted whole.
 const OVER_WHOLE_MAX: f64 = 1.02;
@@ -1306,10 +1308,6 @@ impl Whole {
     }
 }
 
-/// The most the dearest view that paints whole may cost. It lies over `REAL_MAX`, which assumes the
-/// slowest rate measured, so a view between the two is within 8 ms only if its own GPU time is.
-const TIMED_MAX: f64 = 1.5e9;
-
 #[test]
 #[ignore = "a local search for the view to time on the GPU; run in release"]
 fn the_dearest_whole_view_of_any_seed_is_within_the_limit() {
@@ -1352,7 +1350,7 @@ fn the_dearest_whole_view_of_any_seed_is_within_the_limit() {
         w.zoom,
         centred(CANVAS, 2.0, w.zoom, w.centre).camera.origin
     );
-    assert!(w.e1 <= TIMED_MAX, "seed {seed}: {w:?}");
+    assert!(w.e1 <= REAL_MAX, "seed {seed}: {w:?}");
 }
 
 #[test]

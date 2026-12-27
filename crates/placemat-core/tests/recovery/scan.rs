@@ -286,6 +286,91 @@ fn a_lock_file_that_cannot_be_opened_is_an_error_and_every_entry_stays() {
     assert_eq!(order, [format!("{bad}.board"), format!("{good}.board")]);
 }
 
+// An owner removes its lock file last, so a lone one has nothing to report.
+#[cfg(unix)]
+#[test]
+fn a_lock_file_that_cannot_be_opened_is_passed_over_only_when_it_is_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    // The lone one comes first, so the scan has to go on past it.
+    let (lone, good) = ("0".repeat(16), "1".repeat(16));
+    let lock = dir.path().join(format!("{lone}.lock"));
+    fs::write(&lock, "").unwrap();
+    put(dir.path(), &format!("{good}.board"), &text("good", 1));
+    let all = with_mode(&lock, 0o000, || {
+        assert!(
+            fs::File::open(&lock).is_err(),
+            "running as root defeats this test"
+        );
+        found(dir.path(), 1)
+    });
+    assert_eq!(all[0].name(), Some("good.board"));
+    assert!(lock.is_file(), "the lock file is gone");
+    drop(all);
+
+    leave_temp(dir.path(), &lone, &text("temp", 2));
+    let before = names(dir.path());
+    let failed = with_mode(&lock, 0o000, || scan(dir.path()).map(|all| all.len()));
+    assert!(failed.is_err(), "{failed:?}");
+    assert_eq!(names(dir.path()), before);
+}
+
+/// Makes the lock file `lock` and leaves it as a delete under way does, still listed but refusing
+/// every open, until the handle given back is dropped.
+#[cfg(windows)]
+fn half_deleted(lock: &Path) -> fs::File {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    const DELETE: u32 = 0x0001_0000;
+    const FILE_FLAG_DELETE_ON_CLOSE: u32 = 0x0400_0000;
+    const ERROR_ACCESS_DENIED: i32 = 5;
+    let held = fs::File::create_new(lock).unwrap();
+    let deleter = fs::File::options()
+        .access_mode(DELETE)
+        .custom_flags(FILE_FLAG_DELETE_ON_CLOSE)
+        .open(lock)
+        .unwrap();
+    drop(deleter);
+    // Without this the tests could pass and never meet such a file.
+    let refused = fs::File::open(lock).map_err(|e| e.raw_os_error());
+    assert!(
+        matches!(refused, Err(Some(ERROR_ACCESS_DENIED))),
+        "not refused: {refused:?}"
+    );
+    let name = lock.file_name().unwrap().to_str().unwrap().to_owned();
+    let listed = names(lock.parent().unwrap());
+    assert!(listed.contains(&name), "not listed: {listed:?}");
+    held
+}
+
+#[cfg(windows)]
+#[test]
+fn a_lone_lock_file_being_deleted_does_not_fail_the_scan() {
+    let dir = tempfile::tempdir().unwrap();
+    // The lone one comes first, so the scan has to go on past it.
+    let (lone, good) = ("0".repeat(16), "1".repeat(16));
+    put(dir.path(), &format!("{good}.board"), &text("good", 1));
+    let held = half_deleted(&dir.path().join(format!("{lone}.lock")));
+    let all = found(dir.path(), 1);
+    assert_eq!(all[0].name(), Some("good.board"));
+    drop(held);
+}
+
+#[cfg(windows)]
+#[test]
+fn a_lock_file_being_deleted_beside_a_copy_is_an_error_and_the_copy_stays() {
+    let dir = tempfile::tempdir().unwrap();
+    put(dir.path(), &format!("{NONCE}.board"), &text("one", 1));
+    let lock = format!("{NONCE}.lock");
+    let held = half_deleted(&dir.path().join(&lock));
+    let before = names(dir.path());
+    let failed = scan(dir.path()).map(|all| all.len());
+    assert!(failed.is_err(), "{failed:?}");
+    assert_eq!(names(dir.path()), before);
+    drop(held);
+    crate::util::until("the lock file goes", || !names(dir.path()).contains(&lock));
+    let all = found(dir.path(), 1);
+    assert_eq!(all[0].name(), Some("one.board"));
+}
+
 #[cfg(unix)]
 #[test]
 fn a_lock_file_that_cannot_be_made_is_an_error() {

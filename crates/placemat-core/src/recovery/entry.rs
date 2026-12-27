@@ -73,8 +73,8 @@ fn make_lock(path: &Path) -> io::Result<File> {
 }
 
 /// Opens the lock file `path`, or makes it; the flag says that this call made it. `None` when
-/// something else is in its place or it is gone. Any other failure is an error, since the entry's
-/// work must not be passed over without a word.
+/// something else is in its place or it is gone. Any other failure is an error, also that of
+/// Windows for a file that is being deleted: whether work is at stake is for the caller to see.
 fn open_lock(path: &Path) -> io::Result<Option<(File, bool)>> {
     // Made first and opened second, since a look beforehand could not say who made it. Other
     // processes may take it away in between.
@@ -93,17 +93,55 @@ fn open_lock(path: &Path) -> io::Result<Option<(File, bool)>> {
         match opened {
             Ok(lock) => return Ok(lock.map(|lock| (lock, false))),
             Err(e) if e.kind() == ErrorKind::NotFound => {}
-            // Windows can refuse access to a file that is being deleted.
-            Err(_) if gone(path) => {}
             Err(e) => return Err(e),
         }
     }
     Ok(None)
 }
 
-/// Whether nothing has the name `path`.
-fn gone(path: &Path) -> bool {
-    fs::symlink_metadata(path).is_err_and(|e| e.kind() == ErrorKind::NotFound)
+/// The temp files of the entry `nonce` in `folder`; none when the folder is gone.
+fn temps_of(folder: &Path, nonce: &str) -> io::Result<Vec<PathBuf>> {
+    let files = match fs::read_dir(folder) {
+        Ok(files) => files,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e),
+    };
+    let mut temps = Vec::new();
+    for file in files {
+        let file = file?;
+        let name = file.file_name();
+        if name
+            .to_str()
+            .is_some_and(|n| n.starts_with('.') && nonce_of(n) == Some(nonce))
+        {
+            temps.push(file.path());
+        }
+    }
+    Ok(temps)
+}
+
+/// Whether the entry `nonce` in `folder` has a temp file, or anything in its copy's place.
+fn has_work(folder: &Path, nonce: &str) -> io::Result<bool> {
+    // Temp files first, as one may be renamed to be the copy between the two looks.
+    if !temps_of(folder, nonce)?.is_empty() {
+        return Ok(true);
+    }
+    match fs::symlink_metadata(folder.join(format!("{nonce}.board"))) {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+/// What a claim comes to when `e` kept it from the entry's lock file: `None` if the entry has no
+/// work, else, or when that cannot be told, `e`.
+fn skip_empty<T>(folder: &Path, nonce: &str, e: io::Error) -> io::Result<Option<T>> {
+    // An owner removes its lock file last, and Windows refuses access to it meanwhile. Nothing is
+    // left to offer by then, while work must not be passed over without a word.
+    match has_work(folder, nonce) {
+        Ok(false) => Ok(None),
+        Ok(true) | Err(_) => Err(e),
+    }
 }
 
 /// An entry this process owns: its names, and the lock it holds until dropped.
@@ -161,10 +199,12 @@ impl Entry {
     }
 
     /// Takes the entry `nonce` of `folder` if no process owns it and it holds a copy or a temp
-    /// file. A lock file with neither is removed once it is a minute old, or if this call made it.
+    /// file. A lock file with neither is removed once it is a minute old, or if this call made it,
+    /// and one that cannot be opened is an error only beside a copy or a temp file.
     pub(super) fn claim(folder: &Path, nonce: &str) -> io::Result<Option<Self>> {
         let path = folder.join(format!("{nonce}.lock"));
-        let Some((lock, made)) = open_lock(&path)? else {
+        let opened = open_lock(&path).or_else(|e| skip_empty(folder, nonce, e))?;
+        let Some((lock, made)) = opened else {
             return Ok(None);
         };
         let entry = Self {
@@ -188,12 +228,16 @@ impl Entry {
             }
         }
         // Before the lock was ours the file could be removed, and made again by a new owner.
-        if self.hold()? != Hold::Ours {
+        let hold = self
+            .hold()
+            .map(Some)
+            .or_else(|e| skip_empty(&self.folder, &self.nonce, e))?;
+        if hold != Some(Hold::Ours) {
             return Ok(None);
         }
         // Only now is what the folder holds settled: the owner may have removed the entry since it
-        // was listed. Temp files first, as one may be renamed to be the copy.
-        if !self.temps()?.is_empty() || self.has_copy()? {
+        // was listed.
+        if has_work(&self.folder, &self.nonce)? {
             return Ok(Some(self));
         }
         // A young lock file may be one whose maker is about to lock it. One made here is not: an
@@ -204,34 +248,9 @@ impl Entry {
         Ok(None)
     }
 
-    /// Whether anything is in the copy's place.
-    fn has_copy(&self) -> io::Result<bool> {
-        match fs::symlink_metadata(self.copy()) {
-            Ok(_) => Ok(true),
-            Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
-            Err(e) => Err(e),
-        }
-    }
-
     /// The entry's temp files; none when the folder is gone.
     pub(super) fn temps(&self) -> io::Result<Vec<PathBuf>> {
-        let files = match fs::read_dir(&self.folder) {
-            Ok(files) => files,
-            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(e) => return Err(e),
-        };
-        let mut temps = Vec::new();
-        for file in files {
-            let file = file?;
-            let name = file.file_name();
-            if name
-                .to_str()
-                .is_some_and(|n| n.starts_with('.') && nonce_of(n) == Some(self.nonce.as_str()))
-            {
-                temps.push(file.path());
-            }
-        }
-        Ok(temps)
+        temps_of(&self.folder, &self.nonce)
     }
 
     /// The copy's path.
@@ -313,7 +332,7 @@ impl Entry {
         for file in files {
             remove_file(file)?;
         }
-        if self.has_copy()? || !self.temps()?.is_empty() {
+        if has_work(&self.folder, &self.nonce)? {
             return Ok(());
         }
         remove_file(&self.lock_file())

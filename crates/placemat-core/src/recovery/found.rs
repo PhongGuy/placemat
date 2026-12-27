@@ -164,7 +164,8 @@ impl Found {
 /// The copies in `folder` that no process owns, newest first, each now locked. What a write that
 /// was cut short left is settled first, which never removes the only trace of a board. A missing
 /// folder holds none. Fails when the folder is not a real one, cannot be read or cannot lock files,
-/// one lock file that cannot be opened included; no entry then stays locked.
+/// or when the lock file of a copy or temp file cannot be made, opened or compared; no entry then
+/// stays locked.
 pub fn scan(folder: &Path) -> io::Result<Vec<Found>> {
     if !usable(folder)? {
         return Ok(Vec::new());

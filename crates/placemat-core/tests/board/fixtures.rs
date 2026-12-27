@@ -6,8 +6,9 @@ use placemat_core::board::{
 
 use crate::boardgen;
 use crate::util::{
-    CANONICAL, STACKED_BOXES, all_kinds_board, cross_hatched_boxes, el, extremes_board, fixture,
-    hachured_box, id, limit, limits_board, rect, stacked_hachure_board, stacked_hachure_boxes,
+    CANONICAL, STACKED_BOXES, all_kinds_board, cross_hatched_box, cross_hatched_boxes, el,
+    extremes_board, fixture, hachured_box, id, limit, limits_board, rect, stacked_hachure_board,
+    stacked_hachure_boxes,
 };
 
 /// The warnings a canonical fixture loads with: only `unknown` holds newer data.
@@ -231,4 +232,14 @@ fn the_cross_hatched_stack_is_solid_stroke_one_boxes_and_reopens() {
     }
     let again = load(write(&b).unwrap().as_bytes()).unwrap();
     assert_eq!(again.board, b, "it round-trips");
+}
+
+#[test]
+fn a_lone_box_is_its_seeds_box_of_the_stack() {
+    let stack = cross_hatched_boxes(13, 4000);
+    for (seed, want) in (1..=13).zip(stack.elements()) {
+        let b = cross_hatched_box(seed);
+        assert_eq!(b.elements().collect::<Vec<_>>(), [want], "seed {seed}");
+        assert_eq!(want.seed.get(), seed);
+    }
 }

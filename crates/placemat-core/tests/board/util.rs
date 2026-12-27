@@ -420,3 +420,11 @@ pub fn cross_hatched_boxes(count: usize, side: i32) -> Board {
     }
     b
 }
+
+/// The box of `cross_hatched_boxes` drawn with `seed`, alone.
+pub fn cross_hatched_box(seed: u32) -> Board {
+    let stack = cross_hatched_boxes(seed as usize, 4000);
+    let mut b = Board::new();
+    b.insert(stack.elements().last().unwrap().clone()).unwrap();
+    b
+}

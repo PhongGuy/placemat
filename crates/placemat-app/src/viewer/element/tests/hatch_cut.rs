@@ -6,6 +6,7 @@ use gpui_kit::{
 use placemat_core::board::{Boxed, Kind, Point as At, Size as Side};
 use placemat_core::scene::sketch_px;
 
+use super::board_util::cross_hatched_box;
 use super::*;
 use crate::viewer::budget::tests::gpui_pick;
 use crate::viewer::budget::{SHADE_WHOLE_MAX, cut_bracket};
@@ -1250,4 +1251,107 @@ fn the_lone_box_costs_no_more_than_the_limits_anywhere() {
     assert_real_costs(tall, &real_costs(tall, 2.0, &notches, &pans));
     let grid: Vec<Pan> = box_grid().iter().map(|at| Pan::Box(at.0, at.1)).collect();
     assert_real_costs(CANVAS, &real_costs(CANVAS, 2.0, &zooms(0.25, 0.30), &grid));
+}
+
+/// A view of a lone box at scale 2 that paints whole, and what that costs GPUI.
+#[derive(Clone, Copy, Debug)]
+struct Whole {
+    e1: f64,
+    zoom: f64,
+    /// The board point at the middle of the canvas.
+    centre: (f64, f64),
+}
+
+impl Whole {
+    /// None where the plan does not paint the box whole.
+    fn at(scene: &Scene, board: &Board, zoom: f64, centre: (f64, f64)) -> Option<Whole> {
+        let view = centred(CANVAS, 2.0, zoom, centre);
+        let (planned, prices, mut cuts) = fresh_plan(scene, board, view);
+        let p = planned.last()?;
+        if (p.route, p.grant.detail) != (Route::Whole, Detail::Full) {
+            return None;
+        }
+        let e = board.get(p.item.id).unwrap();
+        let [fill, outline] = set_e1s(p, e, view, &prices, &mut cuts);
+        Some(Whole {
+            e1: fill + outline,
+            zoom,
+            centre,
+        })
+    }
+
+    /// The dearest view uphill from this one that still paints whole. Tries every neighbour a
+    /// step away in pan and zoom at once, since the dearest views lie along the route's limit,
+    /// and halves the steps when none is dearer.
+    fn climb(mut self, scene: &Scene, board: &Board) -> Whole {
+        let mut pan = 4000.0 / f64::from(GRID - 1) / 2.0;
+        let mut ratio = 0.005;
+        while pan * self.zoom * 2.0 >= 1.0 || ratio >= 1e-4 {
+            let steps = [-1.0, 0.0, 1.0];
+            let near = steps
+                .iter()
+                .flat_map(|z| steps.iter().flat_map(move |x| steps.map(|y| (*z, *x, y))));
+            let dearest = near
+                .filter_map(|(z, x, y)| {
+                    let centre = (self.centre.0 + x * pan, self.centre.1 + y * pan);
+                    Whole::at(scene, board, self.zoom * (1.0 + z * ratio), centre)
+                })
+                .max_by(|a, b| a.e1.total_cmp(&b.e1))
+                .filter(|w| w.e1 > self.e1);
+            match dearest {
+                Some(w) => self = w,
+                None => (pan, ratio) = (pan / 2.0, ratio / 2.0),
+            }
+        }
+        self
+    }
+}
+
+/// The most a view that paints whole may cost before the architect decides. The views between
+/// `REAL_MAX` and this must be timed.
+const TIMED_MAX: f64 = 1.5e9;
+
+#[test]
+#[ignore = "a local search for the view to time on the GPU; run in release"]
+fn the_dearest_whole_view_of_any_seed_is_within_the_limit() {
+    let mut best: Option<(u32, Whole)> = None;
+    for seed in 1..=13 {
+        let board = cross_hatched_box(seed);
+        let scene = Scene::build(&board, &MEASURE);
+        let mut views = Vec::new();
+        for zoom in zooms(0.25, 0.30) {
+            views.extend(
+                box_grid()
+                    .iter()
+                    .map(|at| (zoom, (at.0 * 4000.0, at.1 * 4000.0))),
+            );
+        }
+        let mut found: Vec<Whole> = on_every_core(&views, |v| Whole::at(&scene, &board, v.0, v.1))
+            .into_iter()
+            .flatten()
+            .collect();
+        found.sort_by(|a, b| b.e1.total_cmp(&a.e1));
+        found.truncate(16);
+        let grid = found[0].e1;
+        let climbed = on_every_core(&found, |w| w.climb(&scene, &board));
+        let w = climbed
+            .into_iter()
+            .max_by(|a, b| a.e1.total_cmp(&b.e1))
+            .unwrap();
+        println!(
+            "PERF seed {seed}: grid {grid:.4e}, found {:.4e}, zoom {}, centre {:?}",
+            w.e1, w.zoom, w.centre
+        );
+        if best.is_none_or(|(_, b)| w.e1 > b.e1) {
+            best = Some((seed, w));
+        }
+    }
+    let (seed, w) = best.unwrap();
+    println!(
+        "PERF dearest whole: e1 {:.4e}, seed {seed}, zoom {}, camera origin {:?}",
+        w.e1,
+        w.zoom,
+        centred(CANVAS, 2.0, w.zoom, w.centre).camera.origin
+    );
+    assert!(w.e1 <= TIMED_MAX, "seed {seed}: {w:?}");
 }

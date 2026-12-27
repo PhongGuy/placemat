@@ -701,18 +701,86 @@ fn a_dear_fill_whose_cut_does_not_fit_still_paints_whole() {
     drop(prices);
 }
 
-/// The editor's canvas at a fixed size, `above` px down its window as under a banner.
-struct Lowered {
-    editor: Entity<BoardEditor>,
-    view: Rc<ViewState>,
-    above: f32,
+#[test]
+fn a_box_whose_outline_does_not_fit_leaves_the_one_beneath_its_cut() {
+    // Dots along edges far past the canvas cost more than any frame has, so this box's hatching
+    // is never looked at.
+    let mut over = Shaped {
+        at: (-2000, -2000),
+        size: (2010, 2010),
+        style: FillStyle::Hachure,
+        tenths: 10,
+    }
+    .item("over");
+    over.stroke.dash = placemat_core::board::Dash::Dotted;
+    let mut board = hachured_box(1000);
+    board.insert(over).unwrap();
+    let scene = Scene::build(&board, &MEASURE);
+    let view = centred(CANVAS, 2.0, 30.0, (0.0, 0.0));
+    let (planned, prices, cuts) = fresh_plan(&scene, &board, view);
+    let [under, over] = &planned[..] else {
+        panic!("both boxes are in view")
+    };
+    assert!(
+        matches!(over.fill, FillLook::Skipped { .. }),
+        "{:?}",
+        over.fill
+    );
+    assert_eq!(under.route, Route::Cut, "{:?}", under.cost);
+    assert_eq!(cuts.made(), 1);
+    let mut full = PriceCache::default();
+    full.begin(Key::new(scene.generation(), view.camera.zoom, view.scale));
+    let name = "a box under one whose outline does not fit";
+    let cut = assert_as_the_three_steps(name, &planned, prices.culls(), &board, view, &mut full);
+    assert_eq!(cut, 1);
 }
 
-impl Render for Lowered {
+#[test]
+fn a_cut_whose_outline_takes_it_over_the_cap_is_refused() {
+    // The small box on top takes the solo limit, so the cap holds for the one beneath.
+    let top = Shaped {
+        at: (-497, -2),
+        size: (4, 4),
+        style: FillStyle::Hachure,
+        tenths: 10,
+    };
+    let mut board = hachured_box(1000);
+    board.insert(top.item("top")).unwrap();
+    let scene = Scene::build(&board, &MEASURE);
+    // The box's left edge runs down the middle of the canvas.
+    let view = centred(CANVAS, 2.0, 26.0, (-495.0, 0.0));
+    let (planned, _, cuts) = fresh_plan(&scene, &board, view);
+    let p = &planned[0];
+    let e = board.get(p.item.id).unwrap();
+    let cut = fresh_cut(&p.v.geometry.rough[0], e, p.v.origin, view);
+    let fill = cut.cost(anchor(p.v.origin, view), clip_of(view)).shade;
+    let outline = total(&p.rough[p.fill_sets()..]).shade;
+    assert!(fill <= SHADE_CUT_MAX, "the hatching alone is under the cap");
+    assert!(fill + outline > SHADE_CUT_MAX, "{fill} and {outline}");
+    assert!(
+        fill + outline < SHADE_MAX / 2,
+        "the pool is not what refuses it"
+    );
+    assert_eq!((p.route, cuts.made()), (Route::Whole, 1));
+}
+
+/// The editor's canvas at a fixed size, inset from its window's left and top as beside a panel
+/// and under a banner.
+struct Inset {
+    editor: Entity<BoardEditor>,
+    view: Rc<ViewState>,
+    by: (f32, f32),
+}
+
+impl Render for Inset {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let canvas = BoardElement::new(self.editor.clone(), Rc::clone(&self.view));
         let sized = div().w(px(640.0)).h(px(400.0)).child(canvas);
-        div().size_full().pt(px(self.above)).child(sized)
+        div()
+            .size_full()
+            .pl(px(self.by.0))
+            .pt(px(self.by.1))
+            .child(sized)
     }
 }
 
@@ -734,31 +802,31 @@ fn the_canvas_strokes_its_cuts_where_it_sits_in_the_window(cx: &mut gpui_kit::Te
     let editor = cx.new(|cx| BoardEditor::new(opened, Arc::new(MEASURE), cx));
     let view = Rc::new(ViewState::default());
     view.framing.set(Framing::Placed(camera));
-    let lowered = cx.new(|_| Lowered {
+    let inset = cx.new(|_| Inset {
         editor,
         view: Rc::clone(&view),
-        above: 34.0,
+        by: (12.0, 34.0),
     });
-    let shown = lowered.clone();
+    let shown = inset.clone();
     let opening =
         cx.update(|cx| gpui_kit::open_window(gpui_kit::WindowOptions::default(), cx, |_, _| shown));
     cx.run_until_parked();
     drop(opening);
     let win = cx.windows()[0];
-    for (above, strokes) in [(34.0, 1), (74.0, 2)] {
-        lowered.update(cx, |l, cx| {
-            l.above = above;
+    for (by, strokes) in [((12.0, 34.0), 1), ((12.0, 74.0), 2), ((52.0, 74.0), 3)] {
+        inset.update(cx, |i, cx| {
+            i.by = by;
             cx.notify();
         });
         cx.update_window(win, |_, w, cx| w.render_frame(cx))
             .unwrap();
         cx.run_until_parked();
         let at = view.canvas.get().unwrap().origin;
-        assert_eq!(f32::from(at.y), above, "where the canvas sits");
         let mut cuts = view.cuts.borrow_mut();
         assert_eq!((cuts.len(), cuts.made()), (1, 1), "the box is cut once");
         assert_eq!(cuts.strokes(), strokes, "stroked once at each place");
         let corner = (f32::from(at.x), f32::from(at.y));
+        assert_eq!(corner, by, "where the canvas sits");
         assert!(cuts.path(0, 0, corner).is_some());
         assert_eq!(cuts.strokes(), strokes, "painted for another corner");
     }

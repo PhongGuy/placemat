@@ -408,8 +408,7 @@ fn panned(mut view: View, dx: f64, dy: f64) -> View {
     view
 }
 
-/// How far `(x, y)` is from the nearest place where the winding of `curves` steps, along the row
-/// and across it.
+/// The straight distance from `(x, y)` to the nearest chord of `curves`, where their winding steps.
 fn to_edge(curves: &[Curve], (x, y): (f64, f64)) -> f64 {
     let mut near = f64::INFINITY;
     for c in curves {
@@ -462,7 +461,7 @@ fn whole_fill(
 const EDGE_PX: f64 = 1.0 / 64.0;
 
 /// Asserts cut and whole fill of the 4,000-unit box wind alike at `points` places on the canvas
-/// in each view, but at an edge. Returns the views' points and how many sat at an edge.
+/// in each view, but at an edge. Prints how many points were tried, were inked and sat at an edge.
 fn assert_winds_alike(scales: &[f64], notches: &[i32], pans: &[(f64, f64)], points: u32) {
     let board = cross_hatched_boxes(1, 4000);
     let scene = Scene::build(&board, &MEASURE);
@@ -535,4 +534,57 @@ fn a_cut_winds_as_the_whole_fill_does_at_every_fifth_notch() {
     let notches: Vec<i32> = (1..=11).map(|n| n * 5).collect();
     let pans = [(0.0, 0.0), (311.3, 127.7), (-640.0, 383.0)];
     assert_winds_alike(&[1.0, 2.0], &notches, &pans, 1000);
+}
+
+/// An idle repaint prices and strokes nothing, but a canvas moved in its window, as when a banner
+/// opens over it, must carry the stored cut along.
+#[test]
+fn a_repaint_after_the_canvas_moved_paints_the_stored_cut_where_the_canvas_is() {
+    let board = cross_hatched_boxes(1, 4000);
+    let scene = Scene::build(&board, &MEASURE);
+    let view = panned(at_notch(&scene, CANVAS, 2.0, 20), 311.3, 127.7);
+    let (hidden, mut prices) = (BTreeSet::new(), PriceCache::default());
+    let (mut cuts, mut outlines) = (CutStore::default(), OutlineCache::default());
+    let key = Key::new(scene.generation(), view.camera.zoom, view.scale);
+    let corners = [
+        (0.0, 34.0),
+        (0.0, 34.0),
+        (0.0, 74.0),
+        (260.0, 74.0),
+        (0.0, 34.0),
+    ];
+    let mut painted = Vec::new();
+    for corner in corners {
+        let mut planned = plan(&scene, &board, view, None, &hidden, &mut prices);
+        let p = &mut planned[0];
+        (p.route, p.grant.detail) = (Route::Cut, Detail::Full);
+        let (e, set) = (board.get(p.item.id).unwrap(), &p.v.geometry.rough[0]);
+        let at = anchor(p.v.origin, view);
+        let make = || {
+            let cut = fresh_cut(set, e, p.v.origin, view);
+            let cost = cut.cost(at, clip_of(view));
+            vec![(cut, cost)]
+        };
+        cuts.begin(key, clip_of(view));
+        assert_eq!(cuts.prices(p.v.rank, at, make).count(), 1);
+        cuts.trim();
+        outlines.begin(key);
+        let culls = prices.culls();
+        let got = set_path(&mut outlines, &mut cuts, p, culls, 0, set, e, view, corner);
+        let want = fresh_cut(set, e, p.v.origin, view).place(at, corner);
+        assert!(want.is_some(), "the box's hatching shows");
+        assert_eq!(
+            format!("{got:?}"),
+            format!("{want:?}"),
+            "canvas at {corner:?}"
+        );
+        assert_eq!(outlines.len(), 0, "the outline cache never sees a cut");
+        painted.push(cuts.strokes());
+    }
+    assert_eq!(
+        painted,
+        [1, 1, 2, 3, 4],
+        "only a moved canvas strokes again"
+    );
+    assert_eq!(cuts.made(), 1, "the cut itself holds");
 }

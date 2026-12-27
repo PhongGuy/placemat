@@ -30,6 +30,7 @@ use crate::console;
 use crate::viewer::budget::{
     CULL_PX, Cost, Grant, PathCost, Pools, label_cost, stroke_curves, stroke_l1, whole,
 };
+use crate::viewer::cuts::CutStore;
 use crate::viewer::editor::{BoardEditor, ViewState};
 use crate::viewer::fills::{FAILED_SUBPATHS, FillStore};
 use crate::viewer::frame::{self, Item, Leaf};
@@ -227,7 +228,9 @@ impl Element for BoardElement {
             Some(Hidden::Label(id)) => Some(id),
             Some(Hidden::Element(_)) | None => None,
         };
-        // Both are borrowed for the plan alone; the planned items borrow only the scene.
+        // The cuts are priced by the plan and painted by the builds, so one borrow spans both.
+        let mut cuts = self.view.cuts.borrow_mut();
+        // The other two are borrowed for the plan alone; the planned items borrow only the scene.
         let planned = {
             let mut prices = self.view.prices.borrow_mut();
             let mut fills = self.view.fills.borrow_mut();
@@ -239,6 +242,7 @@ impl Element for BoardElement {
                 &hidden,
                 &mut prices,
                 &mut fills,
+                &mut cuts,
             )
         };
         let hit = planned.iter().any(|p| !whole(&p.cost, &p.grant));
@@ -260,13 +264,14 @@ impl Element for BoardElement {
                 let label = no_label != Some(&e.id);
                 let culls = prices.culls();
                 build(
-                    &mut draws, &mut held, &p, culls, e, label, view, corner, window,
+                    &mut draws, &mut held, &mut cuts, &p, culls, e, label, view, corner, window,
                 );
             }
             items.push(p.item);
         }
         drop(prices);
         drop(held);
+        drop(cuts);
         // Arrows following a gesture paint where it leaves them, in place of their board versions.
         for (id, d) in &self.followers {
             if let Some(e) = board.get(id) {
@@ -466,6 +471,15 @@ enum FillLook {
     Skipped { at_least: PathCost },
 }
 
+/// How an item's fill lines paint at Full detail.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Route {
+    /// As the scene holds them, less the subpaths culled.
+    Whole,
+    /// Cut to the canvas, from the frame's `CutStore`.
+    Cut,
+}
+
 /// The prices of the sets one item could paint this frame.
 #[derive(Debug, PartialEq)]
 struct ItemPrices {
@@ -477,13 +491,17 @@ struct ItemPrices {
     /// One price per outline set in list order, empty for a dot.
     outline: Vec<Priced>,
     fill: FillLook,
+    /// Whether the item lies inside the canvas, where a cut could save nothing; false for a dot.
+    inside: bool,
 }
 
 /// A visible element with the detail and label the frame budget granted it.
 struct Planned<'a> {
     v: Visible<'a>,
     item: Item<'a>,
-    /// Its Full costs are a lower bound when `fill` was skipped, else exact.
+    /// How its fill lines paint at Full.
+    route: Route,
+    /// The price on `route`. Its Full costs are a lower bound when `fill` was skipped, else exact.
     cost: Cost,
     grant: Grant,
     fill: FillLook,
@@ -551,19 +569,26 @@ impl Planned<'_> {
         priced.get(index)
     }
 
+    /// How many of the sets painted at Full are fill lines; they come first.
+    fn fill_sets(&self) -> usize {
+        fill_lines(self.v.geometry, self.lines.as_deref()).len()
+    }
+
+    /// Whether the `index`th set `sets()` yields paints from the frame's `CutStore`.
+    fn is_cut(&self, index: usize) -> bool {
+        self.route == Route::Cut && self.grant.detail == Detail::Full && index < self.fill_sets()
+    }
+
     /// The outline cache slot of the `index`th set `sets()` yields: its rank, its own list and
     /// its place there, counted at Simple among the outline sets Simple paints; None when that
     /// passes u32.
     fn slot(&self, index: usize) -> Option<Slot> {
         let (list, index) = match self.grant.detail {
             Detail::Simple => (List::Outline, index),
-            Detail::Full | Detail::Dot | _ => {
-                let fills = fill_lines(self.v.geometry, self.lines.as_deref()).len();
-                match index.checked_sub(fills) {
-                    Some(after) => (List::Rough, after),
-                    None => (List::Fill, index),
-                }
-            }
+            Detail::Full | Detail::Dot | _ => match index.checked_sub(self.fill_sets()) {
+                Some(after) => (List::Rough, after),
+                None => (List::Fill, index),
+            },
         };
         Some((self.v.rank, list, u32::try_from(index).ok()?))
     }
@@ -669,7 +694,12 @@ struct TagColours {
 /// preview: the offset in world units and the selection it shifts. `hidden` are elements left
 /// out, as the original of a resize or a following arrow, whose drafts paint in their place.
 /// Each set is priced through `prices`, which walks it only the first time it is seen at this
-/// zoom. Fill lines the scene left out come from `fills`, built there when first looked at.
+/// zoom. Fill lines the scene left out come from `fills`, built there when first looked at. `cuts`
+/// is left holding the fills this frame cut to the canvas.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one call site threading the frame's state"
+)]
 fn plan<'a>(
     scene: &'a Scene,
     board: &Board,
@@ -678,9 +708,12 @@ fn plan<'a>(
     hidden: &BTreeSet<placemat_core::board::ElementId>,
     prices: &mut PriceCache,
     fills: &mut FillStore,
+    cuts: &mut CutStore,
 ) -> Vec<Planned<'a>> {
-    prices.begin(Key::new(scene.generation(), view.camera.zoom, view.scale));
+    let key = Key::new(scene.generation(), view.camera.zoom, view.scale);
+    prices.begin(key);
     fills.begin();
+    cuts.begin(key, clip_of(view));
     // One cull for both cases: a zero offset culls exactly as `visible` does.
     let offset = drag.map_or((0.0, 0.0), |(offset, _)| offset);
     let moved =
@@ -731,6 +764,7 @@ fn plan<'a>(
             let mut planned = Planned {
                 v,
                 item,
+                route: Route::Whole,
                 cost,
                 grant: Grant::new(Detail::Dot, false),
                 fill: priced.fill,
@@ -745,6 +779,7 @@ fn plan<'a>(
     seen.reverse();
     prices.hold_culls(culls);
     fills.trim();
+    cuts.trim();
     seen
 }
 
@@ -775,6 +810,7 @@ fn price_sets<'b>(
         outline: Vec::new(),
         fill: FillLook::Absent,
         lines: None,
+        inside: false,
     };
     if !matches!(natural, Detail::Full | Detail::Simple) {
         return item;
@@ -784,6 +820,7 @@ fn price_sets<'b>(
     let element = || *found.get_or_init(&lookup);
     // Whether the item lies inside the canvas is decided once here, so a dot pays nothing.
     let inside = within(item_reach(v, view), clip_of(view));
+    item.inside = inside;
     let mut priced = |prices: &mut PriceCache, list, sets: &[OpSet]| {
         cached_list(prices, (list, sets), v, element, view, inside, culls)
     };
@@ -1181,6 +1218,7 @@ fn price(
 fn build(
     draws: &mut Vec<Draw>,
     outlines: &mut OutlineCache,
+    cuts: &mut CutStore,
     p: &Planned<'_>,
     culls: &Culls,
     e: &BoardItem,
@@ -1201,7 +1239,7 @@ fn build(
         let Some(colour) = ink(set.kind, &stroke, fill, view.appearance) else {
             continue;
         };
-        if let Some(path) = cached_path(outlines, p, culls, index, set, e, view, corner) {
+        if let Some(path) = set_path(outlines, cuts, p, culls, index, set, e, view, corner) {
             draws.push(Draw::Path(path, colour));
         }
     }
@@ -1209,6 +1247,29 @@ fn build(
         let align = text_align(label.align);
         label_lines(draws, label, align, &stroke, v.origin, view, corner, window);
     }
+}
+
+/// `set`, the `index`th set `p` paints, as a path in window px: from `cuts` when it is a cut fill,
+/// which `outlines` never sees, else by `cached_path`.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the frame's state, threaded from build and the bench"
+)]
+fn set_path(
+    outlines: &mut OutlineCache,
+    cuts: &mut CutStore,
+    p: &Planned<'_>,
+    culls: &Culls,
+    index: usize,
+    set: &OpSet,
+    e: &BoardItem,
+    view: View,
+    corner: (f32, f32),
+) -> Option<Path> {
+    if p.is_cut(index) {
+        return cuts.path(p.v.rank, index, corner);
+    }
+    cached_path(outlines, p, culls, index, set, e, view, corner)
 }
 
 /// `set`, the `index`th set `p` paints, as a path in window px through `outlines`: under a
@@ -2030,8 +2091,22 @@ mod tests {
         hidden: &BTreeSet<placemat_core::board::ElementId>,
         prices: &mut PriceCache,
     ) -> Vec<Planned<'a>> {
+        let mut cuts = CutStore::default();
+        plan_cut(scene, board, view, drag, hidden, prices, &mut cuts)
+    }
+
+    /// `plan` leaving what it cut in `cuts`.
+    fn plan_cut<'a>(
+        scene: &'a Scene,
+        board: &Board,
+        view: View,
+        drag: Option<((f64, f64), &'a Selection)>,
+        hidden: &BTreeSet<placemat_core::board::ElementId>,
+        prices: &mut PriceCache,
+        cuts: &mut CutStore,
+    ) -> Vec<Planned<'a>> {
         let mut fills = FillStore::default();
-        let planned = super::plan(scene, board, view, drag, hidden, prices, &mut fills);
+        let planned = super::plan(scene, board, view, drag, hidden, prices, &mut fills, cuts);
         assert_eq!(
             fills.built(),
             (0, 0),
@@ -2223,7 +2298,7 @@ mod tests {
         let mut prices = PriceCache::default();
         // The fills the frame skipped are priced too, so their entries are compared as well.
         for p in plan(&scene, &board, view, None, &BTreeSet::new(), &mut prices) {
-            price_skipped(&p, &board, view, &mut prices);
+            price_whole(&p, &board, view, &mut prices);
         }
         assert_eq!(prices.walked(), 0, "every crossing set walked at fill");
         let (mut compared, mut crossing) = (0, 0);
@@ -3854,15 +3929,16 @@ mod tests {
         (paints, curves.len() as u64, tiles)
     }
 
-    /// The prices of `p`'s rough sets when the frame skipped its fill, and the table their kept
-    /// lists sit in, through `prices`. None when the plan priced every set itself.
-    fn price_skipped(
+    /// The prices of `p`'s rough sets painted whole when the frame skipped its fill or cut it, and
+    /// the table their kept lists sit in, through `prices`. None when the plan priced them so
+    /// itself.
+    fn price_whole(
         p: &Planned<'_>,
         board: &Board,
         view: View,
         prices: &mut PriceCache,
     ) -> Option<(Vec<Priced>, Culls)> {
-        if !matches!(p.fill, FillLook::Skipped { .. }) {
+        if p.route == Route::Whole && !matches!(p.fill, FillLook::Skipped { .. }) {
             return None;
         }
         let mut culls = Culls::default();
@@ -3870,22 +3946,71 @@ mod tests {
         Some((rough, culls))
     }
 
+    impl Binned {
+        /// Bins `path` and checks its bytes and shade against its `cached` price and against
+        /// `fresh`, one worked out apart from the plan. Returns its e1.
+        fn check(
+            &mut self,
+            label: &str,
+            path: Path,
+            view: View,
+            cached: PathCost,
+            fresh: PathCost,
+        ) -> f64 {
+            let (real, e1) = bin(path, view);
+            self.sets += usize::from(real > 0);
+            self.worst = self.worst.max(real as f64 / fresh.bytes.max(1) as f64);
+            for (which, bytes) in [("a fresh", fresh.bytes), ("the cached", cached.bytes)] {
+                if real > bytes {
+                    self.overruns
+                        .push(format!("{label}: {real} bytes binned over {which} {bytes}"));
+                }
+            }
+            if (cached.shade as f64) < e1 || (fresh.shade as f64) < e1 {
+                self.under.push(format!(
+                    "{label}: e1 {e1:.0} over cached {} / fresh {}",
+                    cached.shade, fresh.shade
+                ));
+            }
+            e1
+        }
+    }
+
     /// Bins every set of `board` in `view` and checks its bytes and shade against GPUI's. A
-    /// Full item is binned at Simple too, since the allocator can step it down to those sets.
+    /// Full item is binned at Simple too, since the allocator can step it down to those sets. A
+    /// fill the frame cut is binned from the stored cut it paints, and whole as well, since
+    /// another view of it could be granted whole.
     fn bin_frame(name: &str, scene: &Scene, board: &Board, view: View) -> Binned {
         let mut binned = Binned::default();
-        let mut prices = PriceCache::default();
-        for p in plan(scene, board, view, None, &BTreeSet::new(), &mut prices) {
+        let (mut prices, mut cuts) = (PriceCache::default(), CutStore::default());
+        let hidden = BTreeSet::new();
+        for p in plan_cut(scene, board, view, None, &hidden, &mut prices, &mut cuts) {
             let Some(e) = board.get(p.item.id) else {
                 continue;
             };
+            let spine = p.v.geometry.spine.as_ref();
+            let inked = |kind| ink(kind, &e.stroke, fill_of(&e.kind), view.appearance).is_some();
             let step_down = match p.cost.natural {
                 Detail::Full => Some(Detail::Simple),
                 Detail::Simple | Detail::Dot | _ => None,
             };
-            // A skipped fill could still be granted in another frame, so it is binned all the same.
-            let alone = price_skipped(&p, board, view, &mut PriceCache::default());
             let mut item_shade = 0.0;
+            for index in (0..p.fill_sets()).filter(|&i| p.is_cut(i)) {
+                let set = &p.v.geometry.rough[index];
+                let priced = p.rough[index];
+                let cached = PathCost::new(priced.bytes, priced.shade);
+                let at = hatch_cut::anchor(p.v.origin, view);
+                let fresh = hatch_cut::fresh_cut(set, e, p.v.origin, view).cost(at, clip_of(view));
+                binned.frame_shade += cached.shade as f64;
+                item_shade += cached.shade as f64;
+                if let Some(path) = cuts.path(p.v.rank, index, (0.0, 0.0)) {
+                    let label = format!("{name} {} cut {:?}", p.item.id, set.kind);
+                    let e1 = binned.check(&label, path, view, cached, fresh);
+                    binned.frame_e1 += if inked(set.kind) { e1 } else { 0.0 };
+                }
+            }
+            // A skipped fill could still be granted in another frame, so it is binned all the same.
+            let alone = price_whole(&p, board, view, &mut PriceCache::default());
             for detail in std::iter::once(p.cost.natural).chain(step_down) {
                 // Each detail's sets pair with the prices cached for that detail.
                 let (cached, culls): (&[Priced], &Culls) = match (detail, &alone) {
@@ -3900,58 +4025,33 @@ mod tests {
                     "{name} {} {detail:?}: every set is binned",
                     p.item.id
                 );
-                let granted = detail == p.grant.detail;
-                for (set, cached) in paint::painted(p.v.geometry, detail).zip(cached) {
-                    let estimate = price(
-                        set,
-                        p.v.geometry.spine.as_ref(),
-                        &e.stroke,
-                        p.v.origin,
-                        view,
-                        culls.kept(cached.culled),
-                    );
+                for (index, (set, cached)) in
+                    paint::painted(p.v.geometry, detail).zip(cached).enumerate()
+                {
+                    let kept = culls.kept(cached.culled);
+                    let fresh = price(set, spine, &e.stroke, p.v.origin, view, kept);
                     let built = path_kept(
                         set,
-                        p.v.geometry.spine.as_ref(),
+                        spine,
                         &e.stroke,
                         p.v.origin,
                         view.camera,
                         (0.0, 0.0),
                         view.scale,
-                        culls.kept(cached.culled),
+                        kept,
                         None,
                         cached.pattern(),
                     );
                     let Some(path) = built else {
                         continue;
                     };
-                    let (real, e1) = bin(path, view);
-                    binned.sets += usize::from(real > 0);
-                    binned.worst = binned.worst.max(real as f64 / estimate.bytes.max(1) as f64);
-                    if real > estimate.bytes {
-                        binned.overruns.push(format!(
-                            "{name} {} {detail:?} {:?}: {real} bytes binned over an estimate of {}",
-                            p.item.id, set.kind, estimate.bytes
-                        ));
-                    }
-                    if real > cached.bytes {
-                        binned.overruns.push(format!(
-                            "{name} {} {detail:?} {:?}: {real} bytes binned over the cached {}",
-                            p.item.id, set.kind, cached.bytes
-                        ));
-                    }
-                    if (cached.shade as f64) < e1 || (estimate.shade as f64) < e1 {
-                        binned.under.push(format!(
-                            "{name} {} {detail:?} {:?}: e1 {e1:.0} over cached {} / fresh {}",
-                            p.item.id, set.kind, cached.shade, estimate.shade
-                        ));
-                    }
-                    if granted {
-                        let inked =
-                            ink(set.kind, &e.stroke, fill_of(&e.kind), view.appearance).is_some();
+                    let label = format!("{name} {} {detail:?} {:?}", p.item.id, set.kind);
+                    let cost = |p: &Priced| PathCost::new(p.bytes, p.shade);
+                    let e1 = binned.check(&label, path, view, cost(cached), cost(&fresh));
+                    if detail == p.grant.detail && !p.is_cut(index) {
                         binned.frame_shade += cached.shade as f64;
                         item_shade += cached.shade as f64;
-                        binned.frame_e1 += if inked { e1 } else { 0.0 };
+                        binned.frame_e1 += if inked(set.kind) { e1 } else { 0.0 };
                     }
                 }
             }
@@ -4286,6 +4386,9 @@ mod tests {
                     // The miss column re-keys one long-lived cache: its zoom alternates by one
                     // ulp, which changes the key and nothing a frame draws.
                     let mut cold = PriceCache::default();
+                    // What the miss column cut, read back by every column that paints its plan.
+                    let mut cuts = CutStore::default();
+                    let hidden = BTreeSet::new();
                     // Step one ulp inward from either zoom bound, so the clamp in
                     // `Camera::new` cannot undo the re-key.
                     let zoom = view.camera.zoom;
@@ -4307,7 +4410,9 @@ mod tests {
                         assert_ne!(last, Some(bits), "each miss frame re-keys the cache");
                         last = Some(bits);
                         let start = Instant::now();
-                        let planned = plan_built(&scene, board, missed, &mut cold, &mut fills).0;
+                        let planned = super::plan(
+                            &scene, board, missed, None, &hidden, &mut cold, &mut fills, &mut cuts,
+                        );
                         t[0].push(ms(start));
                         let culls = cold.culls();
                         let painting = || {
@@ -4325,32 +4430,38 @@ mod tests {
                                 })
                         };
                         // Paths by `path_kept` with the plan's kept lists, the direct route master
-                        // paints every frame, labels left out, each flagged when ink.
+                        // paints every frame, and cut fills from their store; labels left out,
+                        // each flagged when ink.
                         let start = Instant::now();
                         let mut paths = Vec::new();
                         for (p, e, i, set) in painting() {
                             let spine = p.v.geometry.spine.as_ref();
                             let corner = (0.0, 0.0);
-                            let built = path_kept(
-                                set,
-                                spine,
-                                &e.stroke,
-                                p.v.origin,
-                                view.camera,
-                                corner,
-                                scale,
-                                p.kept(culls, i),
-                                p.starts(culls, i),
-                                p.dash(i),
-                            );
+                            let built = if p.is_cut(i) {
+                                cuts.path(p.v.rank, i, corner)
+                            } else {
+                                path_kept(
+                                    set,
+                                    spine,
+                                    &e.stroke,
+                                    p.v.origin,
+                                    view.camera,
+                                    corner,
+                                    scale,
+                                    p.kept(culls, i),
+                                    p.starts(culls, i),
+                                    p.dash(i),
+                                )
+                            };
                             if let Some(path) = built {
                                 paths.push((path, matches!(e.kind, Kind::Freedraw(_))));
                             }
                         }
                         t[1].push(ms(start));
                         // The same points into a fill builder: feeding and flattening, no stroking.
+                        // A cut fill is fed from its own points, so it is left out.
                         let start = Instant::now();
-                        for (p, e, _, set) in painting() {
+                        for (p, e, _, set) in painting().filter(|(p, _, i, _)| !p.is_cut(*i)) {
                             let spine = p.v.geometry.spine.as_ref();
                             let zoom = view.camera.zoom;
                             let (drawn, _, painted) =
@@ -4404,13 +4515,23 @@ mod tests {
                         .collect();
                         std::hint::black_box(culled);
                         t[7].push(ms(start));
-                        // `build`'s cached route under the unchanged key, labels left out.
+                        // `build`'s cached route under the unchanged key, labels left out. The
+                        // corner is not the build column's, so a cut fill is stroked again.
                         let start = Instant::now();
                         outlines.begin(Key::new(scene.generation(), view.camera.zoom, scale));
                         for (p, e, index, set) in painting() {
-                            let corner = (0.0, 0.0);
-                            let path =
-                                cached_path(&mut outlines, p, culls, index, set, e, view, corner);
+                            let corner = (0.0, 1.0);
+                            let path = set_path(
+                                &mut outlines,
+                                &mut cuts,
+                                p,
+                                culls,
+                                index,
+                                set,
+                                e,
+                                view,
+                                corner,
+                            );
                             std::hint::black_box(path);
                         }
                         t[8].push(ms(start));
@@ -4419,8 +4540,9 @@ mod tests {
                         let start = Instant::now();
                         rekeyed.begin(Key::new(scene.generation(), missed.camera.zoom, scale));
                         for (p, e, index, set) in painting() {
-                            let path = cached_path(
+                            let path = set_path(
                                 &mut rekeyed,
+                                &mut cuts,
                                 p,
                                 culls,
                                 index,
@@ -4902,7 +5024,7 @@ mod tests {
                 for p in &planned {
                     let e = board.get(p.item.id).unwrap();
                     let spine = p.v.geometry.spine.as_ref();
-                    let alone = price_skipped(p, board, view, &mut PriceCache::default());
+                    let alone = price_whole(p, board, view, &mut PriceCache::default());
                     let (rough, rough_culls) = alone
                         .as_ref()
                         .map_or((&p.rough, culls), |(rough, culls)| (rough, culls));
@@ -7307,7 +7429,8 @@ mod tests {
         fills: &mut FillStore,
     ) -> (Vec<Planned<'a>>, (usize, u64)) {
         let before = fills.built();
-        let planned = super::plan(scene, board, view, None, &BTreeSet::new(), prices, fills);
+        let (hidden, mut cuts) = (BTreeSet::new(), CutStore::default());
+        let planned = super::plan(scene, board, view, None, &hidden, prices, fills, &mut cuts);
         let after = fills.built();
         (planned, (after.0 - before.0, after.1 - before.1))
     }

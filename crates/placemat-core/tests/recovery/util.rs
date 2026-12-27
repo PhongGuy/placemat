@@ -86,3 +86,14 @@ pub fn found(folder: &Path, want: usize) -> Vec<Found> {
     });
     found
 }
+
+/// Runs `act` with the mode of `path` set to `mode`, then puts the one before it back.
+#[cfg(unix)]
+pub fn with_mode<T>(path: &Path, mode: u32, act: impl FnOnce() -> T) -> T {
+    use std::os::unix::fs::PermissionsExt as _;
+    let before = std::fs::metadata(path).unwrap().permissions();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    let result = act();
+    std::fs::set_permissions(path, before).unwrap();
+    result
+}

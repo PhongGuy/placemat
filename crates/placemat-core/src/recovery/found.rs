@@ -34,7 +34,8 @@ pub struct Restored {
     /// The name to show for it. It comes from a file and is not to be trusted.
     pub name: Option<String>,
     /// The board's file and what it holds now, only while that is what it held when the copy was
-    /// made. Without it the board is to be treated as one that has no file.
+    /// made, and never a file in the recovery folder. Without it the board is to be treated as one
+    /// that has no file.
     pub file: Option<(PathBuf, DiskStamp)>,
 }
 
@@ -75,12 +76,24 @@ impl Found {
             return Err(LoadError::Newer { found }.into());
         }
         let (name, file) = meta.map_or((None, None), |m| (m.name, m.file));
-        // An original that cannot be read counts as changed, so that no save replaces it unasked.
         let file = file.and_then(|(path, hash)| {
-            let stamp = DiskStamp::of(&path).ok().flatten()?;
-            (stamp.sha256() == hash).then_some((path, stamp))
+            let stamp = self.original(&path, &hash)?;
+            Some((path, stamp))
         });
         Ok(Restored { loaded, name, file })
+    }
+
+    /// The stamp of the original at `path` if it still holds the bytes of `hash`. One that cannot
+    /// be read counts as changed, so that no save replaces it unasked.
+    fn original(&self, path: &Path, hash: &str) -> Option<DiskStamp> {
+        let stamp = DiskStamp::of(path).ok().flatten()?;
+        // Past the cap nothing is hashed, so a change there would go unseen.
+        let whole = usize::try_from(stamp.size()).is_ok_and(|size| size <= LIMITS.hard_bytes);
+        // A board saved into the recovery folder could be deleted with an offer. The stamp's path
+        // is resolved, so a link there is seen too.
+        let folder = fs::canonicalize(self.file.parent()?).ok()?;
+        let outside = stamp.target().parent() != Some(folder.as_path());
+        (whole && outside && stamp.sha256() == hash).then_some(stamp)
     }
 
     /// Removes the copy for good. After an error the entry and its lock stay, for another try. An

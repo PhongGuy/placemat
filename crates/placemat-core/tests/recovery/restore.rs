@@ -3,7 +3,9 @@
 use std::fs;
 use std::path::Path;
 
-use placemat_core::board::{Access, LoadError, OpenError, save, write};
+use placemat_core::board::{
+    Access, Board, DiskCheck, LIMITS, LoadError, OpenError, check, save, write,
+};
 use placemat_core::recovery::{Found, Keeper, Origin};
 
 use crate::board_util::newer_board;
@@ -137,4 +139,96 @@ fn a_damaged_copy_is_an_error_and_stays() {
     assert_eq!(entry.name(), Some("x.board"));
     assert!(entry.restore().is_err());
     assert!(entry.file().exists(), "the damaged copy went");
+}
+
+// The board's reader ends a comment at each of these, but no line of the copy ends there.
+#[test]
+fn elements_behind_an_odd_line_break_come_back() {
+    let header = write(&Board::new()).unwrap();
+    let whole = write(&board("behind")).unwrap();
+    let elements = whole.strip_prefix(header.trim_end()).unwrap().trim();
+    for end in ["\r", "\u{b}", "\u{c}", "\u{85}", "\u{2028}"] {
+        let dir = tempfile::tempdir().unwrap();
+        let last = copy_text("", "x.board", 1);
+        let elements = elements.replace('\n', end);
+        let text = format!("{header}{}{end}{elements}\n", last.trim_end());
+        let back = made(dir.path(), &text).restore().unwrap();
+        assert_eq!(back.loaded.board, board("behind"), "{end:?}");
+    }
+}
+
+#[test]
+fn the_last_line_does_not_count_towards_the_boards_size() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut text = write(&Board::new()).unwrap();
+    text.push_str("//");
+    text.push_str(&"x".repeat(LIMITS.hard_bytes - text.len() - 1));
+    text.push('\n');
+    assert_eq!(text.len(), LIMITS.hard_bytes);
+    let back = made(dir.path(), &copy_text(&text, "x.board", 1)).restore();
+    assert_eq!(back.unwrap().name.as_deref(), Some("x.board"));
+}
+
+// Only its first bytes are hashed, so a change past them would go unseen.
+#[test]
+fn an_original_over_the_size_limit_is_not_given_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("x.board");
+    let small = save(&path, &board("saved")).unwrap().disk;
+    let size = LIMITS.hard_bytes + 2;
+    fs::write(&path, vec![b'x'; size]).unwrap();
+    let DiskCheck::Changed(base) = check(&path, &small).unwrap() else {
+        panic!("the file did not change");
+    };
+    let origin = Origin::of_file(path.clone(), base);
+    let entry = left(&dir.path().join("r"), "edited", origin);
+    let mut bytes = vec![b'x'; size];
+    bytes[size - 1] = b'y';
+    fs::write(&path, bytes).unwrap();
+    let back = entry.restore().unwrap();
+    assert_eq!((back.name.as_deref(), back.file), (Some("x.board"), None));
+}
+
+// Saved there, the board could go with the offer when that is discarded.
+#[test]
+fn an_original_in_the_recovery_folder_is_not_given_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("r");
+    fs::create_dir(&folder).unwrap();
+    let inside = folder.join("mine.board");
+    let base = save(&inside, &board("saved")).unwrap().disk;
+    #[cfg(unix)]
+    let link = dir.path().join("link.board");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&inside, &link).unwrap();
+    let paths = [
+        inside.clone(),
+        folder.join("../r/mine.board"),
+        #[cfg(unix)]
+        link,
+    ];
+    for path in paths {
+        let entry = left(
+            &folder,
+            "edited",
+            Origin::of_file(path.clone(), base.clone()),
+        );
+        let back = entry.restore().unwrap();
+        assert_eq!(back.loaded.board, board("edited"), "{path:?}");
+        assert_eq!(back.file, None, "{path:?}");
+        entry.discard().unwrap();
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn an_original_that_cannot_be_read_is_not_given_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("x.board");
+    let base = save(&path, &board("saved")).unwrap().disk;
+    let origin = Origin::of_file(path.clone(), base);
+    let entry = left(&dir.path().join("r"), "edited", origin);
+    let back = crate::util::with_mode(&path, 0o000, || entry.restore()).unwrap();
+    assert_eq!(back.loaded.board, board("edited"));
+    assert_eq!(back.file, None, "(running as root defeats this test)");
 }

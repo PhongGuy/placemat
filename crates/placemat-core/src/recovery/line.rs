@@ -77,8 +77,9 @@ fn ascii(json: &str) -> String {
     out
 }
 
-/// The board's own bytes, and what the last line says. The line is cut off whenever it starts
-/// with the mark, even when its metadata is unusable (`None`). Blank lines after it are ignored.
+/// The board's own bytes, and what the last line says. A line that starts with the mark is cut
+/// off, even when its metadata is unusable (`None`), but only if it is printable ASCII, as every
+/// line [`line`] writes is; else the board is the whole copy. Blank lines after it are ignored.
 pub(super) fn split(copy: &[u8]) -> (&[u8], Option<Meta>) {
     // Bytes, not text: a damaged copy may not be UTF-8.
     let start = copy
@@ -88,9 +89,16 @@ pub(super) fn split(copy: &[u8]) -> (&[u8], Option<Meta>) {
         .map_or(0, |at| at + 1);
     let (board, last) = copy.split_at(start);
     match last.strip_prefix(MARK.as_bytes()) {
+        // The board's reader ends a comment at more than LF, so the rest could be elements.
+        Some(json) if !printable(json.trim_ascii_end()) => (copy, read(json)),
         Some(json) => (board, read(json)),
         None => (copy, None),
     }
+}
+
+/// Whether `text` is all printable ASCII, which holds no line break of any kind.
+fn printable(text: &[u8]) -> bool {
+    text.iter().all(|b| matches!(b, b' '..=b'~'))
 }
 
 /// Reads the line's JSON. `None` when it is not an object, has no whole version, or is of this
@@ -255,6 +263,25 @@ mod tests {
             assert_eq!(read(json), None, "{json}");
             let copy = format!("board\n// placemat-recovery {json}\n");
             assert_eq!(split(copy.as_bytes()).0, b"board\n", "{json}");
+        }
+    }
+
+    // The board's reader ends a comment at each of these, so what follows one is board text.
+    #[test]
+    fn nothing_behind_an_odd_line_break_is_cut_off() {
+        for end in ['\r', '\u{b}', '\u{c}', '\u{85}', '\u{2028}', '\u{2029}'] {
+            let after = format!(
+                "board\n// placemat-recovery {{\"version\":1,\"name\":\"n\",\"time\":1}}{end}more\n"
+            );
+            assert_eq!(split(after.as_bytes()), (after.as_bytes(), None), "{end:?}");
+            // Some may stand in a JSON string as they are, so the metadata alone proves nothing.
+            let inside = format!(
+                "board\n// placemat-recovery {{\"version\":2,\"name\":\"{end}more //\"}}\n"
+            );
+            let (board, meta) = split(inside.as_bytes());
+            assert_eq!(board, inside.as_bytes(), "{end:?}");
+            let newer = meta.and_then(|m| m.newer);
+            assert_eq!(newer, (!end.is_ascii()).then_some(2), "{end:?}");
         }
     }
 

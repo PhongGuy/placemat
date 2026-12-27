@@ -42,6 +42,11 @@ impl DiskStamp {
         hex::encode(self.hash)
     }
 
+    /// The file's whole size, which can be more than the capped read that was hashed.
+    pub(crate) fn size(&self) -> u64 {
+        self.len
+    }
+
     /// Stamps the file a save to `path` would write, reading at most one byte past
     /// [`LIMITS`]`.hard_bytes`. `None` when it is missing or not a regular file.
     pub(crate) fn of(path: &Path) -> std::io::Result<Option<Self>> {

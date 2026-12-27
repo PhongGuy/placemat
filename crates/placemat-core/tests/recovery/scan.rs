@@ -8,6 +8,8 @@ use placemat_core::board::write;
 use placemat_core::recovery::{Keeper, scan};
 
 use crate::board_util::newer_board;
+#[cfg(unix)]
+use crate::util::with_mode;
 use crate::util::{NONCE, age, board, copied, copy_text, found, named, names, only_copy};
 
 const HOUR: Duration = Duration::from_secs(3600);
@@ -204,17 +206,6 @@ fn a_copy_too_large_to_read_is_offered_and_can_still_be_newer() {
         let all = found(dir.path(), 1);
         assert_eq!((all[0].name(), all[0].is_newer()), (None, newer));
     }
-}
-
-/// Runs `act` with the mode of `path` set to `mode`, then puts the one before it back.
-#[cfg(unix)]
-fn with_mode<T>(path: &Path, mode: u32, act: impl FnOnce() -> T) -> T {
-    use std::os::unix::fs::PermissionsExt as _;
-    let before = fs::metadata(path).unwrap().permissions();
-    fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
-    let result = act();
-    fs::set_permissions(path, before).unwrap();
-    result
 }
 
 // Left out without a word, the work in it would seem lost.

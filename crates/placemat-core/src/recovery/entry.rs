@@ -128,7 +128,8 @@ pub(super) enum Hold {
 
 impl Entry {
     /// Makes and locks the lock file of a new entry in `folder`; the copy itself is not made. A
-    /// failure can leave lock files that a scan held at that moment; a later scan clears them.
+    /// failure can leave lock files, its last one or ones that a scan held at that moment; a later
+    /// scan clears them.
     pub(super) fn create(folder: &Path) -> io::Result<Self> {
         for _ in 0..4 {
             let nonce = format!("{:016x}", fastrand::u64(..));

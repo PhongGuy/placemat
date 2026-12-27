@@ -728,22 +728,23 @@ pub fn config_for(target: &str, feed: &str, pair: &minisign::KeyPair) -> UpdateC
 
 /// A manifest offering `BODY` at `url` as the setup of `version`, and its signature by `pair`.
 pub fn signed(version: &str, url: &str, pair: &minisign::KeyPair) -> (Vec<u8>, Vec<u8>) {
-    signed_for("app-windows-x86_64", "nsis", version, url, pair)
+    signed_for("app-windows-x86_64", "nsis", version, url, BODY, pair)
 }
 
-/// A manifest offering `BODY` at `url` as `version` for `target`, packaged as `format`, and its
+/// A manifest offering `body` at `url` as `version` for `target`, packaged as `format`, and its
 /// signature by `pair`.
 pub fn signed_for(
     target: &str,
     format: &str,
     version: &str,
     url: &str,
+    body: &[u8],
     pair: &minisign::KeyPair,
 ) -> (Vec<u8>, Vec<u8>) {
     let manifest = format!(
         r#"{{"version":"{version}","targets":{{"{target}":{{"url":"{url}","format":"{format}","size":{},"sha256":"{}"}}}}}}"#,
-        BODY.len(),
-        hex::encode(sha2::Sha256::digest(BODY))
+        body.len(),
+        hex::encode(sha2::Sha256::digest(body))
     );
     let signature =
         minisign::sign(Some(&pair.pk), &pair.sk, manifest.as_bytes(), None, None).unwrap();

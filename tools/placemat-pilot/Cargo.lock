@@ -5810,6 +5810,7 @@ dependencies = [
  "png",
  "resvg",
  "roughr",
+ "rustix",
  "semver",
  "serde",
  "serde_json",

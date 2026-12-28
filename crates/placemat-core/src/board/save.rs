@@ -2,13 +2,17 @@
 //! beside the target and is renamed into place, so a crash or a full disk never leaves half of
 //! it.
 
-use std::fs::{self, File, Metadata, OpenOptions};
+use std::ffi::OsStr;
+use std::fs::{self, File, Metadata};
 use std::io::{ErrorKind, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use self::folder::Folder;
 use super::disk::check_content;
 use super::{Board, DiskCheck, DiskStamp, WriteError, write};
+
+mod folder;
 
 /// Why a file was not saved.
 #[derive(Debug, thiserror::Error)]
@@ -116,7 +120,7 @@ pub fn write_target(path: &Path) -> std::io::Result<PathBuf> {
 pub fn save(path: &Path, board: &Board) -> Result<Saved, SaveError> {
     // Refuse a read-only or oversized board before any file work.
     let text = write(board)?;
-    save_bytes_with(path, text.as_bytes(), sync_dir)
+    save_bytes_with(path, text.as_bytes(), Folder::sync)
 }
 
 /// Writes `board` to `path` as [`save`] does, but only where and over what `expect` names, checked
@@ -133,7 +137,7 @@ pub fn save_expecting(path: &Path, board: &Board, expect: Expect<'_>) -> Result<
     // The look that counts is the one beside the rename, so it runs as the last-moment hook
     // and its refusal is kept to explain the withdrawn write.
     let mut refusal = None;
-    let placed = place(expect.target, text.as_bytes(), sync_dir, || {
+    let placed = place(expect.target, text.as_bytes(), Folder::sync, || {
         refusal = still_expected(path, expect).err();
         refusal.is_none()
     });
@@ -190,26 +194,28 @@ fn still_expected(path: &Path, expect: Expect<'_>) -> Result<(), SaveError> {
 /// place, following links, never truncating the original; a failed directory sync after the
 /// rename is reported in [`Saved::unconfirmed`]. It never returns [`SaveError::Write`].
 pub fn save_bytes(path: &Path, bytes: &[u8]) -> Result<Saved, SaveError> {
-    save_bytes_with(path, bytes, sync_dir)
+    save_bytes_with(path, bytes, Folder::sync)
 }
 
 /// Writes `bytes` to exactly `target`, an absolute path, as [`save_bytes`] does but following no
 /// link: the rename replaces the entry `target` names, so nothing is written through it. A link
 /// already there is [`SaveError::NotAFile`]. `still_wanted` runs once the temp file is filled,
-/// immediately before the rename; `false` gives [`SaveError::Withdrawn`].
+/// immediately before the rename; `false` gives [`SaveError::Withdrawn`]. On Unix a parent folder
+/// that is itself a link is refused, and a folder moved or swapped during the write is
+/// [`SaveError::Io`] of kind [`ErrorKind::NotFound`].
 pub fn save_bytes_exact(
     target: &Path,
     bytes: &[u8],
     still_wanted: impl FnOnce() -> bool,
 ) -> Result<Saved, SaveError> {
-    place(target, bytes, sync_dir, still_wanted)
+    place(target, bytes, Folder::sync, still_wanted)
 }
 
 /// [`save_bytes`] with the directory sync passed in, so a test can make it fail.
 fn save_bytes_with(
     path: &Path,
     bytes: &[u8],
-    sync: fn(&Path) -> std::io::Result<()>,
+    sync: fn(&Folder) -> std::io::Result<()>,
 ) -> Result<Saved, SaveError> {
     place(&resolve(path)?, bytes, sync, || true)
 }
@@ -232,21 +238,17 @@ fn resolve(path: &Path) -> Result<PathBuf, SaveError> {
 fn place(
     target: &Path,
     bytes: &[u8],
-    sync: fn(&Path) -> std::io::Result<()>,
+    sync: fn(&Folder) -> std::io::Result<()>,
     still_wanted: impl FnOnce() -> bool,
 ) -> Result<Saved, SaveError> {
-    // A new file keeps the permissions `create_new` gives it; an existing one passes on its own.
-    let permissions = match fs::symlink_metadata(target) {
-        Ok(meta) if meta.is_file() => Some(meta.permissions()),
-        Ok(_) => return Err(SaveError::NotAFile),
-        Err(e) if e.kind() == ErrorKind::NotFound => None,
-        Err(e) => return Err(e.into()),
+    let (Some(dir), Some(name)) = (target.parent(), target.file_name()) else {
+        return Err(SaveError::NotAFile);
     };
-    let (dir, temp) = temp_path(target)?;
-    let file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&temp)?;
+    let folder = Folder::open(dir)?;
+    // A new file keeps the permissions it is created with; an existing one passes on its own.
+    let permissions = folder.permissions(name)?;
+    let temp = temp_name(name);
+    let file = folder.create(&temp)?;
     // The rename keeps the temp's inode and mtime, so its metadata already stamps the target.
     let placed = fill(file, bytes, permissions)
         .map_err(SaveError::from)
@@ -254,19 +256,19 @@ fn place(
             if !still_wanted() {
                 return Err(SaveError::Withdrawn);
             }
-            rename(&temp, target)?;
+            rename(&folder, &temp, name)?;
             Ok(meta)
         });
     let meta = match placed {
         Ok(meta) => meta,
         Err(e) => {
-            let _ = fs::remove_file(&temp);
+            let _ = folder.remove(&temp);
             return Err(e);
         }
     };
     // The rename has landed, so a failed sync cannot take the save back; it only leaves it
     // unconfirmed.
-    let unconfirmed = sync(&dir).err().map(Arc::new);
+    let unconfirmed = sync(&folder).err().map(Arc::new);
     Ok(Saved {
         disk: DiskStamp::new(target.to_path_buf(), &meta, bytes),
         bytes: bytes.len(),
@@ -274,16 +276,12 @@ fn place(
     })
 }
 
-/// The target's directory and a fresh `.<name>.<8 base62>.tmp` beside it.
-fn temp_path(target: &Path) -> std::io::Result<(PathBuf, PathBuf)> {
-    let invalid = || std::io::Error::new(std::io::ErrorKind::InvalidInput, "not a file path");
-    let dir = target.parent().ok_or_else(invalid)?.to_path_buf();
-    let name = target.file_name().ok_or_else(invalid)?.to_string_lossy();
+/// A fresh `.<name>.<8 base62>.tmp` for a target called `name`.
+fn temp_name(name: &OsStr) -> String {
     let suffix: String = std::iter::repeat_with(fastrand::alphanumeric)
         .take(8)
         .collect();
-    let temp = dir.join(format!(".{name}.{suffix}.tmp"));
-    Ok((dir, temp))
+    format!(".{}.{suffix}.tmp", name.to_string_lossy())
 }
 
 /// Writes the text, gives the temp the target's permissions if it had any, syncs it to disk and
@@ -303,23 +301,11 @@ fn fill(
     file.metadata()
 }
 
-/// Moves the filled temp file over the target.
-fn rename(temp: &Path, target: &Path) -> std::io::Result<()> {
+/// Moves the filled temp file over the target `name`.
+fn rename(folder: &Folder, temp: &str, name: &OsStr) -> std::io::Result<()> {
     #[cfg(test)]
     tests::fault(tests::Step::Rename)?;
-    fs::rename(temp, target)
-}
-
-/// Syncs the directory so the rename itself survives a crash; Windows cannot open a directory
-/// as a file and commits the rename with its metadata, so there it does nothing.
-#[cfg(unix)]
-fn sync_dir(dir: &Path) -> std::io::Result<()> {
-    File::open(dir)?.sync_all()
-}
-
-#[cfg(not(unix))]
-fn sync_dir(_dir: &Path) -> std::io::Result<()> {
-    Ok(())
+    folder.replace(temp, name)
 }
 
 #[cfg(test)]
@@ -328,7 +314,9 @@ mod tests {
     use std::fs;
     use std::path::Path;
 
-    use super::{Expect, SaveError, save, save_bytes_with, save_expecting};
+    #[cfg(unix)]
+    use super::save_bytes_exact;
+    use super::{Expect, Folder, SaveError, save, save_bytes_with, save_expecting};
     use crate::board::{
         Board, Boxed, DiskCheck, DiskStamp, Element, ElementId, Kind, Point, Seed, Size, ZKey,
         check, write,
@@ -534,7 +522,7 @@ mod tests {
         fails_cleanly_at(Step::Rename);
     }
 
-    fn eio(_dir: &Path) -> std::io::Result<()> {
+    fn eio(_folder: &Folder) -> std::io::Result<()> {
         Err(std::io::Error::other("injected EIO"))
     }
 
@@ -586,5 +574,51 @@ mod tests {
             save_bytes_with(&path, write(&one_box()).unwrap().as_bytes(), |_| Ok(())).unwrap();
         assert!(saved.unconfirmed.is_none());
         assert_eq!(names(dir.path()), ["x.board"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_write_after_its_folder_moved_leaves_no_temp_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let (sub, moved) = (dir.path().join("sub"), dir.path().join("moved"));
+        fs::create_dir(&sub).unwrap();
+        fs::write(sub.join("x.png"), b"old").unwrap();
+        let (from, to) = (sub.clone(), moved.clone());
+        MEANWHILE.set(Some(Box::new(move || fs::rename(from, to).unwrap())));
+        FAIL_AT.set(Some(Step::Write));
+        let r = save_bytes_exact(&sub.join("x.png"), b"new", || true);
+        FAIL_AT.set(None);
+        assert!(matches!(r, Err(SaveError::Io(_))), "{r:?}");
+        assert_eq!(names(&moved), ["x.png"], "no temp file is left");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_board_whose_folder_was_swapped_for_a_copy_is_refused_and_both_stay() {
+        // The copy holds the very board that was read, so the content check alone would pass.
+        let dir = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(dir.path()).unwrap();
+        let (sub, moved) = (root.join("sub"), root.join("moved"));
+        fs::create_dir(&sub).unwrap();
+        let path = sub.join("x.board");
+        let stamp = save(&path, &Board::new()).unwrap().disk;
+        let (from, to) = (sub.clone(), moved.clone());
+        MEANWHILE.set(Some(Box::new(move || {
+            fs::rename(&from, &to).unwrap();
+            fs::create_dir(&from).unwrap();
+            fs::copy(to.join("x.board"), from.join("x.board")).unwrap();
+        })));
+        let r = save_expecting(&path, &one_box(), seen(&stamp));
+        assert!(
+            matches!(&r, Err(SaveError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound),
+            "{r:?}"
+        );
+        for folder in [&sub, &moved] {
+            assert_eq!(names(folder), ["x.board"], "no temp file is left");
+            assert_eq!(
+                fs::read_to_string(folder.join("x.board")).unwrap(),
+                write(&Board::new()).unwrap()
+            );
+        }
     }
 }

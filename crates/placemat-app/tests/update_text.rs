@@ -2,7 +2,8 @@
 //! account of what the check sends.
 
 use placemat_app::updates::{
-    Notice, NoticeButton, notes_body, notice_buttons, notice_text, release_id,
+    GroupLines, Notice, NoticeButton, issue_id, item_id, notes_body, notice_buttons, notice_text,
+    release_id,
 };
 use placemat_core::update::{Reason, ReleaseNotes};
 
@@ -143,6 +144,11 @@ const TWO: &[u8] = br#"{"schema":1,"releases":[
   {"version":"0.2.0","previous":"0.1.0","intro":"Boards.",
    "groups":[{"kind":"fixes","title":"","items":[{"text":"No crash","pr":7}]}]}]}"#;
 
+/// The changes of `g`, without the issues under them.
+fn texts(g: &GroupLines) -> Vec<&str> {
+    g.items.iter().map(|i| i.text.as_str()).collect()
+}
+
 #[test]
 fn the_body_lists_each_newer_release_with_its_groups() {
     let notes = ReleaseNotes::parse(TWO).unwrap();
@@ -156,7 +162,7 @@ fn the_body_lists_each_newer_release_with_its_groups() {
     assert_eq!(a.groups.len(), 1);
     assert_eq!(a.groups[0].title, "New features");
     assert_eq!(
-        a.groups[0].items,
+        texts(&a.groups[0]),
         ["\u{2022} Draw arrows (#123)", "\u{2022} Snap"]
     );
     assert_eq!(b.heading, "Placemat 0.2.0");
@@ -165,7 +171,31 @@ fn the_body_lists_each_newer_release_with_its_groups() {
         b.groups[0].title, "Fixes",
         "an empty title falls back to the kind's"
     );
-    assert_eq!(b.groups[0].items, ["\u{2022} No crash (#7)"]);
+    assert_eq!(texts(&b.groups[0]), ["\u{2022} No crash (#7)"]);
+}
+
+#[test]
+fn a_change_carries_the_issues_it_fixed_under_it() {
+    let json = "{\"schema\":1,\"releases\":[{\"version\":\"0.5.0\",\"groups\":[{\"kind\":\"fixes\",\
+                \"items\":[{\"text\":\"Safer updates\",\"pr\":473,\"issues\":[\
+                {\"text\":\"Updating works\",\"issue\":454},\
+                {\"text\":\"No older\u{202E} install\"}]},\
+                {\"text\":\"Alone\",\"pr\":484}]}]}]}";
+    let notes = ReleaseNotes::parse(json.as_bytes()).unwrap();
+    let body = notes_body(&notes, "0.4.0");
+    let [first, second] = body.releases[0].groups[0].items.as_slice() else {
+        panic!("{body:?}")
+    };
+    assert_eq!(first.text, "\u{2022} Safer updates (#473)");
+    assert_eq!(
+        first.issues,
+        [
+            "\u{2022} Updating works (#454)",
+            "\u{2022} No older<U+202E> install"
+        ]
+    );
+    assert_eq!(second.text, "\u{2022} Alone (#484)");
+    assert!(second.issues.is_empty(), "{second:?}");
 }
 
 #[test]
@@ -192,13 +222,19 @@ fn release_ids_count_from_the_newest() {
 }
 
 #[test]
+fn item_and_issue_ids_name_their_release_and_change() {
+    assert_eq!(item_id(1, 12), "update-notes-item:1:12");
+    assert_eq!(issue_id(1, 12, 3), "update-notes-issue:1:12:3");
+}
+
+#[test]
 fn hidden_code_points_reach_the_body_as_visible_tags() {
     let json = "{\"schema\":1,\"releases\":[{\"version\":\"0.3.0\",\"groups\":[{\"kind\":\"other\",\
                 \"items\":[{\"text\":\"evil\u{202E}txt\"}]}]}]}";
     let notes = ReleaseNotes::parse(json.as_bytes()).unwrap();
     let body = notes_body(&notes, "0.1.0");
     assert_eq!(
-        body.releases[0].groups[0].items,
+        texts(&body.releases[0].groups[0]),
         ["\u{2022} evil<U+202E>txt"]
     );
 }

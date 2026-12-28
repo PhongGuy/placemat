@@ -108,8 +108,18 @@ pub fn notice_buttons(notice: &Notice<'_>) -> &'static [NoticeButton] {
 pub struct GroupLines {
     /// The group's title.
     pub title: String,
-    /// One bulleted line per change, with its pull request number when present.
-    pub items: Vec<String>,
+    /// The group's changes, in the notes' order.
+    pub items: Vec<ItemLines>,
+}
+
+/// One change in the notes dialog.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ItemLines {
+    /// The change's bulleted line, with its pull request number when present.
+    pub text: String,
+    /// One bulleted line per issue the change fixed, with its number when present.
+    pub issues: Vec<String>,
 }
 
 /// One release in the notes dialog.
@@ -155,9 +165,13 @@ pub fn notes_body(notes: &ReleaseNotes, installed: &str) -> NotesBody {
                     items: g
                         .items()
                         .iter()
-                        .map(|i| match i.pr() {
-                            Some(pr) => format!("\u{2022} {} (#{pr})", i.text()),
-                            None => format!("\u{2022} {}", i.text()),
+                        .map(|i| ItemLines {
+                            text: bullet(i.text(), i.pr()),
+                            issues: i
+                                .issues()
+                                .iter()
+                                .map(|issue| bullet(issue.text(), issue.number()))
+                                .collect(),
                         })
                         .collect(),
                 })
@@ -170,7 +184,25 @@ pub fn notes_body(notes: &ReleaseNotes, installed: &str) -> NotesBody {
     }
 }
 
+/// `text` as a bulleted line, with `number` in brackets when there is one.
+fn bullet(text: &str, number: Option<u64>) -> String {
+    match number {
+        Some(n) => format!("\u{2022} {text} (#{n})"),
+        None => format!("\u{2022} {text}"),
+    }
+}
+
 /// The element id of the `n`th release in the dialog, counting from the newest.
 pub fn release_id(n: usize) -> String {
     format!("update-notes-release:{n}")
+}
+
+/// The element id of a change's line: `item` counts from 0 over all groups of `release`.
+pub fn item_id(release: usize, item: usize) -> String {
+    format!("update-notes-item:{release}:{item}")
+}
+
+/// The element id of the line for the `issue`th issue under a change.
+pub fn issue_id(release: usize, item: usize, issue: usize) -> String {
+    format!("update-notes-issue:{release}:{item}:{issue}")
 }

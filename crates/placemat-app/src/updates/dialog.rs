@@ -4,14 +4,17 @@
 use gpui_kit::component::dialog::Dialog;
 use gpui_kit::component::{ActiveTheme as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, App, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Role,
-    SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, div,
-    px,
+    AnyElement, App, Div, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
+    Role, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
+    TestSupportExt as _, Window, div, px,
 };
 
 use placemat_core::update::{RELEASES_URL, release_page};
 
-use super::{NotesView, ReleaseLines, Updater, notes_body, release_id, start_notes};
+use super::{
+    ItemLines, NotesView, ReleaseLines, Updater, issue_id, item_id, notes_body, release_id,
+    start_notes,
+};
 use crate::ui::named_button;
 
 /// Starts the fetch, then opens the notes dialog over the window.
@@ -93,19 +96,43 @@ fn older() -> AnyElement {
 }
 
 fn loading() -> AnyElement {
-    div()
-        .id("update-notes-loading")
-        .accessibility_id("update-notes-loading")
-        .role(Role::Label)
-        .aria_label("Loading release notes")
-        .child("Loading release notes")
+    line("update-notes-loading", "Loading release notes")
         .test_support()
         .into_any_element()
+}
+
+/// One line of plain text that wraps, named for assistive technology by its own words.
+fn line(id: impl Into<SharedString>, text: impl Into<SharedString>) -> Stateful<Div> {
+    let (id, text) = (id.into(), text.into());
+    div()
+        .id(id.clone())
+        .accessibility_id(id)
+        .role(Role::Label)
+        .aria_label(text.clone())
+        .child(text)
+}
+
+/// The change numbered `at` of release `n`, then the issues it fixed, muted and indented.
+fn item(n: usize, at: usize, i: &ItemLines, cx: &App) -> Vec<AnyElement> {
+    let change = line(item_id(n, at), i.text.clone()).test_support();
+    // Siblings of the change's line, each a block of its own: a row around one stops its wrap.
+    let issues = i.issues.iter().enumerate().map(|(k, issue)| {
+        line(issue_id(n, at, k), issue.clone())
+            .pl_4()
+            .text_color(cx.theme().muted_foreground)
+            .test_support()
+            .into_any_element()
+    });
+    std::iter::once(change.into_any_element())
+        .chain(issues)
+        .collect()
 }
 
 /// One release: its heading, intro, and each group's title over its items.
 fn release(n: usize, r: &ReleaseLines, cx: &App) -> AnyElement {
     let id = SharedString::from(release_id(n));
+    // One counter over all groups, since an item's id does not name its group.
+    let mut at = 0..;
     let groups = r.groups.iter().map(|g| {
         v_flex()
             .gap_1()
@@ -117,7 +144,8 @@ fn release(n: usize, r: &ReleaseLines, cx: &App) -> AnyElement {
             .children(
                 g.items
                     .iter()
-                    .map(|i| div().child(SharedString::from(i.clone()))),
+                    .zip(at.by_ref())
+                    .flat_map(|(i, at)| item(n, at, i, cx)),
             )
     });
     v_flex()

@@ -99,7 +99,8 @@ enum Then {
 enum Wrote {
     /// The board is in its file.
     Landed,
-    /// Nothing was written, and the banner says why.
+    /// Nothing was written, and a banner says why: the edit banner when the text being typed
+    /// was refused, else the save banner.
     Failed,
     /// The file was not as expected; nothing was written until the user answers.
     Asks(Box<SaveQuestion>),
@@ -487,7 +488,7 @@ impl MainView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        match self.write_to(path.clone(), Some(expected), cx) {
+        match self.write_to(path.clone(), Some(expected), window, cx) {
             Wrote::Landed => self.run_then(then, window, cx),
             Wrote::Asks(question) => self.ask_save(*question, path, then, window, cx),
             Wrote::Failed => {}
@@ -587,7 +588,7 @@ impl MainView {
             let _ = this.update_in(cx, |view, window, cx| {
                 view.pending = None;
                 if let Some(path) = target
-                    && matches!(view.write_to(path, None, cx), Wrote::Landed)
+                    && matches!(view.write_to(path, None, window, cx), Wrote::Landed)
                 {
                     view.run_then(then, window, cx);
                 }
@@ -675,17 +676,24 @@ impl MainView {
         .detach();
     }
 
-    /// Writes the shown board to `path`, if the file is as `expected` or whatever is there for
-    /// None, and says how it ended. Once the write lands, `path` becomes the board's file and the
-    /// written file its chosen target; it clears the file note and warns while the board is over
-    /// the team-server cap or the save went unconfirmed. A failure keeps the board dirty and
-    /// shows why until a later save succeeds or it is dismissed; a refusal shows nothing.
+    /// Ends the text edit, then writes the shown board to `path`, if the file is as `expected` or
+    /// whatever is there for None, and says how it ended. Refused text writes nothing. Once the
+    /// write lands, `path` becomes the board's file and the written file its chosen target; it
+    /// clears the file note and warns while the board is over the team-server cap or the save went
+    /// unconfirmed. A failure keeps the board dirty and shows why until a later save succeeds or
+    /// it is dismissed; a file that was not as `expected` shows nothing, and the caller asks.
     fn write_to(
         &mut self,
         path: PathBuf,
         expected: Option<&Expected>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Wrote {
+        // A prompt or picker does not keep the user off the canvas, so text may have been typed
+        // since the save began.
+        if !self.end_text(window, cx) {
+            return Wrote::Failed;
+        }
         let Some(editor) = &self.board else {
             return Wrote::Failed;
         };
@@ -1534,10 +1542,19 @@ fn warning_rows(list: &WarningList) -> Div {
 
 #[cfg(test)]
 mod tests {
-    use gpui_kit::accesskit::Node;
-    use gpui_kit::{Hsla, Role, SharedString};
+    use std::path::PathBuf;
 
-    use super::{banner, frame};
+    use gpui_kit::accesskit::Node;
+    use gpui_kit::{
+        AnyWindowHandle, AppContext as _, Context, Entity, EntityInputHandler as _, Hsla, Role,
+        SharedString, TestAppContext, Window, WindowOptions,
+    };
+    use placemat_core::board::{
+        Board, Element, ElementId, Kind, Point, Seed, TEXT_LINE_CHARS_MAX, Text, ZKey, write,
+    };
+    use placemat_core::edit::{TextTarget, editable_text};
+
+    use super::{BoardEditor, MainView, Then, banner, frame};
 
     /// The accessibility node `element` writes, under the role it reports.
     fn a11y(element: &impl gpui_kit::Element) -> Node {
@@ -1571,5 +1588,221 @@ mod tests {
             Hsla::default(),
         );
         assert_eq!(a11y(&row).author_id(), Some("board-readonly"));
+    }
+
+    /// The main window showing `c.board`, whose one text, `t1`, reads "hello".
+    struct Rig {
+        dir: tempfile::TempDir,
+        win: AnyWindowHandle,
+        view: Entity<MainView>,
+    }
+
+    /// A board file whose one text, `t1`, reads `text`.
+    fn board_file(text: &str) -> String {
+        let mut board = Board::new();
+        let kind = Kind::Text(Text::new(Point::new(0, 0), text.to_owned()));
+        let (id, z) = (ElementId::new("t1").unwrap(), ZKey::new("a1").unwrap());
+        board
+            .insert(Element::new(id, Seed::new(1).unwrap(), z, kind))
+            .unwrap();
+        write(&board).unwrap()
+    }
+
+    fn rig(cx: &mut TestAppContext) -> Rig {
+        cx.update(|cx| {
+            crate::theme::init_kit(cx);
+            crate::theme::install(cx);
+            crate::viewer::init(cx);
+        });
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("c.board");
+        std::fs::write(&path, board_file("hello")).unwrap();
+        let (tell, told) = std::sync::mpsc::channel();
+        let opening = cx.update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
+                let view = cx.new(|cx| MainView::new(window, Some(path), cx));
+                tell.send(view.clone()).unwrap();
+                view
+            })
+        });
+        cx.run_until_parked();
+        drop(opening);
+        let (win, view) = (cx.windows()[0], told.recv().unwrap());
+        cx.update_window(win, |_, w, _| w.activate_window())
+            .unwrap();
+        cx.run_until_parked();
+        let rig = Rig { dir, win, view };
+        assert_eq!(rig.text(cx), "hello", "the board opened");
+        rig
+    }
+
+    impl Rig {
+        fn path(&self, name: &str) -> PathBuf {
+            self.dir.path().join(name)
+        }
+
+        fn read(&self, name: &str) -> String {
+            std::fs::read_to_string(self.path(name)).unwrap()
+        }
+
+        fn update(
+            &self,
+            cx: &mut TestAppContext,
+            f: impl FnOnce(&mut MainView, &mut Window, &mut Context<MainView>),
+        ) {
+            cx.update_window(self.win, |_, w, cx| {
+                self.view.update(cx, |v, cx| f(v, w, cx))
+            })
+            .unwrap();
+            cx.run_until_parked();
+        }
+
+        fn editor(&self, cx: &TestAppContext) -> Entity<BoardEditor> {
+            cx.read(|cx| self.view.read(cx).board.clone()).unwrap()
+        }
+
+        /// What `t1` reads on the board, whatever an open edit holds.
+        fn text(&self, cx: &TestAppContext) -> String {
+            let id = ElementId::new("t1").unwrap();
+            let editor = self.editor(cx);
+            cx.read(|cx| {
+                let element = editor.read(cx).board().get(&id).unwrap();
+                editable_text(element).unwrap().to_string()
+            })
+        }
+
+        fn is_editing(&self, cx: &TestAppContext) -> bool {
+            self.editor(cx).read_with(cx, |e, _| e.is_editing_text())
+        }
+
+        fn is_dirty(&self, cx: &TestAppContext) -> bool {
+            self.editor(cx)
+                .read_with(cx, |e, _| e.document().is_dirty())
+        }
+
+        /// Opens an edit of `t1` and types `text` over it. The edit is still open afterwards,
+        /// so the board does not have the text yet.
+        fn type_behind(&self, cx: &mut TestAppContext, text: &str) {
+            let editor = self.editor(cx);
+            self.update(cx, |_, window, cx| {
+                let target = TextTarget::Element(ElementId::new("t1").unwrap());
+                editor.update(cx, |e, cx| e.edit_text(target, window, cx));
+                let input = editor.read(cx).text_input().unwrap();
+                input.update(cx, |s, cx| s.replace_text_in_range(None, text, window, cx));
+            });
+            assert!(self.is_editing(cx), "nothing has ended the edit");
+            assert_eq!(self.text(cx), "hello");
+        }
+
+        /// Saves over a file that changed outside, then runs `then`; the prompt is up.
+        fn save_over_a_change(&self, cx: &mut TestAppContext, then: Then) {
+            std::fs::write(self.path("c.board"), board_file("theirs")).unwrap();
+            self.update(cx, |view, window, cx| view.save(then, window, cx));
+            assert!(cx.has_pending_prompt(), "a changed file is asked about");
+        }
+
+        fn answer(&self, cx: &mut TestAppContext, button: &str) {
+            cx.simulate_prompt_answer(button);
+            cx.run_until_parked();
+        }
+
+        fn undo(&self, cx: &mut TestAppContext) {
+            let editor = self.editor(cx);
+            self.update(cx, |_, window, cx| {
+                editor.update(cx, |e, cx| e.focus(window, cx));
+            });
+            cx.simulate_keystrokes(self.win, "secondary-z");
+        }
+
+        /// The refused text is still being edited, off the board, and the banner says why.
+        fn assert_refused(&self, cx: &TestAppContext) {
+            assert!(self.is_editing(cx), "the edit stays open");
+            let editor = self.editor(cx);
+            let (typed, why) =
+                editor.read_with(cx, |e, cx| (e.text_value(cx), e.edit_error().cloned()));
+            assert_eq!(typed.as_deref(), Some(too_long().as_str()));
+            assert!(why.is_some_and(|w| w.starts_with("Text can hold at most")));
+            assert_eq!(self.text(cx), "hello");
+        }
+    }
+
+    /// One character more than a line of text may hold.
+    fn too_long() -> String {
+        "x".repeat(TEXT_LINE_CHARS_MAX + 1)
+    }
+
+    #[gpui_kit::test]
+    fn an_overwrite_with_refused_text_behind_its_prompt_writes_and_closes_nothing(
+        cx: &mut TestAppContext,
+    ) {
+        let rig = rig(cx);
+        rig.save_over_a_change(cx, Then::Close);
+        rig.type_behind(cx, &too_long());
+        rig.answer(cx, "Overwrite");
+        assert_eq!(rig.read("c.board"), board_file("theirs"));
+        assert_eq!(cx.windows().len(), 1, "the window stays open");
+        rig.assert_refused(cx);
+        assert!(!cx.has_pending_prompt(), "the answer is used up");
+    }
+
+    #[gpui_kit::test]
+    fn a_save_as_with_refused_text_behind_the_picker_creates_no_file(cx: &mut TestAppContext) {
+        let rig = rig(cx);
+        rig.update(cx, |view, window, cx| view.save_as(Then::Close, window, cx));
+        rig.type_behind(cx, &too_long());
+        let new = rig.path("new.board");
+        cx.simulate_new_path_selection(|_| Some(new.clone()));
+        cx.run_until_parked();
+        assert!(!new.exists(), "no file is created");
+        assert_eq!(cx.windows().len(), 1, "the window stays open");
+        rig.assert_refused(cx);
+    }
+
+    #[gpui_kit::test]
+    fn an_overwrite_takes_in_text_typed_behind_its_prompt(cx: &mut TestAppContext) {
+        let rig = rig(cx);
+        rig.save_over_a_change(cx, Then::Nothing);
+        rig.type_behind(cx, "typed");
+        rig.answer(cx, "Overwrite");
+        assert_eq!(rig.read("c.board"), board_file("typed"));
+        assert!(!rig.is_editing(cx) && !rig.is_dirty(cx));
+        rig.undo(cx);
+        assert_eq!(rig.text(cx), "hello", "one undo takes the text back");
+    }
+
+    #[gpui_kit::test]
+    fn a_save_as_that_asks_to_replace_keeps_the_file_when_the_text_is_refused(
+        cx: &mut TestAppContext,
+    ) {
+        let rig = rig(cx);
+        std::fs::write(rig.path("other.board"), board_file("theirs")).unwrap();
+        rig.update(cx, |view, window, cx| view.save_as(Then::Close, window, cx));
+        // The picker never saw the name with its extension, so the app asks about it.
+        let picked = rig.path("other");
+        cx.simulate_new_path_selection(|_| Some(picked));
+        cx.run_until_parked();
+        assert!(cx.has_pending_prompt(), "an existing file is asked about");
+        rig.type_behind(cx, &too_long());
+        rig.answer(cx, "Replace");
+        assert_eq!(rig.read("other.board"), board_file("theirs"));
+        assert_eq!(cx.windows().len(), 1, "the window stays open");
+        rig.assert_refused(cx);
+    }
+
+    #[gpui_kit::test]
+    fn text_typed_behind_a_prompt_stays_on_the_board_when_the_write_asks_again(
+        cx: &mut TestAppContext,
+    ) {
+        let rig = rig(cx);
+        rig.save_over_a_change(cx, Then::Close);
+        rig.type_behind(cx, "typed");
+        std::fs::write(rig.path("c.board"), board_file("theirs again")).unwrap();
+        rig.answer(cx, "Overwrite");
+        assert!(cx.has_pending_prompt(), "a second change asks again");
+        assert_eq!(rig.read("c.board"), board_file("theirs again"));
+        assert_eq!(rig.text(cx), "typed");
+        assert!(!rig.is_editing(cx) && rig.is_dirty(cx));
+        rig.undo(cx);
+        assert_eq!(rig.text(cx), "hello", "one undo takes the text back");
     }
 }

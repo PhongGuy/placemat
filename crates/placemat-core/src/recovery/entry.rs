@@ -426,10 +426,10 @@ fn taken(tried: Result<(), TryLockError>) -> io::Result<bool> {
 mod tests {
     use std::fs::{self, File, TryLockError};
     use std::io::{Error, ErrorKind};
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
     use std::time::{Duration, SystemTime};
 
-    use super::{Entry, LOCKLESS, Refused, VANISHING, nonce_of, open_lock, taken};
+    use super::{Entry, LOCKLESS, Refused, Unread, VANISHING, nonce_of, open_lock, taken};
     use crate::recovery::scan;
 
     const NONCE: &str = "0123456789abcdef";
@@ -554,10 +554,11 @@ mod tests {
         assert!(temp.is_file(), "the temp file is gone");
     }
 
-    /// The file named by the claim of [`NONCE`] in `folder`, which must leave the entry alone.
-    fn left_alone(folder: &Path) -> std::path::PathBuf {
+    /// What the claim of [`NONCE`] in `folder`, which must leave the entry alone, says of it: its
+    /// file, and the kind and text of the error.
+    fn left_alone(folder: &Path) -> (PathBuf, ErrorKind, String) {
         match Entry::claim(folder, NONCE) {
-            Err(Refused::Entry(unread)) => unread.file,
+            Err(Refused::Entry(Unread { file, error })) => (file, error.kind(), error.to_string()),
             other => panic!("{other:?}"),
         }
     }
@@ -572,11 +573,13 @@ mod tests {
         std::os::unix::fs::symlink(dir.path().join("mine"), &lock).unwrap();
         assert!(Entry::claim(dir.path(), NONCE).unwrap().is_none(), "alone");
         fs::write(&copy, "work").unwrap();
-        assert_eq!(left_alone(dir.path()), copy, "link");
+        let why = "a link or a folder is in its lock file's place";
+        let taken = (copy.clone(), ErrorKind::AlreadyExists, why.to_owned());
+        assert_eq!(left_alone(dir.path()), taken, "link");
         assert!(lock.is_symlink(), "the link is gone");
         fs::remove_file(&lock).unwrap();
         fs::create_dir(&lock).unwrap();
-        assert_eq!(left_alone(dir.path()), copy, "folder");
+        assert_eq!(left_alone(dir.path()), taken, "folder");
         assert!(lock.is_dir(), "the folder is gone");
         assert_eq!(fs::read_to_string(&copy).unwrap(), "work");
     }
@@ -591,7 +594,11 @@ mod tests {
         let copy = dir.path().join(format!("{NONCE}.board"));
         fs::write(&copy, "work").unwrap();
         VANISHING.set(4);
-        assert_eq!(left_alone(dir.path()), copy);
+        let why = "its lock file keeps disappearing".to_owned();
+        assert_eq!(
+            left_alone(dir.path()),
+            (copy.clone(), ErrorKind::Other, why)
+        );
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
         assert_eq!(fs::read_to_string(&copy).unwrap(), "work");
         VANISHING.set(3);
@@ -627,6 +634,30 @@ mod tests {
         fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o600)).unwrap();
         let owned = entry.own(made);
         fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        match owned {
+            Err(Refused::Entry(unread)) => {
+                assert_eq!(unread.file, copy);
+                assert_eq!(unread.error.kind(), ErrorKind::PermissionDenied);
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(fs::read_to_string(&copy).unwrap(), "work");
+    }
+
+    // Mode 0300 lets the lock file be compared, while the folder's files cannot be listed.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_that_cannot_be_listed_once_the_lock_is_ours_is_reported() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let copy = dir.path().join(format!("{NONCE}.board"));
+        fs::write(&copy, "work").unwrap();
+        let (entry, made) = opened(dir.path());
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o300)).unwrap();
+        let held = entry.hold();
+        let owned = entry.own(made);
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(held.unwrap(), super::Hold::Ours, "the lock file is seen");
         match owned {
             Err(Refused::Entry(unread)) => {
                 assert_eq!(unread.file, copy);

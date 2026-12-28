@@ -14,7 +14,8 @@ use super::{Board, DiskCheck, DiskStamp, WriteError, write};
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum SaveError {
-    /// The board cannot be written at all; no file was touched. Only [`save`] returns it.
+    /// The board cannot be written at all; no file was touched. Only [`save`] and
+    /// [`save_expecting`] return it.
     #[error(transparent)]
     Write(#[from] WriteError),
     /// The file system refused a step. No temp file remains and the original is untouched. Saving
@@ -30,12 +31,38 @@ pub enum SaveError {
     /// file is removed and nothing was touched.
     #[error("the write was called off before the file was replaced")]
     Withdrawn,
-    /// [`save_if_unchanged`] read the file beside the rename and it no longer holds what its
-    /// stamp describes: `DiskCheck::Changed` with the stamp of what is there now, or
-    /// `DiskCheck::Missing` for a file deleted since. Nothing was written. Boxed so this rare
-    /// refusal does not size every save's error.
+    /// [`save_expecting`] found content in the file that its caller has not seen; the stamp is of
+    /// what is there now. Nothing was written. Boxed so this rare refusal does not size every
+    /// save's error.
     #[error("the file changed on disk since it was read")]
-    Changed(Box<DiskCheck>),
+    Changed(Box<DiskStamp>),
+    /// The path given to [`save_expecting`] no longer leads to the file its caller expects.
+    /// Nothing was written, there or in the expected file.
+    #[error("the path now leads to another file")]
+    Moved {
+        /// The resolved file the path leads to now.
+        now: PathBuf,
+    },
+    /// [`save_expecting`] could not read the file to compare it. Nothing was written.
+    #[error("cannot check the file for outside changes: {0}")]
+    Unchecked(#[source] std::io::Error),
+}
+
+/// What a guarded save expects to find where it writes.
+#[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
+pub struct Expect<'a> {
+    /// The resolved file the path must still lead to.
+    pub target: &'a Path,
+    /// What was last seen in `target`; None when no content was seen there.
+    pub stamp: Option<&'a DiskStamp>,
+}
+
+impl<'a> Expect<'a> {
+    /// Expects the path to lead to `target`, holding what `stamp` was taken of.
+    pub fn new(target: &'a Path, stamp: Option<&'a DiskStamp>) -> Self {
+        Self { target, stamp }
+    }
 }
 
 /// What a successful save wrote.
@@ -82,34 +109,52 @@ pub fn save(path: &Path, board: &Board) -> Result<Saved, SaveError> {
     save_bytes_with(path, text.as_bytes(), sync_dir)
 }
 
-/// Writes `board` to `path` as [`save`] does, but only while the file still holds the bytes
-/// `known` was taken of: immediately before the rename the file is read again and its hash and
-/// resolved target compared with the stamp. A file that differs is `SaveError::Changed` with
-/// `DiskCheck::Changed`, a deleted one with `DiskCheck::Missing`. A dangling link, a directory
-/// or a FIFO at the path is `SaveError::NotAFile`; a missing parent folder or a file that
-/// cannot be read is `SaveError::Io`. In every refusal nothing is written and no temp file is
-/// left.
-pub fn save_if_unchanged(
-    path: &Path,
-    board: &Board,
-    known: &DiskStamp,
-) -> Result<Saved, SaveError> {
+/// Writes `board` to `path` as [`save`] does, but only where and over what `expect` names, checked
+/// immediately before the rename. A path that leads elsewhere is [`SaveError::Moved`]; content
+/// other than the stamped bytes, or any content when no stamp is given, is
+/// [`SaveError::Changed`]; a file that cannot be read is [`SaveError::Unchecked`]. A file that is
+/// gone is written again. A path that cannot be resolved fails as it does for [`save`]. In every
+/// refusal nothing is written and no temp file is left.
+pub fn save_expecting(path: &Path, board: &Board, expect: Expect<'_>) -> Result<Saved, SaveError> {
     // Refuse a read-only or oversized board before any file work.
     let text = write(board)?;
-    let target = resolve(path)?;
-    // The only check that counts is the one beside the rename, so it runs as the last-moment
-    // hook and its finding is kept to explain a refusal.
-    let mut found = None;
-    let placed = place(&target, text.as_bytes(), sync_dir, || {
-        let seen = check_content(&target, known);
-        let unchanged = matches!(seen, Ok(DiskCheck::Same | DiskCheck::Touched(_)));
-        found = Some(seen);
-        unchanged
+    leads_to(path, expect.target)?;
+    // The look that counts is the one beside the rename, so it runs as the last-moment hook
+    // and its refusal is kept to explain the withdrawn write.
+    let mut refusal = None;
+    let placed = place(expect.target, text.as_bytes(), sync_dir, || {
+        refusal = still_expected(path, expect).err();
+        refusal.is_none()
     });
-    match (placed, found) {
-        (Err(SaveError::Withdrawn), Some(Ok(seen))) => Err(SaveError::Changed(Box::new(seen))),
-        (Err(SaveError::Withdrawn), Some(Err(e))) => Err(SaveError::Io(e)),
-        (placed, _) => placed,
+    refusal.map_or(placed, Err)
+}
+
+/// Refuses as [`SaveError::Moved`] when a save to `path` would no longer write `target`.
+fn leads_to(path: &Path, target: &Path) -> Result<(), SaveError> {
+    let now = resolve(path)?;
+    if now == target {
+        Ok(())
+    } else {
+        Err(SaveError::Moved { now })
+    }
+}
+
+/// Whether `path` still leads to the expected file, which is gone or holds what was seen there.
+fn still_expected(path: &Path, expect: Expect<'_>) -> Result<(), SaveError> {
+    // A gone file compares as missing wherever the path leads, so the target is asked first.
+    leads_to(path, expect.target)?;
+    // Without a stamp, whatever is there is content nobody has seen.
+    let found = match expect.stamp {
+        Some(known) => check_content(path, known),
+        None => DiskStamp::of(path).map(|now| now.map_or(DiskCheck::Missing, DiskCheck::Changed)),
+    };
+    match found {
+        Ok(DiskCheck::Same | DiskCheck::Touched(_) | DiskCheck::Missing) => Ok(()),
+        Ok(DiskCheck::Changed(now)) if now.target() != expect.target => Err(SaveError::Moved {
+            now: now.target().to_path_buf(),
+        }),
+        Ok(DiskCheck::Changed(now)) => Err(SaveError::Changed(Box::new(now))),
+        Err(e) => Err(SaveError::Unchecked(e)),
     }
 }
 
@@ -255,9 +300,10 @@ mod tests {
     use std::fs;
     use std::path::Path;
 
-    use super::{SaveError, save, save_bytes_with, save_if_unchanged};
+    use super::{Expect, SaveError, save, save_bytes_with, save_expecting};
     use crate::board::{
-        Board, Boxed, DiskCheck, Element, ElementId, Kind, Point, Seed, Size, ZKey, check, write,
+        Board, Boxed, DiskCheck, DiskStamp, Element, ElementId, Kind, Point, Seed, Size, ZKey,
+        check, write,
     };
 
     fn one_box() -> Board {
@@ -270,6 +316,10 @@ mod tests {
         ))
         .unwrap();
         b
+    }
+
+    fn seen(stamp: &DiskStamp) -> Expect<'_> {
+        Expect::new(stamp.target(), Some(stamp))
     }
 
     fn names(dir: &Path) -> Vec<String> {
@@ -331,7 +381,7 @@ mod tests {
             fs::write(&path, "placemat-board version=1\n// outside\n").unwrap();
         }
         FAIL_AT.set(Some(step));
-        let r = save_if_unchanged(&path, &one_box(), &stamp);
+        let r = save_expecting(&path, &one_box(), seen(&stamp));
         FAIL_AT.set(None);
         assert_eq!(
             names(dir.path()),

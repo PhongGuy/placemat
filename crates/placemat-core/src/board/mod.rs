@@ -29,7 +29,7 @@ pub use model::{
 pub use open::{OpenError, is_windows_reserved, read_bytes, read_file, read_file_stamped};
 pub use rng::Rng;
 pub use save::{
-    SaveError, Saved, save, save_bytes, save_bytes_exact, save_if_unchanged, write_target,
+    Expect, SaveError, Saved, save, save_bytes, save_bytes_exact, save_expecting, write_target,
 };
 pub use write::{WriteError, write};
 pub use zkey::ZKey;

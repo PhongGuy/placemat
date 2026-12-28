@@ -56,7 +56,7 @@ pub fn with_board_extension(path: &Path) -> PathBuf {
 pub enum Reaction {
     /// The file is as last seen.
     Nothing,
-    /// Only the metadata moved; take the new stamp as the known one.
+    /// Only the metadata moved; take the new stamp as the last look, not as what a save expects.
     Adopt(DiskStamp),
     /// The bytes changed under a clean board; load them in its place.
     Reload(DiskStamp),
@@ -110,6 +110,28 @@ pub fn reload_landing(loaded: bool, edited: bool, idle: bool) -> Landing {
     }
 }
 
+/// What the answer to "changed on disk" does with the file it was asked about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ReloadAnswer {
+    /// Load the file in place of the shown board.
+    Reload,
+    /// Keep the shown board; a save may replace the file.
+    Keep,
+    /// Nothing was chosen: keep the shown board, and let a save ask before replacing the file.
+    Unanswered,
+}
+
+/// Reads the index of the pressed button, "Reload" or "Keep my changes" in that order; None when
+/// the prompt went away without a reply.
+pub fn reload_answer(pressed: Option<usize>) -> ReloadAnswer {
+    match pressed {
+        Some(0) => ReloadAnswer::Reload,
+        Some(1) => ReloadAnswer::Keep,
+        _ => ReloadAnswer::Unanswered,
+    }
+}
+
 /// The two stamps of the shown board's file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -146,7 +168,7 @@ impl Stamps {
 pub struct Expected {
     /// The resolved file the board's path must still lead to.
     pub target: PathBuf,
-    /// What was last seen in `target`; None when no content was seen there.
+    /// The content the save may replace in `target`; None when none was seen there.
     pub stamp: Option<DiskStamp>,
     /// The user accepted that `target` cannot be read.
     pub unread_ok: bool,

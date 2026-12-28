@@ -1,9 +1,9 @@
 //! The pure parts of the file lifecycle: the title, the extension, the decisions and the texts.
 
 use placemat_app::lifecycle::{
-    Expected, Landing, Reaction, SaveQuestion, Stamps, UNCONFIRMED_TEXT, decide, over_cap_text,
-    refusal_question, reload_landing, save_error_text, save_warning_text, title, unchosen_question,
-    with_board_extension,
+    Expected, Landing, Reaction, ReloadAnswer, SaveQuestion, Stamps, UNCONFIRMED_TEXT, decide,
+    over_cap_text, refusal_question, reload_answer, reload_landing, save_error_text,
+    save_warning_text, title, unchosen_question, with_board_extension,
 };
 use placemat_core::board::{Board, DiskCheck, DiskStamp, SaveError, WriteError, save};
 use std::io::{Error, ErrorKind};
@@ -153,6 +153,18 @@ fn a_reload_lands_only_on_an_idle_clean_board_and_keeps_it_when_the_read_fails()
             want,
             "loaded {loaded}, edited {edited}, idle {idle}"
         );
+    }
+}
+
+#[test]
+fn only_the_keep_button_accepts_a_changed_file() {
+    for (pressed, want) in [
+        (Some(0), ReloadAnswer::Reload),
+        (Some(1), ReloadAnswer::Keep),
+        (Some(2), ReloadAnswer::Unanswered),
+        (None, ReloadAnswer::Unanswered),
+    ] {
+        assert_eq!(reload_answer(pressed), want, "pressed {pressed:?}");
     }
 }
 

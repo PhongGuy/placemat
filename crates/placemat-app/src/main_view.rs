@@ -20,7 +20,7 @@ use placemat_core::export::ExportError;
 use placemat_core::scene::TextMeasure;
 
 use crate::export::{self, Failure, Format, default_name};
-use crate::lifecycle::{self, Expected, Landing, Reaction, SaveQuestion, Stamps};
+use crate::lifecycle::{self, Expected, Landing, Reaction, ReloadAnswer, SaveQuestion, Stamps};
 use crate::theme;
 use crate::ui::{banner_button, named_button};
 use crate::updates::{self, NoticeButton, Updater, notice_buttons, notice_text};
@@ -452,8 +452,8 @@ impl MainView {
     }
 
     /// Writes the shown board to its file, or asks for one as `save_as` does while it has none,
-    /// and runs `then` once a write lands. The save itself refuses a file that moved, changed or
-    /// cannot be read since it was last seen, and only a refusal asks.
+    /// and runs `then` once a write lands. The save itself refuses a file that moved,
+    /// cannot be read or holds other content than was accepted, and only a refusal asks.
     fn save(&mut self, then: Then, window: &mut Window, cx: &mut Context<Self>) {
         if self.file.is_none() {
             self.save_as(then, window, cx);
@@ -853,8 +853,9 @@ impl MainView {
         }
     }
 
-    /// Asks whether to reload a file that changed under unsaved edits. Keeping them accepts the
-    /// new stamp and marks the board unsaved, so it is not asked again for the same change.
+    /// Asks whether to reload a file that changed under unsaved edits. Any answer but
+    /// Reload marks the board unsaved and is not asked again for the same change, but only
+    /// Keep my changes lets a save replace the file without a question.
     fn ask_reload(&mut self, stamp: DiskStamp, window: &mut Window, cx: &mut Context<Self>) {
         let message = format!("{} changed on disk.", self.name());
         let answer = window.prompt(
@@ -869,11 +870,16 @@ impl MainView {
             let answer = answer.await;
             let _ = this.update_in(cx, |view, window, cx| {
                 view.pending = None;
-                if matches!(answer, Ok(0)) {
-                    view.reload(stamp, window, cx);
-                } else {
-                    view.accept(stamp);
-                    view.mark_diverged(cx);
+                match lifecycle::reload_answer(answer.ok()) {
+                    ReloadAnswer::Reload => view.reload(stamp, window, cx),
+                    ReloadAnswer::Keep => {
+                        view.accept(stamp);
+                        view.mark_diverged(cx);
+                    }
+                    ReloadAnswer::Unanswered => {
+                        view.see(stamp);
+                        view.mark_diverged(cx);
+                    }
                 }
                 cx.notify();
             });

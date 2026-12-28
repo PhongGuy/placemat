@@ -57,7 +57,7 @@ pub enum SaveError {
 pub struct Expect<'a> {
     /// The resolved file the path must still lead to.
     pub target: &'a Path,
-    /// What was last seen in `target`; None when no content was seen there.
+    /// The content the save may replace in `target`; None when none was seen there.
     pub stamp: Option<&'a DiskStamp>,
     /// The user accepted that `target` cannot be read: write it if it still cannot be. A file
     /// that can be read is compared as always. [`Expect::new`] sets false; callers set the field.
@@ -164,15 +164,18 @@ fn moved(path: &Path, now: PathBuf) -> SaveError {
 
 /// Whether `path` still leads to the expected file, which is gone or holds what was seen there.
 fn still_expected(path: &Path, expect: Expect<'_>) -> Result<(), SaveError> {
-    // A gone file compares as missing wherever the path leads, so the target is asked first.
+    // A gone file compares as missing wherever the path leads, so where it leads is asked first.
     leads_to(path, expect.target)?;
-    // Without a stamp, whatever is there is content nobody has seen.
+    // The rename replaces the target, so its content is compared, not what the path leads to by
+    // now. Without a stamp, whatever is there is content nobody has seen.
     let found = match expect.stamp {
-        Some(known) => check_content(path, known),
-        None => DiskStamp::of(path).map(|now| now.map_or(DiskCheck::Missing, DiskCheck::Changed)),
+        Some(known) => check_content(expect.target, known),
+        None => DiskStamp::of(expect.target)
+            .map(|now| now.map_or(DiskCheck::Missing, DiskCheck::Changed)),
     };
     match found {
         Ok(DiskCheck::Same | DiskCheck::Touched(_) | DiskCheck::Missing) => Ok(()),
+        // The target may itself have become a link since.
         Ok(DiskCheck::Changed(now)) if now.target() != expect.target => Err(SaveError::Moved {
             now: now.target().to_path_buf(),
             seen: Some(Box::new(now)),

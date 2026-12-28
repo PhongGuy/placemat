@@ -696,6 +696,21 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn a_new_file_in_a_folder_that_may_not_be_opened_gets_the_mode_any_new_file_gets() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let mode = |name: &str| {
+            let meta = fs::metadata(dir.path().join(name)).unwrap();
+            meta.permissions().mode() & 0o7777
+        };
+        fs::write(dir.path().join("plain"), b"").unwrap();
+        let path = dir.path().join("new.board");
+        unopened(ErrorKind::PermissionDenied, || save(&path, &one_box())).unwrap();
+        assert_eq!(mode("new.board"), mode("plain"));
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn a_linked_folder_that_may_not_be_opened_is_refused() {
         let dir = tempfile::tempdir().unwrap();
         let (real, link) = (dir.path().join("real"), dir.path().join("link"));

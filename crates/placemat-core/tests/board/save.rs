@@ -72,15 +72,16 @@ fn saving_through_a_symlink_updates_the_target_and_keeps_the_link() {
 #[test]
 fn saving_keeps_the_file_mode() {
     use std::os::unix::fs::PermissionsExt;
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("x.board");
-    fs::write(&path, "placemat-board version=1\n").unwrap();
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
-    save(&path, &board()).unwrap();
-    assert_eq!(
-        fs::metadata(&path).unwrap().permissions().mode() & 0o777,
-        0o640
-    );
+    // The second has a bit above the usual nine, which a save must not drop.
+    for own in [0o640, 0o4640] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("x.board");
+        fs::write(&path, "placemat-board version=1\n").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(own)).unwrap();
+        save(&path, &board()).unwrap();
+        let kept = fs::metadata(&path).unwrap().permissions().mode() & 0o7777;
+        assert_eq!(kept, own, "{kept:o} after saving a {own:o} file");
+    }
 }
 
 #[cfg(unix)]

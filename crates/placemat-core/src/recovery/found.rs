@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::SystemTime;
 
-use super::entry::{Entry, nonce_of, usable};
+use super::entry::{Entry, Refused, Unread, nonce_of, usable};
 use super::line::{LINE_MAX, Meta, split};
 use crate::board::{
     Access, DiskStamp, LIMITS, LoadError, Loaded, OpenError, load, newer_header, newer_than_build,
@@ -161,28 +161,43 @@ impl Found {
     }
 }
 
-/// The copies in `folder` that no process owns, newest first, each now locked. What a write that
-/// was cut short left is settled first, which never removes the only trace of a board. A missing
-/// folder holds none. Fails when the folder is not a real one, cannot be read or cannot lock files,
-/// or when the lock file of a copy or temp file cannot be made, opened or compared; no entry then
-/// stays locked.
-pub fn scan(folder: &Path) -> io::Result<Vec<Found>> {
+/// What a scan found in the recovery folder.
+#[derive(Debug, Default)]
+#[non_exhaustive]
+pub struct Scan {
+    /// The copies no process owns, newest first, each locked until it is dropped.
+    pub offers: Vec<Found>,
+    /// The entries that had to be left alone, with their work as it was.
+    pub unread: Vec<Unread>,
+}
+
+/// Looks for the copies in `folder` that no process owns, and locks them. What a write that was
+/// cut short left is settled first, which never removes the only trace of a board. An entry whose
+/// lock file cannot be made, opened or compared, or whose files cannot be looked at, is left alone
+/// and reported beside the others. A missing folder holds none. Fails only when the folder is not a
+/// real one, cannot be listed or cannot lock files; no entry then stays locked.
+pub fn scan(folder: &Path) -> io::Result<Scan> {
+    let mut scan = Scan::default();
     if !usable(folder)? {
-        return Ok(Vec::new());
+        return Ok(scan);
     }
     let mut nonces = BTreeSet::new();
     for file in fs::read_dir(folder)? {
         let name = file?.file_name();
         nonces.extend(name.to_str().and_then(nonce_of).map(str::to_owned));
     }
-    let mut all = Vec::new();
+    let mut offers = Vec::new();
     for nonce in nonces {
-        if let Some(entry) = Entry::claim(folder, &nonce)? {
-            all.extend(found(entry)?);
+        let claimed = Entry::claim(folder, &nonce);
+        match claimed.and_then(|entry| entry.map_or(Ok(None), found)) {
+            Ok(offer) => offers.extend(offer),
+            Err(Refused::Entry(unread)) => scan.unread.push(unread),
+            Err(Refused::Folder(e)) => return Err(e),
         }
     }
-    all.sort_by_key(|(time, _)| Reverse(*time));
-    Ok(all.into_iter().map(|(_, found)| found).collect())
+    offers.sort_by_key(|(time, _)| Reverse(*time));
+    scan.offers = offers.into_iter().map(|(_, found)| found).collect();
+    Ok(scan)
 }
 
 /// What is known of a file's board.
@@ -269,9 +284,8 @@ fn newer(board: &[u8], meta: Option<&Meta>) -> Option<u32> {
         .or_else(|| newer_header(board))
 }
 
-/// What the claimed `entry` offers and the time to sort it by, once its temp files are settled.
-/// `None` when its files are gone.
-fn found(entry: Entry) -> io::Result<Option<(SystemTime, Found)>> {
+/// The copy of `entry` and its temp files, newest first. Changes nothing.
+fn look(entry: &Entry) -> io::Result<(Option<Seen>, Vec<Seen>)> {
     let mut temps = Vec::new();
     for temp in entry.temps()? {
         temps.extend(Seen::look(temp, true)?);
@@ -279,6 +293,16 @@ fn found(entry: Entry) -> io::Result<Option<(SystemTime, Found)>> {
     temps.sort_by_key(|temp| Reverse(temp.age()));
     // Loading a full board takes a while, so an ordinary start does without.
     let copy = Seen::look(entry.copy(), !temps.is_empty())?;
+    Ok((copy, temps))
+}
+
+/// What the claimed `entry` offers and the time to sort it by, once its temp files are settled.
+/// `None` when its files are gone. Refused, with nothing settled, when one cannot be looked at.
+fn found(entry: Entry) -> Result<Option<(SystemTime, Found)>, Refused> {
+    let (copy, temps) = match look(&entry) {
+        Ok(files) => files,
+        Err(e) => return entry.skip_empty(e),
+    };
     let newer = copy.iter().chain(&temps).find_map(|seen| seen.newer);
     let mut judged: Vec<PathBuf> = (copy.iter().chain(&temps))
         .filter(|seen| seen.proof != Proof::Unknown)
@@ -354,4 +378,47 @@ fn read(path: &Path) -> Result<Vec<u8>, OpenError> {
         Some(found) => LoadError::Newer { found }.into(),
         None => OpenError::TooLarge,
     })
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt as _;
+    use std::time::{Duration, Instant};
+
+    use super::found;
+    use crate::recovery::entry::{Entry, Refused};
+    use crate::recovery::scan;
+
+    const NONCE: &str = "0123456789abcdef";
+    const BOARD: &str = "placemat-board version=1\n";
+
+    // Its lock is taken by then, and must be let go of again with nothing settled.
+    #[test]
+    fn a_claimed_entry_whose_files_cannot_be_looked_at_is_unread_and_free_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let copy = dir.path().join(format!("{NONCE}.board"));
+        let temp = dir.path().join(format!(".{NONCE}.board.aB3xyz89.tmp"));
+        fs::write(&copy, BOARD).unwrap();
+        fs::write(&temp, "cut").unwrap();
+        let entry = Entry::claim(dir.path(), NONCE).unwrap().unwrap();
+        let mode = |mode| fs::set_permissions(dir.path(), fs::Permissions::from_mode(mode));
+        // The folder can still be listed, but nothing in it can be looked at.
+        mode(0o600).unwrap();
+        let got = found(entry);
+        mode(0o700).unwrap();
+        let Err(Refused::Entry(unread)) = got else {
+            panic!("{got:?} (running as root defeats this test)");
+        };
+        // Only the listing says what is there, and that names the temp file.
+        assert_eq!(unread.file, temp);
+        assert_eq!(fs::read_to_string(&temp).unwrap(), "cut");
+        assert_eq!(fs::read_to_string(&copy).unwrap(), BOARD);
+        // A child another test is just starting may hold the lock a moment longer.
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while scan(dir.path()).unwrap().offers.is_empty() {
+            assert!(Instant::now() < deadline, "still locked");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
 }

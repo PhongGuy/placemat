@@ -102,16 +102,34 @@ pub fn take_over(copy: &Path) -> std::fs::File {
     lock
 }
 
+/// The entries that are free now, newest first. Fails if the scan had to leave one alone.
+pub fn free(folder: &Path) -> Vec<Found> {
+    let scan = scan(folder).unwrap();
+    assert!(scan.unread.is_empty(), "left alone: {:?}", scan.unread);
+    scan.offers
+}
+
 /// Scans until `want` entries are free. A keeper's thread, or a child another test is just
 /// starting, may hold a lock a moment longer.
 pub fn found(folder: &Path, want: usize) -> Vec<Found> {
     let mut found = Vec::new();
     until("the entries are free", || {
         found = Vec::new();
-        found = scan(folder).unwrap();
+        found = free(folder);
         found.len() == want
     });
     found
+}
+
+/// Every file in `folder`, sorted: its name, its bytes and when it was last changed.
+#[cfg(unix)]
+pub fn state(folder: &Path) -> Vec<(String, Vec<u8>, SystemTime)> {
+    let file = |name: String| {
+        let path = folder.join(&name);
+        let changed = std::fs::metadata(&path).unwrap().modified().unwrap();
+        (name, std::fs::read(&path).unwrap(), changed)
+    };
+    names(folder).into_iter().map(file).collect()
 }
 
 /// Runs `act` with the mode of `path` set to `mode`, then puts the one before it back.

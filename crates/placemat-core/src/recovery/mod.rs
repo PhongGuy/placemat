@@ -13,7 +13,8 @@ mod found;
 mod keeper;
 mod line;
 
-pub use found::{Found, Restored, scan};
+pub use entry::Unread;
+pub use found::{Found, Restored, Scan, scan};
 pub use keeper::{Keeper, Status, Stuck};
 
 /// The recovery folder for `os`, from its environment variables and the home folder. `None`

@@ -501,7 +501,7 @@ mod tests {
     fn offered(folder: &Path) -> Found {
         let mut offer = None;
         until("the entry is free", || {
-            offer = scan(folder).unwrap().pop();
+            offer = scan(folder).unwrap().offers.pop();
             offer.is_some()
         });
         offer.unwrap()

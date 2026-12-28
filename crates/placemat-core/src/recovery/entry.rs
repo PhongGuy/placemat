@@ -120,28 +120,57 @@ fn temps_of(folder: &Path, nonce: &str) -> io::Result<Vec<PathBuf>> {
     Ok(temps)
 }
 
-/// Whether the entry `nonce` in `folder` has a temp file, or anything in its copy's place.
-fn has_work(folder: &Path, nonce: &str) -> io::Result<bool> {
+/// Where the entry `nonce` in `folder` has work: whatever is in its copy's place, else a temp file.
+/// `None` when it has neither.
+fn work(folder: &Path, nonce: &str) -> io::Result<Option<PathBuf>> {
     // Temp files first, as one may be renamed to be the copy between the two looks.
-    if !temps_of(folder, nonce)?.is_empty() {
-        return Ok(true);
-    }
-    match fs::symlink_metadata(folder.join(format!("{nonce}.board"))) {
-        Ok(_) => Ok(true),
-        Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
-        Err(e) => Err(e),
+    let temp = temps_of(folder, nonce)?.into_iter().next();
+    let copy = copy_of(folder, nonce);
+    match fs::symlink_metadata(&copy) {
+        Ok(_) => Ok(Some(copy)),
+        // A temp file is work whether or not the copy can be looked at.
+        Err(e) if temp.is_none() && e.kind() != ErrorKind::NotFound => Err(e),
+        Err(_) => Ok(temp),
     }
 }
 
-/// What a claim comes to when `e` kept it from the entry's lock file: `None` if the entry has no
-/// work, else, or when that cannot be told, `e`.
-fn skip_empty<T>(folder: &Path, nonce: &str, e: io::Error) -> io::Result<Option<T>> {
+/// The path of the copy of the entry `nonce` in `folder`.
+fn copy_of(folder: &Path, nonce: &str) -> PathBuf {
+    folder.join(format!("{nonce}.board"))
+}
+
+/// An entry a scan had to leave alone, because its lock file could not be made or opened or its
+/// files could not be looked at. Another window may own it, and none of its work was changed.
+#[derive(Debug)]
+#[non_exhaustive]
+pub struct Unread {
+    /// The entry's copy, or a temp file only when it has no copy. Where the folder does not say
+    /// what is there, the one that was seen, or else the copy's path.
+    pub file: PathBuf,
+    /// Why the entry was left alone.
+    pub error: io::Error,
+}
+
+/// Why an entry could not be claimed.
+#[derive(Debug)]
+pub(super) enum Refused {
+    /// The folder cannot lock files, so no entry of it can be claimed.
+    Folder(io::Error),
+    /// This entry has work, or that cannot be told; the others may be fine.
+    Entry(Unread),
+}
+
+/// What it comes to when `e` kept a scan from the entry `nonce` of `folder`: `None` if the entry
+/// has no work, else, or when that cannot be told, a refusal of that entry alone.
+fn skip_empty<T>(folder: &Path, nonce: &str, e: io::Error) -> Result<Option<T>, Refused> {
     // An owner removes its lock file last, and Windows refuses access to it meanwhile. Nothing is
     // left to offer by then, while work must not be passed over without a word.
-    match has_work(folder, nonce) {
-        Ok(false) => Ok(None),
-        Ok(true) | Err(_) => Err(e),
-    }
+    let file = match work(folder, nonce) {
+        Ok(None) => return Ok(None),
+        Ok(Some(file)) => file,
+        Err(_) => copy_of(folder, nonce),
+    };
+    Err(Refused::Entry(Unread { file, error: e }))
 }
 
 /// An entry this process owns: its names, and the lock it holds until dropped.
@@ -199,9 +228,10 @@ impl Entry {
     }
 
     /// Takes the entry `nonce` of `folder` if no process owns it and it holds a copy or a temp
-    /// file. A lock file with neither is removed once it is a minute old, or if this call made it,
-    /// and one that cannot be opened is an error only beside a copy or a temp file.
-    pub(super) fn claim(folder: &Path, nonce: &str) -> io::Result<Option<Self>> {
+    /// file. A lock file with neither is removed once it is a minute old, or if this call made it.
+    /// One that cannot be made, opened or compared refuses this entry, and only beside a copy or a
+    /// temp file or when that cannot be told; a folder that cannot lock files refuses them all.
+    pub(super) fn claim(folder: &Path, nonce: &str) -> Result<Option<Self>, Refused> {
         let path = folder.join(format!("{nonce}.lock"));
         let opened = open_lock(&path).or_else(|e| skip_empty(folder, nonce, e))?;
         let Some((lock, made)) = opened else {
@@ -216,7 +246,7 @@ impl Entry {
     }
 
     /// The rest of [`claim`](Self::claim), once the lock file is open; `made` by it or not.
-    fn own(self, made: bool) -> io::Result<Option<Self>> {
+    fn own(self, made: bool) -> Result<Option<Self>, Refused> {
         match taken(self.lock.try_lock()) {
             Ok(true) => {}
             Ok(false) => return Ok(None),
@@ -224,28 +254,33 @@ impl Entry {
                 if made {
                     let _ = fs::remove_file(self.lock_file());
                 }
-                return Err(e);
+                return Err(Refused::Folder(e));
             }
         }
         // Before the lock was ours the file could be removed, and made again by a new owner.
-        let hold = self
-            .hold()
-            .map(Some)
-            .or_else(|e| skip_empty(&self.folder, &self.nonce, e))?;
+        let hold = self.hold().map(Some).or_else(|e| self.skip_empty(e))?;
         if hold != Some(Hold::Ours) {
             return Ok(None);
         }
         // Only now is what the folder holds settled: the owner may have removed the entry since it
         // was listed.
-        if has_work(&self.folder, &self.nonce)? {
-            return Ok(Some(self));
+        match work(&self.folder, &self.nonce) {
+            Ok(Some(_)) => return Ok(Some(self)),
+            Ok(None) => {}
+            Err(e) => return self.skip_empty(e),
         }
         // A young lock file may be one whose maker is about to lock it. One made here is not: an
-        // entry seen gone stays gone.
-        if made || aged(&self.lock.metadata()?) {
+        // entry seen gone stays gone. One whose age cannot be read is left to a later scan.
+        if made || self.lock.metadata().is_ok_and(|meta| aged(&meta)) {
             let _ = fs::remove_file(self.lock_file());
         }
         Ok(None)
+    }
+
+    /// What a look at the entry's files that failed with `e` comes to: `None` if it has no work,
+    /// else, or when that cannot be told, a refusal of this entry.
+    pub(super) fn skip_empty<T>(&self, e: io::Error) -> Result<Option<T>, Refused> {
+        skip_empty(&self.folder, &self.nonce, e)
     }
 
     /// The entry's temp files; none when the folder is gone.
@@ -255,7 +290,7 @@ impl Entry {
 
     /// The copy's path.
     pub(super) fn copy(&self) -> PathBuf {
-        self.folder.join(format!("{}.board", self.nonce))
+        copy_of(&self.folder, &self.nonce)
     }
 
     /// The lock file's path.
@@ -332,7 +367,7 @@ impl Entry {
         for file in files {
             remove_file(file)?;
         }
-        if has_work(&self.folder, &self.nonce)? {
+        if work(&self.folder, &self.nonce)?.is_some() {
             return Ok(());
         }
         remove_file(&self.lock_file())

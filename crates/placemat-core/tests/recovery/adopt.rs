@@ -5,11 +5,11 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use placemat_core::board::{load, write};
-use placemat_core::recovery::{Found, Keeper, Origin, Status, scan};
+use placemat_core::recovery::{Found, Keeper, Origin, Status};
 
 use crate::board_util::newer_board;
 use crate::util::{
-    NONCE, board, copied, copy_text, found, leave_temp, named, names, only_copy, until,
+    NONCE, board, copied, copy_text, found, free, leave_temp, named, names, only_copy, until,
 };
 #[cfg(unix)]
 use crate::util::{age, take_over, with_mode};
@@ -51,10 +51,7 @@ fn an_adopted_entry_is_renewed_and_the_one_before_it_goes() {
         label_of(&adopted, "earlier"),
         "changed before the next copy"
     );
-    assert!(
-        scan(dir.path()).unwrap().is_empty(),
-        "adopted but not locked"
-    );
+    assert!(free(dir.path()).is_empty(), "adopted but not locked");
     copied(&keeper, board("later"), named("e.board"));
     assert_eq!(only_copy(dir.path()), adopted);
     assert!(label_of(&adopted, "later"), "not renewed");
@@ -170,7 +167,7 @@ fn an_entry_that_cannot_be_read_at_its_adoption_stays_locked() {
     let keeper = Keeper::new(Some(dir.path().to_path_buf()));
     keeper.adopt(offer);
     assert_eq!(keeper.finish(None, LONG), Status::Idle);
-    assert!(scan(dir.path()).unwrap().is_empty(), "a free entry");
+    assert!(free(dir.path()).is_empty(), "a free entry");
     assert_eq!(
         copied(&keeper, board("one"), Origin::default()),
         Status::Idle
@@ -243,7 +240,7 @@ fn the_first_copy_after_an_adoption_leaves_a_file_that_was_not_read() {
             assert_eq!(after, before, "{label}, copy unread {copy_is_unread}");
             assert!(holding(dir.path(), label).is_some(), "{label}: no copy");
             assert_eq!(names(dir.path()).len(), 5, "{:?}", names(dir.path()));
-            assert!(scan(dir.path()).unwrap().is_empty(), "a free entry");
+            assert!(free(dir.path()).is_empty(), "a free entry");
         }
         keeper.clear();
         assert_eq!(keeper.finish(None, LONG), Status::Idle);
@@ -286,7 +283,7 @@ fn a_failed_removal_of_an_adopted_entry_ends_later_without_its_unread_file() {
     keeper.adopt(given_back(dir.path()));
     assert_eq!(keeper.finish(None, LONG), Status::Idle);
     assert_eq!(keeper.stuck().unwrap().file, copy);
-    assert!(scan(dir.path()).unwrap().is_empty(), "a free entry");
+    assert!(free(dir.path()).is_empty(), "a free entry");
     assert_eq!(fs::read_to_string(&temp).unwrap(), text);
 
     fs::remove_dir(&copy).unwrap();
@@ -306,7 +303,7 @@ fn clear_leaves_an_adopted_entry_another_window_took() {
     let keeper = Keeper::new(Some(dir.path().to_path_buf()));
     keeper.adopt(offer);
     assert_eq!(keeper.finish(None, LONG), Status::Idle);
-    assert!(scan(dir.path()).unwrap().is_empty(), "not taken over");
+    assert!(free(dir.path()).is_empty(), "not taken over");
     let _theirs = take_over(&copy);
     let before = names(dir.path());
     keeper.clear();
@@ -369,7 +366,7 @@ fn the_first_copy_after_adopting_a_link_makes_a_new_entry() {
 fn offered(folder: &Path, copy: &Path) -> Found {
     let mut offer = None;
     until("the entry is offered", || {
-        let all = scan(folder).unwrap();
+        let all = free(folder);
         offer = all.into_iter().find(|found| found.file() == copy);
         offer.is_some()
     });
@@ -441,7 +438,7 @@ fn no_order_of_calls_removes_the_current_copy() {
                 assert!(copy.is_some(), "seed {seed} step {step} ({what}): no copy");
             }
             // An entry let go of offers what no scan could read, and nothing else.
-            for free in scan(dir.path()).unwrap() {
+            for free in free(dir.path()) {
                 let file = free.file();
                 assert!(
                     unread.iter().any(|temp| temp == file),

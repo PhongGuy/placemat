@@ -15,10 +15,10 @@ use crate::viewer::input::NOTCH_ZOOM;
 use crate::viewer::open::OpenedBoard;
 
 /// The canvas of a 1280 x 800 window, in logical px.
-const CANVAS: (f64, f64) = (1280.0, 766.0);
+pub(super) const CANVAS: (f64, f64) = (1280.0, 766.0);
 
 /// `canvas` at device `scale` with the world point `centre` in its middle, at `zoom`.
-fn centred(canvas: (f64, f64), scale: f64, zoom: f64, centre: (f64, f64)) -> View {
+pub(super) fn centred(canvas: (f64, f64), scale: f64, zoom: f64, centre: (f64, f64)) -> View {
     let zoom = zoom.clamp(Camera::MIN_ZOOM, Camera::MAX_ZOOM);
     let origin = (
         centre.0 - canvas.0 / 2.0 / zoom,
@@ -61,11 +61,11 @@ fn only<'a>(scene: &'a Scene, board: &'a Board) -> (Visible<'a>, &'a BoardItem) 
 
 /// A filled rect: its place and size in world units, its fill and its stroke in tenths.
 #[derive(Clone, Copy, Debug)]
-struct Shaped {
-    at: (i32, i32),
-    size: (i32, i32),
-    style: FillStyle,
-    tenths: u16,
+pub(super) struct Shaped {
+    pub(super) at: (i32, i32),
+    pub(super) size: (i32, i32),
+    pub(super) style: FillStyle,
+    pub(super) tenths: u16,
 }
 
 impl Shaped {
@@ -75,7 +75,7 @@ impl Shaped {
         board
     }
 
-    fn item(self, id: &str) -> BoardItem {
+    pub(super) fn item(self, id: &str) -> BoardItem {
         let mut e = hachured_box(10).elements().next().unwrap().clone();
         let at = At::new(self.at.0, self.at.1);
         let mut body = Boxed::new(at, Side::new(self.size.0, self.size.1));
@@ -403,12 +403,12 @@ fn a_round_capped_specks_price_covers_the_dot_it_draws() {
 }
 
 /// `scene` fitted to `canvas`, then `notch` wheel notches in about the middle.
-fn at_notch(scene: &Scene, canvas: (f64, f64), scale: f64, notch: i32) -> View {
+pub(super) fn at_notch(scene: &Scene, canvas: (f64, f64), scale: f64, notch: i32) -> View {
     let fit = Framing::default().camera_for(scene.bounds(), canvas).zoom;
     centred(canvas, scale, fit * NOTCH_ZOOM.powi(notch), (0.0, 0.0))
 }
 
-fn panned(mut view: View, dx: f64, dy: f64) -> View {
+pub(super) fn panned(mut view: View, dx: f64, dy: f64) -> View {
     view.camera.pan(dx, dy);
     view
 }
@@ -600,14 +600,23 @@ fn fresh_plan<'a>(
     board: &Board,
     view: View,
 ) -> (Vec<Planned<'a>>, PriceCache, CutStore) {
-    let (mut prices, mut cuts) = (PriceCache::default(), CutStore::default());
-    let hidden = BTreeSet::new();
+    plan_with(PriceCache::default(), scene, board, view)
+}
+
+/// `fresh_plan` pricing through `prices`.
+pub(super) fn plan_with<'a>(
+    mut prices: PriceCache,
+    scene: &'a Scene,
+    board: &Board,
+    view: View,
+) -> (Vec<Planned<'a>>, PriceCache, CutStore) {
+    let (mut cuts, hidden) = (CutStore::default(), BTreeSet::new());
     let planned = plan_cut(scene, board, view, None, &hidden, &mut prices, &mut cuts);
     (planned, prices, cuts)
 }
 
 /// How many of `planned` took the cut.
-fn cut_items(planned: &[Planned<'_>]) -> usize {
+pub(super) fn cut_items(planned: &[Planned<'_>]) -> usize {
     planned.iter().filter(|p| p.route == Route::Cut).count()
 }
 

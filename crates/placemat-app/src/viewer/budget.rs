@@ -657,6 +657,33 @@ impl Pools {
         }
         Grant { detail, label }
     }
+
+    /// Everything the pools still hold.
+    #[cfg(test)]
+    pub(crate) fn left(&self) -> Left {
+        Left {
+            glyphs: self.glyphs,
+            bytes: self.bytes,
+            shade: self.shade,
+            solo: self.solo,
+            slot: true,
+            looked: self.looked,
+            cutting: self.cutting,
+        }
+    }
+}
+
+/// What [`Pools`] hold, for tests.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Left {
+    pub(crate) glyphs: usize,
+    pub(crate) bytes: u64,
+    pub(crate) shade: u64,
+    pub(crate) solo: bool,
+    pub(crate) slot: bool,
+    pub(crate) looked: u64,
+    pub(crate) cutting: bool,
 }
 
 /// One grant per cost, in the same (paint) order, handed out topmost first.

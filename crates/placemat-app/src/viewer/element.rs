@@ -28,6 +28,8 @@ use placemat_core::scene::{
 };
 
 use crate::console;
+#[cfg(test)]
+use crate::viewer::budget::Left;
 use crate::viewer::budget::{
     CULL_PX, Cost, Grant, PathCost, Pools, SHADE_WHOLE_MAX, label_cost, stroke_curves, stroke_l1,
     whole,
@@ -516,6 +518,9 @@ struct Planned<'a> {
     /// Each of `v.geometry.outline`'s Stroke and Ink sets priced in outline order, empty when
     /// the item paints as a dot.
     simple: Vec<Priced>,
+    /// The pools after its turn.
+    #[cfg(test)]
+    left: Left,
 }
 
 impl Planned<'_> {
@@ -775,8 +780,14 @@ fn plan<'a>(
                 lines: priced.lines,
                 rough: priced.rough,
                 simple,
+                #[cfg(test)]
+                left: pools.left(),
             };
             planned.grant = pools.grant(&planned.offered());
+            #[cfg(test)]
+            {
+                planned.left = pools.left();
+            }
             planned
         })
         .collect();
@@ -2146,6 +2157,7 @@ mod tests {
 
     mod bench_pan;
     mod hatch_cut;
+    mod replay;
 
     /// `super::plan` for a full scene, which leaves the fill store alone.
     fn plan<'a>(

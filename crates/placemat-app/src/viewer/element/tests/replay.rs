@@ -1,0 +1,420 @@
+//! The frame budget's rule written a second time, over prices worked out afresh, and the checks
+//! that hold the planner to it.
+
+use super::hatch_cut::{
+    CANVAS, Shaped, anchor, at_notch, centred, cut_items, fresh_cut, panned, plan_with,
+};
+use super::*;
+
+/// Path bytes and shade.
+type Price = (u64, u64);
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Rule {
+    /// One pool, which the first shaded item may overdraw.
+    NoSlot,
+    /// The slot beside the pool: the planner's rule.
+    Slot,
+}
+
+/// Every price the rule may ask of one item.
+#[derive(Clone, Copy, Debug)]
+struct Asked {
+    natural: Detail,
+    whole: Price,
+    /// The rough outline without the fill.
+    rest: Price,
+    simple: Price,
+    /// None without a fill, or inside the canvas.
+    cut: Option<Price>,
+    /// The size of its fill, if it has one to paint.
+    subpaths: Option<u64>,
+    glyphs: usize,
+}
+
+/// What the rule granted one item.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Step {
+    detail: Detail,
+    cut: bool,
+    label: bool,
+    paid: Price,
+    looked: bool,
+    /// The pools after its turn.
+    left: Left,
+}
+
+#[derive(Debug)]
+struct Replay {
+    /// The grants of the pass, topmost first.
+    pass: Vec<Step>,
+    /// `pass`, with the later item the slot raised.
+    steps: Vec<Step>,
+    /// The item the slot paid, and whether it was the first one shaded.
+    slot: Option<(usize, bool)>,
+    end: Left,
+    /// Cuts priced and not painted.
+    unpainted: usize,
+}
+
+/// Runs `rule` over `items`, topmost first, from `bytes`.
+fn replay(items: &[Asked], bytes: u64, rule: Rule) -> Replay {
+    let mut left = Left {
+        bytes,
+        ..Pools::default().left()
+    };
+    let (mut pass, mut slot, mut refused) = (Vec::new(), None, None);
+    for (at, i) in items.iter().enumerate() {
+        let was = left;
+        let limit = if was.solo { SHADE_SOLO_MAX } else { was.shade };
+        let fits = |c: Price| c.0 <= was.bytes && c.1 <= limit;
+        let (mut full, mut cut, mut looked) = (i.whole, false, false);
+        if let Some(subpaths) = i.subpaths
+            && fits(i.rest)
+            && was.looked < FILL_SUBPATHS_MAX
+        {
+            looked = true;
+            left.looked += subpaths;
+            let cheap = i.whole.1 <= SHADE_WHOLE_MAX && fits(i.whole);
+            if let Some(c) = i.cut.filter(|_| !cheap && was.cutting) {
+                cut = fits(c) && (was.solo || c.1 <= SHADE_CUT_MAX);
+                if cut {
+                    full = c;
+                } else {
+                    left.cutting = false;
+                    refused = Some((at, c));
+                }
+            }
+        }
+        let hatched = i.subpaths.is_none() || looked;
+        let (detail, paid) = if i.natural == Detail::Full && hatched && fits(full) {
+            (Detail::Full, full)
+        } else if i.natural != Detail::Dot && fits(i.simple) {
+            (Detail::Simple, i.simple)
+        } else {
+            (Detail::Dot, (0, 0))
+        };
+        left.bytes -= paid.0;
+        // The slot pays a first item past the pool, or whose cut would leave under the reserve.
+        let short = cut && paid.1 + SHADE_CUT_MAX > was.shade;
+        if rule == Rule::Slot && was.solo && (paid.1 > was.shade || short) {
+            slot = Some((at, true));
+            left.slot = false;
+            let outline = i.simple.1.min(paid.1);
+            left.shade = was.shade.checked_sub(outline).unwrap_or(was.shade);
+        } else {
+            left.shade = was.shade.saturating_sub(paid.1);
+        }
+        left.solo &= paid.1 == 0;
+        let label = detail != Detail::Dot && (1..=was.glyphs).contains(&i.glyphs);
+        left.glyphs -= if label { i.glyphs } else { 0 };
+        pass.push(Step {
+            detail,
+            cut,
+            label,
+            paid,
+            looked,
+            left,
+        });
+    }
+    let (mut steps, mut end) = (pass.clone(), left);
+    let mut unpainted = usize::from(refused.is_some());
+    // After the pass: the topmost refused item with a form that fits what nobody took.
+    for (at, (i, s)) in items.iter().zip(&mut steps).enumerate() {
+        let refused_fill = s.looked && s.detail != Detail::Full && i.whole.1 > SHADE_CUT_MAX;
+        if rule == Rule::NoSlot || !end.slot || !refused_fill {
+            continue;
+        }
+        let room = end.bytes + s.paid.0;
+        let ok = |c: &Price| c.0 <= room && c.1 <= SHADE_SOLO_MAX;
+        let own_cut = refused.filter(|r| r.0 == at).map(|r| (r.1, true));
+        let cheap = (i.whole.1 <= SHADE_WHOLE_MAX).then_some((i.whole, false));
+        let forms = [cheap, own_cut, Some((i.whole, false))];
+        if let Some((price, cut)) = forms.into_iter().flatten().find(|(c, _)| ok(c)) {
+            slot = Some((at, false));
+            (end.slot, end.bytes) = (false, room - price.0);
+            if !s.label && (1..=end.glyphs).contains(&i.glyphs) {
+                end.glyphs -= i.glyphs;
+                s.label = true;
+            }
+            (s.detail, s.cut, s.paid) = (Detail::Full, cut, price);
+            unpainted -= usize::from(cut);
+        }
+    }
+    Replay {
+        pass,
+        steps,
+        slot,
+        end,
+        unpainted,
+    }
+}
+
+/// An item that is `whole` with its hatching and `outline` without, with no cut to try.
+fn hatched(whole: Price, outline: Price) -> Asked {
+    Asked {
+        natural: Detail::Full,
+        whole,
+        rest: outline,
+        simple: outline,
+        cut: None,
+        subpaths: Some(10),
+        glyphs: 0,
+    }
+}
+
+/// The details `rule` grants `items`, topmost first, from `bytes`, and the shade left.
+fn granted(items: &[Asked], bytes: u64, rule: Rule) -> (Vec<Detail>, u64) {
+    let r = replay(items, bytes, rule);
+    (r.steps.iter().map(|s| s.detail).collect(), r.end.shade)
+}
+
+const BIG: u64 = SHADE_MAX * 2;
+
+#[test]
+fn the_replay_raises_one_refused_item_once_the_others_have_their_bytes() {
+    use Detail::{Dot, Full, Simple};
+    let (top, small) = (hatched((10, 100), (1, 10)), hatched((10, 90), (1, 9)));
+    let big = hatched((60, BIG), (5, 50));
+    let items = [top, big, big, small];
+    let left = SHADE_MAX - 100 - 50 - 50 - 90;
+    let no_slot = (vec![Full, Simple, Simple, Full], left);
+    assert_eq!(granted(&items, 100, Rule::NoSlot), no_slot);
+    // 100 less 10, 5 and 10 leaves 75, the upper box's own 5 among them.
+    let raised = (vec![Full, Full, Simple, Full], left);
+    assert_eq!(granted(&items, 85, Rule::Slot), raised, "just enough");
+    assert_eq!(granted(&items, 84, Rule::Slot), no_slot, "a byte short");
+    // A whole charge at the floor leaves the slot alone, one past it does not.
+    for (shade, want) in [(SHADE_CUT_MAX, Dot), (SHADE_CUT_MAX + 1, Full)] {
+        let spends = hatched((1, SHADE_MAX - 5), (0, 0));
+        let low = hatched((1, shade), (0, 6));
+        let mut low = [spends, low];
+        low[1].rest = (0, 0);
+        assert_eq!(granted(&low, 100, Rule::Slot), (vec![Full, want], 5));
+    }
+}
+
+#[test]
+fn the_replay_charges_a_first_item_past_the_pool_to_the_slot() {
+    use Detail::{Dot, Full};
+    let (big, small) = (hatched((60, BIG), (5, 50)), hatched((10, 90), (1, 9)));
+    let items = [big, small, big];
+    let no_slot = (vec![Full, Dot, Dot], 0);
+    assert_eq!(granted(&items, 100, Rule::NoSlot), no_slot);
+    let (details, left) = granted(&items, 100, Rule::Slot);
+    assert_eq!(details, [Full, Full, Detail::Simple], "one slot");
+    assert_eq!(left, SHADE_MAX - 50 - 90 - 50, "its outline is on the pool");
+    // A cut the pool holds goes to the slot only when it would leave under the reserve.
+    for (over, from_slot) in [(0, false), (1, true)] {
+        let mut cut = hatched((60, SHADE_WHOLE_MAX + 1), (5, 50));
+        cut.cut = Some((20, SHADE_MAX - SHADE_CUT_MAX + over));
+        let r = replay(&[cut], 100, Rule::Slot);
+        assert_eq!(r.slot.is_some(), from_slot);
+        assert!(r.steps[0].cut && r.end.shade >= SHADE_CUT_MAX);
+    }
+}
+
+#[test]
+fn the_replay_raises_a_cheap_fill_whole_before_it_takes_the_refused_cut() {
+    // The top leaves the box 60 of 70 bytes, its own outline's among them.
+    let top = hatched((10, 100), (1, 10));
+    let dear = SHADE_WHOLE_MAX + 1;
+    for (whole, bytes, cut, paid) in [
+        (SHADE_WHOLE_MAX, 70, false, 60),
+        (SHADE_WHOLE_MAX, 69, true, 20),
+        (dear, 70, true, 20),
+    ] {
+        let mut low = hatched((60, whole), (5, 50));
+        low.cut = Some((20, SHADE_CUT_MAX + 1));
+        let r = replay(&[top, low], bytes, Rule::Slot);
+        let s = r.steps[1];
+        assert_eq!(
+            (r.slot, r.pass[1].detail),
+            (Some((1, false)), Detail::Simple)
+        );
+        let got = (s.detail, s.cut, s.paid.0);
+        assert_eq!(got, (Detail::Full, cut, paid), "{whole} in {bytes} bytes");
+    }
+}
+
+/// A price cache holding at most `cap` records, or the app's own.
+fn cache(cap: Option<usize>) -> PriceCache {
+    cap.map_or_else(PriceCache::default, PriceCache::with_cap)
+}
+
+/// The prices of `planned`'s items, topmost first. Each has a cache of `cap` records to itself: a
+/// shared one would fill up on fills the planner never looked at, and price the rest too high.
+fn prices_of(
+    planned: &[Planned<'_>],
+    scene: &Scene,
+    board: &Board,
+    view: View,
+    cap: Option<usize>,
+) -> Vec<Asked> {
+    let clip = clip_of(view);
+    let sum = |sets: &[Priced]| {
+        let t = total(sets);
+        (t.bytes, t.shade)
+    };
+    let asked = |p: &Planned<'_>| {
+        let mut prices = cache(cap);
+        prices.begin(Key::new(scene.generation(), view.camera.zoom, view.scale));
+        let (rough, simple) = every_set(p, board, view, &mut prices, &mut Culls::default());
+        let fills = list_sets(p.v.geometry, List::Fill);
+        let filled = p.item.detail == Detail::Full && !fills.is_empty();
+        let rest = sum(&rough[if filled { fills.len() } else { 0 }..]);
+        let crosses = filled && !within(item_reach(&p.v, view), clip);
+        let cut = crosses.then(|| {
+            let e = board.get(p.item.id).unwrap();
+            fills.iter().fold(rest, |(bytes, shade), set| {
+                let cut = fresh_cut(set, e, p.v.origin, view).cost(anchor(p.v.origin, view), clip);
+                (
+                    bytes.saturating_add(cut.bytes),
+                    shade.saturating_add(cut.shade),
+                )
+            })
+        });
+        Asked {
+            natural: p.item.detail,
+            whole: sum(&rough),
+            rest,
+            simple: sum(&simple),
+            cut,
+            subpaths: filled.then(|| u64::from(subpaths_of(fills))),
+            glyphs: p.cost.glyphs,
+        }
+    };
+    planned.iter().rev().map(asked).collect()
+}
+
+/// The checks of one test's frames.
+#[derive(Debug, Default)]
+struct Seen {
+    /// The records its price caches may hold; None for the app's own cap.
+    cap: Option<usize>,
+}
+
+impl Seen {
+    /// Plans one view and asserts that the planner granted what the replay does.
+    fn check(&mut self, name: &str, scene: &Scene, board: &Board, view: View) {
+        let (planned, _, cuts) = plan_with(cache(self.cap), scene, board, view);
+        let items = prices_of(&planned, scene, board, view, self.cap);
+        let want = replay(&items, PATH_BYTES_MAX, Rule::NoSlot);
+        assert_eq!(want.steps, want.pass, "{name}: no slot, no upgrade");
+        for (at, (p, s)) in planned.iter().rev().zip(&want.pass).enumerate() {
+            let got = (p.grant, p.route == Route::Cut, p.left);
+            let want = (Grant::new(s.detail, s.label), s.cut, s.left);
+            assert_eq!(got, want, "{name} #{at} {}: {:?}", p.item.id, items[at]);
+        }
+        let made = cut_items(&planned) + want.unpainted;
+        assert_eq!(cuts.made(), made, "{name}: cuts priced");
+    }
+
+    /// Checks every `every`th of the 440 views of a 4000 box at each board of `boards`.
+    fn sweep(&mut self, boards: &[(&str, Board)], every: usize) {
+        let views = notch_views();
+        for (name, board) in boards {
+            let scene = Scene::build(board, &MEASURE);
+            for (at, view) in views.iter().step_by(every) {
+                self.check(&format!("{name}, {at}"), &scene, board, *view);
+            }
+        }
+    }
+
+    /// Every `every`th view of the fixtures: three zooms at both scales, each over `STEPS`' pans.
+    fn fixtures(&mut self, every: usize) {
+        let mut n = 0;
+        for (name, board) in &fixtures() {
+            let scene = Scene::build(board, &MEASURE);
+            for frame in [fitted, on_first_element, at_max_zoom] {
+                for scale in [1.0, 2.0] {
+                    let mut view = frame(&scene);
+                    view.scale = scale;
+                    for (dx, dy) in STEPS {
+                        view.camera.pan(dx, dy);
+                        n += 1;
+                        if n % every == 0 {
+                            let name = format!("{name} zoom {} x{scale}", view.camera.zoom);
+                            self.check(&name, &scene, board, view);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn stacks(&mut self, every: usize) {
+        let boards = [
+            ("one box", cross_hatched_boxes(1, 4000)),
+            ("13 boxes", cross_hatched_boxes(13, 4000)),
+            ("13 under a small box", stack_under_a_small_box()),
+        ];
+        self.sweep(&boards, every);
+    }
+
+    /// Every `every`th of 80 views of a sliver of one hatched box over another.
+    fn slivers(&mut self, every: usize) {
+        let over = Shaped {
+            at: (100, 100),
+            size: (4000, 4000),
+            style: FillStyle::Hachure,
+            tenths: 10,
+        };
+        let board = with(hachured_box(1000), [over.item("over")]);
+        let scene = Scene::build(&board, &MEASURE);
+        for step in (0..80).step_by(every) {
+            let (reach, scale) = (f64::from(step / 2) * 0.5, f64::from(step % 2 + 1));
+            let corner = |side: f64| 100.5 - side / 60.0 + reach;
+            let view = centred(CANVAS, scale, 30.0, (corner(CANVAS.0), corner(CANVAS.1)));
+            self.check(&format!("sliver {step}"), &scene, &board, view);
+        }
+    }
+}
+
+fn with(mut board: Board, items: impl IntoIterator<Item = BoardItem>) -> Board {
+    for e in items {
+        board.insert(e).unwrap();
+    }
+    board
+}
+
+/// The canvas of a window without the bar, in logical px.
+const TALL: (f64, f64) = (1280.0, 800.0);
+
+/// Both canvases at both scales.
+fn windows() -> impl Iterator<Item = ((f64, f64), f64)> {
+    let canvases = [CANVAS, TALL].into_iter();
+    canvases.flat_map(|canvas| [1.0, 2.0].map(|scale| (canvas, scale)))
+}
+
+/// A 4000 box at every wheel notch from its fit, in every window, centred and panned a little.
+fn notch_views() -> Vec<(String, View)> {
+    let of = Scene::build(&cross_hatched_boxes(1, 4000), &MEASURE);
+    let mut views = Vec::new();
+    for notch in 0..=54 {
+        for (canvas, scale) in windows() {
+            for (x, y) in [(0.0, 0.0), (311.3, 127.7)] {
+                let name = format!("{} x{scale} notch {notch} pan {x}", canvas.1);
+                views.push((name, panned(at_notch(&of, canvas, scale, notch), x, y)));
+            }
+        }
+    }
+    views
+}
+
+#[test]
+fn the_planner_grants_as_the_replay() {
+    let mut seen = Seen::default();
+    seen.fixtures(7);
+    seen.stacks(41);
+    seen.slivers(9);
+}
+
+#[test]
+#[ignore = "the full sweep of the sample above; run in release"]
+fn the_planner_grants_as_the_replay_everywhere() {
+    let mut seen = Seen::default();
+    seen.fixtures(1);
+    seen.stacks(1);
+    seen.slivers(1);
+}

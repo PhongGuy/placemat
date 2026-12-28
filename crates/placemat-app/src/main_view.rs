@@ -14,13 +14,13 @@ use gpui_kit::{
     Render, Role, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
     Subscription, Task, TestSupportExt as _, Window, div,
 };
-use placemat_core::board::{Access, DiskCheck, DiskStamp, check, write_target};
+use placemat_core::board::{Access, DiskCheck, DiskStamp, check};
 use placemat_core::edit::StateId;
 use placemat_core::export::ExportError;
 use placemat_core::scene::TextMeasure;
 
 use crate::export::{self, Failure, Format, default_name};
-use crate::lifecycle::{self, Landing, Reaction, SaveStep};
+use crate::lifecycle::{self, Expected, Landing, Reaction, ReloadAnswer, SaveQuestion, Stamps};
 use crate::theme;
 use crate::ui::{banner_button, named_button};
 use crate::updates::{self, NoticeButton, Updater, notice_buttons, notice_text};
@@ -40,8 +40,8 @@ use crate::viewer::{
 struct FileState {
     /// The path a save writes to.
     path: PathBuf,
-    /// The file as Placemat last read, wrote or accepted it; the poll compares against it.
-    stamp: DiskStamp,
+    /// The file as last looked at, and as a save expects it.
+    stamps: Stamps,
     /// The resolved file the user last chose to write; a save elsewhere asks first.
     target: PathBuf,
 }
@@ -52,7 +52,7 @@ impl FileState {
         let target = stamp.target().to_path_buf();
         FileState {
             path,
-            stamp,
+            stamps: Stamps::new(stamp),
             target,
         }
     }
@@ -93,6 +93,16 @@ enum Then {
     Close,
     Quit,
     Restart,
+}
+
+/// How one attempt to write the board ended.
+enum Wrote {
+    /// The board is in its file.
+    Landed,
+    /// Nothing was written, and the banner says why.
+    Failed,
+    /// The file was not as expected; nothing was written until the user answers.
+    Asks(Box<SaveQuestion>),
 }
 
 /// The export in flight; while one is, a second export is ignored.
@@ -280,11 +290,11 @@ impl MainView {
                             opened,
                         ) {
                             (_, Err(e)) => {
-                                // Adopting the checked stamp stops the poll retrying until the
-                                // file changes again.
+                                // Seeing the checked stamp stops the poll retrying until the
+                                // file changes again; a save still asks before replacing it.
                                 let text = error_text(&path, &e).into();
                                 view.set_file_note(Some(FileNote::ReloadFailed(text)), cx);
-                                view.adopt(checked);
+                                view.see(checked);
                                 view.mark_diverged(cx);
                             }
                             (Landing::Show, Ok(opened)) => {
@@ -295,7 +305,7 @@ impl MainView {
                                     file.target = kept;
                                 }
                             }
-                            // The stamp stays unadopted, so the poll reloads again once idle.
+                            // The stamp stays unseen, so the poll reloads again once idle.
                             (Landing::Retry, Ok(_)) => {}
                             (_, Ok(_)) => view.ask_reload(checked, window, cx),
                         }
@@ -442,10 +452,8 @@ impl MainView {
     }
 
     /// Writes the shown board to its file, or asks for one as `save_as` does while it has none,
-    /// and runs `then` once the write succeeds. Before writing it asks when the path now
-    /// resolves to another file than the one chosen, or when the file changed since last seen.
-    /// A path that cannot be resolved is written anyway, so the save reports the error; a file
-    /// that cannot be compared is asked about as one that could not be checked.
+    /// and runs `then` once a write lands. The save itself refuses a file that moved,
+    /// cannot be read or holds other content than was accepted, and only a refusal asks.
     fn save(&mut self, then: Then, window: &mut Window, cx: &mut Context<Self>) {
         if self.file.is_none() {
             self.save_as(then, window, cx);
@@ -458,29 +466,49 @@ impl MainView {
             return;
         };
         let path = file.path.clone();
-        let now = write_target(&path);
-        let step = match &now {
-            Ok(now) => match check(&path, &file.stamp) {
-                Ok(found) => lifecycle::before_save(&file.target, now, &found),
-                Err(_) => lifecycle::before_unchecked_save(&file.target, now),
-            },
-            Err(_) => SaveStep::Write,
-        };
-        let prompt = now
-            .as_ref()
-            .ok()
-            .and_then(|now| lifecycle::save_prompt(step, &self.name(), now));
-        let Some(prompt) = prompt else {
-            if self.write_to(path, cx) {
-                self.run_then(then, window, cx);
+        // Keeping changes, or a reload through a moved link, can leave a stamp of a file nobody
+        // chose. Trying it would write there unasked, so that file is asked about first.
+        match lifecycle::unchosen_question(&self.name(), &file.target, &file.stamps.accepted) {
+            Some(question) => self.ask_save(question, path, then, window, cx),
+            None => {
+                let expected = Expected::seen(file.stamps.accepted.clone());
+                self.try_save(path, &expected, then, window, cx);
             }
-            return;
-        };
+        }
+    }
+
+    /// Writes the board to `path` if the file is as `expected`, then runs `then`. A refusal asks
+    /// and carries `then` along; a failure drops it.
+    fn try_save(
+        &mut self,
+        path: PathBuf,
+        expected: &Expected,
+        then: Then,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match self.write_to(path.clone(), Some(expected), cx) {
+            Wrote::Landed => self.run_then(then, window, cx),
+            Wrote::Asks(question) => self.ask_save(*question, path, then, window, cx),
+            Wrote::Failed => {}
+        }
+    }
+
+    /// Asks `question`. Its confirm button tries again, expecting what the question was about,
+    /// so a later change asks again; anything else drops `then` and keeps the board unsaved.
+    fn ask_save(
+        &mut self,
+        question: SaveQuestion,
+        path: PathBuf,
+        then: Then,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let answer = window.prompt(
             PromptLevel::Warning,
-            &prompt.message,
-            Some(&prompt.detail),
-            &[prompt.confirm, "Cancel"],
+            &question.message,
+            Some(&question.detail),
+            &[question.confirm, "Cancel"],
             cx,
         );
         self.pending = Some(Pending::Confirm);
@@ -488,9 +516,8 @@ impl MainView {
             let answer = answer.await;
             let _ = this.update_in(cx, |view, window, cx| {
                 view.pending = None;
-                // The written file becomes the chosen target, confirmed by this answer.
-                if matches!(answer, Ok(0)) && view.write_to(path, cx) {
-                    view.run_then(then, window, cx);
+                if matches!(answer, Ok(0)) {
+                    view.try_save(path, &question.retry, then, window, cx);
                 }
                 cx.notify();
             });
@@ -560,7 +587,7 @@ impl MainView {
             let _ = this.update_in(cx, |view, window, cx| {
                 view.pending = None;
                 if let Some(path) = target
-                    && view.write_to(path, cx)
+                    && matches!(view.write_to(path, None, cx), Wrote::Landed)
                 {
                     view.run_then(then, window, cx);
                 }
@@ -648,19 +675,26 @@ impl MainView {
         .detach();
     }
 
-    /// Writes the shown board to `path`, which becomes its file and the written file its chosen
-    /// target once the write lands, and says whether it did. A failure keeps the board dirty and
-    /// shows why until a later save succeeds or it is dismissed. A good write clears the file
-    /// note and warns while the board is over the team-server cap or the save went unconfirmed.
-    fn write_to(&mut self, path: PathBuf, cx: &mut Context<Self>) -> bool {
+    /// Writes the shown board to `path`, if the file is as `expected` or whatever is there for
+    /// None, and says how it ended. Once the write lands, `path` becomes the board's file and the
+    /// written file its chosen target; it clears the file note and warns while the board is over
+    /// the team-server cap or the save went unconfirmed. A failure keeps the board dirty and
+    /// shows why until a later save succeeds or it is dismissed; a refusal shows nothing.
+    fn write_to(
+        &mut self,
+        path: PathBuf,
+        expected: Option<&Expected>,
+        cx: &mut Context<Self>,
+    ) -> Wrote {
         let Some(editor) = &self.board else {
-            return false;
+            return Wrote::Failed;
         };
         let name = path
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let saved = match editor.update(cx, |editor, cx| editor.save_to(&path, cx)) {
+        let expect = expected.map(Expected::as_expect);
+        let wrote = match editor.update(cx, |editor, cx| editor.save_to(&path, expect, cx)) {
             Ok(saved) => {
                 self.save_warning =
                     lifecycle::save_warning_text(&name, saved.bytes, saved.unconfirmed.is_some())
@@ -668,9 +702,14 @@ impl MainView {
                 self.file = Some(FileState::new(path, saved.disk));
                 self.save_error = None;
                 self.set_file_note(None, cx);
-                true
+                Wrote::Landed
             }
             Err(e) => {
+                if let Some(question) =
+                    expected.and_then(|x| lifecycle::refusal_question(&name, x, &e))
+                {
+                    return Wrote::Asks(Box::new(question));
+                }
                 let open = self
                     .file
                     .as_ref()
@@ -680,11 +719,11 @@ impl MainView {
                         |n| n.to_string_lossy().into_owned(),
                     );
                 self.save_error = Some(lifecycle::save_error_text(&name, &open, &e).into());
-                false
+                Wrote::Failed
             }
         };
         cx.notify();
-        saved
+        wrote
     }
 
     /// Looks at the board's file on the background executor and reacts to what it finds,
@@ -698,7 +737,7 @@ impl MainView {
             return;
         }
         self.checking = true;
-        let (path, known) = (file.path.clone(), file.stamp.clone());
+        let (path, known) = (file.path.clone(), file.stamps.seen.clone());
         cx.spawn_in(window, async move |this, cx| {
             let checked = cx
                 .background_executor()
@@ -709,7 +748,7 @@ impl MainView {
                 .await;
             let _ = this.update_in(cx, |view, window, cx| {
                 view.checking = false;
-                if view.file.as_ref().map(|f| &f.stamp) != Some(&known) {
+                if view.file.as_ref().map(|f| &f.stamps.seen) != Some(&known) {
                     return;
                 }
                 // A file that cannot be read now is looked at again on the next tick.
@@ -735,7 +774,7 @@ impl MainView {
     /// Carries out what `decide` made of a look at the file.
     fn react(&mut self, reaction: Reaction, window: &mut Window, cx: &mut Context<Self>) {
         match reaction {
-            Reaction::Adopt(stamp) => self.adopt(stamp),
+            Reaction::Adopt(stamp) => self.see(stamp),
             // The typed text lands before the file is looked at again; refused, or while an
             // input method is composing, the reaction is dropped and a later tick sees it again.
             Reaction::Reload(stamp) | Reaction::AskReload(stamp) if self.is_editing_text(cx) => {
@@ -771,10 +810,17 @@ impl MainView {
         }
     }
 
-    /// Takes `stamp` as what the board's file now holds.
-    fn adopt(&mut self, stamp: DiskStamp) {
+    /// Takes `stamp` as the last look at the board's file, which a save does not accept.
+    fn see(&mut self, stamp: DiskStamp) {
         if let Some(file) = &mut self.file {
-            file.stamp = stamp;
+            file.stamps.see(stamp);
+        }
+    }
+
+    /// Takes `stamp` as the last look at the board's file and as what a save may replace.
+    fn accept(&mut self, stamp: DiskStamp) {
+        if let Some(file) = &mut self.file {
+            file.stamps.accept(stamp);
         }
     }
 
@@ -807,8 +853,9 @@ impl MainView {
         }
     }
 
-    /// Asks whether to reload a file that changed under unsaved edits. Keeping them adopts the
-    /// new stamp and marks the board unsaved, so it is not asked again for the same change.
+    /// Asks whether to reload a file that changed under unsaved edits. Any answer but
+    /// Reload marks the board unsaved and is not asked again for the same change, but only
+    /// Keep my changes lets a save replace the file without a question.
     fn ask_reload(&mut self, stamp: DiskStamp, window: &mut Window, cx: &mut Context<Self>) {
         let message = format!("{} changed on disk.", self.name());
         let answer = window.prompt(
@@ -823,11 +870,16 @@ impl MainView {
             let answer = answer.await;
             let _ = this.update_in(cx, |view, window, cx| {
                 view.pending = None;
-                if matches!(answer, Ok(0)) {
-                    view.reload(stamp, window, cx);
-                } else {
-                    view.adopt(stamp);
-                    view.mark_diverged(cx);
+                match lifecycle::reload_answer(answer.ok()) {
+                    ReloadAnswer::Reload => view.reload(stamp, window, cx),
+                    ReloadAnswer::Keep => {
+                        view.accept(stamp);
+                        view.mark_diverged(cx);
+                    }
+                    ReloadAnswer::Unanswered => {
+                        view.see(stamp);
+                        view.mark_diverged(cx);
+                    }
                 }
                 cx.notify();
             });

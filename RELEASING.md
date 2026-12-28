@@ -110,10 +110,10 @@ Two upgrades do not use the updater:
 
 1. Set `[workspace.package] version` in `Cargo.toml` and commit.
 2. Wait for a green CI run on the exact `master` commit to tag. The version change starts one; if later commits started none, run `gh workflow run ci.yml --ref master`.
-3. Read the notes this release will get. This prints them and saves nothing:
+3. With the commit to tag checked out, read the notes this release will get. This prints them and saves nothing:
 
    ```sh
-   gh api 'repos/{owner}/{repo}/releases/generate-notes' -f tag_name=v<version> -f target_commitish=master \
+   gh api 'repos/{owner}/{repo}/releases/generate-notes' -f tag_name=v<version> -f target_commitish="$(git rev-parse HEAD)" \
      -f previous_tag_name=v<previous> --jq .body | scripts/release-issues.sh
    ```
 
@@ -140,7 +140,7 @@ If something is wrong, nothing is signed yet and the tag stays:
 
 1. Reject the deployment on the run's page.
 2. Correct the text on the pull request or the issue.
-3. Re-run all jobs with `gh run rerun <id>`. Re-running only the failed jobs keeps the old notes.
+3. Re-run all jobs with `gh run rerun <id> --repo PhongGuy/placemat`. Re-running only the failed jobs keeps the old notes.
 4. Wait until the new attempt's `notes` job has finished, then download into a new empty folder and read again. Until then there is nothing to download, or only the old notes.
 
 GitHub allows re-runs for 30 days after the first run. The notes are kept for 31 days, so an approval on the last day still finds them.

@@ -218,3 +218,36 @@ fn the_old_rules_still_refuse_what_they_refused() {
         assert!(parse_040(bad.as_bytes()).is_err(), "{bad}");
     }
 }
+
+// Each file is read at its limit and refused one step past it. The size limit was the old
+// download's rather than its parser's; either way the install showed no notes.
+#[test]
+fn the_old_limits_still_hold() {
+    let one = r#"{"schema":1,"releases":[{"version":"1.0.0"}]}"#;
+    let sized = |len: usize| format!("{one:<len$}");
+    let releases = |count: u64| {
+        let list: Vec<_> = (0..count)
+            .rev()
+            .map(|minor| serde_json::json!({"version": format!("1.{minor}.0")}))
+            .collect();
+        serde_json::json!({"schema": 1, "releases": list}).to_string()
+    };
+    let previous = |version: &str| {
+        serde_json::json!({"schema": 1, "releases": [{"version": "1.0.0", "previous": version}]})
+            .to_string()
+    };
+    let cases = [
+        ("size", sized(48 * 1024), sized(48 * 1024 + 1)),
+        ("releases", releases(20), releases(21)),
+        ("previous", previous("0.9.0"), previous("0.9")),
+    ];
+    // Every rule is judged before the assert, so a failure names all the ones that were lost.
+    let mut lost = Vec::new();
+    for (rule, good, bad) in &cases {
+        assert!(parse_040(good.as_bytes()).is_ok(), "{rule}");
+        if parse_040(bad.as_bytes()).is_ok() {
+            lost.push(*rule);
+        }
+    }
+    assert!(lost.is_empty(), "no longer refused: {lost:?}");
+}

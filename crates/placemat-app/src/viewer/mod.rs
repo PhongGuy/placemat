@@ -11,6 +11,8 @@ use crate::console;
 
 pub mod budget;
 pub mod clipboard;
+mod cut;
+mod cuts;
 pub mod editor;
 pub mod element;
 mod fills;

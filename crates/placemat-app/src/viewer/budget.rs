@@ -22,6 +22,12 @@ pub const SHADE_MAX: u64 = 1 << 29;
 /// keeps its detail.
 // The largest cap measured, not a limit: one-shape frames met the GPU target at it; see docs/research/2026-12-15-shade-calibration.md.
 pub const SHADE_SOLO_MAX: u64 = 1 << 33;
+/// The most shade a fill that fits may charge and still be painted whole without trying it cut
+/// to the canvas.
+pub const SHADE_WHOLE_MAX: u64 = 1 << 32;
+/// The most shade a cut item may take from the ordinary pool, an eighth of it, so one cut never
+/// leaves the outlines under it without shade.
+pub const SHADE_CUT_MAX: u64 = 1 << 26;
 
 /// The fill subpaths one frame looks at before it looks at no further fill.
 // Keeps the worst stacked boards interactive and cost no ordinary view a fill; see docs/research/2026-12-24-fill-limit-probe.md.
@@ -406,6 +412,85 @@ pub fn shade(
     }
 }
 
+/// GPUI's cell bracket for a cut of at most `most` and at least `fewest` curves in a `w` by `h`
+/// device-px box of L1 length `l1`, and GPUI's own cost at the cheapest cell it considers; for
+/// every box within [`NEAR_PX`]. None when an input is not finite.
+pub fn cut_bracket(most: u64, fewest: u64, w: f64, h: f64, l1: f64) -> Option<(Bracket, f64)> {
+    if ![w, h, l1].iter().all(|v| v.is_finite()) {
+        return None;
+    }
+    // The narrowest and the widest margined box in reach, as `bracket` sizes them.
+    let (wn, hn) = (
+        (w + 2.0 * MARGIN_PX - 2.0 * NEAR_PX).max(0.0),
+        (h + 2.0 * MARGIN_PX - 2.0 * NEAR_PX).max(0.0),
+    );
+    let (wg, hg) = (
+        w + 2.0 * MARGIN_PX + 2.0 * NEAR_PX + 1.0,
+        h + 2.0 * MARGIN_PX + 2.0 * NEAR_PX + 1.0,
+    );
+    let n = most as f64;
+    let cost = |c: f64| {
+        let grid = ((wg / c).floor() + 1.0) * ((hg / c).floor() + 1.0);
+        (n + l1 / c) * (320.0 + c.min(wg) * c.min(hg) / 2.0) + grid * 95.0
+    };
+    // Every box in reach considers each size from the widest box's first to the narrowest one's
+    // last, so the cheapest of those bounds what GPUI's pick costs.
+    let c_ref = cell_min(wg, hg);
+    let (mut c, mut u) = (c_ref, cost(c_ref));
+    while c < wn.max(hn) {
+        c *= 2.0;
+        u = u.min(cost(c));
+    }
+    // The pick lists at least `fewest` curves over its own area and costs no more than `u`. With
+    // no floor `t` is infinite and the search ends at the path's extent.
+    let t = 2.0 * u / (fewest as f64) - 640.0;
+    let extent = wg.max(hg);
+    let c_lo = cell_min(wn, hn);
+    let mut c_hi = c_lo;
+    while c_hi < extent && (2.0 * c_hi).min(wn) * (2.0 * c_hi).min(hn) <= t {
+        c_hi *= 2.0;
+    }
+    let bracket = Bracket::new(cell_exponent(c_lo)?, cell_exponent(c_hi.max(c_ref))?);
+    Some((bracket, u))
+}
+
+/// The price of a cut of at most `most` and at least `fewest` curves spanning `bounds` (device
+/// px, L1 length `l1`) under `clip`, for every box within [`NEAR_PX`]; [`PathCost::MAX`] when an
+/// input is not finite.
+pub fn cut_cost(most: u64, fewest: u64, bounds: Rect, l1: f64, clip: Rect) -> PathCost {
+    let edges = [
+        bounds.x0, bounds.y0, bounds.x1, bounds.y1, clip.x0, clip.y0, clip.x1, clip.y1,
+    ];
+    let bracket = cut_bracket(most, fewest, bounds.width(), bounds.height(), l1);
+    let Some((br, u)) = bracket.filter(|_| edges.iter().all(|v| v.is_finite())) else {
+        return PathCost::MAX;
+    };
+    let bytes = path_cost_near_in(most, bounds, l1, clip, None).bytes;
+    let g = NEAR_PX + 1.0;
+    let (x0, x1, y0, y1) = (bounds.x0 - g, bounds.x1 + g, bounds.y0 - g, bounds.y1 + g);
+    let dw = (x1.min(clip.x1) - x0.max(clip.x0)).max(0.0);
+    let dh = (y1.min(clip.y1) - y0.max(clip.y0)).max(0.0);
+    let n = most as f64;
+    let worst = (br.lo..=br.hi)
+        .map(|e| {
+            let c = 2.0_f64.powi(i32::from(e));
+            let area = c.min(dw) * c.min(dh);
+            let cells = (near_span(x0, x1, clip.x0, clip.x1, c)
+                * near_span(y0, y1, clip.y0, clip.y1, c))
+            .min(GRID_CELLS_MAX);
+            // Three bounds on the curves evaluated in this cell size: all listings at a whole
+            // cell each, every curve in every visible cell, and what GPUI's own cost allows.
+            ((3.0 * n + (l1 / c).ceil()) * area)
+                .min(n * cells * area)
+                .min(2.0 * u + 2.0 * n * area)
+        })
+        .fold(0.0_f64, f64::max);
+    // No pixel evaluates a curve twice.
+    let charge = (worst + dw * dh).min((n + 1.0) * dw * dh);
+    // `as` saturates, and every term is finite or +infinity here.
+    PathCost::new(bytes, charge.ceil() as u64)
+}
+
 /// What one visible item would cost to paint.
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -481,6 +566,8 @@ pub struct Pools {
     solo: bool,
     /// Subpaths of the fills looked at so far.
     looked: u64,
+    /// Whether no cut has been refused yet.
+    cutting: bool,
 }
 
 impl Default for Pools {
@@ -501,6 +588,7 @@ impl Pools {
             solo_max,
             solo: true,
             looked: 0,
+            cutting: true,
         }
     }
 
@@ -524,6 +612,22 @@ impl Pools {
     /// Counts a fill of `subpaths` as looked at, granted or not, saturating.
     pub fn look(&mut self, subpaths: u64) {
         self.looked = self.looked.saturating_add(subpaths);
+    }
+
+    /// Whether an item cut to the canvas may be granted `bytes` and `shade`: both fit, and unless
+    /// the solo limit is still free it charges at most [`SHADE_CUT_MAX`].
+    pub fn fits_cut(&self, bytes: u64, shade: u64) -> bool {
+        self.fits(bytes, shade) && (self.solo || shade <= SHADE_CUT_MAX)
+    }
+
+    /// Whether no cut has been refused yet, so the next item may be cut too.
+    pub fn may_cut(&self) -> bool {
+        self.cutting
+    }
+
+    /// Records a refused cut: no later item is cut from these pools.
+    pub fn end_cuts(&mut self) {
+        self.cutting = false;
     }
 
     /// Grants the next item down and takes its cost from the pools.
@@ -587,7 +691,7 @@ pub fn allocate_solo(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::mem::size_of;
 
     use gpui_kit::{MonochromeSprite, PathCurve, PathPaint, PathTile, Quad, Underline};
@@ -1186,7 +1290,7 @@ mod tests {
 
     /// gpui 0.3.0's cell pick for a path whose curves span `x0..x1` by `y0..y1` device px:
     /// `Grid::covering`'s sizing, floor included, then `cell_size`, in f32 as GPUI runs them.
-    fn gpui_pick(curves: u64, l1: f64, x0: f64, y0: f64, x1: f64, y1: f64) -> f64 {
+    pub(crate) fn gpui_pick(curves: u64, l1: f64, x0: f64, y0: f64, x1: f64, y1: f64) -> f64 {
         const MARGIN: f32 = 0.5 + 1.0 / 256.0;
         let left = (x0 as f32 - MARGIN).floor();
         let top = (y0 as f32 - MARGIN).floor();
@@ -1216,6 +1320,18 @@ mod tests {
             }
             c *= 2.0;
         }
+    }
+
+    /// GPUI's own cost of a path of `curves` curves, L1 length `l1`, at cell size `c` in a `w`
+    /// by `h` grid box, as `cell_size` counts it.
+    fn gpui_cost(curves: f64, l1: f64, (w, h): (f64, f64), c: f64) -> f64 {
+        let listings = if c >= w.max(h) {
+            curves
+        } else {
+            curves + l1 / c
+        };
+        let grid = ((w / c).floor() + 1.0) * ((h / c).floor() + 1.0);
+        listings * (320.0 + c.min(w) * c.min(h) / 2.0) + (grid - listings).max(0.0) * 95.0
     }
 
     /// Checks GPUI's pick for the box at `(x0, y0)` sized `w` by `h`, each edge moved by its
@@ -1294,6 +1410,31 @@ mod tests {
                 exact.lo_cell() <= pick && pick <= exact.hi_cell(),
                 "exact box: pick {pick} outside {exact:?}"
             );
+        }
+
+        #[test]
+        fn a_cut_bracket_holds_gpuis_pick_and_its_cost_for_any_real_count(
+            most in 1_u64..20_000, share in 0.0_f64..=1.0, real in 0.0_f64..=1.0,
+            w in extent(), h in extent(), fill in 0.0_f64..=1.0,
+            x0 in -4096.0_f64..4096.0, y0 in -4096.0_f64..4096.0,
+            n0 in reach(), n1 in reach(), n2 in reach(), n3 in reach(),
+        ) {
+            // The curves really there lie anywhere from the floor to the bound.
+            let fewest = (share * most as f64) as u64;
+            let curves = (fewest + (real * (most - fewest) as f64) as u64).max(1);
+            let l1 = fill * curves as f64 * (w + h);
+            let (fx0, fy0, fx1, fy1) = (x0 + n0, y0 + n1, x0 + w + n2, y0 + h + n3);
+            prop_assume!(fx0 <= fx1 && fy0 <= fy1);
+            let (br, u) = cut_bracket(most, fewest, w, h, l1).unwrap();
+            let pick = gpui_pick(curves, l1, fx0, fy0, fx1, fy1);
+            prop_assert!(
+                br.lo_cell() <= pick && pick <= br.hi_cell(),
+                "pick {pick} outside {br:?} for {fewest}..{most}, really {curves}, l1 {l1}, {w} x {h}"
+            );
+            let side = |lo: f64, hi: f64| hi + MARGIN_PX - (lo - MARGIN_PX).floor();
+            let cost = gpui_cost(curves as f64, l1, (side(fx0, fx1), side(fy0, fy1)), pick);
+            // The pick is made in f32, so it may cost a rounding error more than the best.
+            prop_assert!(cost <= u * (1.0 + 1e-4), "cost {cost} over {u} at {pick}");
         }
     }
 
@@ -1456,5 +1597,80 @@ mod tests {
             left.fits(PATH_BYTES_MAX, SHADE_SOLO_MAX),
             "looking takes nothing from the other pools"
         );
+    }
+
+    #[test]
+    fn a_cut_bracket_and_charge_match_the_hand_count() {
+        // Ten curves for certain in a 100 px box: the narrow side is 99.008, the wide one 104.008.
+        let (br, u) = cut_bracket(10, 10, 100.0, 100.0, 0.0).unwrap();
+        // 10 (320 + 128) + 49 * 95 at 16 px against 10 (320 + 512) + 16 * 95 at 32 px.
+        assert_eq!(u, 9135.0, "16 px is the cheapest");
+        // t = 1187: 32 px cells still cost no more than that, 64 px ones do.
+        assert_eq!(br, Bracket::new(4, 5));
+        let clip = Rect::new(0.0, 0.0, 2560.0, 1600.0);
+        let b = Rect::new(10.0, 10.0, 110.0, 110.0);
+        // 30 listings of 32 x 32 beat 2 U + 20 * 32 * 32; the visible area is 104 x 104.
+        assert_eq!(
+            cut_cost(10, 10, b, 0.0, clip).shade,
+            30 * 32 * 32 + 104 * 104,
+            "every listing at a whole cell"
+        );
+        // A hundred to three hundred curves reach 32 px, where 3 n A is 921,600 but U, 300 * 448
+        // + 49 * 95 at 16 px, allows less.
+        assert_eq!(
+            cut_cost(300, 100, b, 0.0, clip).shade,
+            2 * (300 * 448 + 49 * 95) + 600 * 32 * 32 + 104 * 104,
+            "GPUI's own cost"
+        );
+    }
+
+    #[test]
+    fn a_cut_without_a_curve_floor_brackets_every_cell_and_keeps_the_cap() {
+        let (br, _) = cut_bracket(8, 0, 100.0, 3.0, 206.0).unwrap();
+        assert_eq!(br, Bracket::new(4, 7), "up to the first cell past the box");
+        let clip = Rect::new(0.0, 0.0, 2560.0, 1600.0);
+        let cost = cut_cost(8, 0, Rect::new(10.0, 10.0, 110.0, 13.0), 206.0, clip);
+        assert_eq!(cost.shade, 9 * 104 * 7, "no pixel evaluates a curve twice");
+    }
+
+    #[test]
+    fn a_cut_off_the_canvas_shades_nothing_and_a_non_finite_one_is_the_maximum() {
+        let clip = Rect::new(0.0, 0.0, 2560.0, 1600.0);
+        let off = Rect::new(5000.0, 5000.0, 5100.0, 5100.0);
+        assert_eq!(cut_cost(8, 8, off, 400.0, clip).shade, 0);
+        let on = Rect::new(0.0, 0.0, 100.0, 100.0);
+        assert_eq!(cut_cost(8, 8, on, f64::NAN, clip), PathCost::MAX);
+        assert_eq!(cut_cost(8, 8, on, f64::INFINITY, clip), PathCost::MAX);
+        let endless = Rect::new(0.0, 0.0, f64::INFINITY, 100.0);
+        assert_eq!(cut_cost(8, 8, endless, 400.0, clip), PathCost::MAX);
+        let nowhere = Rect::new(f64::NAN, f64::NAN, f64::NAN, f64::NAN);
+        assert_eq!(cut_cost(8, 8, on, 400.0, nowhere), PathCost::MAX);
+    }
+
+    #[test]
+    fn a_cut_past_its_cap_is_granted_only_while_the_solo_limit_is_free() {
+        let mut left = Pools::default();
+        assert!(
+            left.fits_cut(PATH_BYTES_MAX, SHADE_SOLO_MAX),
+            "alone it may"
+        );
+        assert!(!left.fits_cut(PATH_BYTES_MAX + 1, 0), "bytes checked");
+        assert!(!left.fits_cut(0, SHADE_SOLO_MAX + 1), "shade checked");
+        left.grant(&Cost::new(Detail::Full, 0, 0, 0, 1, 1));
+        assert!(left.fits_cut(0, SHADE_CUT_MAX), "the cap itself is granted");
+        assert!(!left.fits_cut(0, SHADE_CUT_MAX + 1), "one over is not");
+        assert!(left.fits(0, SHADE_CUT_MAX + 1), "though the pool holds it");
+        left.grant(&Cost::new(Detail::Full, 0, 0, 0, SHADE_MAX - 10, 1));
+        assert!(!left.fits_cut(0, 10), "nor what no longer fits");
+        assert!(left.fits_cut(0, 9));
+    }
+
+    #[test]
+    fn the_first_refused_cut_ends_cutting_and_nothing_else() {
+        let mut left = Pools::default();
+        assert!(left.may_cut(), "a fresh frame may cut");
+        left.end_cuts();
+        assert!(!left.may_cut());
+        assert!(left.may_look() && left.fits(PATH_BYTES_MAX, SHADE_SOLO_MAX));
     }
 }

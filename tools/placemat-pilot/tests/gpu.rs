@@ -268,6 +268,128 @@ async fn board_gpu_calibration() {
     pilot.ok("close", json!({})).await;
 }
 
+/// Times one 4,000-unit cross-hatched box at scale 2 in short pans, each on a fresh launch: the
+/// GPU leaves full clocks a few seconds after one. Prints every run and judges none.
+#[tokio::test]
+#[ignore = "records GPU queries; run alone with heavy make pilot-gpu"]
+async fn hatched_burst() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let centred = board_util::cross_hatched_boxes(1, 4000);
+    let centred = written(dir.path(), "hatched-box.board", &centred);
+    let marked = board_util::cross_hatched_box_with_a_mark();
+    let marked = written(dir.path(), "marked-box.board", &marked);
+    let pilot = Pilot::start().await;
+    // BURST_ONLY keeps the cells of one notch count.
+    let only = std::env::var("BURST_ONLY").map(|n| n.parse::<u32>().unwrap());
+    for round in 0..BURSTS {
+        for (canvas, notches, off) in [
+            (766, 4, false),
+            (766, 5, false),
+            (766, 8, false),
+            (766, 5, true),
+            (800, 7, false),
+            (800, 12, false),
+        ] {
+            if only.as_ref().is_ok_and(|n| *n != notches) {
+                continue;
+            }
+            let mut args = launch_scaled("headless", &[if off { &marked } else { &centred }], 2.0);
+            args["width"] = json!(1280);
+            args["height"] = json!(canvas + BARS);
+            let tree = open(&pilot, args).await;
+            let height = rect(node(&tree, "board")).3;
+            assert!(
+                (height - f64::from(canvas)).abs() < 0.5,
+                "canvas {height} px high"
+            );
+            let (x, y) = centre(&tree);
+            let zoom = json!({"target": {"x": x, "y": y}, "notches": -i64::from(notches)});
+            pilot.ok("scroll", zoom).await;
+            if off {
+                // To the dearest view that paints whole, zoom 0.2558, camera at (-2051, 60).
+                let to = json!({"x": x - 115.0, "y": y - 226.0});
+                let from = json!({"x": x, "y": y + 225.0});
+                let drag =
+                    json!({"from": from, "to": to, "button": "middle", "steps": 2, "settle_ms": 0});
+                pilot.ok("drag", drag).await;
+            }
+            let cell = format!("canvas={canvas} notch={notches} off={off}");
+            if round == 0
+                && let Ok(dir) = std::env::var("GPU_SHOTS")
+            {
+                let path = Path::new(&dir).join(format!("{canvas}-{notches}-{off}.png"));
+                pilot.ok("screenshot", json!({"save_to": path})).await;
+            }
+            // A pan down would leave the dearest view for the cut on its first step.
+            let to = if off { (x + 30.0, y) } else { (x, y + 30.0) };
+            burst(&pilot, &format!("{cell} round={round}"), (x, y), to).await;
+        }
+    }
+    pilot.ok("close", json!({})).await;
+}
+
+/// Launches per cell in `hatched_burst`.
+const BURSTS: usize = 10;
+
+/// The window's height less the board canvas's, in logical px.
+const BARS: i32 = 34;
+
+/// Records one pan of thirty 1 px steps from `from` to `to`, its clocks sampled every 20 ms.
+async fn burst(pilot: &Pilot, cell: &str, from: (f64, f64), to: (f64, f64)) {
+    let sampler = std::process::Command::new("nvidia-smi")
+        .args(["--query-gpu=pstate,clocks.sm,clocks.mem"])
+        .args(["--format=csv,noheader,nounits", "-i", "0", "-lms", "20"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn();
+    let mut sampler = Sampler(sampler.unwrap());
+    pilot.ok("frames", json!({"action": "start"})).await;
+    let pan = json!({"from": {"x": from.0, "y": from.1}, "to": {"x": to.0, "y": to.1},
+        "button": "middle", "steps": 30, "settle_ms": 0});
+    pilot.ok("drag", pan).await;
+    let report = pilot.ok("frames", json!({"action": "stop"})).await;
+    let stdout = sampler.0.stdout.take();
+    drop(sampler);
+    let mut output = String::new();
+    std::io::Read::read_to_string(&mut stdout.unwrap(), &mut output).unwrap();
+    let clocks = clocks(&output);
+    let fault = unsteady(&report, clocks.as_ref());
+    println!(
+        "BURST {cell} {} time={} fragments={} {} warnings={}",
+        fault.map_or("steady".to_owned(), |why| format!("unsteady ({why})")),
+        report["gpu"]["time"],
+        report["gpu"]["fragments"],
+        clocks.map_or("clocks none".to_owned(), |c| c.summary()),
+        report["warnings"]
+    );
+}
+
+/// Why a burst's `report` and the `clocks` sampled during it are no full record at full clocks,
+/// or `None` when they are.
+fn unsteady(report: &Value, clocks: Option<&Clocks>) -> Option<String> {
+    let Some(clocks) = clocks else {
+        return Some("no clock sample".to_owned());
+    };
+    if clocks.p0 < clocks.samples || clocks.sm[0] < STEADY_SM_MHZ {
+        return Some("low clock".to_owned());
+    }
+    let timed = report["gpu"]["time"]["count"].as_u64().unwrap_or(0);
+    if timed < BURST_FRAMES {
+        return Some(format!("{timed} frames timed"));
+    }
+    // These two describe the CPU side; every other warning means a frame or its GPU time is lost.
+    let mut warnings = report["warnings"].as_array().into_iter().flatten();
+    let lost = warnings.find(|w| *w != "work_exceeds_budget" && *w != "unoptimised_host");
+    lost.map(Value::to_string)
+}
+
+/// The fewest frames with a GPU time in a full burst: one per step of its pan.
+const BURST_FRAMES: u64 = 30;
+
+/// The dev GPU's full SM clock in MHz.
+const STEADY_SM_MHZ: u32 = 2730;
+
 /// The clock states nvidia-smi sampled during one run: sample count, P0 count, and the
 /// min/median/max SM and memory clocks in MHz.
 #[derive(Debug, PartialEq)]
@@ -394,6 +516,55 @@ fn clocks_needs_the_median_sm_clock_at_the_threshold() {
 fn clocks_cannot_judge_without_samples() {
     assert_eq!(clocks(""), None);
     assert_eq!(clocks("[N/A], [N/A], [N/A]\n"), None);
+}
+
+/// A burst's report with `frames` GPU times and `warnings`.
+fn burst_report(frames: u32, warnings: &[&str]) -> Value {
+    json!({"gpu": {"time": {"count": frames, "p95_ms": 6.0}}, "warnings": warnings})
+}
+
+#[test]
+fn a_full_burst_at_full_clocks_is_steady() {
+    let clocks = sampled(4, STEADY_SM_MHZ);
+    for warnings in [&[][..], &["unoptimised_host", "work_exceeds_budget"]] {
+        assert_eq!(unsteady(&burst_report(30, warnings), Some(&clocks)), None);
+    }
+}
+
+#[test]
+fn a_burst_without_full_clocks_is_unsteady() {
+    let report = burst_report(30, &[]);
+    for clocks in [
+        None,
+        Some(sampled(3, STEADY_SM_MHZ)),
+        Some(sampled(4, STEADY_SM_MHZ - 1)),
+    ] {
+        assert!(unsteady(&report, clocks.as_ref()).is_some(), "{clocks:?}");
+    }
+}
+
+#[test]
+fn a_burst_with_missing_frames_or_gpu_times_is_unsteady() {
+    let clocks = sampled(4, STEADY_SM_MHZ);
+    let mut reports = vec![
+        burst_report(29, &[]),
+        json!({"warnings": []}),
+        json!({"gpu": {"fragments": {"count": 33}}, "warnings": []}),
+    ];
+    reports.extend(
+        [
+            "gpu_stats_off",
+            "gpu_stats_unsupported",
+            "gpu_stats_misaligned",
+            "gpu_stats_failed",
+            "truncated",
+            "readback_in_work",
+        ]
+        .map(|w| burst_report(33, &["work_exceeds_budget", w])),
+    );
+    for report in reports {
+        assert!(unsteady(&report, Some(&clocks)).is_some(), "{report}");
+    }
 }
 
 /// Samples at the given P0 share and median SM clock, for the counting tests.

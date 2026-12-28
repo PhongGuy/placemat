@@ -32,6 +32,7 @@ use placemat_core::scene::{Camera, Draft, Framing, SETTLE, Scene, Settle, TextMe
 use crate::viewer::clipboard::{
     Pastes, READ_ONLY, copy_notice, duplicate_step, paste_notice, paste_offset,
 };
+use crate::viewer::cuts::CutStore;
 use crate::viewer::element::{BoardElement, appearance};
 use crate::viewer::fills::FillStore;
 use crate::viewer::findings::{Findings, reveal_camera};
@@ -134,6 +135,8 @@ pub(crate) struct ViewState {
     pub(crate) prices: RefCell<PriceCache>,
     /// The fill lines the scene leaves out, borrowed by the canvas while it plans.
     pub(crate) fills: RefCell<FillStore>,
+    /// The last frame's cut fills, borrowed by the canvas from its plan until all is built.
+    pub(crate) cuts: RefCell<CutStore>,
     /// Each set painted last frame as an outline under the same key, borrowed while it paints.
     pub(crate) outlines: RefCell<OutlineCache>,
 }

@@ -440,3 +440,142 @@ fn a_file_exactly_at_the_size_cap_saves() {
     );
     assert_eq!(names(dir.path()), ["x.board"]);
 }
+
+/// Where a save refused as moved would have landed, and what was seen there.
+#[cfg(unix)]
+fn moved_and_seen(r: Result<Saved, SaveError>) -> (PathBuf, Option<DiskStamp>) {
+    match r {
+        Err(SaveError::Moved { now, seen }) => (now, seen.map(|s| *s)),
+        other => panic!("not refused as moved: {other:?}"),
+    }
+}
+
+#[cfg(unix)]
+fn set_mode(path: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt as _;
+    fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_confirmed_move_writes_the_new_file_while_it_is_as_seen() {
+    let (_dir, one, two, link) = linked();
+    let (_, stamp) = read_file_stamped(&link).unwrap();
+    repoint(&link, &two);
+    let (now, found) = moved_and_seen(save_expecting(&link, &board(50), seen(&stamp)));
+    assert_eq!(now, two);
+    let found = found.unwrap();
+    assert_eq!(found.target(), two);
+    save_expecting(&link, &board(50), seen(&found)).unwrap();
+    assert_eq!(
+        fs::read_to_string(&two).unwrap(),
+        write(&board(50)).unwrap()
+    );
+    assert_eq!(fs::read_to_string(&one).unwrap(), write(&board(0)).unwrap());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_change_to_the_new_file_after_the_move_was_seen_is_refused() {
+    let (_dir, _one, two, link) = linked();
+    let (_, stamp) = read_file_stamped(&link).unwrap();
+    repoint(&link, &two);
+    let (_, found) = moved_and_seen(save_expecting(&link, &board(50), seen(&stamp)));
+    let outside = write(&board(1)).unwrap();
+    fs::write(&two, &outside).unwrap();
+    refused(save_expecting(&link, &board(50), seen(&found.unwrap())));
+    assert_eq!(fs::read_to_string(&two).unwrap(), outside);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_second_move_is_refused_with_a_stamp_of_the_third_file() {
+    let (_dir, one, two, link) = linked();
+    let three = one.with_file_name("three.board");
+    save(&three, &board(1)).unwrap();
+    let (_, stamp) = read_file_stamped(&link).unwrap();
+    repoint(&link, &two);
+    let (_, found) = moved_and_seen(save_expecting(&link, &board(50), seen(&stamp)));
+    repoint(&link, &three);
+    let again = save_expecting(&link, &board(50), seen(&found.unwrap()));
+    let (now, found) = moved_and_seen(again);
+    assert_eq!(now, three);
+    assert_eq!(check(&three, &found.unwrap()).unwrap(), DiskCheck::Same);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_move_to_a_missing_file_writes_it_only_while_it_is_missing() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, stamp, _) = gone_and_folder_moved(dir.path());
+    let (now, found) = moved_and_seen(save_expecting(&path, &board(50), seen(&stamp)));
+    assert_eq!(found, None, "there was nothing to see");
+    let outside = write(&board(700)).unwrap();
+    fs::write(&now, &outside).unwrap();
+    refused(save_expecting(&path, &board(50), unseen(&now)));
+    assert_eq!(fs::read_to_string(&now).unwrap(), outside);
+    fs::remove_file(&now).unwrap();
+    save_expecting(&path, &board(50), unseen(&now)).unwrap();
+    assert_eq!(
+        fs::read_to_string(&now).unwrap(),
+        write(&board(50)).unwrap()
+    );
+}
+
+// The tests below use chmod, which root defeats.
+#[cfg(unix)]
+#[test]
+fn a_move_to_an_unreadable_file_is_unchecked_before_it_is_written() {
+    let (_dir, _one, two, link) = linked();
+    let (_, stamp) = read_file_stamped(&link).unwrap();
+    repoint(&link, &two);
+    set_mode(&two, 0o000);
+    let (now, found) = moved_and_seen(save_expecting(&link, &board(50), seen(&stamp)));
+    assert_eq!((now, found), (two.clone(), None));
+    let got = save_expecting(&link, &board(50), unseen(&two));
+    assert!(matches!(got, Err(SaveError::Unchecked(_))), "{got:?}");
+    let mut accepted = unseen(&two);
+    accepted.unread_ok = true;
+    save_expecting(&link, &board(50), accepted).unwrap();
+    set_mode(&two, 0o600);
+    assert_eq!(
+        fs::read_to_string(&two).unwrap(),
+        write(&board(50)).unwrap()
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn an_accepted_unreadable_file_is_written_while_it_stays_unreadable() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("x.board");
+    let stamp = save(&path, &board(0)).unwrap().disk;
+    let mut accepted = seen(&stamp);
+    accepted.unread_ok = true;
+    set_mode(&path, 0o000);
+    save_expecting(&path, &board(50), accepted).unwrap();
+    set_mode(&path, 0o600);
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        write(&board(50)).unwrap()
+    );
+}
+
+#[test]
+fn an_accepted_file_that_can_be_read_again_is_compared() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("x.board");
+    let stamp = save(&path, &board(0)).unwrap().disk;
+    let mut accepted = seen(&stamp);
+    accepted.unread_ok = true;
+    let outside = write(&board(700)).unwrap();
+    fs::write(&path, &outside).unwrap();
+    refused(save_expecting(&path, &board(50), accepted));
+    assert_eq!(fs::read_to_string(&path).unwrap(), outside);
+    fs::write(&path, write(&board(0)).unwrap()).unwrap();
+    save_expecting(&path, &board(50), accepted).unwrap();
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        write(&board(50)).unwrap()
+    );
+}

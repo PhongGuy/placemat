@@ -42,6 +42,9 @@ pub enum SaveError {
     Moved {
         /// The resolved file the path leads to now.
         now: PathBuf,
+        /// What `now` held when the save was refused; None when it was missing or unreadable.
+        /// Boxed for the same reason as in [`SaveError::Changed`].
+        seen: Option<Box<DiskStamp>>,
     },
     /// [`save_expecting`] could not read the file to compare it. Nothing was written.
     #[error("cannot check the file for outside changes: {0}")]
@@ -56,12 +59,19 @@ pub struct Expect<'a> {
     pub target: &'a Path,
     /// What was last seen in `target`; None when no content was seen there.
     pub stamp: Option<&'a DiskStamp>,
+    /// The user accepted that `target` cannot be read: write it if it still cannot be. A file
+    /// that can be read is compared as always. [`Expect::new`] sets false; callers set the field.
+    pub unread_ok: bool,
 }
 
 impl<'a> Expect<'a> {
     /// Expects the path to lead to `target`, holding what `stamp` was taken of.
     pub fn new(target: &'a Path, stamp: Option<&'a DiskStamp>) -> Self {
-        Self { target, stamp }
+        Self {
+            target,
+            stamp,
+            unread_ok: false,
+        }
     }
 }
 
@@ -112,9 +122,10 @@ pub fn save(path: &Path, board: &Board) -> Result<Saved, SaveError> {
 /// Writes `board` to `path` as [`save`] does, but only where and over what `expect` names, checked
 /// immediately before the rename. A path that leads elsewhere is [`SaveError::Moved`]; content
 /// other than the stamped bytes, or any content when no stamp is given, is
-/// [`SaveError::Changed`]; a file that cannot be read is [`SaveError::Unchecked`]. A file that is
-/// gone is written again. A path that cannot be resolved fails as it does for [`save`]. In every
-/// refusal nothing is written and no temp file is left.
+/// [`SaveError::Changed`]; a file that cannot be read is [`SaveError::Unchecked`] unless
+/// [`Expect::unread_ok`] accepts it. A file that is gone is written again. A path that cannot be
+/// resolved fails as it does for [`save`]. In every refusal nothing is written and no temp file
+/// is left.
 pub fn save_expecting(path: &Path, board: &Board, expect: Expect<'_>) -> Result<Saved, SaveError> {
     // Refuse a read-only or oversized board before any file work.
     let text = write(board)?;
@@ -135,7 +146,19 @@ fn leads_to(path: &Path, target: &Path) -> Result<(), SaveError> {
     if now == target {
         Ok(())
     } else {
-        Err(SaveError::Moved { now })
+        Err(moved(path, now))
+    }
+}
+
+/// The refusal for a path that now leads to `now`, with a stamp of what it holds if it can be
+/// read. The stamp resolves the path itself, so its own target is the one that was seen.
+fn moved(path: &Path, now: PathBuf) -> SaveError {
+    match DiskStamp::of(path) {
+        Ok(Some(seen)) => SaveError::Moved {
+            now: seen.target().to_path_buf(),
+            seen: Some(Box::new(seen)),
+        },
+        Ok(None) | Err(_) => SaveError::Moved { now, seen: None },
     }
 }
 
@@ -152,8 +175,10 @@ fn still_expected(path: &Path, expect: Expect<'_>) -> Result<(), SaveError> {
         Ok(DiskCheck::Same | DiskCheck::Touched(_) | DiskCheck::Missing) => Ok(()),
         Ok(DiskCheck::Changed(now)) if now.target() != expect.target => Err(SaveError::Moved {
             now: now.target().to_path_buf(),
+            seen: Some(Box::new(now)),
         }),
         Ok(DiskCheck::Changed(now)) => Err(SaveError::Changed(Box::new(now))),
+        Err(_) if expect.unread_ok => Ok(()),
         Err(e) => Err(SaveError::Unchecked(e)),
     }
 }
@@ -340,10 +365,18 @@ mod tests {
 
     thread_local! {
         static FAIL_AT: Cell<Option<Step>> = const { Cell::new(None) };
+        /// What another program does once this thread's temp file holds the new text.
+        static MEANWHILE: Cell<Option<Box<dyn FnOnce()>>> = const { Cell::new(None) };
     }
 
-    /// Fails `step` when this thread's test asked for it, so the cleanup path runs for real.
+    /// Runs what the test planned for the moment after the write, then fails `step` when it
+    /// asked for that, so the refusal and cleanup paths run for real.
     pub(super) fn fault(step: Step) -> std::io::Result<()> {
+        if step == Step::Write
+            && let Some(act) = MEANWHILE.take()
+        {
+            act();
+        }
         if FAIL_AT.get() == Some(step) {
             return Err(std::io::Error::other("injected failure"));
         }
@@ -406,6 +439,86 @@ mod tests {
         assert!(matches!(r, Err(SaveError::Changed(_))), "{r:?}");
         let r = guarded_with_fault(Step::Rename, false);
         assert!(matches!(r, Err(SaveError::Io(_))), "{r:?}");
+    }
+
+    #[test]
+    fn a_change_made_while_the_save_runs_is_refused_and_stays() {
+        let outside = "placemat-board version=1\n// outside\n";
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("x.board");
+        let stamp = save(&path, &Board::new()).unwrap().disk;
+        let other = path.clone();
+        MEANWHILE.set(Some(Box::new(move || fs::write(other, outside).unwrap())));
+        let r = save_expecting(&path, &one_box(), seen(&stamp));
+        assert!(matches!(r, Err(SaveError::Changed(_))), "{r:?}");
+        assert_eq!(fs::read_to_string(&path).unwrap(), outside);
+        assert_eq!(names(dir.path()), ["x.board"], "no temp file is left");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_moved_while_the_save_runs_is_refused_with_what_it_leads_to() {
+        // Also for a file nobody saw and one accepted as unreadable: the target always counts.
+        for lenient in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let root = fs::canonicalize(dir.path()).unwrap();
+            let (one, two) = (root.join("one.board"), root.join("two.board"));
+            let link = root.join("link.board");
+            save(&two, &Board::new()).unwrap();
+            let stamp = save(&one, &Board::new()).unwrap().disk;
+            std::os::unix::fs::symlink(&one, &link).unwrap();
+            let (to, at) = (two.clone(), link.clone());
+            MEANWHILE.set(Some(Box::new(move || {
+                fs::remove_file(&at).unwrap();
+                std::os::unix::fs::symlink(&to, &at).unwrap();
+            })));
+            let mut expect = Expect::new(&one, (!lenient).then_some(&stamp));
+            expect.unread_ok = lenient;
+            let r = save_expecting(&link, &one_box(), expect);
+            let Err(SaveError::Moved {
+                now,
+                seen: Some(found),
+            }) = &r
+            else {
+                panic!("lenient {lenient}: {r:?}");
+            };
+            assert_eq!(*now, two);
+            assert_eq!(found.target(), two);
+            let empty = write(&Board::new()).unwrap();
+            assert_eq!(fs::read_to_string(&one).unwrap(), empty);
+            assert_eq!(fs::read_to_string(&two).unwrap(), empty);
+            assert_eq!(names(&root), ["link.board", "one.board", "two.board"]);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_link_moved_while_the_save_runs_is_refused_though_the_new_folder_is_empty() {
+        // The board is missing in the new folder, which alone would be fine to write.
+        let dir = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(dir.path()).unwrap();
+        let (old, new, link) = (root.join("old"), root.join("new"), root.join("boards"));
+        fs::create_dir(&old).unwrap();
+        fs::create_dir(&new).unwrap();
+        std::os::unix::fs::symlink(&old, &link).unwrap();
+        let path = link.join("x.board");
+        let stamp = save(&path, &Board::new()).unwrap().disk;
+        let (to, at) = (new.clone(), link.clone());
+        MEANWHILE.set(Some(Box::new(move || {
+            fs::remove_file(&at).unwrap();
+            std::os::unix::fs::symlink(&to, &at).unwrap();
+        })));
+        let r = save_expecting(&path, &one_box(), seen(&stamp));
+        assert!(
+            matches!(&r, Err(SaveError::Moved { now, seen: None }) if *now == new.join("x.board")),
+            "{r:?}"
+        );
+        assert!(names(&new).is_empty(), "nothing in the new folder");
+        assert_eq!(names(&old), ["x.board"], "no temp file is left");
+        assert_eq!(
+            fs::read_to_string(old.join("x.board")).unwrap(),
+            write(&Board::new()).unwrap()
+        );
     }
 
     #[test]

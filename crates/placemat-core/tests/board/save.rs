@@ -85,6 +85,20 @@ fn saving_keeps_the_file_mode() {
 
 #[cfg(unix)]
 #[test]
+fn a_new_file_gets_the_mode_any_new_file_gets() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let mode = |name: &str| {
+        let meta = fs::metadata(dir.path().join(name)).unwrap();
+        meta.permissions().mode() & 0o7777
+    };
+    fs::write(dir.path().join("plain"), b"").unwrap();
+    save(&dir.path().join("new.board"), &board()).unwrap();
+    assert_eq!(mode("new.board"), mode("plain"));
+}
+
+#[cfg(unix)]
+#[test]
 fn a_failed_save_leaves_the_original_and_no_temp_file() {
     use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();

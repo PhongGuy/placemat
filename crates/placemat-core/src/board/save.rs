@@ -248,7 +248,9 @@ fn place(
     // A new file keeps the permissions it is created with; an existing one passes on its own.
     let permissions = folder.permissions(name)?;
     let temp = temp_name(name);
-    let file = folder.create(&temp)?;
+    // A replacement stays private until `fill` gives it the file's own mode, so nobody reads the
+    // new text who could not read the old.
+    let file = folder.create(&temp, permissions.is_some())?;
     // The rename keeps the temp's inode and mtime, so its metadata already stamps the target.
     let placed = fill(file, bytes, permissions)
         .map_err(SaveError::from)
@@ -313,6 +315,8 @@ mod tests {
     use std::cell::Cell;
     use std::fs;
     use std::path::Path;
+    #[cfg(unix)]
+    use std::rc::Rc;
 
     #[cfg(unix)]
     use super::save_bytes_exact;
@@ -619,6 +623,32 @@ mod tests {
                 fs::read_to_string(folder.join("x.board")).unwrap(),
                 write(&Board::new()).unwrap()
             );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_replacement_is_private_until_it_has_the_files_own_mode() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        for own in [0o600, 0o644] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("x.board");
+            fs::write(&path, "placemat-board version=1\n").unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(own)).unwrap();
+            let (folder, filled) = (dir.path().to_path_buf(), Rc::new(Cell::new(0)));
+            let found = Rc::clone(&filled);
+            MEANWHILE.set(Some(Box::new(move || {
+                let temp = names(&folder).into_iter().find(|n| n != "x.board").unwrap();
+                found.set(mode(&folder.join(temp)));
+            })));
+            save(&path, &one_box()).unwrap();
+            assert_eq!(
+                filled.get(),
+                0o600,
+                "the filled temp file of a {own:o} file"
+            );
+            assert_eq!(mode(&path), own, "the mode is kept");
         }
     }
 }

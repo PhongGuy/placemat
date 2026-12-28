@@ -42,14 +42,16 @@ impl Folder {
         }
     }
 
-    /// Creates the file `temp`, which must not exist.
-    pub(super) fn create(&self, temp: &str) -> io::Result<File> {
+    /// Creates the file `temp`, which must not exist. With `private` it starts readable by its
+    /// owner alone; outside Unix that is ignored.
+    pub(super) fn create(&self, temp: &str, private: bool) -> io::Result<File> {
         #[cfg(unix)]
         {
-            handle::create(&self.handle, temp)
+            handle::create(&self.handle, temp, private)
         }
         #[cfg(not(unix))]
         {
+            let _ = private;
             paths::create(&self.path, temp)
         }
     }
@@ -158,8 +160,9 @@ mod handle {
         Ok(Some(fs::Permissions::from_mode(mode)))
     }
 
-    pub(super) fn create(folder: &OwnedFd, temp: &str) -> io::Result<File> {
-        open_at(folder, temp, CREATE, Mode::from_raw_mode(0o666)).map(File::from)
+    pub(super) fn create(folder: &OwnedFd, temp: &str, private: bool) -> io::Result<File> {
+        let mode = Mode::from_raw_mode(if private { 0o600 } else { 0o666 });
+        open_at(folder, temp, CREATE, mode).map(File::from)
     }
 
     pub(super) fn replace(

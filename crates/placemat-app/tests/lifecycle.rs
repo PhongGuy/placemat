@@ -1,12 +1,13 @@
 //! The pure parts of the file lifecycle: the title, the extension, the decisions and the texts.
 
 use placemat_app::lifecycle::{
-    Landing, Reaction, SavePrompt, SaveStep, UNCONFIRMED_TEXT, before_save, before_unchecked_save,
-    decide, over_cap_text, reload_landing, save_error_text, save_prompt, save_warning_text, title,
-    with_board_extension,
+    Expected, Landing, Reaction, ReloadAnswer, SaveQuestion, Stamps, UNCONFIRMED_TEXT, decide,
+    over_cap_text, refusal_question, reload_answer, reload_landing, save_error_text,
+    save_warning_text, title, unchosen_question, with_board_extension,
 };
 use placemat_core::board::{Board, DiskCheck, DiskStamp, SaveError, WriteError, save};
 use std::io::{Error, ErrorKind};
+use std::path::{Path, PathBuf};
 
 #[test]
 fn the_title_names_the_board_and_marks_unsaved_changes() {
@@ -51,6 +52,27 @@ fn stamp(name: &str) -> (tempfile::TempDir, DiskStamp) {
     let dir = tempfile::tempdir().unwrap();
     let disk = save(&dir.path().join(name), &Board::new()).unwrap().disk;
     (dir, disk)
+}
+
+#[test]
+fn looking_at_a_file_leaves_what_a_save_expects_alone() {
+    let (_d, first) = stamp("a.board");
+    let (_e, second) = stamp("a.board");
+    let mut stamps = Stamps::new(first.clone());
+    assert_eq!((&stamps.seen, &stamps.accepted), (&first, &first));
+    stamps.see(second.clone());
+    assert_eq!((&stamps.seen, &stamps.accepted), (&second, &first));
+}
+
+#[test]
+fn accepting_a_file_moves_both_stamps() {
+    let (_d, first) = stamp("a.board");
+    let (_e, second) = stamp("a.board");
+    let (_f, third) = stamp("a.board");
+    let mut stamps = Stamps::new(first);
+    stamps.see(second);
+    stamps.accept(third.clone());
+    assert_eq!((&stamps.seen, &stamps.accepted), (&third, &third));
 }
 
 #[test]
@@ -135,39 +157,15 @@ fn a_reload_lands_only_on_an_idle_clean_board_and_keeps_it_when_the_read_fails()
 }
 
 #[test]
-fn a_save_asks_when_the_link_moved_or_the_file_changed() {
-    let (_d, s) = stamp("s.board");
-    let here = std::path::Path::new("/r/a.board");
-    let there = std::path::Path::new("/elsewhere/a.board");
-    assert_eq!(
-        before_save(here, there, &DiskCheck::Same),
-        SaveStep::AskRetarget
-    );
-    assert_eq!(
-        before_save(here, there, &DiskCheck::Changed(s.clone())),
-        SaveStep::AskRetarget
-    );
-    assert_eq!(
-        before_save(here, here, &DiskCheck::Changed(s.clone())),
-        SaveStep::AskOverwrite
-    );
-    assert_eq!(before_save(here, here, &DiskCheck::Same), SaveStep::Write);
-    assert_eq!(
-        before_save(here, here, &DiskCheck::Touched(s)),
-        SaveStep::Write
-    );
-    assert_eq!(
-        before_save(here, here, &DiskCheck::Missing),
-        SaveStep::Write
-    );
-}
-
-#[test]
-fn a_file_that_could_not_be_compared_is_never_written_without_asking() {
-    let here = std::path::Path::new("/r/a.board");
-    let there = std::path::Path::new("/elsewhere/a.board");
-    assert_eq!(before_unchecked_save(here, here), SaveStep::AskUnchecked);
-    assert_eq!(before_unchecked_save(here, there), SaveStep::AskRetarget);
+fn only_the_keep_button_accepts_a_changed_file() {
+    for (pressed, want) in [
+        (Some(0), ReloadAnswer::Reload),
+        (Some(1), ReloadAnswer::Keep),
+        (Some(2), ReloadAnswer::Unanswered),
+        (None, ReloadAnswer::Unanswered),
+    ] {
+        assert_eq!(reload_answer(pressed), want, "pressed {pressed:?}");
+    }
 }
 
 #[test]
@@ -215,67 +213,140 @@ fn an_over_cap_save_warns_alone_or_with_the_unconfirmed_line() {
     assert_eq!(lines, [over.as_str(), UNCONFIRMED_TEXT], "{both}");
 }
 
-fn parts(p: &SavePrompt) -> (&str, &str, &str) {
-    (p.message.as_str(), p.detail.as_str(), p.confirm)
+fn said(q: &SaveQuestion) -> (&str, &str, &str) {
+    (q.message.as_str(), q.detail.as_str(), q.confirm)
+}
+
+/// Expects `target` with no content seen there.
+fn unseen(target: &str) -> Expected {
+    Expected::new(PathBuf::from(target), None)
 }
 
 #[test]
-fn a_write_asks_nothing() {
-    let now = std::path::Path::new("/r/a.board");
-    assert_eq!(save_prompt(SaveStep::Write, "a.board", now), None);
-}
-
-#[test]
-fn the_moved_link_and_changed_file_prompts_keep_their_words() {
-    let now = std::path::Path::new("/elsewhere/a.board");
-    let retarget = save_prompt(SaveStep::AskRetarget, "a.board", now).unwrap();
+fn a_changed_file_asks_to_overwrite_exactly_what_was_found() {
+    let (_d, known) = stamp("a.board");
+    let (_e, found) = stamp("a.board");
+    let mut tried = Expected::seen(known);
+    tried.unread_ok = true;
+    let e = SaveError::Changed(Box::new(found.clone()));
+    let q = refusal_question("a.board", &tried, &e).unwrap();
     assert_eq!(
-        parts(&retarget),
-        (
-            "Save to /elsewhere/a.board?",
-            "a.board now points to a different file.",
-            "Save"
-        )
-    );
-    let overwrite = save_prompt(SaveStep::AskOverwrite, "a.board", now).unwrap();
-    assert_eq!(
-        parts(&overwrite),
+        said(&q),
         (
             "a.board changed on disk since you opened it.",
             "Saving replaces those changes.",
             "Overwrite"
         )
     );
+    assert_eq!(q.retry.target, found.target());
+    assert_eq!(q.retry.stamp, Some(found));
+    assert!(!q.retry.unread_ok, "Save Anyway was about the older file");
 }
 
 #[test]
-fn an_unchecked_file_is_asked_about_in_its_own_words() {
-    let now = std::path::Path::new("/r/a.board");
-    let unchecked = save_prompt(SaveStep::AskUnchecked, "a.board", now).unwrap();
-    assert_eq!(
-        parts(&unchecked),
-        (
-            "a.board could not be checked for outside changes.",
-            "Saving anyway replaces the file with this board.",
-            "Save Anyway"
-        )
-    );
+fn a_moved_link_asks_about_the_new_file_and_expects_what_was_seen_there() {
+    let (_d, known) = stamp("a.board");
+    let (_e, there) = stamp("a.board");
+    let mut tried = Expected::seen(known);
+    tried.unread_ok = true;
+    for seen in [Some(there), None] {
+        let now = PathBuf::from("/elsewhere/a.board");
+        let e = SaveError::Moved {
+            now: now.clone(),
+            seen: seen.clone().map(Box::new),
+        };
+        let q = refusal_question("a.board", &tried, &e).unwrap();
+        assert_eq!(
+            said(&q),
+            (
+                "Save to /elsewhere/a.board?",
+                "a.board now points to a different file.",
+                "Save"
+            )
+        );
+        assert_eq!(q.retry.target, now);
+        assert_eq!(q.retry.stamp, seen);
+        assert!(!q.retry.unread_ok, "Save Anyway was about the older file");
+    }
 }
 
 #[test]
-fn a_hidden_character_in_a_prompt_is_shown_as_a_tag() {
-    let now = std::path::Path::new("/r/a\u{202e}.board");
-    let unchecked = save_prompt(SaveStep::AskUnchecked, "a\u{202e}.board", now).unwrap();
+fn an_unchecked_file_asks_to_save_anyway_and_still_expects_what_was_known() {
+    let (_d, known) = stamp("a.board");
+    let e = SaveError::Unchecked(Error::from(ErrorKind::PermissionDenied));
+    for tried in [Expected::seen(known), unseen("/r/a.board")] {
+        let q = refusal_question("a.board", &tried, &e).unwrap();
+        assert_eq!(
+            said(&q),
+            (
+                "a.board could not be checked for outside changes.",
+                "Saving anyway replaces the file with this board.",
+                "Save Anyway"
+            )
+        );
+        let mut accepted = tried;
+        accepted.unread_ok = true;
+        assert_eq!(q.retry, accepted);
+    }
+}
+
+#[test]
+fn a_failure_is_not_a_question() {
+    let tried = unseen("/r/a.board");
+    for e in [
+        failed(ErrorKind::PermissionDenied),
+        failed(ErrorKind::NotFound),
+        SaveError::NotAFile,
+        SaveError::Withdrawn,
+        SaveError::Write(WriteError::ReadOnly { found: 99 }),
+    ] {
+        assert_eq!(refusal_question("a.board", &tried, &e), None, "{e:?}");
+    }
+}
+
+#[test]
+fn a_stamp_of_a_file_nobody_chose_is_asked_about_and_stays_expected() {
+    let (_d, s) = stamp("b.board");
+    assert_eq!(unchosen_question("a.board", s.target(), &s), None);
+    let q = unchosen_question("a.board", Path::new("/r/a.board"), &s).unwrap();
+    assert_eq!(q.message, format!("Save to {}?", s.target().display()));
+    assert_eq!(q.detail, "a.board now points to a different file.");
+    assert_eq!(q.confirm, "Save");
+    assert_eq!(q.retry, Expected::seen(s));
+}
+
+#[test]
+fn a_hidden_character_in_a_question_is_shown_as_a_tag() {
+    let tried = unseen("/r/a.board");
+    let e = SaveError::Moved {
+        now: PathBuf::from("/r/a\u{202e}.board"),
+        seen: None,
+    };
+    let q = refusal_question("a\u{202e}.board", &tried, &e).unwrap();
+    assert_eq!(q.message, "Save to /r/a<U+202E>.board?");
+    assert_eq!(q.detail, "a<U+202E>.board now points to a different file.");
+    let e = SaveError::Unchecked(Error::from(ErrorKind::PermissionDenied));
+    let q = refusal_question("a\u{202e}.board", &tried, &e).unwrap();
     assert_eq!(
-        unchecked.message,
+        q.message,
         "a<U+202E>.board could not be checked for outside changes."
     );
-    let retarget = save_prompt(SaveStep::AskRetarget, "a\u{202e}.board", now).unwrap();
-    assert_eq!(retarget.message, "Save to /r/a<U+202E>.board?");
-    assert_eq!(
-        retarget.detail,
-        "a<U+202E>.board now points to a different file."
-    );
+}
+
+#[test]
+fn an_expectation_reaches_the_core_as_it_is() {
+    let (_d, s) = stamp("a.board");
+    let expected = Expected::seen(s.clone());
+    let expect = expected.as_expect();
+    assert_eq!(expect.target, s.target());
+    assert_eq!(expect.stamp, Some(&s));
+    assert!(!expect.unread_ok);
+    let mut accepted = unseen("/r/a.board");
+    accepted.unread_ok = true;
+    let expect = accepted.as_expect();
+    assert_eq!(expect.target, Path::new("/r/a.board"));
+    assert_eq!(expect.stamp, None);
+    assert!(expect.unread_ok);
 }
 
 fn failed(kind: ErrorKind) -> SaveError {

@@ -777,6 +777,217 @@ async fn a_file_that_cannot_be_checked_is_asked_about_and_saved_anyway() {
     assert_eq!(saved.len(), 1, "Save Anyway wrote the edit");
 }
 
+/// Waits up to 10 s for the app to ask `want`. An answered prompt is gone at once, so the same
+/// words read again are a new prompt.
+async fn asks(pilot: &Pilot, want: &str) {
+    let mut last = Value::Null;
+    for _ in 0..40 {
+        last = pilot.ok("dialog", json!({})).await;
+        if last["dialog"]["message"] == json!(want) {
+            return;
+        }
+        pilot.ok("wait", json!({"ms": 250})).await;
+    }
+    panic!("the app never asked {want:?}, last: {last}");
+}
+
+fn shape_count(path: &Path) -> usize {
+    load(&std::fs::read(path).unwrap()).unwrap().board.len()
+}
+
+const CHANGED: &str = "a.board changed on disk since you opened it.";
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_made_while_overwrite_is_open_is_asked_about_again() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let a = dir.path().join("a.board");
+    std::fs::write(&a, shapes(&["a", "b"])).unwrap();
+    let pilot = launched_on(&a).await;
+    dirty(&pilot).await;
+    title_is(&pilot, "*a.board - Placemat").await;
+    pilot.ok("key", json!({"keys": "ctrl-n"})).await;
+    asks(&pilot, "Save changes to a.board?").await;
+    write_outside(&a, &shapes(&["c"]));
+    pilot.ok("dialog", json!({"button": "Save"})).await;
+    asks(&pilot, CHANGED).await;
+    let tree = pilot.ok("tree", json!({})).await;
+    assert!(
+        find_node(&tree, "board-save-error").is_none(),
+        "a question is not a failure: {tree}"
+    );
+    let second = shapes(&["d", "e", "f"]);
+    write_outside(&a, &second);
+    pilot.ok("dialog", json!({"button": "Overwrite"})).await;
+    asks(&pilot, CHANGED).await;
+    assert_eq!(std::fs::read_to_string(&a).unwrap(), second);
+    pilot.ok("dialog", json!({"button": "Overwrite"})).await;
+    title_is(&pilot, "Untitled - Placemat").await;
+    assert_eq!(shape_count(&a), 1, "the edit was saved before New ran");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cancel_at_a_second_overwrite_prompt_keeps_the_window_and_the_file() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let a = dir.path().join("a.board");
+    std::fs::write(&a, shapes(&["a", "b"])).unwrap();
+    let pilot = launched_on(&a).await;
+    dirty(&pilot).await;
+    title_is(&pilot, "*a.board - Placemat").await;
+    let refused = pilot.ok("close", json!({"mode": "window"})).await;
+    assert_eq!(refused["closed"], json!(false), "{refused}");
+    asks(&pilot, "Save changes to a.board?").await;
+    write_outside(&a, &shapes(&["c"]));
+    pilot.ok("dialog", json!({"button": "Save"})).await;
+    asks(&pilot, CHANGED).await;
+    let second = shapes(&["d", "e", "f"]);
+    write_outside(&a, &second);
+    pilot.ok("dialog", json!({"button": "Overwrite"})).await;
+    asks(&pilot, CHANGED).await;
+    pilot.ok("dialog", json!({"button": "Cancel"})).await;
+    // The poll asking about the change shows the window, its board and its file are all still
+    // there, and still unsaved.
+    asks(&pilot, "a.board changed on disk.").await;
+    assert_eq!(std::fs::read_to_string(&a).unwrap(), second);
+    pilot.ok("dialog", json!({"button": "Reload"})).await;
+    pilot
+        .ok(
+            "wait",
+            json!({"target": {"id": ["shape-d"]}, "timeout_ms": 8000}),
+        )
+        .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_save_after_a_failed_reload_asks_before_replacing_the_file() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let a = dir.path().join("a.board");
+    std::fs::write(&a, shapes(&["a"])).unwrap();
+    let pilot = launched_on(&a).await;
+    let conflicted = "<<<<<<< HEAD\nnot a board\n";
+    write_outside(&a, conflicted);
+    pilot
+        .ok(
+            "wait",
+            json!({"target": {"id": ["board-reload-error"]}, "timeout_ms": 8000}),
+        )
+        .await;
+    pilot.ok("key", json!({"keys": "ctrl-s"})).await;
+    asks(&pilot, CHANGED).await;
+    assert_eq!(std::fs::read_to_string(&a).unwrap(), conflicted);
+    pilot.ok("dialog", json!({"button": "Cancel"})).await;
+    pilot.ok("key", json!({"keys": "ctrl-s"})).await;
+    asks(&pilot, CHANGED).await;
+    assert_eq!(std::fs::read_to_string(&a).unwrap(), conflicted);
+    pilot.ok("dialog", json!({"button": "Overwrite"})).await;
+    title_is(&pilot, "a.board - Placemat").await;
+    assert_eq!(std::fs::read_to_string(&a).unwrap(), shapes(&["a"]));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_save_after_keeping_my_changes_does_not_ask_again() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let a = dir.path().join("a.board");
+    std::fs::write(&a, shapes(&["a", "b"])).unwrap();
+    let pilot = launched_on(&a).await;
+    dirty(&pilot).await;
+    write_outside(&a, &shapes(&["c"]));
+    pilot
+        .ok(
+            "dialog",
+            json!({"button": "Keep my changes", "timeout_ms": 8000}),
+        )
+        .await;
+    title_is(&pilot, "*a.board - Placemat").await;
+    // The star goes only when the save landed, so no question was in the way.
+    pilot.ok("key", json!({"keys": "ctrl-s"})).await;
+    title_is(&pilot, "a.board - Placemat").await;
+    let saved = std::fs::read_to_string(&a).unwrap();
+    assert!(!saved.contains("\"c\""), "{saved}");
+}
+
+#[cfg(unix)]
+const LINK_CHANGED: &str = "link.board changed on disk since you opened it.";
+
+/// `one.board` (two shapes), `two.board` (three) and `link.board` leading to the first, as
+/// resolved paths, since prompts name the resolved file.
+#[cfg(unix)]
+fn linked_boards(dir: &Path) -> (PathBuf, PathBuf, PathBuf) {
+    let root = std::fs::canonicalize(dir).unwrap();
+    let (one, two) = (root.join("one.board"), root.join("two.board"));
+    let link = root.join("link.board");
+    std::fs::write(&one, shapes(&["a", "b"])).unwrap();
+    std::fs::write(&two, shapes(&["c", "d", "e"])).unwrap();
+    std::os::unix::fs::symlink(&one, &link).unwrap();
+    (one, two, link)
+}
+
+/// Points `link` at `to` in one step, so the poll never sees it missing.
+#[cfg(unix)]
+fn repoint(link: &Path, to: &Path) {
+    let fresh = link.with_extension("fresh");
+    std::os::unix::fs::symlink(to, &fresh).unwrap();
+    std::fs::rename(&fresh, link).unwrap();
+}
+
+// Relies on chmod binding, which root defeats.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_link_moved_while_save_anyway_is_open_is_asked_about_and_so_is_a_change_there() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::TempDir::new().unwrap();
+    let (one, two, link) = linked_boards(dir.path());
+    let pilot = launched_on(&link).await;
+    dirty(&pilot).await;
+    title_is(&pilot, "*link.board - Placemat").await;
+    std::fs::set_permissions(&one, std::fs::Permissions::from_mode(0o000)).unwrap();
+    pilot.ok("key", json!({"keys": "ctrl-s"})).await;
+    asks(
+        &pilot,
+        "link.board could not be checked for outside changes.",
+    )
+    .await;
+    repoint(&link, &two);
+    pilot.ok("dialog", json!({"button": "Save Anyway"})).await;
+    asks(&pilot, &format!("Save to {}?", two.display())).await;
+    assert_eq!(shape_count(&two), 3, "nothing is written before the answer");
+    let meanwhile = shapes(&["f", "g", "h", "i"]);
+    write_outside(&two, &meanwhile);
+    pilot.ok("dialog", json!({"button": "Save"})).await;
+    asks(&pilot, LINK_CHANGED).await;
+    assert_eq!(std::fs::read_to_string(&two).unwrap(), meanwhile);
+    pilot.ok("dialog", json!({"button": "Overwrite"})).await;
+    title_is(&pilot, "link.board - Placemat").await;
+    assert_eq!(shape_count(&two), 1);
+    std::fs::set_permissions(&one, std::fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(shape_count(&one), 2, "the old file is left alone");
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn kept_changes_ask_about_the_new_file_and_about_a_change_to_it_meanwhile() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let (one, two, link) = linked_boards(dir.path());
+    let pilot = launched_on(&link).await;
+    dirty(&pilot).await;
+    title_is(&pilot, "*link.board - Placemat").await;
+    repoint(&link, &two);
+    asks(&pilot, "link.board changed on disk.").await;
+    pilot
+        .ok("dialog", json!({"button": "Keep my changes"}))
+        .await;
+    pilot.ok("key", json!({"keys": "ctrl-s"})).await;
+    asks(&pilot, &format!("Save to {}?", two.display())).await;
+    let meanwhile = shapes(&["f", "g", "h", "i"]);
+    write_outside(&two, &meanwhile);
+    pilot.ok("dialog", json!({"button": "Save"})).await;
+    asks(&pilot, LINK_CHANGED).await;
+    assert_eq!(std::fs::read_to_string(&two).unwrap(), meanwhile);
+    pilot.ok("dialog", json!({"button": "Overwrite"})).await;
+    title_is(&pilot, "link.board - Placemat").await;
+    assert_eq!(shape_count(&two), 1);
+    assert_eq!(shape_count(&one), 2, "the old file is left alone");
+}
+
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_save_into_a_read_only_folder_says_so() {

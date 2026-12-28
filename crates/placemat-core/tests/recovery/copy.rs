@@ -42,7 +42,7 @@ fn a_copy_is_the_board_and_one_last_line_beside_a_held_lock() {
     let last = text.strip_prefix(&write(&board("one")).unwrap()).unwrap();
     assert!(
         last.starts_with(
-            r#"// placemat-recovery {"version":1,"name":"x.board","path":null,"base":null,"time":"#
+            r#"// placemat-recovery {"version":1,"name":"x.board","path":null,"target":null,"base":null,"time":"#
         ),
         "{last}"
     );

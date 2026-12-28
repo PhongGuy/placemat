@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
-use placemat_core::board::{Board, save_bytes_exact};
+use placemat_core::board::{Board, DiskStamp, save_bytes_exact};
 use placemat_core::recovery::{Found, Keeper, Origin, Status, scan};
 
 use crate::board_util::labelled;
@@ -20,6 +20,16 @@ pub fn named(name: &str) -> Origin {
     let mut origin = Origin::default();
     origin.name = Some(name.to_owned());
     origin
+}
+
+/// The origin of a board whose file `path` was last seen as `base`, the file it leads to being the
+/// one the user chose.
+pub fn from_file(path: &Path, base: &DiskStamp) -> Origin {
+    Origin::of_file(
+        path.to_path_buf(),
+        base.target().to_path_buf(),
+        base.clone(),
+    )
 }
 
 /// Every name in `folder`, sorted; empty when the folder is missing.
@@ -65,7 +75,7 @@ pub const NONCE: &str = "0123456789abcdef";
 /// A copy as Placemat writes it: `text` and a last line naming `name`, made `time` seconds in.
 pub fn copy_text(text: &str, name: &str, time: u64) -> String {
     format!(
-        "{text}// placemat-recovery {{\"version\":1,\"name\":\"{name}\",\"path\":null,\"base\":null,\"time\":{time}}}\n"
+        "{text}// placemat-recovery {{\"version\":1,\"name\":\"{name}\",\"path\":null,\"target\":null,\"base\":null,\"time\":{time}}}\n"
     )
 }
 
@@ -102,16 +112,34 @@ pub fn take_over(copy: &Path) -> std::fs::File {
     lock
 }
 
+/// The entries that are free now, newest first. Fails if the scan had to leave one alone.
+pub fn free(folder: &Path) -> Vec<Found> {
+    let scan = scan(folder).unwrap();
+    assert!(scan.unread.is_empty(), "left alone: {:?}", scan.unread);
+    scan.offers
+}
+
 /// Scans until `want` entries are free. A keeper's thread, or a child another test is just
 /// starting, may hold a lock a moment longer.
 pub fn found(folder: &Path, want: usize) -> Vec<Found> {
     let mut found = Vec::new();
     until("the entries are free", || {
         found = Vec::new();
-        found = scan(folder).unwrap();
+        found = free(folder);
         found.len() == want
     });
     found
+}
+
+/// Every file in `folder`, sorted: its name, its bytes and when it was last changed.
+#[cfg(unix)]
+pub fn state(folder: &Path) -> Vec<(String, Vec<u8>, SystemTime)> {
+    let file = |name: String| {
+        let path = folder.join(&name);
+        let changed = std::fs::metadata(&path).unwrap().modified().unwrap();
+        (name, std::fs::read(&path).unwrap(), changed)
+    };
+    names(folder).into_iter().map(file).collect()
 }
 
 /// Runs `act` with the mode of `path` set to `mode`, then puts the one before it back.

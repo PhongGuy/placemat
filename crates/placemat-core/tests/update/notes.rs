@@ -1,7 +1,9 @@
 //! `ReleaseNotes::parse` and `between`: the notes.json contract.
 
 use crate::support::{chain, notes_doc};
-use placemat_core::update::{NotesError, NotesKind, RELEASES_URL, ReleaseNotes, release_page};
+use placemat_core::update::{
+    Issue, NotesError, NotesKind, RELEASES_URL, ReleaseNotes, release_page,
+};
 use serde_json::json;
 
 fn parse(v: serde_json::Value) -> Result<ReleaseNotes, NotesError> {
@@ -218,6 +220,77 @@ fn wrong_typed_fields_and_an_empty_previous_are_invalid() {
     }
 }
 
+// Every other field of a change is judged as before, whatever its issue list holds.
+#[test]
+fn a_change_lists_the_issues_it_fixed_cleaned() {
+    let n = parse(
+        json!({"schema": 1, "releases": [{"version": "1.0.0", "groups": [
+        {"kind": "fixes", "items": [
+            {"text": "Two fixes", "pr": 7, "issues": [
+                {"text": " a\n\u{202E}b ", "issue": 4},
+                {"text": " \t", "issue": 5},
+                {"issue": 6},
+                {"text": "x".repeat(501)},
+                {"text": "last", "issue": 9, "extra": true}
+            ]},
+            {"text": "Alone", "pr": 8},
+            {"text": "Empty list", "issues": []},
+            {"text": " ", "issues": [{"text": "orphan", "issue": 10}]}
+        ]}]}]}),
+    )
+    .unwrap();
+    let items = n.releases()[0].groups()[0].items();
+    let texts: Vec<_> = items.iter().map(|i| (i.text(), i.pr())).collect();
+    assert_eq!(
+        texts,
+        [
+            ("Two fixes", Some(7)),
+            ("Alone", Some(8)),
+            ("Empty list", None)
+        ]
+    );
+    let issues: Vec<_> = items[0]
+        .issues()
+        .iter()
+        .map(|i: &Issue| (i.text().to_owned(), i.number()))
+        .collect();
+    assert_eq!(
+        issues,
+        [
+            ("a <U+202E>b".to_owned(), Some(4)),
+            ("x".repeat(500), None),
+            ("last".to_owned(), Some(9)),
+        ]
+    );
+    assert!(items[1].issues().is_empty() && items[2].issues().is_empty());
+}
+
+#[test]
+fn wrong_typed_issues_are_invalid() {
+    let doc = |issues: serde_json::Value| {
+        json!({"schema": 1, "releases": [{"version": "1.0.0", "groups": [
+            {"items": [{"text": "a", "pr": 1, "issues": issues}]}]}]})
+    };
+    assert!(parse(doc(json!([{"text": "b", "issue": 2}]))).is_ok());
+    for issues in [
+        json!(null),
+        json!({}),
+        json!("b"),
+        json!(["b"]),
+        json!([{"text": 5, "issue": 2}]),
+        json!([{"text": null, "issue": 2}]),
+        json!([{"text": "b", "issue": "2"}]),
+        json!([{"text": "b", "issue": -2}]),
+        json!([{"text": "b", "issue": 2.5}]),
+    ] {
+        let got = parse(doc(issues.clone()));
+        assert!(
+            matches!(got, Err(NotesError::Invalid(_))),
+            "{issues}: {got:?}"
+        );
+    }
+}
+
 fn versions(b: &placemat_core::update::Between) -> Vec<&str> {
     b.releases().iter().map(|e| e.version()).collect()
 }
@@ -377,6 +450,17 @@ fn the_release_scripts_notes_json_parses() {
         ]
     );
     assert!(groups(2).is_empty());
+    let issues: Vec<Vec<_>> = n.releases()[0]
+        .groups()
+        .iter()
+        .flat_map(|g| g.items())
+        .map(|i| i.issues().iter().map(|s| (s.text(), s.number())).collect())
+        .collect();
+    let snap = vec![
+        ("Snap to @corner #12 fast & <b>", Some(5)),
+        ("Snap jumps (again)", Some(6)),
+    ];
+    assert_eq!(issues, [vec![], snap, vec![], vec![]]);
     let b = n.between("0.1.0");
     assert_eq!(b.releases().len(), 2);
     assert!(!b.older_on_release_page());

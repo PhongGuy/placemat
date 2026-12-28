@@ -537,8 +537,10 @@ mod tests {
                 symlink(d.join("elsewhere"), d.join("sub")).unwrap();
             });
             refused(&d, result);
-            assert!(!d.join("elsewhere").join("new.png").exists());
-            assert!(!d.join("moved").join("new.png").exists());
+            for folder in ["elsewhere", "moved"] {
+                let left: Vec<_> = fs::read_dir(d.join(folder)).unwrap().collect();
+                assert!(left.is_empty(), "{folder}: {left:?}");
+            }
         }
 
         #[test]

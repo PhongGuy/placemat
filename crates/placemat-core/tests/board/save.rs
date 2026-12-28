@@ -72,15 +72,30 @@ fn saving_through_a_symlink_updates_the_target_and_keeps_the_link() {
 #[test]
 fn saving_keeps_the_file_mode() {
     use std::os::unix::fs::PermissionsExt;
+    // The second has a bit above the usual nine, which a save must not drop.
+    for own in [0o640, 0o4640] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("x.board");
+        fs::write(&path, "placemat-board version=1\n").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(own)).unwrap();
+        save(&path, &board()).unwrap();
+        let kept = fs::metadata(&path).unwrap().permissions().mode() & 0o7777;
+        assert_eq!(kept, own, "{kept:o} after saving a {own:o} file");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_new_file_gets_the_mode_any_new_file_gets() {
+    use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("x.board");
-    fs::write(&path, "placemat-board version=1\n").unwrap();
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
-    save(&path, &board()).unwrap();
-    assert_eq!(
-        fs::metadata(&path).unwrap().permissions().mode() & 0o777,
-        0o640
-    );
+    let mode = |name: &str| {
+        let meta = fs::metadata(dir.path().join(name)).unwrap();
+        meta.permissions().mode() & 0o7777
+    };
+    fs::write(dir.path().join("plain"), b"").unwrap();
+    save(&dir.path().join("new.board"), &board()).unwrap();
+    assert_eq!(mode("new.board"), mode("plain"));
 }
 
 #[cfg(unix)]
@@ -366,7 +381,8 @@ fn a_link_planted_at_the_last_moment_is_replaced_not_followed() {
     assert_eq!(fs::read(&out).unwrap(), b"png");
 }
 
-// The folder is moved away with the temp file in it; where that file ends up is not promised.
+// The folder is moved away with the temp file in it. On Windows, where the save holds no handle on
+// the folder, where that file ends up is not promised.
 #[test]
 fn an_exact_write_called_off_after_its_folder_moved_leaves_the_target() {
     let dir = tempfile::tempdir().unwrap();
@@ -382,4 +398,105 @@ fn an_exact_write_called_off_after_its_folder_moved_leaves_the_target() {
     assert!(matches!(r, Err(SaveError::Withdrawn)), "{r:?}");
     assert_eq!(fs::read(d.join("moved").join("x.png")).unwrap(), b"old");
     assert!(!target.exists(), "the image reached the swapped-in folder");
+}
+
+/// What another program puts where the target's folder was, once it has moved it away.
+#[cfg(unix)]
+#[derive(Clone, Copy, Debug)]
+enum Instead {
+    Nothing,
+    Folder,
+    Link,
+}
+
+#[cfg(unix)]
+#[test]
+fn a_folder_swapped_during_an_exact_write_keeps_no_temp_file_and_loses_nothing() {
+    for instead in [Instead::Nothing, Instead::Folder, Instead::Link] {
+        for wanted in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let d = dir.path();
+            let (sub, moved, other) = (d.join("sub"), d.join("moved"), d.join("other"));
+            fs::create_dir(&sub).unwrap();
+            fs::create_dir(&other).unwrap();
+            fs::write(sub.join("x.png"), b"old").unwrap();
+            fs::write(other.join("x.png"), b"other").unwrap();
+            let r = save_bytes_exact(&sub.join("x.png"), b"new", || {
+                fs::rename(&sub, &moved).unwrap();
+                match instead {
+                    Instead::Nothing => {}
+                    Instead::Folder => fs::rename(&other, &sub).unwrap(),
+                    Instead::Link => std::os::unix::fs::symlink(&other, &sub).unwrap(),
+                }
+                wanted
+            });
+            let case = format!("{instead:?}, wanted {wanted}");
+            match r {
+                Err(SaveError::Io(e)) if wanted => {
+                    assert_eq!(e.kind(), std::io::ErrorKind::NotFound, "{case}");
+                }
+                Err(SaveError::Withdrawn) if !wanted => {}
+                r => panic!("{case}: {r:?}"),
+            }
+            let there = if matches!(instead, Instead::Folder) {
+                &sub
+            } else {
+                &other
+            };
+            assert_eq!(names(&moved), ["x.png"], "{case}: the moved folder");
+            assert_eq!(names(there), ["x.png"], "{case}: the other folder");
+            assert_eq!(fs::read(moved.join("x.png")).unwrap(), b"old", "{case}");
+            assert_eq!(fs::read(there.join("x.png")).unwrap(), b"other", "{case}");
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn an_exact_write_refuses_a_folder_that_is_a_link() {
+    let dir = tempfile::tempdir().unwrap();
+    let (real, link) = (dir.path().join("real"), dir.path().join("link"));
+    fs::create_dir(&real).unwrap();
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let r = save_bytes_exact(&link.join("x.png"), b"png", || true);
+    assert!(matches!(r, Err(SaveError::Io(_))), "{r:?}");
+    assert!(names(&real).is_empty(), "nothing went through the link");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_folder_that_cannot_be_listed_still_takes_a_save() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("x.board");
+    fs::write(&path, "placemat-board version=1\n").unwrap();
+    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o300)).unwrap();
+    let r = save(&path, &board());
+    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(
+        r.unwrap().unconfirmed.is_some(),
+        "the folder cannot be opened to sync it (running as root defeats this test)"
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), write(&board()).unwrap());
+    assert_eq!(names(dir.path()), ["x.board"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn the_root_folder_is_not_a_file() {
+    let r = save(std::path::Path::new("/"), &board());
+    assert!(matches!(r, Err(SaveError::NotAFile)), "{r:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_linked_folder_takes_a_save_that_follows_links() {
+    let dir = tempfile::tempdir().unwrap();
+    let (real, link) = (dir.path().join("real"), dir.path().join("link"));
+    fs::create_dir(&real).unwrap();
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    save_bytes(&link.join("x.png"), b"png").unwrap();
+    assert_eq!(fs::read(real.join("x.png")).unwrap(), b"png");
+    assert_eq!(names(&real), ["x.png"]);
+    assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
 }

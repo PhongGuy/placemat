@@ -1,6 +1,6 @@
 //! The UI-free parts of a board's file lifecycle: what the window title says, the name a
-//! board is saved under, how the window answers a change on disk, what a save confirms first
-//! and why it failed, and the warning for a board too large for a team server.
+//! board is saved under, how the window answers a change on disk, what a refused save asks and
+//! why a save failed, and the warning for a board too large for a team server.
 
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -108,87 +108,6 @@ pub fn reload_landing(loaded: bool, edited: bool, idle: bool) -> Landing {
         (true, true, true) => Landing::Ask,
         (true, true, false) => Landing::Show,
     }
-}
-
-/// What a save does before it writes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum SaveStep {
-    /// Write at once.
-    Write,
-    /// The path now resolves to another file than the one confirmed; ask before writing there.
-    AskRetarget,
-    /// The file changed since Placemat last saw it; ask before replacing that change.
-    AskOverwrite,
-    /// The file could not be compared with what Placemat last saw; ask before replacing it.
-    AskUnchecked,
-}
-
-/// The step before saving to `now`, the file the board's path resolves to, when `confirmed` is
-/// the file the user last chose and `check` compares it with the known stamp. A moved link is
-/// asked about first; a missing or merely touched file is written.
-pub fn before_save(confirmed: &Path, now: &Path, check: &DiskCheck) -> SaveStep {
-    if now != confirmed {
-        return SaveStep::AskRetarget;
-    }
-    match check {
-        DiskCheck::Changed(_) => SaveStep::AskOverwrite,
-        // The workspace lint wants the known variants named beside the non-exhaustive wildcard.
-        DiskCheck::Same | DiskCheck::Touched(_) | DiskCheck::Missing | _ => SaveStep::Write,
-    }
-}
-
-/// The step before saving to `now` when the file could not be compared with the known stamp.
-/// A save never reads what it replaces, so an unseen file is asked about as unchecked; a moved
-/// link is still asked about first.
-pub fn before_unchecked_save(confirmed: &Path, now: &Path) -> SaveStep {
-    if now == confirmed {
-        SaveStep::AskUnchecked
-    } else {
-        SaveStep::AskRetarget
-    }
-}
-
-/// The question a save asks before it writes.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
-pub struct SavePrompt {
-    /// The headline.
-    pub message: String,
-    /// The line under it.
-    pub detail: String,
-    /// The label of the button that saves; the other button is Cancel.
-    pub confirm: &'static str,
-}
-
-/// The prompt for `step` on a board named `name` whose path resolves to `now`, or None for a
-/// step that writes at once.
-pub fn save_prompt(step: SaveStep, name: &str, now: &Path) -> Option<SavePrompt> {
-    // Each inserted name is cleaned on its own, so the fixed words stay exactly as written.
-    let name = notice::clean(name);
-    let (message, detail, confirm) = match step {
-        SaveStep::Write => return None,
-        SaveStep::AskRetarget => (
-            format!("Save to {}?", notice::clean(&now.display().to_string())),
-            format!("{name} now points to a different file."),
-            "Save",
-        ),
-        SaveStep::AskOverwrite => (
-            format!("{name} changed on disk since you opened it."),
-            "Saving replaces those changes.".to_owned(),
-            "Overwrite",
-        ),
-        SaveStep::AskUnchecked => (
-            format!("{name} could not be checked for outside changes."),
-            "Saving anyway replaces the file with this board.".to_owned(),
-            "Save Anyway",
-        ),
-    };
-    Some(SavePrompt {
-        message,
-        detail,
-        confirm,
-    })
 }
 
 /// The owned twin of [`Expect`], so an open prompt can hold what its save expects.

@@ -19,8 +19,8 @@ use gpui_kit::{
     WeakEntity, Window, canvas, div, font, px,
 };
 use placemat_core::board::{
-    ArrowEnd, Board, Element, ElementId, Kind, Limit, LimitReached, Point, Rng, SaveError, Saved,
-    TEXT_LINES_MAX, save,
+    ArrowEnd, Board, Element, ElementId, Expect, Kind, Limit, LimitReached, Point, Rng, SaveError,
+    Saved, TEXT_LINES_MAX, save, save_expecting,
 };
 use placemat_core::edit::clip::{PasteError, copy, duplicate, parse};
 use placemat_core::edit::{
@@ -906,10 +906,20 @@ impl BoardEditor {
         self.effect(effect, cx);
     }
 
-    /// Writes the committed board to `path`; a drag's preview is never saved. Success marks the
-    /// board saved; a failure leaves it dirty and is returned for the window to show.
-    pub fn save_to(&mut self, path: &Path, cx: &mut Context<Self>) -> Result<Saved, SaveError> {
-        let saved = save(path, self.doc.board())?;
+    /// Writes the committed board to `path`, only if the file is as `expect` or whatever is there
+    /// for None; a drag's preview is never saved. Success marks the board saved; a refusal or a
+    /// failure leaves it dirty and is returned for the window to act on.
+    pub fn save_to(
+        &mut self,
+        path: &Path,
+        expect: Option<Expect<'_>>,
+        cx: &mut Context<Self>,
+    ) -> Result<Saved, SaveError> {
+        let board = self.doc.board();
+        let saved = match expect {
+            Some(expect) => save_expecting(path, board, expect)?,
+            None => save(path, board)?,
+        };
         self.doc.mark_saved();
         cx.notify();
         Ok(saved)

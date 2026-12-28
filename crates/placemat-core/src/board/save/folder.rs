@@ -1,5 +1,6 @@
 //! The folder a save writes in. On Unix every step goes through one handle on it, so a folder
-//! moved or swapped during the save keeps no temp file; elsewhere the steps go by path.
+//! moved or swapped during the save keeps no temp file; elsewhere, and where the folder may not
+//! be opened, the steps go by path.
 
 use std::ffi::OsStr;
 use std::fs::{self, File};
@@ -14,18 +15,30 @@ use super::SaveError;
 #[derive(Debug)]
 pub(super) struct Folder {
     path: PathBuf,
+    /// None when the folder may not be opened, so the steps go by path.
     #[cfg(unix)]
-    handle: OwnedFd,
+    handle: Option<OwnedFd>,
 }
 
 impl Folder {
-    /// Opens the folder `path`, which must not itself be a link; outside Unix nothing is opened
-    /// or checked.
+    /// Opens the folder `path`, which must not itself be a link; a real folder that may not be
+    /// opened is written by path. Outside Unix nothing is opened or checked.
     pub(super) fn open(path: &Path) -> io::Result<Self> {
         Ok(Self {
             path: path.to_path_buf(),
             #[cfg(unix)]
-            handle: handle::open(path)?,
+            handle: match handle::open(path) {
+                Ok(handle) => Some(handle),
+                // Some systems refuse the handle on a folder that still takes a save by path. The
+                // refused open never got to rule out a link, so that is asked here.
+                Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+                    if !fs::symlink_metadata(path)?.is_dir() {
+                        return Err(e);
+                    }
+                    None
+                }
+                Err(e) => return Err(e),
+            },
         })
     }
 
@@ -33,64 +46,48 @@ impl Folder {
     /// [`SaveError::NotAFile`]. Links are not followed.
     pub(super) fn permissions(&self, name: &OsStr) -> Result<Option<fs::Permissions>, SaveError> {
         #[cfg(unix)]
-        {
-            handle::permissions(&self.handle, name)
+        if let Some(handle) = &self.handle {
+            return handle::permissions(handle, name);
         }
-        #[cfg(not(unix))]
-        {
-            paths::permissions(&self.path, name)
-        }
+        paths::permissions(&self.path, name)
     }
 
     /// Creates the file `temp`, which must not exist. With `private` it starts readable by its
     /// owner alone; outside Unix that is ignored.
     pub(super) fn create(&self, temp: &str, private: bool) -> io::Result<File> {
         #[cfg(unix)]
-        {
-            handle::create(&self.handle, temp, private)
+        if let Some(handle) = &self.handle {
+            return handle::create(handle, temp, private);
         }
-        #[cfg(not(unix))]
-        {
-            let _ = private;
-            paths::create(&self.path, temp)
-        }
+        paths::create(&self.path, temp, private)
     }
 
     /// Renames `temp` over `name`, if the folder's path still leads to `temp`.
     pub(super) fn replace(&self, temp: &str, name: &OsStr) -> io::Result<()> {
         #[cfg(unix)]
-        {
-            handle::replace(&self.handle, &self.path, temp, name)
+        if let Some(handle) = &self.handle {
+            return handle::replace(handle, &self.path, temp, name);
         }
-        #[cfg(not(unix))]
-        {
-            paths::replace(&self.path, temp, name)
-        }
+        paths::replace(&self.path, temp, name)
     }
 
     /// Removes `temp`.
     pub(super) fn remove(&self, temp: &str) -> io::Result<()> {
         #[cfg(unix)]
-        {
-            handle::remove(&self.handle, temp)
+        if let Some(handle) = &self.handle {
+            return handle::remove(handle, temp);
         }
-        #[cfg(not(unix))]
-        {
-            paths::remove(&self.path, temp)
-        }
+        paths::remove(&self.path, temp)
     }
 
     /// Syncs the folder so a rename in it survives a crash; does nothing outside Unix, as Windows
     /// cannot open a folder as a file and commits the rename with its metadata.
     pub(super) fn sync(&self) -> io::Result<()> {
         #[cfg(unix)]
-        {
-            handle::sync(&self.handle)
+        if let Some(handle) = &self.handle {
+            return handle::sync(handle);
         }
-        #[cfg(not(unix))]
-        {
-            Ok(())
-        }
+        paths::sync(&self.path)
     }
 }
 
@@ -109,6 +106,8 @@ mod handle {
     use rustix::path::Arg;
 
     use super::SaveError;
+    #[cfg(test)]
+    use crate::board::save::tests;
 
     // Never opened for reading: a folder that can be written and searched but not listed takes a
     // save too. rustix has no name for the flag other systems use for that.
@@ -139,6 +138,8 @@ mod handle {
     }
 
     pub(super) fn open(path: &Path) -> io::Result<OwnedFd> {
+        #[cfg(test)]
+        tests::fault(tests::Step::Open)?;
         open_at(CWD, path, FOLDER, Mode::empty())
     }
 
@@ -188,8 +189,7 @@ mod handle {
     }
 }
 
-/// The steps by path, for systems where the save holds no handle on the folder.
-#[cfg(not(unix))]
+/// The steps by path, for a save that holds no handle on the folder.
 mod paths {
     use std::ffi::OsStr;
     use std::fs::{self, File, OpenOptions};
@@ -210,7 +210,18 @@ mod paths {
         }
     }
 
-    pub(super) fn create(folder: &Path, temp: &str) -> io::Result<File> {
+    #[cfg(unix)]
+    pub(super) fn create(folder: &Path, temp: &str, private: bool) -> io::Result<File> {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(if private { 0o600 } else { 0o666 })
+            .open(folder.join(temp))
+    }
+
+    #[cfg(not(unix))]
+    pub(super) fn create(folder: &Path, temp: &str, _private: bool) -> io::Result<File> {
         OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -223,5 +234,15 @@ mod paths {
 
     pub(super) fn remove(folder: &Path, temp: &str) -> io::Result<()> {
         fs::remove_file(folder.join(temp))
+    }
+
+    #[cfg(unix)]
+    pub(super) fn sync(folder: &Path) -> io::Result<()> {
+        File::open(folder)?.sync_all()
+    }
+
+    #[cfg(not(unix))]
+    pub(super) fn sync(_folder: &Path) -> io::Result<()> {
+        Ok(())
     }
 }

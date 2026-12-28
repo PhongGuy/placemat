@@ -314,6 +314,7 @@ fn rename(folder: &Folder, temp: &str, name: &OsStr) -> std::io::Result<()> {
 mod tests {
     use std::cell::Cell;
     use std::fs;
+    use std::io::ErrorKind;
     use std::path::Path;
     #[cfg(unix)]
     use std::rc::Rc;
@@ -351,15 +352,19 @@ mod tests {
         v
     }
 
-    /// A step of the save that runs once the temp file exists.
+    /// A step of the save that a test can make fail.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub(super) enum Step {
+        #[cfg(unix)]
+        Open,
         Write,
         Rename,
     }
 
     thread_local! {
         static FAIL_AT: Cell<Option<Step>> = const { Cell::new(None) };
+        /// The kind of error the failing step gives.
+        static FAIL_AS: Cell<ErrorKind> = const { Cell::new(ErrorKind::Other) };
         /// What another program does once this thread's temp file holds the new text.
         static MEANWHILE: Cell<Option<Box<dyn FnOnce()>>> = const { Cell::new(None) };
     }
@@ -373,7 +378,7 @@ mod tests {
             act();
         }
         if FAIL_AT.get() == Some(step) {
-            return Err(std::io::Error::other("injected failure"));
+            return Err(std::io::Error::new(FAIL_AS.get(), "injected failure"));
         }
         Ok(())
     }
@@ -614,7 +619,7 @@ mod tests {
         })));
         let r = save_expecting(&path, &one_box(), seen(&stamp));
         assert!(
-            matches!(&r, Err(SaveError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound),
+            matches!(&r, Err(SaveError::Io(e)) if e.kind() == ErrorKind::NotFound),
             "{r:?}"
         );
         for folder in [&sub, &moved] {
@@ -650,5 +655,93 @@ mod tests {
             );
             assert_eq!(mode(&path), own, "the mode is kept");
         }
+    }
+
+    /// Runs `act` with opening the folder failing as `kind`.
+    #[cfg(unix)]
+    fn unopened<T>(kind: ErrorKind, act: impl FnOnce() -> T) -> T {
+        FAIL_AT.set(Some(Step::Open));
+        FAIL_AS.set(kind);
+        let done = act();
+        FAIL_AT.set(None);
+        FAIL_AS.set(ErrorKind::Other);
+        done
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_that_may_not_be_opened_still_takes_a_save_through_a_private_temp_file() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("x.board");
+        fs::write(&path, "placemat-board version=1\n").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
+        let (folder, filled) = (dir.path().to_path_buf(), Rc::new(Cell::new(0)));
+        let found = Rc::clone(&filled);
+        MEANWHILE.set(Some(Box::new(move || {
+            let temp = names(&folder).into_iter().find(|n| n != "x.board").unwrap();
+            found.set(mode(&folder.join(temp)));
+        })));
+        let saved = unopened(ErrorKind::PermissionDenied, || save(&path, &one_box())).unwrap();
+        assert!(saved.unconfirmed.is_none(), "the folder is synced");
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            write(&one_box()).unwrap()
+        );
+        assert_eq!(filled.get(), 0o600, "the filled temp file");
+        assert_eq!(mode(&path), 0o640, "the mode is kept");
+        assert_eq!(names(dir.path()), ["x.board"], "no temp file is left");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_folder_that_may_not_be_opened_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let (real, link) = (dir.path().join("real"), dir.path().join("link"));
+        fs::create_dir(&real).unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let r = unopened(ErrorKind::PermissionDenied, || {
+            save_bytes_exact(&link.join("x.png"), b"png", || true)
+        });
+        assert!(
+            matches!(&r, Err(SaveError::Io(e)) if e.kind() == ErrorKind::PermissionDenied),
+            "{r:?}"
+        );
+        assert!(names(&real).is_empty(), "nothing went through the link");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_change_is_still_refused_in_a_folder_that_may_not_be_opened() {
+        let outside = "placemat-board version=1\n// outside\n";
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("x.board");
+        let stamp = save(&path, &Board::new()).unwrap().disk;
+        let other = path.clone();
+        MEANWHILE.set(Some(Box::new(move || fs::write(other, outside).unwrap())));
+        let r = unopened(ErrorKind::PermissionDenied, || {
+            save_expecting(&path, &one_box(), seen(&stamp))
+        });
+        assert!(matches!(r, Err(SaveError::Changed(_))), "{r:?}");
+        assert_eq!(fs::read_to_string(&path).unwrap(), outside);
+        assert_eq!(names(dir.path()), ["x.board"], "no temp file is left");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_a_denied_open_falls_back_to_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("x.png");
+        fs::write(&path, b"old").unwrap();
+        let r = unopened(ErrorKind::NotFound, || {
+            save_bytes_exact(&path, b"new", || true)
+        });
+        assert!(
+            matches!(&r, Err(SaveError::Io(e)) if e.kind() == ErrorKind::NotFound),
+            "{r:?}"
+        );
+        assert_eq!(fs::read(&path).unwrap(), b"old");
+        assert_eq!(names(dir.path()), ["x.png"]);
     }
 }

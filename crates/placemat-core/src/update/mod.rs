@@ -28,6 +28,7 @@ mod sign;
 
 pub use apply::install;
 pub use claim::{Claim, sweep_staged};
+pub(crate) use claim::{aged, is_nonce};
 pub use config::{RELEASE_BUILD, build_config, build_config_with, target_id};
 pub use download::download;
 pub use error::{CheckError, DownloadError, InstallError, NotesError};

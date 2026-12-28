@@ -145,6 +145,14 @@ jobs:
       # The stock bash is too old to be required, so PowerShell is asked for by name.
       - name: Shell completion tests
         run: command -v pwsh && cargo test --locked -p placemat-cli --test integration --no-fail-fast -- completions
+      # Locks, folder modes and the drive flush behind a sync all differ from Linux.
+      - name: Recovery copy tests
+        run: cargo test --locked -p placemat-core --test recovery --no-fail-fast
+      - name: Recovery unit tests
+        run: cargo test --locked -p placemat-core --lib recovery --no-fail-fast
+      # A person reads these: a quit waits at most 3 s for its last copy.
+      - name: Recovery copy times
+        run: cargo test --locked --release -p placemat-core --test recovery copy_times -- --ignored --nocapture
       # The app hands the board to its next version through `open`, which only macOS has.
       - name: Relaunch through open
         run: cargo test --locked -p placemat-app --test integration --no-fail-fast -- update_quit::open_delivery
@@ -178,6 +186,9 @@ jobs:
         env:
           PLACEMAT_REQUIRE_SHELLS: "1"
         run: cargo test --locked --workspace --no-fail-fast
+      # A person reads these: a quit waits at most 3 s for its last copy.
+      - name: Recovery copy times
+        run: cargo test --locked --release -p placemat-core --test recovery copy_times -- --ignored --nocapture
 
   pilot:
     runs-on: ubuntu-26.04

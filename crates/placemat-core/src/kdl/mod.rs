@@ -179,6 +179,25 @@ pub fn parse(text: &str, limits: &ReadLimits) -> Result<Vec<Node>, ReadError> {
     // One level per open block; a block's nodes are linked to their parent only when it
     // closes, so an early return drops flat vectors and never walks a deep tree.
     let mut stack: Vec<Vec<Node>> = vec![Vec::new()];
+    read_into(&mut stack, text, limits)?;
+    match <[_; 1]>::try_from(stack) {
+        Ok([root]) => Ok(root),
+        Err(_) => Err(err(ReadErrorKind::UnexpectedEof, text.len())),
+    }
+}
+
+/// The first node of `text` as far as it can be read, its child block left out, whatever comes
+/// after it. `None` when there is none.
+pub(crate) fn first_node(text: &str, limits: &ReadLimits) -> Option<Node> {
+    let mut stack = vec![Vec::new()];
+    // The second node ends the read, and so does an error, which only `parse` reports.
+    let _ = read_into(&mut stack, text, &limits.with_max_nodes(1));
+    stack.into_iter().next()?.into_iter().next()
+}
+
+/// Reads `text` into `stack`, whose one level is the document's; an error leaves what was read
+/// before it.
+fn read_into(stack: &mut Vec<Vec<Node>>, text: &str, limits: &ReadLimits) -> Result<(), ReadError> {
     let (mut nodes, mut entries) = (0_u32, 0_u32);
     let max_len = usize::try_from(limits.max_string_bytes).unwrap_or(usize::MAX);
     let too_long = |s: Option<&str>| s.is_some_and(|s| s.len() > max_len);
@@ -263,10 +282,7 @@ pub fn parse(text: &str, limits: &ReadLimits) -> Result<Vec<Node>, ReadError> {
             }
         }
     }
-    match <[_; 1]>::try_from(stack) {
-        Ok([root]) => Ok(root),
-        Err(_) => Err(err(ReadErrorKind::UnexpectedEof, text.len())),
-    }
+    Ok(())
 }
 
 /// The 1-based line and column of byte `offset` in `text`. Columns count chars; every KDL

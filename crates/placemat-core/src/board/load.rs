@@ -176,6 +176,14 @@ pub(crate) fn newer_than_build(bytes: &[u8]) -> Option<u32> {
     (found > VERSION).then_some(found)
 }
 
+/// The version a raw board's header names when it is above [`VERSION`], in any spelling [`load`]
+/// reads and whatever comes after it, even what no load accepts.
+pub(crate) fn newer_header(bytes: &[u8]) -> Option<u32> {
+    let text = bytes.utf8_chunks().next()?.valid();
+    let header = kdl::first_node(text, &read_limits())?;
+    version(&header).filter(|found| *found > VERSION)
+}
+
 /// Loads board bytes into the model, never panicking. A seed past [`Seed::MAX`] is clamped and
 /// a malformed z key is replaced by the empty key (written `z ""`, painted last), each with a
 /// warning. Later duplicate ids are renamed deterministically, and an arrow end bound to a

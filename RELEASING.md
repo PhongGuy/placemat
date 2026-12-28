@@ -2,7 +2,7 @@
 
 ## Overview
 
-A release is a `v<version>` tag. Pushing it runs `.github/workflows/release.yml`, which checks that the tag matches the workspace version, that `assets/update/keys.txt` holds a real key, and that no commit since the previous `v*` tag credits an AI agent. It then builds the five targets (Linux x86_64 and arm64, Windows x64, macOS Apple silicon and Intel). Beside the builds, the `notes` job writes `notes.md` and `notes.json` once with `scripts/release-notes.sh files`. The workflow then adds a copy of every package under a name without the version (such as `Placemat_aarch64.dmg`, for `/releases/latest/download/` links), adds `notes.json` to the release files, writes one `SHA256SUMS` over them, writes the update manifest `latest.json`, which names `notes.json` as `notes_asset`, signs it, checks the signature against the committed keys, attests every file and drafts a GitHub release. The draft's notes are that `notes.md`: `packaging/release-notes.md` with the version filled in and a What's Changed section taken from GitHub's generated notes since the previous tag, grouped by label through `.github/release.yml`. `notes.json` holds the notes the app shows, for at most 20 releases, newest first. `scripts/release-notes.sh v<version>` prints the same draft body locally with an authenticated `gh`. A human reviews the draft and publishes it. Nothing is published automatically.
+A release is a `v<version>` tag. Pushing it runs `.github/workflows/release.yml`, which checks that the tag matches the workspace version, that `assets/update/keys.txt` holds a real key, and that no commit since the previous `v*` tag credits an AI agent. It then builds the five targets (Linux x86_64 and arm64, Windows x64, macOS Apple silicon and Intel). Beside the builds, the `notes` job writes `notes.md` and `notes.json` once with `scripts/release-notes.sh files`. The workflow then adds a copy of every package under a name without the version (such as `Placemat_aarch64.dmg`, for `/releases/latest/download/` links), adds `notes.json` to the release files, writes one `SHA256SUMS` over them, writes the update manifest `latest.json`, which names `notes.json` as `notes_asset`, signs it, checks the signature against the committed keys, attests every file and drafts a GitHub release. The draft's notes are that `notes.md`: `packaging/release-notes.md` with the version filled in and a What's Changed section taken from GitHub's generated notes since the previous tag, grouped by label through `.github/release.yml`. Under a pull request that closed two or more issues, `scripts/release-issues.sh` adds one line per issue, on the page and in `notes.json`. `notes.json` holds the notes the app shows, for at most 20 releases, newest first. `scripts/release-notes.sh v<version>` prints the same draft body locally with an authenticated `gh`. A human reviews the draft and publishes it. Nothing is published automatically.
 
 Dry runs have built every platform on real runners, and the Linux set has passed `sha256sum -c SHA256SUMS` with the icon, notices and font licences inside the `.deb`. The signing, attestation and draft jobs only run on a tag, so the first release is their first run.
 
@@ -110,10 +110,40 @@ Two upgrades do not use the updater:
 
 1. Set `[workspace.package] version` in `Cargo.toml` and commit.
 2. Wait for a green CI run on the exact `master` commit to tag. The version change starts one; if later commits started none, run `gh workflow run ci.yml --ref master`.
-3. `git tag v<version>`
-4. `git push origin v<version>`
+3. With the commit to tag checked out, read the notes this release will get. This prints them and saves nothing:
+
+   ```sh
+   gh api 'repos/{owner}/{repo}/releases/generate-notes' -f tag_name=v<version> -f target_commitish="$(git rev-parse HEAD)" \
+     -f previous_tag_name=v<previous> --jq .body | scripts/release-issues.sh
+   ```
+
+   An issue's line has the name of its heading in the pull request, `## <what is better now> (#<number>)`, or the issue's own title where there is no such heading. Correct a name that is blank, wrong or says nothing to a user on the pull request or the issue itself, and a wrong label too, then run the command again.
+4. `git tag v<version>`
+5. `git push origin v<version>`
 
 The guard fails on a tag that does not match the workspace version, before any build starts. A branch can only start a dry run.
+
+## Before approving
+
+The run waits at the `attest` job for the maintainer's approval. The `notes` job has written this release's notes by then, and they are what gets signed, so read them first, in an empty folder:
+
+```sh
+gh run download <id> --repo PhongGuy/placemat -n notes-<version>
+cat notes.md
+jq -r 'def line(n): .text + (n | if . then " #\(.)" else "" end);
+  .releases[0].groups[] | .title, (.items[] | "* " + line(.pr), (.issues[]? | "  - " + line(.issue)))' notes.json
+```
+
+Both must list the same issues as the preview did. No issue lines at all where the preview had some means the job's token could not read them. If the `notes` job's log says that `notes.json` leaves out the newest release's issue lists, they did not fit, and only the page has them.
+
+If something is wrong, nothing is signed yet and the tag stays:
+
+1. Reject the deployment on the run's page.
+2. Correct the text on the pull request or the issue.
+3. Re-run all jobs with `gh run rerun <id> --repo PhongGuy/placemat`. Re-running only the failed jobs keeps the old notes.
+4. Wait until the new attempt's `notes` job has finished, then download into a new empty folder and read again. Until then there is nothing to download, or only the old notes.
+
+GitHub allows re-runs for 30 days after the first run. The notes are kept for 31 days, so an approval on the last day still finds them.
 
 ## Rules crate tags
 
@@ -144,7 +174,7 @@ The guard fails on a tag that does not match the workspace version, before any b
 3. Mount the `.dmg` and run `codesign -v` on the `.app`.
 4. Install the `.deb` on stock Ubuntu 22.04 or 24.04; it installs `/usr/bin/placemat-app` and `/usr/bin/placemat`.
 5. Check that each package holds `THIRD-PARTY-NOTICES.html`, and that the release carries no loose copy.
-6. Edit the notes: replace the intro placeholder with one to three sentences on this release's headline changes. The in-app notes for this release carry no intro, since `notes.json` was signed before this edit; the intro written here appears in the app's notes from the next release on. Check it is gone; this must print `0`:
+6. Edit the notes: replace the intro placeholder with one to three sentences on this release's headline changes. The in-app notes for this release carry no intro, since `notes.json` was signed before this edit; the intro written here appears in the app's notes from the next release on. The same holds for every other edit on this page: it never changes this release's signed notes. Check the placeholder is gone; this must print `0`:
 
    ```sh
    gh release view v<version> --json body -q .body | grep -c '<!-- intro:'

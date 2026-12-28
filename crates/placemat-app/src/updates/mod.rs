@@ -31,8 +31,8 @@ pub use quit::{
 };
 pub use quit_by::{QuitBy, mark_quit, quit_app, quit_by};
 pub use text::{
-    GroupLines, NotesBody, NoticeButton, ReleaseLines, notes_body, notice_buttons, notice_text,
-    release_id,
+    GroupLines, ItemLines, NotesBody, NoticeButton, ReleaseLines, issue_id, item_id, notes_body,
+    notice_buttons, notice_text, release_id,
 };
 #[cfg(windows)]
 pub use windows::others_named;

@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use common::dirty::{dirty, shapes, title_is};
-use common::{Pilot, find_node, launch_args, leaves, node};
+use common::{Pilot, find_node, launch_args, leaves, node, rect};
 use placemat_core::board::load;
 use placemat_core::update::target_id;
 use rmcp::model::CallToolRequestParams;
@@ -1146,6 +1146,62 @@ async fn whats_new_loads_the_listed_notes_once() {
     dialog_gone(&pilot).await;
     assert_eq!(notes_requests(&server), 1, "{:?}", server.seen());
     node(&pilot.ok("tree", json!({})).await, "update-notice");
+}
+
+/// A release whose second group holds a change with three issues: a short name, a long sentence
+/// and a long name with no space to break at.
+const NOTES_ISSUES: &str = r#"{"schema":1,"releases":[{"version":"99.0.0","previous":"0.0.1","groups":[{"kind":"features","items":[{"text":"Draw arrows","pr":123}]},{"kind":"fixes","items":[{"text":"Safer updates","pr":473,"issues":[{"text":"Updating works","issue":454},{"text":"An older download no longer replaces a newer install, even when the older one finished last, the machine went to sleep in between and a second window was still open","issue":455},{"text":"crates/placemat-app/src/updates/a_module_name_that_goes_on_for_much_longer_than_the_dialog_is_wide_and_never_has_a_space.rs","issue":463}]}]}]}]}"#;
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_lists_its_issues_wrapped_inside_the_dialog() {
+    let (server, key_line) = feed_with_notes(
+        b"unused",
+        vec![Reply::Status(404)],
+        Some(Listed {
+            bytes: NOTES_ISSUES.as_bytes(),
+            replies: vec![Reply::Body(NOTES_ISSUES.as_bytes().to_vec())],
+        }),
+    );
+    let pilot = Pilot::start().await;
+    pilot.ok("launch", source_launch(&server, &key_line)).await;
+    shows(&pilot, &server, "update-whats-new").await;
+    click(&pilot, "update-whats-new").await;
+    let tree = shows(&pilot, &server, "update-notes-issue:0:1:2").await;
+    let shot = Path::new(env!("CARGO_TARGET_TMPDIR")).join("update-notes-issues.png");
+    pilot.ok("screenshot", json!({"save_to": shot})).await;
+
+    // The change's id counts across groups, so the second group's first change is 1.
+    for (id, name) in [
+        ("update-notes-item:0:0", "\u{2022} Draw arrows (#123)"),
+        ("update-notes-item:0:1", "\u{2022} Safer updates (#473)"),
+        ("update-notes-issue:0:1:0", "\u{2022} Updating works (#454)"),
+    ] {
+        assert_eq!(node(&tree, id)["name"], json!(name), "{id}");
+    }
+    assert!(
+        find_node(&tree, "update-notes-issue:0:0:0").is_none(),
+        "{tree}"
+    );
+
+    let (dialog_x, _, dialog_w, _) = rect(node(&tree, "update-notes-dialog"));
+    let one_line = rect(node(&tree, "update-notes-issue:0:1:0")).3;
+    let mut above = rect(node(&tree, "update-notes-item:0:1"));
+    for n in 0..3 {
+        let id = format!("update-notes-issue:0:1:{n}");
+        let at = rect(node(&tree, &id));
+        assert!(at.1 >= above.1 + above.3, "{id} {at:?} overlaps {above:?}");
+        assert!(
+            at.0 + at.2 <= dialog_x + dialog_w + 0.5,
+            "{id} {at:?} leaves the dialog"
+        );
+        if n > 0 {
+            assert!(
+                at.3 >= 2.0 * one_line - 0.5,
+                "{id} {at:?} is one line of {one_line}"
+            );
+        }
+        above = at;
+    }
 }
 
 /// One release whose predecessor 98.0.0 is newer than this build, so releases are missing.

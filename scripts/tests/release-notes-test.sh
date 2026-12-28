@@ -13,6 +13,12 @@ fail() { echo "FAIL: $*" >&2; FAILS=$((FAILS + 1)); }
 mkdir -p "$WORK/bin"
 cat >"$WORK/bin/gh" <<'EOF'
 #!/usr/bin/env bash
+# No pull request here closed an issue; release-issues-test.sh covers the lists. FAKE_LOOKUP_FAIL fails only this call.
+if [[ $1 == api && $2 == graphql ]]; then
+  [[ -z ${FAKE_LOOKUP_FAIL:-} ]] || { echo "gh: HTTP 502" >&2; exit 1; }
+  jq -n --arg q "$*" '{data: {repository: ([$q | scan("p[0-9]+(?=: pullRequest)") | {key: ., value: {body: "", closingIssuesReferences: {totalCount: 0, nodes: []}}}] | from_entries)}}'
+  exit 0
+fi
 printf '%s\n' "$@" >"$FAKE_GH_LOG"
 [[ -z ${FAKE_GH_FAIL:-} ]] || { echo "gh: HTTP 403" >&2; exit 1; }
 cat "$FAKE_GH_BODY"
@@ -188,6 +194,18 @@ test_a_failed_api_call_fails() {
   tag "$d" v0.1.0
   if out=$(FAKE_GH_FAIL=1 notes "$d" v0.1.0 "$GENERATED" 2>/dev/null); then fail "a failed gh call produced notes"; fi
   [[ -z $out ]] || fail "a failed gh call still printed notes"
+}
+
+# Without the issue lists there are no notes at all, so the release job stops before anything is signed.
+test_a_failed_issue_lookup_fails() {
+  local d=$WORK/lookupfail out
+  new_repo "$d" 'feat: x'
+  tag "$d" v0.1.0
+  if out=$(FAKE_LOOKUP_FAIL=1 notes "$d" v0.1.0 "$GENERATED" 2>/dev/null); then fail "a failed issue lookup produced notes"; fi
+  [[ -z $out ]] || fail "a failed issue lookup still printed notes"
+  if (cd "$d" && PATH=$WORK/bin:$PATH FAKE_LOOKUP_FAIL=1 FAKE_GH_LOG=$WORK/gh-args FAKE_GH_BODY=$WORK/body \
+    bash "$SCRIPT" files v0.1.0 "$WORK/lookupfail-out" 2>/dev/null); then fail "files succeeded without the issue lists"; fi
+  [[ ! -e $WORK/lookupfail-out/notes.json && ! -e $WORK/lookupfail-out/notes.md ]] || fail "files left notes behind"
 }
 
 # generate prints only GitHub's body, and markdown splices a saved body exactly as the old form does.

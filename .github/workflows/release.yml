@@ -160,6 +160,8 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: write # generate-notes is a Contents write endpoint; it saves nothing
+      issues: read # the title, state and labels of each issue a pull request closed
+      pull-requests: read # each pull request's description and which issues it closed
     steps:
       # Full history and tags, so the notes can find the previous tag.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -178,8 +180,8 @@ jobs:
           name: notes-${{ needs.guard.outputs.version }}
           path: notes/
           if-no-files-found: error
-          # The draft body is unpublished until the release is, so the copy expires with the run.
-          retention-days: 1
+          # The draft job reads this after the release approval, which can wait 30 days.
+          retention-days: 31
 
   # Adds the stable-named copies and SHA256SUMS, writes the unsigned update manifest on a tag release,
   # and hands dist/ and update/ on as one artifact.

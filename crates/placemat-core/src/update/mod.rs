@@ -37,7 +37,7 @@ pub use install::{InstallKind, Reason, install_kind, staging_dir};
 pub use installed::Installed;
 pub use manifest::evaluate;
 pub use notes::{
-    Between, Group, Item, NOTES_CAP, NotesAsset, NotesKind, ReleaseEntry, ReleaseNotes,
+    Between, Group, Issue, Item, NOTES_CAP, NotesAsset, NotesKind, ReleaseEntry, ReleaseNotes,
     release_notes,
 };
 pub use pending::{candidates, discard_staged, has_pending, hold, sweep_pending};

@@ -150,6 +150,15 @@ jobs:
         run: cargo test --locked -p placemat-core --test recovery --no-fail-fast
       - name: Recovery unit tests
         run: cargo test --locked -p placemat-core --lib recovery --no-fail-fast
+      # A save works through a search-only handle on the folder, which Linux opens another way.
+      - name: Board file tests
+        run: cargo test --locked -p placemat-core --test board --no-fail-fast
+      # cargo passes when a filter matches nothing, so the count is checked too.
+      - name: Save unit tests
+        run: |
+          set -o pipefail
+          cargo test --locked -p placemat-core --lib --no-fail-fast board::save | tee "$RUNNER_TEMP/save-unit.txt"
+          grep -qE '^test result: ok\. [1-9]' "$RUNNER_TEMP/save-unit.txt"
       # A person reads these: a quit waits at most 3 s for its last copy.
       - name: Recovery copy times
         run: cargo test --locked --release -p placemat-core --test recovery copy_times -- --ignored --nocapture

@@ -759,4 +759,20 @@ mod tests {
         assert_eq!(fs::read(&path).unwrap(), b"old");
         assert_eq!(names(dir.path()), ["x.png"]);
     }
+
+    // Nothing holds the folder there: its open temp file does, until just before the rename.
+    #[cfg(windows)]
+    #[test]
+    fn a_folder_cannot_be_moved_while_its_temp_file_is_filled() {
+        let dir = tempfile::tempdir().unwrap();
+        let (sub, moved) = (dir.path().join("sub"), dir.path().join("moved"));
+        fs::create_dir(&sub).unwrap();
+        let (from, to) = (sub.clone(), moved.clone());
+        MEANWHILE.set(Some(Box::new(move || {
+            assert!(fs::rename(from, to).is_err(), "the folder was moved");
+        })));
+        save(&sub.join("x.board"), &one_box()).unwrap();
+        assert_eq!(names(&sub), ["x.board"]);
+        assert!(!moved.exists());
+    }
 }

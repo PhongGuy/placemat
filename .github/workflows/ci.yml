@@ -1,8 +1,9 @@
 # The gate on every push to master and every pull request. The Linux job runs what `make check`
 # runs locally, with a locked Cargo.lock, plus the workflow lint, the script tests, the icons
-# and the notices. macOS runs clippy only, and the pilot job drives the app through the headless
-# gpui-pilot scenarios on software Vulkan. The Windows job runs clippy and the whole workspace
-# test suite on windows-latest, so Windows-only code is compiled and tested on every change.
+# and the notices. macOS runs clippy and the tests of code that behaves differently there, and the
+# pilot job drives the app through the headless gpui-pilot scenarios on software Vulkan. The
+# Windows job runs clippy and the whole workspace test suite on windows-latest, so Windows-only
+# code is compiled and tested on every change.
 name: CI
 
 # Pull requests test the merged result, so master runs only to refresh the caches they restore: when

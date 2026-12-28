@@ -22,8 +22,9 @@ pub enum SaveError {
     /// [`save_expecting`] return it.
     #[error(transparent)]
     Write(#[from] WriteError),
-    /// The file system refused a step. No temp file remains and the original is untouched. Saving
-    /// again is safe.
+    /// The file system refused a step. The original is untouched and saving again is safe. No temp
+    /// file remains, unless the folder was moved or swapped during a save that goes by path: on
+    /// Windows, or where the folder may not be opened.
     #[error("cannot save the file: {0}")]
     Io(#[from] std::io::Error),
     /// The path names a directory or anything else but a regular file or a new name, or a link
@@ -31,8 +32,8 @@ pub enum SaveError {
     /// nothing was touched.
     #[error("not a regular file, or a link that cannot be followed")]
     NotAFile,
-    /// The caller of [`save_bytes_exact`] called the write off just before the rename; the temp
-    /// file is removed and nothing was touched.
+    /// The caller of [`save_bytes_exact`] called the write off just before the rename. The
+    /// original is untouched and the temp file removed, except as [`SaveError::Io`] says.
     #[error("the write was called off before the file was replaced")]
     Withdrawn,
     /// [`save_expecting`] found content in the file that its caller has not seen; the stamp is of
@@ -112,11 +113,11 @@ pub fn write_target(path: &Path) -> std::io::Result<PathBuf> {
 
 /// Writes `board`'s canonical text to `path`, creating the file if it is new and following
 /// symlinks, through a temp file in the same directory that is synced and renamed into place. The
-/// original is never truncated. On failure the temp file is removed and the original is untouched.
-/// A failed final directory sync is still a save, reported in [`Saved::unconfirmed`]. On Windows
-/// a target with the read-only attribute is refused (`SaveError::Io`, kind `PermissionDenied`)
-/// and left untouched; on Unix a read-only file in a writable directory is replaced and keeps its
-/// mode.
+/// original is never truncated. On failure the original is untouched and the temp file is removed,
+/// except as [`SaveError::Io`] says. A failed final directory sync is still a save, reported in
+/// [`Saved::unconfirmed`]. On Windows a target with the read-only attribute is refused
+/// (`SaveError::Io`, kind `PermissionDenied`) and left untouched; on Unix a read-only file in a
+/// writable directory is replaced and keeps its mode.
 pub fn save(path: &Path, board: &Board) -> Result<Saved, SaveError> {
     // Refuse a read-only or oversized board before any file work.
     let text = write(board)?;
@@ -128,8 +129,8 @@ pub fn save(path: &Path, board: &Board) -> Result<Saved, SaveError> {
 /// other than the stamped bytes, or any content when no stamp is given, is
 /// [`SaveError::Changed`]; a file that cannot be read is [`SaveError::Unchecked`] unless
 /// [`Expect::unread_ok`] accepts it. A file that is gone is written again. A path that cannot be
-/// resolved fails as it does for [`save`]. In every refusal nothing is written and no temp file
-/// is left.
+/// resolved fails as it does for [`save`]. In every refusal nothing is replaced and no temp file
+/// is left, except as [`SaveError::Io`] says.
 pub fn save_expecting(path: &Path, board: &Board, expect: Expect<'_>) -> Result<Saved, SaveError> {
     // Refuse a read-only or oversized board before any file work.
     let text = write(board)?;

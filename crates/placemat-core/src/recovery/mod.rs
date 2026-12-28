@@ -13,7 +13,8 @@ mod found;
 mod keeper;
 mod line;
 
-pub use found::{Found, Restored, scan};
+pub use entry::Unread;
+pub use found::{Found, Restored, Scan, scan};
 pub use keeper::{Keeper, Status, Stuck};
 
 /// The recovery folder for `os`, from its environment variables and the home folder. `None`
@@ -43,19 +44,24 @@ pub struct Origin {
     pub name: Option<String>,
     /// The board's file, absolute.
     pub path: Option<PathBuf>,
-    /// What that file held when Placemat last read, wrote or accepted it.
+    /// The resolved file the user chose to write, links followed.
+    pub target: Option<PathBuf>,
+    /// What the file at `path` held when Placemat last read, wrote or accepted it.
     pub base: Option<DiskStamp>,
 }
 
 impl Origin {
     /// The origin of a board that lives in the file `path` and was last seen as `base`. The name
-    /// is the file's name, lossily; a relative path is made absolute, links unresolved.
-    pub fn of_file(path: PathBuf, base: DiskStamp) -> Self {
+    /// is the file's name, lossily; a relative path is made absolute, links unresolved. `target` is
+    /// the resolved file the user chose to write, which can differ from `base.target()` once a
+    /// link moved.
+    pub fn of_file(path: PathBuf, target: PathBuf, base: DiskStamp) -> Self {
         Self {
             name: path
                 .file_name()
                 .map(|name| name.to_string_lossy().into_owned()),
             path: Some(std::path::absolute(&path).unwrap_or(path)),
+            target: Some(target),
             base: Some(base),
         }
     }

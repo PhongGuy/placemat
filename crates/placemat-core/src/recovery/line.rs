@@ -17,6 +17,17 @@ const MARK: &str = "// placemat-recovery ";
 /// The version of the line this build writes.
 const VERSION: u32 = 1;
 
+/// Where a board's file was, as its copy's last line says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Place {
+    /// The board's absolute path, links unresolved.
+    pub(super) path: PathBuf,
+    /// The absolute, resolved file the user chose to write.
+    pub(super) target: PathBuf,
+    /// The 64-digit hash of what the file held.
+    pub(super) base: String,
+}
+
 /// What a copy's last line says.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Meta {
@@ -24,24 +35,27 @@ pub(super) struct Meta {
     pub(super) newer: Option<u32>,
     /// The file name to show.
     pub(super) name: Option<String>,
-    /// The board's absolute path and the 64-digit hash of what it held, only together.
-    pub(super) file: Option<(PathBuf, String)>,
+    /// The board's file, only when the line says all of it.
+    pub(super) file: Option<Place>,
     /// When the copy was made; always there at this build's version.
     pub(super) time: Option<SystemTime>,
 }
 
 /// The last line of a copy of a board from `origin` made at `time`, in printable ASCII and at
-/// most [`LINE_MAX`] bytes. A path that is not Unicode or makes the line too long is left out
-/// with its hash, and so then is a name that is still too long.
+/// most [`LINE_MAX`] bytes. The path, the target and the hash are left out together when one is
+/// missing, is not Unicode or makes the line too long, and so then is a name that is still too
+/// long.
 pub(super) fn line(origin: &Origin, time: SystemTime) -> String {
     let name = origin.name.as_deref();
     let path = origin.path.as_deref().and_then(Path::to_str);
-    let file = path.zip(origin.base.as_ref().map(|base| base.sha256()));
+    let target = origin.target.as_deref().and_then(Path::to_str);
+    let base = origin.base.as_ref().map(|base| base.sha256());
+    let file = path.zip(target).zip(base.as_deref());
     let seconds = time
         .duration_since(SystemTime::UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs();
-    let mut text = render(name, file.as_ref(), seconds);
+    let mut text = render(name, file, seconds);
     if text.len() > LINE_MAX {
         text = render(name, None, seconds);
     }
@@ -51,12 +65,14 @@ pub(super) fn line(origin: &Origin, time: SystemTime) -> String {
     text
 }
 
-fn render(name: Option<&str>, file: Option<&(&str, String)>, seconds: u64) -> String {
+/// The line that says `name`, the path, target and hash of `file`, and `seconds`, at any length.
+fn render(name: Option<&str>, file: Option<((&str, &str), &str)>, seconds: u64) -> String {
     let name = Value::from(name);
-    let path = Value::from(file.map(|(path, _)| *path));
-    let base = Value::from(file.map(|(_, base)| base.as_str()));
+    let path = Value::from(file.map(|((path, _), _)| path));
+    let target = Value::from(file.map(|((_, target), _)| target));
+    let base = Value::from(file.map(|(_, base)| base));
     let json = format!(
-        r#"{{"version":{VERSION},"name":{name},"path":{path},"base":{base},"time":{seconds}}}"#
+        r#"{{"version":{VERSION},"name":{name},"path":{path},"target":{target},"base":{base},"time":{seconds}}}"#
     );
     format!("{MARK}{}\n", ascii(&json))
 }
@@ -116,12 +132,18 @@ fn read(json: &[u8]) -> Option<Meta> {
     if newer.is_none() && time.is_none() {
         return None;
     }
-    let path = text("path").map(PathBuf::from).filter(|p| p.is_absolute());
+    let absolute = |key| text(key).map(PathBuf::from).filter(|p| p.is_absolute());
     let base = text("base").filter(|hash| hash.len() == 64);
+    // Nothing stands in for a missing part: only a whole line proves which file was chosen.
+    let file = absolute("path").zip(absolute("target")).zip(base);
     Some(Meta {
         newer,
         name: text("name").map(str::to_owned),
-        file: path.zip(base.map(str::to_owned)),
+        file: file.map(|((path, target), base)| Place {
+            path,
+            target,
+            base: base.to_owned(),
+        }),
         time,
     })
 }
@@ -131,7 +153,7 @@ mod tests {
     use std::path::PathBuf;
     use std::time::{Duration, SystemTime};
 
-    use super::{LINE_MAX, line, split};
+    use super::{LINE_MAX, Place, line, split};
     use crate::board::{Access, Board, DiskStamp, load, save, write};
     use crate::recovery::Origin;
 
@@ -159,27 +181,29 @@ mod tests {
     fn a_board_without_a_file_has_nulls() {
         assert_eq!(
             line(&Origin::default(), at(1_798_000_000)),
-            "// placemat-recovery {\"version\":1,\"name\":null,\"path\":null,\"base\":null,\"time\":1798000000}\n"
+            "// placemat-recovery {\"version\":1,\"name\":null,\"path\":null,\"target\":null,\"base\":null,\"time\":1798000000}\n"
         );
     }
 
     #[test]
-    fn a_file_comes_back_with_its_hash_and_time() {
-        let (path, base) = (absolute("x.board"), stamp());
-        let text = line(&Origin::of_file(path.clone(), base.clone()), at(7));
+    fn a_file_comes_back_with_its_target_hash_and_time() {
+        let (path, target, base) = (absolute("x.board"), absolute("real.board"), stamp());
+        let origin = Origin::of_file(path.clone(), target.clone(), base.clone());
+        let text = line(&origin, at(7));
         let (board, meta) = split(text.as_bytes());
         let meta = meta.unwrap();
         assert!(board.is_empty(), "{board:?}");
         assert_eq!(meta.newer, None);
         assert_eq!(meta.name.as_deref(), Some("x.board"));
-        assert_eq!(meta.file, Some((path, base.sha256())));
+        let base = base.sha256();
+        assert_eq!(meta.file, Some(Place { path, target, base }));
         assert_eq!(meta.time, Some(at(7)));
     }
 
     // The app may have been started with a relative name, which means nothing to a later run.
     #[test]
     fn a_relative_path_is_kept_as_an_absolute_one() {
-        let origin = Origin::of_file(PathBuf::from("x.board"), stamp());
+        let origin = Origin::of_file(PathBuf::from("x.board"), absolute("x.board"), stamp());
         let path = origin.path.unwrap();
         assert!(path.is_absolute(), "{path:?}");
         assert_eq!(path, std::env::current_dir().unwrap().join("x.board"));
@@ -211,29 +235,53 @@ mod tests {
     }
 
     #[test]
-    fn a_path_that_makes_the_line_too_long_is_left_out_and_so_is_such_a_name() {
-        let base = stamp();
+    fn a_path_or_target_that_makes_the_line_too_long_is_left_out_and_so_is_such_a_name() {
+        let (short, base) = (absolute("x.board"), stamp());
         let long = absolute(&"é".repeat(LINE_MAX / 6));
-        let mut origin = Origin::of_file(long, base);
-        origin.name = Some("short".to_owned());
-        let text = line(&origin, at(7));
-        let meta = split(text.as_bytes()).1.unwrap();
-        assert_eq!((meta.name.as_deref(), meta.file), (Some("short"), None));
-        origin.name = Some("n".repeat(LINE_MAX));
-        let text = line(&origin, at(7));
-        assert!(text.len() <= LINE_MAX, "{}", text.len());
-        assert_eq!(split(text.as_bytes()).1.unwrap().name, None);
+        for (path, target) in [(&long, &short), (&short, &long)] {
+            let mut origin = Origin::of_file(path.clone(), target.clone(), base.clone());
+            origin.name = Some("short".to_owned());
+            let text = line(&origin, at(7));
+            let meta = split(text.as_bytes()).1.unwrap();
+            assert_eq!((meta.name.as_deref(), meta.file), (Some("short"), None));
+            assert!(text.contains(r#""path":null,"target":null,"base":null"#));
+            origin.name = Some("n".repeat(LINE_MAX));
+            let text = line(&origin, at(7));
+            assert!(text.len() <= LINE_MAX, "{}", text.len());
+            assert_eq!(split(text.as_bytes()).1.unwrap().name, None);
+        }
     }
 
     #[cfg(unix)]
     #[test]
-    fn a_path_that_is_not_unicode_is_left_out() {
+    fn a_path_or_target_that_is_not_unicode_is_left_out() {
         use std::os::unix::ffi::OsStringExt as _;
-        let path = PathBuf::from(std::ffi::OsString::from_vec(b"/a\xff.board".to_vec()));
-        let text = line(&Origin::of_file(path, stamp()), at(7));
-        let meta = split(text.as_bytes()).1.unwrap();
-        assert_eq!(meta.file, None);
-        assert_eq!(meta.name.as_deref(), Some("a\u{fffd}.board"));
+        let odd = PathBuf::from(std::ffi::OsString::from_vec(b"/a\xff.board".to_vec()));
+        let plain = absolute("x.board");
+        for (path, target, name) in [(&odd, &plain, "a\u{fffd}.board"), (&plain, &odd, "x.board")] {
+            let origin = Origin::of_file(path.clone(), target.clone(), stamp());
+            let text = line(&origin, at(7));
+            assert!(text.contains(r#""path":null,"target":null,"base":null"#));
+            let meta = split(text.as_bytes()).1.unwrap();
+            assert_eq!((meta.name.as_deref(), meta.file), (Some(name), None));
+        }
+    }
+
+    // Any two of them prove nothing about the file the user chose.
+    #[test]
+    fn an_origin_without_its_path_target_or_base_writes_none_of_them() {
+        let whole = Origin::of_file(absolute("x.board"), absolute("x.board"), stamp());
+        let without: [fn(&mut Origin); 3] =
+            [|o| o.path = None, |o| o.target = None, |o| o.base = None];
+        for take in without {
+            let mut origin = whole.clone();
+            take(&mut origin);
+            let text = line(&origin, at(7));
+            assert!(
+                text.contains(r#""name":"x.board","path":null,"target":null,"base":null"#),
+                "{text}"
+            );
+        }
     }
 
     fn read(json: &str) -> Option<super::Meta> {
@@ -241,14 +289,26 @@ mod tests {
     }
 
     #[test]
-    fn a_relative_path_or_a_short_hash_is_not_believed() {
+    fn a_relative_path_or_target_a_short_hash_or_no_target_is_not_believed() {
         let hash = "a".repeat(64);
-        for (path, base) in [("x.board", hash.as_str()), ("/x.board", "abc")] {
-            let json =
-                format!(r#"{{"version":1,"name":"n","path":"{path}","base":"{base}","time":1}}"#);
-            let meta = read(&json).unwrap();
-            assert_eq!((meta.name.as_deref(), meta.file), (Some("n"), None));
-        }
+        let file = |path: &str, target: Option<&str>, base: &str| {
+            let mut json = serde_json::json!({
+                "version": 1, "name": "n", "path": path, "base": base, "time": 1,
+            });
+            if let Some(target) = target {
+                json["target"] = target.into();
+            }
+            let meta = read(&json.to_string()).unwrap();
+            assert_eq!(meta.name.as_deref(), Some("n"));
+            meta.file
+        };
+        let whole = absolute("x.board");
+        let whole = whole.to_str().unwrap();
+        assert!(file(whole, Some(whole), &hash).is_some(), "all of it");
+        assert_eq!(file("x.board", Some(whole), &hash), None, "path");
+        assert_eq!(file(whole, Some("x.board"), &hash), None, "target");
+        assert_eq!(file(whole, Some(whole), "abc"), None, "hash");
+        assert_eq!(file(whole, None, &hash), None, "no target");
     }
 
     #[test]

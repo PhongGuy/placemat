@@ -1,6 +1,8 @@
 //! `scan`: which entries are offered, and in what order.
 
 use std::fs;
+#[cfg(unix)]
+use std::io::ErrorKind;
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
@@ -8,11 +10,11 @@ use placemat_core::board::write;
 use placemat_core::recovery::{Keeper, scan};
 
 use crate::board_util::newer_board;
-#[cfg(unix)]
-use crate::util::with_mode;
 use crate::util::{
-    NONCE, age, board, copied, copy_text, found, leave_temp, named, names, only_copy,
+    NONCE, age, board, copied, copy_text, found, free, leave_temp, named, names, only_copy,
 };
+#[cfg(unix)]
+use crate::util::{state, with_mode};
 
 const HOUR: Duration = Duration::from_secs(3600);
 
@@ -32,8 +34,8 @@ fn put(folder: &Path, name: &str, text: &str) {
 #[test]
 fn a_missing_or_empty_folder_holds_nothing_and_a_file_is_an_error() {
     let dir = tempfile::tempdir().unwrap();
-    assert!(scan(&dir.path().join("none")).unwrap().is_empty());
-    assert!(scan(dir.path()).unwrap().is_empty());
+    assert!(free(&dir.path().join("none")).is_empty());
+    assert!(free(dir.path()).is_empty());
     put(dir.path(), "file", "mine");
     assert!(scan(&dir.path().join("file")).is_err());
     assert_eq!(names(dir.path()), ["file"]);
@@ -55,7 +57,7 @@ fn a_running_keepers_entry_is_skipped_and_offered_once_it_is_gone() {
     let keeper = Keeper::new(Some(dir.path().to_path_buf()));
     let start = SystemTime::now() - Duration::from_secs(2);
     copied(&keeper, board("one"), named("x.board"));
-    assert!(scan(dir.path()).unwrap().is_empty(), "offered a live entry");
+    assert!(free(dir.path()).is_empty(), "offered a live entry");
     drop(keeper);
     let all = found(dir.path(), 1);
     assert_eq!(all[0].name(), Some("x.board"));
@@ -63,7 +65,7 @@ fn a_running_keepers_entry_is_skipped_and_offered_once_it_is_gone() {
     let time = all[0].time().unwrap();
     assert!(start < time && time <= SystemTime::now(), "{time:?}");
     assert!(!all[0].is_newer());
-    assert!(scan(dir.path()).unwrap().is_empty(), "offered twice");
+    assert!(free(dir.path()).is_empty(), "offered twice");
 }
 
 #[test]
@@ -103,10 +105,7 @@ fn a_copy_without_a_lock_file_gets_one_and_is_offered() {
         names(dir.path()),
         [format!("{NONCE}.board"), format!("{NONCE}.lock")]
     );
-    assert!(
-        scan(dir.path()).unwrap().is_empty(),
-        "the new lock is not held"
-    );
+    assert!(free(dir.path()).is_empty(), "the new lock is not held");
     drop(all);
 }
 
@@ -115,7 +114,7 @@ fn a_lone_lock_file_goes_once_it_is_a_minute_old() {
     let dir = tempfile::tempdir().unwrap();
     let lock = format!("{NONCE}.lock");
     put(dir.path(), &lock, "");
-    assert!(scan(dir.path()).unwrap().is_empty());
+    assert!(free(dir.path()).is_empty());
     assert_eq!(
         names(dir.path()),
         std::slice::from_ref(&lock),
@@ -123,7 +122,7 @@ fn a_lone_lock_file_goes_once_it_is_a_minute_old() {
     );
     age(&dir.path().join(&lock), Duration::from_secs(120));
     crate::util::until("the old lock goes", || {
-        assert!(scan(dir.path()).unwrap().is_empty());
+        assert!(free(dir.path()).is_empty());
         names(dir.path()).is_empty()
     });
 }
@@ -199,7 +198,7 @@ fn discard_leaves_a_file_the_scan_could_not_read_for_the_next_one() {
         assert!(!read.exists(), "the offered file stayed");
         let kept = fs::read_to_string(unread).ok();
         assert_eq!(kept.as_ref(), Some(&left), "copy unread {copy_is_unread}");
-        assert!(scan(dir.path()).unwrap().is_empty(), "let go of its lock");
+        assert!(free(dir.path()).is_empty(), "let go of its lock");
         drop(entry);
 
         let next = found(dir.path(), 1).remove(0);
@@ -262,28 +261,37 @@ fn a_copy_too_large_to_read_is_offered_and_can_still_be_newer() {
     }
 }
 
-// Left out without a word, the work in it would seem lost.
+// Another window may own such an entry, so nothing of it is settled either.
 #[cfg(unix)]
 #[test]
-fn a_lock_file_that_cannot_be_opened_is_an_error_and_every_entry_stays() {
+fn an_entry_whose_lock_cannot_be_opened_is_unread_and_the_others_are_offered() {
     let dir = tempfile::tempdir().unwrap();
-    // The good one comes first, so its lock is already taken when the scan fails.
-    let (good, bad) = ("0".repeat(16), "1".repeat(16));
-    for (nonce, time) in [(&good, 1), (&bad, 2)] {
+    let [first, bad, last] = ["0", "1", "2"].map(|digit| digit.repeat(16));
+    for (nonce, time) in [(&first, 1), (&bad, 2), (&last, 3)] {
         put(dir.path(), &format!("{nonce}.board"), &text(nonce, time));
         put(dir.path(), &format!("{nonce}.lock"), "");
     }
-    let before = names(dir.path());
+    // A scan that got at them would rename the finished temp file and remove the cut one.
+    let copy = dir.path().join(format!("{bad}.board"));
+    age(&copy, HOUR);
+    leave_temp(dir.path(), &bad, &text("temp", 4));
+    leave_temp(dir.path(), &bad, "cut");
+    let before = state(dir.path());
+
     let lock = dir.path().join(format!("{bad}.lock"));
-    let failed = with_mode(&lock, 0o000, || scan(dir.path()).map(|all| all.len()));
-    assert!(
-        failed.is_err(),
-        "{failed:?} (running as root defeats this test)"
-    );
-    assert_eq!(names(dir.path()), before);
-    let all = found(dir.path(), 2);
-    let order: Vec<_> = all.iter().map(|f| f.name().unwrap()).collect();
-    assert_eq!(order, [format!("{bad}.board"), format!("{good}.board")]);
+    let all = with_mode(&lock, 0o000, || scan(dir.path())).unwrap();
+    let offers: Vec<_> = all.offers.iter().map(|f| f.name().unwrap()).collect();
+    let want = [format!("{last}.board"), format!("{first}.board")];
+    assert_eq!(offers, want, "(running as root defeats this test)");
+    assert_eq!(all.unread.len(), 1, "{:?}", all.unread);
+    assert_eq!(all.unread[0].file, copy);
+    assert_eq!(all.unread[0].error.kind(), ErrorKind::PermissionDenied);
+    assert_eq!(state(dir.path()), before);
+
+    // A later scan offers it, and not again those still held.
+    let later = found(dir.path(), 1);
+    assert_eq!(later[0].name(), Some("temp.board"));
+    drop(all);
 }
 
 // An owner removes its lock file last, so a lone one has nothing to report.
@@ -291,27 +299,50 @@ fn a_lock_file_that_cannot_be_opened_is_an_error_and_every_entry_stays() {
 #[test]
 fn a_lock_file_that_cannot_be_opened_is_passed_over_only_when_it_is_alone() {
     let dir = tempfile::tempdir().unwrap();
-    // The lone one comes first, so the scan has to go on past it.
-    let (lone, good) = ("0".repeat(16), "1".repeat(16));
-    let lock = dir.path().join(format!("{lone}.lock"));
+    let lock = dir.path().join(format!("{NONCE}.lock"));
     fs::write(&lock, "").unwrap();
-    put(dir.path(), &format!("{good}.board"), &text("good", 1));
-    let all = with_mode(&lock, 0o000, || {
+    with_mode(&lock, 0o000, || {
         assert!(
             fs::File::open(&lock).is_err(),
             "running as root defeats this test"
         );
-        found(dir.path(), 1)
+        assert!(free(dir.path()).is_empty());
     });
-    assert_eq!(all[0].name(), Some("good.board"));
     assert!(lock.is_file(), "the lock file is gone");
-    drop(all);
 
-    leave_temp(dir.path(), &lone, &text("temp", 2));
-    let before = names(dir.path());
-    let failed = with_mode(&lock, 0o000, || scan(dir.path()).map(|all| all.len()));
-    assert!(failed.is_err(), "{failed:?}");
-    assert_eq!(names(dir.path()), before);
+    // Without a copy the temp file is the one to name.
+    let temp = leave_temp(dir.path(), NONCE, &text("temp", 2));
+    let before = state(dir.path());
+    let all = with_mode(&lock, 0o000, || scan(dir.path())).unwrap();
+    assert!(all.offers.is_empty(), "{:?}", all.offers);
+    assert_eq!(all.unread.len(), 1, "{:?}", all.unread);
+    assert_eq!(all.unread[0].file, temp);
+    assert_eq!(state(dir.path()), before);
+}
+
+// Such a folder can be listed, but nothing in it can be looked at.
+#[cfg(unix)]
+#[test]
+fn an_entry_whose_work_cannot_be_told_is_unread() {
+    let dir = tempfile::tempdir().unwrap();
+    put(dir.path(), &format!("{NONCE}.lock"), "");
+    let all = with_mode(dir.path(), 0o600, || scan(dir.path())).unwrap();
+    assert!(all.offers.is_empty(), "{:?}", all.offers);
+    let files: Vec<_> = all.unread.iter().map(|unread| &unread.file).collect();
+    let copy = dir.path().join(format!("{NONCE}.board"));
+    assert_eq!(files, [&copy], "(running as root defeats this test)");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_folder_that_cannot_be_listed_is_an_error() {
+    let dir = tempfile::tempdir().unwrap();
+    put(dir.path(), &format!("{NONCE}.board"), &text("one", 1));
+    let before = state(dir.path());
+    let failed = with_mode(dir.path(), 0o300, || scan(dir.path()));
+    let kind = failed.map_err(|e| e.kind()).unwrap_err();
+    assert_eq!(kind, ErrorKind::PermissionDenied);
+    assert_eq!(state(dir.path()), before);
 }
 
 /// Makes the lock file `lock` and leaves it as a delete under way does, still listed but refusing
@@ -356,31 +387,40 @@ fn a_lone_lock_file_being_deleted_does_not_fail_the_scan() {
 
 #[cfg(windows)]
 #[test]
-fn a_lock_file_being_deleted_beside_a_copy_is_an_error_and_the_copy_stays() {
+fn a_lock_file_being_deleted_beside_a_copy_makes_it_unread_and_the_copy_stays() {
     let dir = tempfile::tempdir().unwrap();
-    put(dir.path(), &format!("{NONCE}.board"), &text("one", 1));
-    let lock = format!("{NONCE}.lock");
+    // The bad one comes first, so the scan has to go on past it.
+    let (bad, good) = ("0".repeat(16), "1".repeat(16));
+    for (nonce, label) in [(&bad, "bad"), (&good, "good")] {
+        put(dir.path(), &format!("{nonce}.board"), &text(label, 1));
+    }
+    let copy = dir.path().join(format!("{bad}.board"));
+    let lock = format!("{bad}.lock");
     let held = half_deleted(&dir.path().join(&lock));
-    let before = names(dir.path());
-    let failed = scan(dir.path()).map(|all| all.len());
-    assert!(failed.is_err(), "{failed:?}");
-    assert_eq!(names(dir.path()), before);
+    let all = scan(dir.path()).unwrap();
+    let offers: Vec<_> = all.offers.iter().map(|f| f.name()).collect();
+    assert_eq!(offers, [Some("good.board")]);
+    let files: Vec<_> = all.unread.iter().map(|unread| &unread.file).collect();
+    assert_eq!(files, [&copy]);
+    assert_eq!(fs::read_to_string(&copy).unwrap(), text("bad", 1));
     drop(held);
     crate::util::until("the lock file goes", || !names(dir.path()).contains(&lock));
-    let all = found(dir.path(), 1);
-    assert_eq!(all[0].name(), Some("one.board"));
+    let later = found(dir.path(), 1);
+    assert_eq!(later[0].name(), Some("bad.board"));
+    drop(all);
 }
 
 #[cfg(unix)]
 #[test]
-fn a_lock_file_that_cannot_be_made_is_an_error() {
+fn a_lock_file_that_cannot_be_made_leaves_the_copy_unread() {
     let dir = tempfile::tempdir().unwrap();
-    put(dir.path(), &format!("{NONCE}.board"), &text("one", 1));
-    let failed = with_mode(dir.path(), 0o500, || scan(dir.path()).map(|all| all.len()));
-    assert!(
-        failed.is_err(),
-        "{failed:?} (running as root defeats this test)"
-    );
-    assert_eq!(names(dir.path()), [format!("{NONCE}.board")]);
+    let copy = dir.path().join(format!("{NONCE}.board"));
+    fs::write(&copy, text("one", 1)).unwrap();
+    let before = state(dir.path());
+    let all = with_mode(dir.path(), 0o500, || scan(dir.path())).unwrap();
+    assert!(all.offers.is_empty(), "{:?}", all.offers);
+    let files: Vec<_> = all.unread.iter().map(|unread| &unread.file).collect();
+    assert_eq!(files, [&copy], "(running as root defeats this test)");
+    assert_eq!(state(dir.path()), before);
     assert_eq!(found(dir.path(), 1).len(), 1);
 }

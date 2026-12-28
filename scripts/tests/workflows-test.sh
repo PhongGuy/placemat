@@ -51,7 +51,17 @@ test_the_notes_job_is_secret_free_and_never_skips_checksums() {
   grep -qF 'run: scripts/release-notes.sh files "$GITHUB_REF_NAME" notes' <<<"$notes" || fail "no step writes the notes"
   grep -qxF '          GH_TOKEN: ${{ github.token }}' <<<"$notes" || fail "the notes step has no GH_TOKEN"
   grep -qxF '          name: notes-${{ needs.guard.outputs.version }}' <<<"$notes" || fail "notes uploads no artifact"
-  grep -qxF '          retention-days: 1' <<<"$notes" || fail "the draft body outlives the run"
+  grep -qxF '          retention-days: 31' <<<"$notes" \
+    || fail "the notes artifact must be kept 31 days, since draft reads it after an approval that can wait 30"
+}
+
+# The exact set: without the two read scopes GitHub could answer the issue lookup with empty lists and no error,
+# and anything more is a scope the job has no use for.
+test_the_notes_job_has_exactly_its_permissions() {
+  local perms
+  perms=$(awk '/^    permissions:/ { on = 1; print; next } on && /^      / { print; next } { on = 0 }' <<<"$(job_body "$RELEASE" notes)" \
+    | sed 's/ *#.*//; s/^ *//; /^$/d' | LC_ALL=C sort | tr '\n' '|')
+  [[ $perms == 'contents: write|issues: read|permissions:|pull-requests: read|' ]] || fail "notes permissions: $perms"
 }
 
 # Only the notes and draft jobs may write contents.

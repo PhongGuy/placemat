@@ -16,6 +16,11 @@ cat >"$WORK/bin/gh" <<'EOF'
 printf '%s\n' "$*" >>"$FAKE_GH_LOG"
 if [[ "$*" == "api --paginate --slurp repos/{owner}/{repo}/releases" ]]; then cat "$FAKE_GH_RELEASES"; exit 0; fi
 if [[ "$*" == "api repos/{owner}/{repo}/releases/generate-notes "* ]]; then cat "$FAKE_GH_BODY"; exit 0; fi
+# Every pull request closed the issues in $FAKE_GH_ISSUES, none by default.
+if [[ "$*" == "api graphql "* ]]; then
+  jq -n --arg q "$*" --argjson i "${FAKE_GH_ISSUES:-[]}" '{data: {repository: ([$q | scan("p[0-9]+(?=: pullRequest)") | {key: ., value: {body: "", closingIssuesReferences: {totalCount: ($i | length), nodes: $i}}}] | from_entries)}}'
+  exit 0
+fi
 echo "gh: unexpected call: $*" >&2
 exit 1
 EOF
@@ -35,6 +40,21 @@ run_json() {
   [[ -f $WORK/releases ]] || printf '' | listing
   PATH=$WORK/bin:$PATH FAKE_GH_LOG=$WORK/gh-log FAKE_GH_RELEASES=$WORK/releases FAKE_GH_BODY=$WORK/generated \
     NOTES_DATE=2026-12-01 bash "$SCRIPT" json "$1" "$WORK/generated"
+}
+
+# Two titles that hold every kind of character the lists escape; code loses its backticks, like in an item.
+HOSTILE=('a \ b `c_@d` ` **d** __e__ @octocat #7' '[l](https://e.example) <b> #12')
+# issue_list <pull request> <title>...: closed issues #5, #6 and on, as GitHub lists them. A pull request other than
+# 0 closed them last, so only its own line lists them.
+issue_list() {
+  jq -cn --argjson by "$1" '[$ARGS.positional | to_entries[] | {number: (.key + 5), title: .value, state: "CLOSED", stateReason: "COMPLETED",
+    repository: {nameWithOwner: "PhongGuy/placemat"}, labels: {nodes: []},
+    timelineItems: {nodes: [{closer: (if $by == 0 then null else {number: $by} end)}]}}]' --args "${@:2}"
+}
+ISSUES=$(issue_list 0 "${HOSTILE[@]}")
+# with_issues <issues> <generated>: the generated body with the issue lines release-issues.sh adds to it.
+with_issues() {
+  PATH=$WORK/bin:$PATH FAKE_GH_LOG=$WORK/gh-log FAKE_GH_ISSUES=$1 bash "$ROOT/scripts/release-issues.sh" <<<"$2"
 }
 
 GENERATED=$(cat <<'EOF'
@@ -246,6 +266,89 @@ test_files_writes_the_body_and_the_json_from_one_generate_call() {
   [[ $(grep -c generate-notes "$WORK/gh-log") == 1 ]] || fail "generate-notes called $(grep -c generate-notes "$WORK/gh-log") times"
 }
 
+test_issue_lists_reach_the_page_and_the_json_with_their_titles_intact() {
+  local d=$WORK/issues out=$WORK/issues-out
+  git init -q "$d"; git -C "$d" config core.hooksPath /dev/null
+  git -C "$d" -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -q --allow-empty -m one
+  git -C "$d" -c tag.gpgsign=false tag v0.3.0
+  rm -f "$WORK/releases"; printf '' | listing
+  printf '%s' "$GENERATED" >"$WORK/generated"
+  (cd "$d" && PATH=$WORK/bin:$PATH FAKE_GH_LOG=$WORK/gh-log FAKE_GH_RELEASES=$WORK/releases FAKE_GH_BODY=$WORK/generated \
+    FAKE_GH_ISSUES=$ISSUES bash "$SCRIPT" files v0.3.0 "$out") || { fail "files failed"; return 0; }
+  [[ $(grep -c '^  - .* #[56]$' "$out/notes.md") == 8 ]] || fail "the page lists: $(grep '^  - ' "$out/notes.md")"
+  [[ $(jq -c '.releases[0].groups[1].items[0]' "$out/notes.json") == \
+    "$(jq -cn --arg a "${HOSTILE[0]/\`c_@d\`/c_@d}" --arg b "${HOSTILE[1]}" '{text: "fix: keep NULLs in a_b, see and this", pr: 42, issues: [{text: $a, issue: 5}, {text: $b, issue: 6}]}')" ]] \
+    || fail "the item is $(jq -c '.releases[0].groups[1].items[0]' "$out/notes.json")"
+  [[ $(jq '[.releases[0].groups[].items[]] | length' "$out/notes.json") == 4 ]] || fail "an issue became an item"
+}
+
+test_a_published_body_keeps_its_issue_lists() {
+  rel v0.2.0 2026-11-20 $'## What\'s Changed\r\n### Fixes\r\n* x by @a in https://github.com/PhongGuy/placemat/pull/1\r\n  - one #2\r\n  - two #3\r\n* y by @a in https://github.com/PhongGuy/placemat/pull/4\r\n### New Contributors\r\n* @a made it\r\n  - no #9\r\n\r\n## Downloads\r\n' | listing
+  local out
+  out=$(run_json v0.3.0 "$GENERATED") || { fail "json failed"; return 0; }
+  [[ $(jq -c '.releases[1].groups' <<<"$out") == '[{"kind":"fixes","title":"Fixes","items":[{"text":"x","pr":1,"issues":[{"text":"one","issue":2},{"text":"two","issue":3}]},{"text":"y","pr":4}]}]' ]] \
+    || fail "v0.2.0: $(jq -c '.releases[1].groups' <<<"$out")"
+}
+
+test_an_issue_line_without_its_change_is_passed_over() {
+  rel v0.2.0 2026-11-20 $'## What\'s Changed\n### Fixes\n  - left #3\n* x by @a in https://github.com/PhongGuy/placemat/pull/1\n* []()\n  - gone #4\n### Performance\n  - left #5\n\n## Downloads\n' | listing
+  local out
+  out=$(run_json v0.3.0 "$GENERATED") || { fail "json failed"; return 0; }
+  [[ $(jq -c '[.releases[1].groups[].items[]]' <<<"$out") == '[{"text":"x","pr":1}]' ]] || fail "v0.2.0: $(jq -c '.releases[1].groups' <<<"$out")"
+}
+
+DROPPED="release-notes: over 49152 bytes, so notes.json leaves out the newest release's issue lists"
+
+test_an_oversize_newest_release_loses_its_issue_lists_before_its_items() {
+  rm -f "$WORK/releases"
+  local n body="## What's Changed"$'\n'"### Fixes"$'\n'
+  for ((n = 1; n <= 300; n++)); do body+="* new$n by @a in https://github.com/PhongGuy/placemat/pull/$n"$'\n'"  - $(printf 'i-%0100d' "$n") #$n"$'\n'"  - $(printf 'j-%0100d' "$n") #$n"$'\n'; done
+  run_json v0.1.0 "$body" >"$WORK/out.json" 2>"$WORK/err" || { fail "json failed"; return 0; }
+  (($(wc -c <"$WORK/out.json") <= 49152)) || fail "notes.json is $(wc -c <"$WORK/out.json") bytes"
+  [[ $(<"$WORK/err") == "$DROPPED" ]] || fail "stderr: $(<"$WORK/err")"
+  [[ $(jq -c '[.releases[0].groups[].items[]] | [length, (map(select(.issues)) | length), .[-1].pr]' "$WORK/out.json") == '[300,0,300]' ]] \
+    || fail "kept: $(jq -c '[.releases[0].groups[].items[]] | [length, (map(select(.issues)) | length), .[-1]]' "$WORK/out.json")"
+}
+
+test_a_newest_release_too_big_without_its_lists_is_cut_too() {
+  rm -f "$WORK/releases"
+  local n body="## What's Changed"$'\n'"### Fixes"$'\n' last
+  for ((n = 1; n <= 1000; n++)); do body+="* $(printf 'new-%080d' "$n") by @a in https://github.com/PhongGuy/placemat/pull/$n"$'\n'"  - one #$n"$'\n'"  - two #$n"$'\n'; done
+  run_json v0.1.0 "$body" >"$WORK/out.json" 2>"$WORK/err" || { fail "json failed"; return 0; }
+  (($(wc -c <"$WORK/out.json") <= 49152)) || fail "notes.json is $(wc -c <"$WORK/out.json") bytes"
+  [[ $(<"$WORK/err") == "$DROPPED" ]] || fail "stderr: $(<"$WORK/err")"
+  if grep -q '"issues"' "$WORK/out.json"; then fail "items were cut while issue lists stayed"; fi
+  last=$(jq -r '.releases[0].groups[-1].items[-1].text' "$WORK/out.json")
+  [[ $last =~ ^\.\.\.and\ [0-9]+\ more$ ]] || fail "last item: $last"
+}
+
+# Older releases go before the newest release's lists, and stderr speaks only of lists that were dropped.
+test_older_releases_go_before_the_newest_issue_lists() {
+  many 1 19 40 100 | listing
+  local body
+  body="## What's Changed"$'\n'"### Fixes"$'\n'"* x by @a in https://github.com/PhongGuy/placemat/pull/1"$'\n'"  - one #2"$'\n'"  - two #3"$'\n'
+  run_json v0.1.0 "$body" >"$WORK/out.json" 2>"$WORK/err" || { fail "json failed"; return 0; }
+  (($(jq '.releases | length' "$WORK/out.json") < 20)) || fail "no older release was dropped"
+  [[ $(jq '.releases[0].groups[0].items[0].issues | length' "$WORK/out.json") == 2 ]] || fail "the newest lost its issue lists"
+  [[ ! -s $WORK/err ]] || fail "stderr after dropping releases: $(<"$WORK/err")"
+  rm -f "$WORK/releases"
+  run_json v0.1.0 "$(generated_items 1000 80)" >/dev/null 2>"$WORK/err" || { fail "json failed"; return 0; }
+  [[ ! -s $WORK/err ]] || fail "stderr without any lists: $(<"$WORK/err")"
+}
+
+# The page needs word joiners to keep GitHub from reading mentions; core would show each one as <U+2060>.
+test_word_joiners_stay_on_the_page() {
+  local issues page
+  issues=$(issue_list 0 'Tell @someone about #1, GH-1, :tada: and $x$' 'Plain')
+  page=$(with_issues "$issues" "$GENERATED") || { fail "the filter failed"; return 0; }
+  [[ $(jq -Rs 'contains("\u2060")' <<<"$page") == true ]] || fail "the page has no word joiner: $page"
+  rm -f "$WORK/releases"
+  run_json v0.3.0 "$page" >"$WORK/out.json" || { fail "json failed"; return 0; }
+  [[ $(jq 'any(.. | strings; contains("\u2060"))' "$WORK/out.json") == false ]] || fail "a word joiner reached notes.json"
+  [[ $(jq -r '.releases[0].groups[0].items[0].issues[0].text' "$WORK/out.json") == 'Tell @someone about #1, GH-1, :tada: and $x$' ]] \
+    || fail "the name is $(jq -c '.releases[0].groups[0].items[0].issues[0]' "$WORK/out.json")"
+}
+
 test_a_window_with_only_new_contributors_has_no_groups_and_does_not_fail() {
   { rel v0.2.0 2026-11-20 $'## What\'s Changed\n### New Contributors\n* @someone made their first contribution in https://github.com/PhongGuy/placemat/pull/9\n\n## Downloads\n'; } | listing
   local out
@@ -297,6 +400,8 @@ test_the_core_fixture_is_what_the_script_writes() {
 
 **Full Changelog**: https://github.com/PhongGuy/placemat/compare/v0.2.0...v0.3.0
 "
+  generated=$(with_issues "$(issue_list 124 'Snap to @corner #12 `fast` & <b>' 'Snap jumps (again)')" "$generated") \
+    || { fail "the filter failed"; return 0; }
   two_published
   run_json v0.3.0 "$generated" >"$WORK/roundtrip.json" || { fail "json failed"; return 0; }
   if [[ -n ${UPDATE_NOTES_FIXTURE:-} ]]; then mkdir -p "${fixture%/*}"; command cp -f "$WORK/roundtrip.json" "$fixture"; fi

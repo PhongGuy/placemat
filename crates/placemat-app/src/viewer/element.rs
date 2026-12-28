@@ -7430,10 +7430,12 @@ mod tests {
         );
     }
 
-    /// `BOXES` stacked cross-hatched boxes under one small box, which takes the solo slot at fit
-    /// and leaves shade for the outlines below it.
+    /// `BOXES` stacked cross-hatched boxes under one small box, the first one shaded at fit.
     fn stack_under_a_small_box() -> Board {
-        let mut board = cross_hatched_boxes(BOXES, 4000);
+        under_a_small_box(cross_hatched_boxes(BOXES, 4000))
+    }
+
+    fn under_a_small_box(mut board: Board) -> Board {
         let small = hachured_box(200).elements().next().unwrap().clone();
         let small = placemat_core::board::Element::new(
             placemat_core::board::ElementId::new("top").unwrap(),
@@ -7595,12 +7597,24 @@ mod tests {
     #[ignore = "a timing table, not a check; run in release"]
     fn bench_stacked_plans() {
         let ms = |t: Instant| t.elapsed().as_secs_f64() * 1e3;
-        for (count, tenths) in [(1_000, 10), (1_000, 1), (10_000, 10), (10_000, 1)] {
+        for (count, tenths, under) in [
+            (1_000, 10, false),
+            (1_000, 10, true),
+            (1_000, 1, false),
+            (10_000, 10, false),
+            (10_000, 10, true),
+            (10_000, 1, false),
+        ] {
             let mut board = Board::new();
             for e in cross_hatched_boxes(count, 4000).elements() {
                 let mut e = e.clone();
                 e.stroke.width = tenths;
                 board.insert(e).unwrap();
+            }
+            let mut stack = format!("{count}");
+            if under {
+                board = under_a_small_box(board);
+                stack += " under a small box";
             }
             let scene = Scene::build(&board, &MEASURE);
             for scale in [1.0, 2.0] {
@@ -7624,7 +7638,7 @@ mod tests {
                         worst = worst.max(ms(start));
                     }
                     println!(
-                        "STACK {count} stroke {:.1} {at} x{scale} | fresh {fresh:.1} ms, worst \
+                        "STACK {stack} stroke {:.1} {at} x{scale} | fresh {fresh:.1} ms, worst \
                          60 px pan step {worst:.1} ms",
                         f64::from(tenths) / 10.0
                     );

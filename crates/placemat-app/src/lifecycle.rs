@@ -5,7 +5,7 @@
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-use placemat_core::board::{DiskCheck, DiskStamp, LIMITS, SaveError, WriteError};
+use placemat_core::board::{DiskCheck, DiskStamp, Expect, LIMITS, SaveError, WriteError};
 
 use crate::viewer::notice;
 
@@ -189,6 +189,114 @@ pub fn save_prompt(step: SaveStep, name: &str, now: &Path) -> Option<SavePrompt>
         detail,
         confirm,
     })
+}
+
+/// The owned twin of [`Expect`], so an open prompt can hold what its save expects.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Expected {
+    /// The resolved file the board's path must still lead to.
+    pub target: PathBuf,
+    /// What was last seen in `target`; None when no content was seen there.
+    pub stamp: Option<DiskStamp>,
+    /// The user accepted that `target` cannot be read.
+    pub unread_ok: bool,
+}
+
+impl Expected {
+    /// Expects `target` to hold what `stamp` was taken of, and to be readable.
+    pub fn new(target: PathBuf, stamp: Option<DiskStamp>) -> Self {
+        Self {
+            target,
+            stamp,
+            unread_ok: false,
+        }
+    }
+
+    /// Expects the file `stamp` was taken of, as it was then.
+    pub fn seen(stamp: DiskStamp) -> Self {
+        Self::new(stamp.target().to_path_buf(), Some(stamp))
+    }
+
+    /// The same expectation, borrowed for the core's guarded save.
+    pub fn as_expect(&self) -> Expect<'_> {
+        let mut expect = Expect::new(&self.target, self.stamp.as_ref());
+        expect.unread_ok = self.unread_ok;
+        expect
+    }
+}
+
+/// The question a refused save asks, and what the save it confirms expects.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct SaveQuestion {
+    /// The headline.
+    pub message: String,
+    /// The line under it.
+    pub detail: String,
+    /// The label of the button that saves; the other button is Cancel.
+    pub confirm: &'static str,
+    /// What the save expects once the user confirms.
+    pub retry: Expected,
+}
+
+/// The question for a save of the board `name` that expected `tried` and was refused with `e`, or
+/// None when `e` is a failure rather than a refusal.
+pub fn refusal_question(name: &str, tried: &Expected, e: &SaveError) -> Option<SaveQuestion> {
+    // Each retry expects what was found with this refusal, so a later change asks again. Only
+    // Save Anyway accepts an unreadable file, and only for the file it was asked about.
+    match e {
+        SaveError::Moved { now, seen } => Some(save_to_question(
+            name,
+            Expected::new(now.clone(), seen.as_deref().cloned()),
+        )),
+        SaveError::Changed(found) => Some(SaveQuestion {
+            message: format!(
+                "{} changed on disk since you opened it.",
+                notice::clean(name)
+            ),
+            detail: "Saving replaces those changes.".to_owned(),
+            confirm: "Overwrite",
+            retry: Expected::seen(found.as_ref().clone()),
+        }),
+        SaveError::Unchecked(_) => Some(SaveQuestion {
+            message: format!(
+                "{} could not be checked for outside changes.",
+                notice::clean(name)
+            ),
+            detail: "Saving anyway replaces the file with this board.".to_owned(),
+            confirm: "Save Anyway",
+            retry: Expected {
+                unread_ok: true,
+                ..tried.clone()
+            },
+        }),
+        // The workspace lint wants the known variants named beside the non-exhaustive wildcard.
+        SaveError::Write(_) | SaveError::Io(_) | SaveError::NotAFile | SaveError::Withdrawn | _ => {
+            None
+        }
+    }
+}
+
+/// The question to ask before saving the board `name` when `stamp`, what the window last took in,
+/// is of another file than the `chosen` one. None while `stamp` names the `chosen` file.
+pub fn unchosen_question(name: &str, chosen: &Path, stamp: &DiskStamp) -> Option<SaveQuestion> {
+    (stamp.target() != chosen).then(|| save_to_question(name, Expected::seen(stamp.clone())))
+}
+
+/// Asks whether the board `name` may be saved to the file `retry` expects, which the user never
+/// chose.
+fn save_to_question(name: &str, retry: Expected) -> SaveQuestion {
+    // The name and the path are cleaned apart, so the fixed words stay exactly as written.
+    SaveQuestion {
+        message: format!(
+            "Save to {}?",
+            notice::clean(&retry.target.display().to_string())
+        ),
+        detail: format!("{} now points to a different file.", notice::clean(name)),
+        confirm: "Save",
+        retry,
+    }
 }
 
 /// The banner text for a save to the file `name` that failed with `e`, cleaned. A board too

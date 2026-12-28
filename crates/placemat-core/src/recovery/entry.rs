@@ -62,8 +62,22 @@ pub(super) fn nonce_of(name: &str) -> Option<&str> {
     is_nonce(nonce).then_some(nonce)
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many more lock files this thread finds taken when it makes them and gone when it opens
+    /// them.
+    static VANISHING: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Whether a claim on this thread finds a folder that cannot lock files.
+    static LOCKLESS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// Makes the lock file `path`, which must not be there.
 fn make_lock(path: &Path) -> io::Result<File> {
+    #[cfg(test)]
+    if let Some(left) = VANISHING.get().checked_sub(1) {
+        VANISHING.set(left);
+        return Err(ErrorKind::AlreadyExists.into());
+    }
     let mut options = OpenOptions::new();
     // Writable, since an exclusive lock on NFS needs it.
     options.read(true).write(true).create_new(true);
@@ -72,9 +86,10 @@ fn make_lock(path: &Path) -> io::Result<File> {
     options.open(path)
 }
 
-/// Opens the lock file `path`, or makes it; the flag says that this call made it. `None` when
-/// something else is in its place or it is gone. Any other failure is an error, also that of
-/// Windows for a file that is being deleted: whether work is at stake is for the caller to see.
+/// Opens the lock file `path`, or makes it; the flag says that this call made it. `None` only when
+/// its folder is gone. Anything else is an error, also a link or a folder in its place, a file that
+/// is gone again in every round, and what Windows says of one that is being deleted: whether work
+/// is at stake is for the caller to see.
 fn open_lock(path: &Path) -> io::Result<Option<(File, bool)>> {
     // Made first and opened second, since a look beforehand could not say who made it. Other
     // processes may take it away in between.
@@ -85,18 +100,23 @@ fn open_lock(path: &Path) -> io::Result<Option<(File, bool)>> {
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(e),
         }
+        // Looked at before it is opened, since a link must not be followed.
         let opened = fs::symlink_metadata(path).and_then(|meta| {
-            let file = meta.is_file();
-            file.then(|| OpenOptions::new().read(true).write(true).open(path))
-                .transpose()
+            if !meta.is_file() {
+                return Err(io::Error::new(
+                    ErrorKind::AlreadyExists,
+                    "a link or a folder is in its lock file's place",
+                ));
+            }
+            OpenOptions::new().read(true).write(true).open(path)
         });
         match opened {
-            Ok(lock) => return Ok(lock.map(|lock| (lock, false))),
+            Ok(lock) => return Ok(Some((lock, false))),
             Err(e) if e.kind() == ErrorKind::NotFound => {}
             Err(e) => return Err(e),
         }
     }
-    Ok(None)
+    Err(io::Error::other("its lock file keeps disappearing"))
 }
 
 /// The temp files of the entry `nonce` in `folder`; none when the folder is gone.
@@ -247,7 +267,14 @@ impl Entry {
 
     /// The rest of [`claim`](Self::claim), once the lock file is open; `made` by it or not.
     fn own(self, made: bool) -> Result<Option<Self>, Refused> {
-        match taken(self.lock.try_lock()) {
+        let tried = self.lock.try_lock();
+        #[cfg(test)]
+        let tried = if LOCKLESS.get() {
+            Err(TryLockError::Error(ErrorKind::Unsupported.into()))
+        } else {
+            tried
+        };
+        match taken(tried) {
             Ok(true) => {}
             Ok(false) => return Ok(None),
             Err(e) => {
@@ -402,7 +429,8 @@ mod tests {
     use std::path::Path;
     use std::time::{Duration, SystemTime};
 
-    use super::{Entry, nonce_of, open_lock, taken};
+    use super::{Entry, LOCKLESS, Refused, VANISHING, nonce_of, open_lock, taken};
+    use crate::recovery::scan;
 
     const NONCE: &str = "0123456789abcdef";
 
@@ -526,20 +554,87 @@ mod tests {
         assert!(temp.is_file(), "the temp file is gone");
     }
 
+    /// The file named by the claim of [`NONCE`] in `folder`, which must leave the entry alone.
+    fn left_alone(folder: &Path) -> std::path::PathBuf {
+        match Entry::claim(folder, NONCE) {
+            Err(Refused::Entry(unread)) => unread.file,
+            other => panic!("{other:?}"),
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_link_or_folder_in_the_lock_files_place_is_not_followed_or_removed() {
         let dir = tempfile::tempdir().unwrap();
-        fs::write(dir.path().join(format!("{NONCE}.board")), "work").unwrap();
+        let copy = dir.path().join(format!("{NONCE}.board"));
         fs::write(dir.path().join("mine"), "mine").unwrap();
         let lock = dir.path().join(format!("{NONCE}.lock"));
         std::os::unix::fs::symlink(dir.path().join("mine"), &lock).unwrap();
-        assert!(Entry::claim(dir.path(), NONCE).unwrap().is_none(), "link");
+        assert!(Entry::claim(dir.path(), NONCE).unwrap().is_none(), "alone");
+        fs::write(&copy, "work").unwrap();
+        assert_eq!(left_alone(dir.path()), copy, "link");
         assert!(lock.is_symlink(), "the link is gone");
         fs::remove_file(&lock).unwrap();
         fs::create_dir(&lock).unwrap();
-        assert!(Entry::claim(dir.path(), NONCE).unwrap().is_none(), "folder");
+        assert_eq!(left_alone(dir.path()), copy, "folder");
         assert!(lock.is_dir(), "the folder is gone");
+        assert_eq!(fs::read_to_string(&copy).unwrap(), "work");
+    }
+
+    // Only other processes can do this, so it is made up.
+    #[test]
+    fn a_lock_file_that_vanishes_in_every_round_leaves_its_copy_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        VANISHING.set(4);
+        assert!(Entry::claim(dir.path(), NONCE).unwrap().is_none(), "alone");
+        assert_eq!(VANISHING.get(), 0, "fewer rounds");
+        let copy = dir.path().join(format!("{NONCE}.board"));
+        fs::write(&copy, "work").unwrap();
+        VANISHING.set(4);
+        assert_eq!(left_alone(dir.path()), copy);
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+        assert_eq!(fs::read_to_string(&copy).unwrap(), "work");
+        VANISHING.set(3);
+        let entry = Entry::claim(dir.path(), NONCE).unwrap();
+        assert!(entry.is_some(), "the last round is not tried");
+    }
+
+    // Reported once for the folder, not as one unread entry after another.
+    #[test]
+    fn a_folder_that_cannot_lock_files_fails_the_scan_and_stays_as_it_was() {
+        let dir = tempfile::tempdir().unwrap();
+        for digit in ["0", "1"] {
+            let copy = dir.path().join(format!("{}.board", digit.repeat(16)));
+            fs::write(copy, "work").unwrap();
+        }
+        LOCKLESS.set(true);
+        let failed = scan(dir.path());
+        LOCKLESS.set(false);
+        assert_eq!(failed.unwrap_err().kind(), ErrorKind::Unsupported);
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
+        assert_eq!(scan(dir.path()).unwrap().offers.len(), 2);
+    }
+
+    // Mode 0600 lets the folder be listed, while nothing in it can be looked at.
+    #[cfg(unix)]
+    #[test]
+    fn a_lock_file_that_cannot_be_looked_at_once_locked_is_reported() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let copy = dir.path().join(format!("{NONCE}.board"));
+        fs::write(&copy, "work").unwrap();
+        let (entry, made) = opened(dir.path());
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o600)).unwrap();
+        let owned = entry.own(made);
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        match owned {
+            Err(Refused::Entry(unread)) => {
+                assert_eq!(unread.file, copy);
+                assert_eq!(unread.error.kind(), ErrorKind::PermissionDenied);
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(fs::read_to_string(&copy).unwrap(), "work");
     }
 
     // No file system here lacks locks, so the answer is made up.

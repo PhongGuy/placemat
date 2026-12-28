@@ -7618,7 +7618,9 @@ mod tests {
             (10_000, 1, false),
         ] {
             let mut board = Board::new();
-            for e in cross_hatched_boxes(count, 4000).elements() {
+            // A board holds at most 10,000 elements, and the small box is one of them.
+            let boxes = if under { count - 1 } else { count };
+            for e in cross_hatched_boxes(boxes, 4000).elements() {
                 let mut e = e.clone();
                 e.stroke.width = tenths;
                 board.insert(e).unwrap();

@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::SystemTime;
 
 use super::entry::{Entry, Refused, Unread, nonce_of, usable};
-use super::line::{LINE_MAX, Meta, split};
+use super::line::{LINE_MAX, Meta, Place, split};
 use crate::board::{
     Access, DiskStamp, LIMITS, LoadError, Loaded, OpenError, load, newer_header, newer_than_build,
 };
@@ -48,9 +48,9 @@ pub struct Restored {
     pub loaded: Loaded,
     /// The name to show for it. It comes from a file and is not to be trusted.
     pub name: Option<String>,
-    /// The board's file and what it holds now, only while that is what it held when the copy was
-    /// made, and never a file in the recovery folder. Without it the board is to be treated as one
-    /// that has no file.
+    /// The board's file and what it holds now, only while its path leads to the file the user chose
+    /// to write and that holds what it did when the copy was made, and never a file in the recovery
+    /// folder. Without it the board is to be treated as one that has no file.
     pub file: Option<(PathBuf, DiskStamp)>,
 }
 
@@ -82,9 +82,9 @@ impl Found {
     pub fn restore(&self) -> Result<Restored, OpenError> {
         let (loaded, meta) = self.load()?;
         let (name, file) = meta.map_or((None, None), |m| (m.name, m.file));
-        let file = file.and_then(|(path, hash)| {
-            let stamp = self.original(&path, &hash)?;
-            Some((path, stamp))
+        let file = file.and_then(|place| {
+            let stamp = self.original(&place)?;
+            Some((place.path, stamp))
         });
         self.given.store(true, Ordering::Relaxed);
         Ok(Restored { loaded, name, file })
@@ -110,19 +110,22 @@ impl Found {
         Ok((loaded, meta))
     }
 
-    /// The stamp of the original at `path` if it still holds the bytes of `hash`. One that cannot
-    /// be read counts as changed, so that no save replaces it unasked.
-    fn original(&self, path: &Path, hash: &str) -> Option<DiskStamp> {
+    /// The stamp of the original at `place` if its path still leads to the chosen file and that
+    /// holds the same bytes. One that cannot be read counts as changed, so that no save replaces it
+    /// unasked.
+    fn original(&self, place: &Place) -> Option<DiskStamp> {
         #[cfg(test)]
         ORIGINALS.set(ORIGINALS.get() + 1);
-        let stamp = DiskStamp::of(path).ok().flatten()?;
+        let stamp = DiskStamp::of(&place.path).ok().flatten()?;
         // Past the cap nothing is hashed, so a change there would go unseen.
         let whole = usize::try_from(stamp.size()).is_ok_and(|size| size <= LIMITS.hard_bytes);
         // A board saved into the recovery folder could be deleted with an offer. The stamp's path
         // is resolved, so a link there is seen too.
         let folder = fs::canonicalize(self.file.parent()?).ok()?;
         let outside = stamp.target().parent() != Some(folder.as_path());
-        (whole && outside && stamp.sha256() == hash).then_some(stamp)
+        // Equal bytes do not make another file the one the user chose: a link may have moved.
+        let chosen = stamp.target() == place.target;
+        (whole && outside && chosen && stamp.sha256() == place.base).then_some(stamp)
     }
 
     /// Removes for good the file offered and the entry's others that the scan could read. One it

@@ -668,7 +668,7 @@ mod tests {
         let mut earlier = worker(&folder);
         let stamp = DiskStamp::of(&original).unwrap().unwrap();
         let from_file = Work {
-            origin: Origin::of_file(original, stamp),
+            origin: Origin::of_file(original, stamp.target().to_path_buf(), stamp),
             ..work("")
         };
         earlier.copy(from_file, || true).unwrap();

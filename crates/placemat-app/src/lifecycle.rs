@@ -110,6 +110,36 @@ pub fn reload_landing(loaded: bool, edited: bool, idle: bool) -> Landing {
     }
 }
 
+/// The two stamps of the shown board's file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Stamps {
+    /// The file as last looked at; the poll compares against it.
+    pub seen: DiskStamp,
+    /// The content the user has loaded, written or chosen to replace; a save expects it.
+    pub accepted: DiskStamp,
+}
+
+impl Stamps {
+    /// Both stamps are `stamp`, for a file just loaded or written.
+    pub fn new(stamp: DiskStamp) -> Self {
+        Self {
+            seen: stamp.clone(),
+            accepted: stamp,
+        }
+    }
+
+    /// Takes `stamp` as the last look at the file; what a save expects stays.
+    pub fn see(&mut self, stamp: DiskStamp) {
+        self.seen = stamp;
+    }
+
+    /// Takes `stamp` as the last look at the file and as what a save may replace.
+    pub fn accept(&mut self, stamp: DiskStamp) {
+        *self = Self::new(stamp);
+    }
+}
+
 /// The owned twin of [`Expect`], so an open prompt can hold what its save expects.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]

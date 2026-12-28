@@ -1,7 +1,7 @@
 //! The pure parts of the file lifecycle: the title, the extension, the decisions and the texts.
 
 use placemat_app::lifecycle::{
-    Expected, Landing, Reaction, SaveQuestion, UNCONFIRMED_TEXT, decide, over_cap_text,
+    Expected, Landing, Reaction, SaveQuestion, Stamps, UNCONFIRMED_TEXT, decide, over_cap_text,
     refusal_question, reload_landing, save_error_text, save_warning_text, title, unchosen_question,
     with_board_extension,
 };
@@ -52,6 +52,27 @@ fn stamp(name: &str) -> (tempfile::TempDir, DiskStamp) {
     let dir = tempfile::tempdir().unwrap();
     let disk = save(&dir.path().join(name), &Board::new()).unwrap().disk;
     (dir, disk)
+}
+
+#[test]
+fn looking_at_a_file_leaves_what_a_save_expects_alone() {
+    let (_d, first) = stamp("a.board");
+    let (_e, second) = stamp("a.board");
+    let mut stamps = Stamps::new(first.clone());
+    assert_eq!((&stamps.seen, &stamps.accepted), (&first, &first));
+    stamps.see(second.clone());
+    assert_eq!((&stamps.seen, &stamps.accepted), (&second, &first));
+}
+
+#[test]
+fn accepting_a_file_moves_both_stamps() {
+    let (_d, first) = stamp("a.board");
+    let (_e, second) = stamp("a.board");
+    let (_f, third) = stamp("a.board");
+    let mut stamps = Stamps::new(first);
+    stamps.see(second);
+    stamps.accept(third.clone());
+    assert_eq!((&stamps.seen, &stamps.accepted), (&third, &third));
 }
 
 #[test]

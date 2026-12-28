@@ -857,6 +857,54 @@ async fn cancel_at_a_second_overwrite_prompt_keeps_the_window_and_the_file() {
         .await;
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_save_after_a_failed_reload_asks_before_replacing_the_file() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let a = dir.path().join("a.board");
+    std::fs::write(&a, shapes(&["a"])).unwrap();
+    let pilot = launched_on(&a).await;
+    let conflicted = "<<<<<<< HEAD\nnot a board\n";
+    write_outside(&a, conflicted);
+    pilot
+        .ok(
+            "wait",
+            json!({"target": {"id": ["board-reload-error"]}, "timeout_ms": 8000}),
+        )
+        .await;
+    pilot.ok("key", json!({"keys": "ctrl-s"})).await;
+    asks(&pilot, CHANGED).await;
+    assert_eq!(std::fs::read_to_string(&a).unwrap(), conflicted);
+    pilot.ok("dialog", json!({"button": "Cancel"})).await;
+    pilot.ok("key", json!({"keys": "ctrl-s"})).await;
+    asks(&pilot, CHANGED).await;
+    assert_eq!(std::fs::read_to_string(&a).unwrap(), conflicted);
+    pilot.ok("dialog", json!({"button": "Overwrite"})).await;
+    title_is(&pilot, "a.board - Placemat").await;
+    assert_eq!(std::fs::read_to_string(&a).unwrap(), shapes(&["a"]));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_save_after_keeping_my_changes_does_not_ask_again() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let a = dir.path().join("a.board");
+    std::fs::write(&a, shapes(&["a", "b"])).unwrap();
+    let pilot = launched_on(&a).await;
+    dirty(&pilot).await;
+    write_outside(&a, &shapes(&["c"]));
+    pilot
+        .ok(
+            "dialog",
+            json!({"button": "Keep my changes", "timeout_ms": 8000}),
+        )
+        .await;
+    title_is(&pilot, "*a.board - Placemat").await;
+    // The star goes only when the save landed, so no question was in the way.
+    pilot.ok("key", json!({"keys": "ctrl-s"})).await;
+    title_is(&pilot, "a.board - Placemat").await;
+    let saved = std::fs::read_to_string(&a).unwrap();
+    assert!(!saved.contains("\"c\""), "{saved}");
+}
+
 #[cfg(unix)]
 const LINK_CHANGED: &str = "link.board changed on disk since you opened it.";
 

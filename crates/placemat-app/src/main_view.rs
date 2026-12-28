@@ -20,7 +20,7 @@ use placemat_core::export::ExportError;
 use placemat_core::scene::TextMeasure;
 
 use crate::export::{self, Failure, Format, default_name};
-use crate::lifecycle::{self, Expected, Landing, Reaction, SaveQuestion};
+use crate::lifecycle::{self, Expected, Landing, Reaction, SaveQuestion, Stamps};
 use crate::theme;
 use crate::ui::{banner_button, named_button};
 use crate::updates::{self, NoticeButton, Updater, notice_buttons, notice_text};
@@ -40,8 +40,8 @@ use crate::viewer::{
 struct FileState {
     /// The path a save writes to.
     path: PathBuf,
-    /// The file as Placemat last read, wrote or accepted it; the poll compares against it.
-    stamp: DiskStamp,
+    /// The file as last looked at, and as a save expects it.
+    stamps: Stamps,
     /// The resolved file the user last chose to write; a save elsewhere asks first.
     target: PathBuf,
 }
@@ -52,7 +52,7 @@ impl FileState {
         let target = stamp.target().to_path_buf();
         FileState {
             path,
-            stamp,
+            stamps: Stamps::new(stamp),
             target,
         }
     }
@@ -290,11 +290,11 @@ impl MainView {
                             opened,
                         ) {
                             (_, Err(e)) => {
-                                // Adopting the checked stamp stops the poll retrying until the
-                                // file changes again.
+                                // Seeing the checked stamp stops the poll retrying until the
+                                // file changes again; a save still asks before replacing it.
                                 let text = error_text(&path, &e).into();
                                 view.set_file_note(Some(FileNote::ReloadFailed(text)), cx);
-                                view.adopt(checked);
+                                view.see(checked);
                                 view.mark_diverged(cx);
                             }
                             (Landing::Show, Ok(opened)) => {
@@ -305,7 +305,7 @@ impl MainView {
                                     file.target = kept;
                                 }
                             }
-                            // The stamp stays unadopted, so the poll reloads again once idle.
+                            // The stamp stays unseen, so the poll reloads again once idle.
                             (Landing::Retry, Ok(_)) => {}
                             (_, Ok(_)) => view.ask_reload(checked, window, cx),
                         }
@@ -468,10 +468,10 @@ impl MainView {
         let path = file.path.clone();
         // Keeping changes, or a reload through a moved link, can leave a stamp of a file nobody
         // chose. Trying it would write there unasked, so that file is asked about first.
-        match lifecycle::unchosen_question(&self.name(), &file.target, &file.stamp) {
+        match lifecycle::unchosen_question(&self.name(), &file.target, &file.stamps.accepted) {
             Some(question) => self.ask_save(question, path, then, window, cx),
             None => {
-                let expected = Expected::seen(file.stamp.clone());
+                let expected = Expected::seen(file.stamps.accepted.clone());
                 self.try_save(path, &expected, then, window, cx);
             }
         }
@@ -737,7 +737,7 @@ impl MainView {
             return;
         }
         self.checking = true;
-        let (path, known) = (file.path.clone(), file.stamp.clone());
+        let (path, known) = (file.path.clone(), file.stamps.seen.clone());
         cx.spawn_in(window, async move |this, cx| {
             let checked = cx
                 .background_executor()
@@ -748,7 +748,7 @@ impl MainView {
                 .await;
             let _ = this.update_in(cx, |view, window, cx| {
                 view.checking = false;
-                if view.file.as_ref().map(|f| &f.stamp) != Some(&known) {
+                if view.file.as_ref().map(|f| &f.stamps.seen) != Some(&known) {
                     return;
                 }
                 // A file that cannot be read now is looked at again on the next tick.
@@ -774,7 +774,7 @@ impl MainView {
     /// Carries out what `decide` made of a look at the file.
     fn react(&mut self, reaction: Reaction, window: &mut Window, cx: &mut Context<Self>) {
         match reaction {
-            Reaction::Adopt(stamp) => self.adopt(stamp),
+            Reaction::Adopt(stamp) => self.see(stamp),
             // The typed text lands before the file is looked at again; refused, or while an
             // input method is composing, the reaction is dropped and a later tick sees it again.
             Reaction::Reload(stamp) | Reaction::AskReload(stamp) if self.is_editing_text(cx) => {
@@ -810,10 +810,17 @@ impl MainView {
         }
     }
 
-    /// Takes `stamp` as what the board's file now holds.
-    fn adopt(&mut self, stamp: DiskStamp) {
+    /// Takes `stamp` as the last look at the board's file, which a save does not accept.
+    fn see(&mut self, stamp: DiskStamp) {
         if let Some(file) = &mut self.file {
-            file.stamp = stamp;
+            file.stamps.see(stamp);
+        }
+    }
+
+    /// Takes `stamp` as the last look at the board's file and as what a save may replace.
+    fn accept(&mut self, stamp: DiskStamp) {
+        if let Some(file) = &mut self.file {
+            file.stamps.accept(stamp);
         }
     }
 
@@ -846,7 +853,7 @@ impl MainView {
         }
     }
 
-    /// Asks whether to reload a file that changed under unsaved edits. Keeping them adopts the
+    /// Asks whether to reload a file that changed under unsaved edits. Keeping them accepts the
     /// new stamp and marks the board unsaved, so it is not asked again for the same change.
     fn ask_reload(&mut self, stamp: DiskStamp, window: &mut Window, cx: &mut Context<Self>) {
         let message = format!("{} changed on disk.", self.name());
@@ -865,7 +872,7 @@ impl MainView {
                 if matches!(answer, Ok(0)) {
                     view.reload(stamp, window, cx);
                 } else {
-                    view.adopt(stamp);
+                    view.accept(stamp);
                     view.mark_diverged(cx);
                 }
                 cx.notify();

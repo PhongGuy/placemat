@@ -1,0 +1,96 @@
+//! The frames the GPU burst times take the route they are timed for, all through its pan.
+
+use super::hatch_cut::{DRAG, centred, fresh_plan, on_every_core, panned};
+use super::*;
+use crate::viewer::input::NOTCH_ZOOM;
+
+/// Where the burst's own steps leave the canvas: fit, notches in at the middle, a drag.
+fn view_of(f: &board_util::TimedFrame, scene: &Scene) -> View {
+    let canvas = (1280.0, f64::from(f.canvas));
+    let mut camera = Framing::default().camera_for(scene.bounds(), canvas);
+    camera.zoom_about((canvas.0 / 2.0, canvas.1 / 2.0), NOTCH_ZOOM.powi(f.notches));
+    if f.far {
+        camera.pan(DRAG.0, DRAG.1);
+    }
+    View {
+        camera,
+        ..centred(canvas, 2.0, camera.zoom, (0.0, 0.0))
+    }
+}
+
+/// What a frame paints: how the box goes, how many shapes there are, the MiB of their paths, and
+/// the percentage of the pool that all but the box spend.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Took {
+    route: Option<Route>,
+    shapes: usize,
+    mib: u64,
+    share: u64,
+}
+
+fn took(f: &board_util::TimedFrame, scene: &Scene, view: View) -> Took {
+    let (planned, ..) = fresh_plan(scene, &f.board, view);
+    for p in &planned {
+        let id = p.item.id;
+        assert_eq!(p.grant.detail, p.item.detail, "{} {id}", f.name);
+    }
+    let is_box = |p: &&Planned<'_>| p.item.id.as_str() == "c00000";
+    let others = planned.iter().filter(|p| !is_box(p)).map(granted_shade);
+    Took {
+        route: planned.iter().find(is_box).map(|p| p.route),
+        shapes: planned.len(),
+        mib: planned.iter().map(granted_bytes).sum::<u64>() >> 20,
+        share: others.sum::<u64>() * 100 / SHADE_MAX,
+    }
+}
+
+#[test]
+fn every_timed_frame_keeps_its_route_and_share_of_the_pool_through_its_pan() {
+    let frames = board_util::timed_frames();
+    let got = on_every_core(&frames, |f| {
+        let scene = Scene::build(&f.board, &MEASURE);
+        let start = view_of(f, &scene);
+        let steps = (0..=30).step_by(5).map(|step| {
+            let step = f64::from(step);
+            let (x, y) = if f.far { (step, 0.0) } else { (0.0, step) };
+            took(f, &scene, panned(start, x, y))
+        });
+        let steps: Vec<Took> = steps.collect();
+        let mib = steps.iter().map(|t| t.mib).max().unwrap();
+        // The steps may differ by a rounded MiB, and in nothing else.
+        for t in &steps {
+            assert_eq!(Took { mib, ..*t }, Took { mib, ..steps[0] }, "{}", f.name);
+        }
+        (f.name, Took { mib, ..steps[0] })
+    });
+    let (cut, whole) = (Some(Route::Cut), Some(Route::Whole));
+    let want = [
+        ("lone-4", cut, 1, 46, 0),
+        ("lone-5", cut, 1, 45, 0),
+        ("lone-8", cut, 1, 36, 0),
+        ("lone-far", whole, 1, 52, 0),
+        ("lone-tall-7", cut, 1, 30, 0),
+        ("lone-tall-12", cut, 1, 15, 0),
+        ("top-4", cut, 2, 47, 0),
+        ("top-5", cut, 2, 45, 0),
+        ("top-8", cut, 2, 36, 0),
+        ("top-far", whole, 2, 52, 0),
+        ("top-tall-7", cut, 2, 30, 0),
+        ("pool-5", cut, 25, 63, 77),
+        ("pool-far", whole, 7, 63, 50),
+        ("pool-tall-7", cut, 541, 58, 96),
+        ("squares-tall-7", None, 540, 28, 96),
+    ];
+    let want = want.map(|(name, route, shapes, mib, share)| {
+        let took = Took {
+            route,
+            shapes,
+            mib,
+            share,
+        };
+        (name, took)
+    });
+    let mut got = got;
+    got.sort_by_key(|(name, _)| frames.iter().position(|f| f.name == *name));
+    assert_eq!(got, want);
+}

@@ -55,11 +55,13 @@ fn frame(scene: &Scene, board: &Board, view: View, kept: &mut Kept) -> (usize, [
 #[ignore = "a timing table, not a check; run in release"]
 fn bench_pan_frames() {
     let (small, one) = (stacked_hachure_boxes(1000), cross_hatched_boxes(1, 4000));
+    let under = under_a_small_box(one.clone());
     for (name, board, scale, notch) in [
         ("small stacked, zoom 30", &small, 1.0, None),
         ("small stacked, zoom 30", &small, 2.0, None),
         ("one 4000 box, notch 5", &one, 2.0, Some(5)),
         ("one 4000 box, notch 11", &one, 2.0, Some(11)),
+        ("the box under a small one, notch 5", &under, 2.0, Some(5)),
     ] {
         let scene = Scene::outline(board, &MEASURE);
         let canvas = (1280.0, 766.0);

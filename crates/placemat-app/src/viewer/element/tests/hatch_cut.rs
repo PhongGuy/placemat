@@ -15,10 +15,10 @@ use crate::viewer::input::NOTCH_ZOOM;
 use crate::viewer::open::OpenedBoard;
 
 /// The canvas of a 1280 x 800 window, in logical px.
-const CANVAS: (f64, f64) = (1280.0, 766.0);
+pub(super) const CANVAS: (f64, f64) = (1280.0, 766.0);
 
 /// `canvas` at device `scale` with the world point `centre` in its middle, at `zoom`.
-fn centred(canvas: (f64, f64), scale: f64, zoom: f64, centre: (f64, f64)) -> View {
+pub(super) fn centred(canvas: (f64, f64), scale: f64, zoom: f64, centre: (f64, f64)) -> View {
     let zoom = zoom.clamp(Camera::MIN_ZOOM, Camera::MAX_ZOOM);
     let origin = (
         centre.0 - canvas.0 / 2.0 / zoom,
@@ -61,11 +61,11 @@ fn only<'a>(scene: &'a Scene, board: &'a Board) -> (Visible<'a>, &'a BoardItem) 
 
 /// A filled rect: its place and size in world units, its fill and its stroke in tenths.
 #[derive(Clone, Copy, Debug)]
-struct Shaped {
-    at: (i32, i32),
-    size: (i32, i32),
-    style: FillStyle,
-    tenths: u16,
+pub(super) struct Shaped {
+    pub(super) at: (i32, i32),
+    pub(super) size: (i32, i32),
+    pub(super) style: FillStyle,
+    pub(super) tenths: u16,
 }
 
 impl Shaped {
@@ -75,7 +75,7 @@ impl Shaped {
         board
     }
 
-    fn item(self, id: &str) -> BoardItem {
+    pub(super) fn item(self, id: &str) -> BoardItem {
         let mut e = hachured_box(10).elements().next().unwrap().clone();
         let at = At::new(self.at.0, self.at.1);
         let mut body = Boxed::new(at, Side::new(self.size.0, self.size.1));
@@ -129,7 +129,10 @@ fn pick_of(path: &Path, scale: f64) -> (u64, f64) {
 }
 
 /// `work` on each of `items`, one worker a core, in no set order.
-fn on_every_core<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> R + Sync) -> Vec<R> {
+pub(super) fn on_every_core<T: Sync, R: Send>(
+    items: &[T],
+    work: impl Fn(&T) -> R + Sync,
+) -> Vec<R> {
     let next = std::sync::atomic::AtomicUsize::new(0);
     let workers = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
     std::thread::scope(|s| {
@@ -403,12 +406,12 @@ fn a_round_capped_specks_price_covers_the_dot_it_draws() {
 }
 
 /// `scene` fitted to `canvas`, then `notch` wheel notches in about the middle.
-fn at_notch(scene: &Scene, canvas: (f64, f64), scale: f64, notch: i32) -> View {
+pub(super) fn at_notch(scene: &Scene, canvas: (f64, f64), scale: f64, notch: i32) -> View {
     let fit = Framing::default().camera_for(scene.bounds(), canvas).zoom;
     centred(canvas, scale, fit * NOTCH_ZOOM.powi(notch), (0.0, 0.0))
 }
 
-fn panned(mut view: View, dx: f64, dy: f64) -> View {
+pub(super) fn panned(mut view: View, dx: f64, dy: f64) -> View {
     view.camera.pan(dx, dy);
     view
 }
@@ -595,19 +598,28 @@ fn a_repaint_after_the_canvas_moved_paints_the_stored_cut_where_the_canvas_is() 
 }
 
 /// One frame of `board` in `view` with the caches a fresh editor starts with.
-fn fresh_plan<'a>(
+pub(super) fn fresh_plan<'a>(
     scene: &'a Scene,
     board: &Board,
     view: View,
 ) -> (Vec<Planned<'a>>, PriceCache, CutStore) {
-    let (mut prices, mut cuts) = (PriceCache::default(), CutStore::default());
-    let hidden = BTreeSet::new();
+    plan_with(PriceCache::default(), scene, board, view)
+}
+
+/// `fresh_plan` pricing through `prices`.
+pub(super) fn plan_with<'a>(
+    mut prices: PriceCache,
+    scene: &'a Scene,
+    board: &Board,
+    view: View,
+) -> (Vec<Planned<'a>>, PriceCache, CutStore) {
+    let (mut cuts, hidden) = (CutStore::default(), BTreeSet::new());
     let planned = plan_cut(scene, board, view, None, &hidden, &mut prices, &mut cuts);
     (planned, prices, cuts)
 }
 
 /// How many of `planned` took the cut.
-fn cut_items(planned: &[Planned<'_>]) -> usize {
+pub(super) fn cut_items(planned: &[Planned<'_>]) -> usize {
     planned.iter().filter(|p| p.route == Route::Cut).count()
 }
 
@@ -737,7 +749,7 @@ fn a_box_whose_outline_does_not_fit_leaves_the_one_beneath_its_cut() {
 
 #[test]
 fn a_cut_whose_outline_takes_it_over_the_cap_is_refused() {
-    // The small box on top takes the solo limit, so the cap holds for the one beneath.
+    // The small box on top is the first one shaded, so the cap holds for the one beneath.
     let top = Shaped {
         at: (-497, -2),
         size: (4, 4),
@@ -746,10 +758,25 @@ fn a_cut_whose_outline_takes_it_over_the_cap_is_refused() {
     };
     let mut board = hachured_box(1000);
     board.insert(top.item("top")).unwrap();
-    let scene = Scene::build(&board, &MEASURE);
+    // The slot paints the refused cut while it is free, and not once a shape on top has taken it.
+    refuses_the_lowest_cut_and_ends(&board, Route::Cut);
+    let mut ring = top.item("u");
+    let mut body = Boxed::new(At::new(-485, -500), Side::new(1000, 1000));
+    body.fill = Fill::None;
+    ring.kind = Kind::Diamond(body);
+    board.insert(ring).unwrap();
+    refuses_the_lowest_cut_and_ends(&board, Route::Whole);
+}
+
+/// Asserts that only the cap refuses the cut of `board`'s lowest box, which is the one cut priced,
+/// and that the box ends on `route`.
+fn refuses_the_lowest_cut_and_ends(board: &Board, route: Route) {
+    let scene = Scene::build(board, &MEASURE);
     // The box's left edge runs down the middle of the canvas.
     let view = centred(CANVAS, 2.0, 26.0, (-495.0, 0.0));
-    let (planned, _, cuts) = fresh_plan(&scene, &board, view);
+    let (planned, _, cuts) = fresh_plan(&scene, board, view);
+    let spent = planned[1..].iter().map(granted_shade).max().unwrap();
+    assert_eq!(spent > SHADE_MAX, route == Route::Whole, "{spent} on top");
     let p = &planned[0];
     let e = board.get(p.item.id).unwrap();
     let cut = fresh_cut(&p.v.geometry.rough[0], e, p.v.origin, view);
@@ -757,11 +784,9 @@ fn a_cut_whose_outline_takes_it_over_the_cap_is_refused() {
     let outline = total(&p.rough[p.fill_sets()..]).shade;
     assert!(fill <= SHADE_CUT_MAX, "the hatching alone is under the cap");
     assert!(fill + outline > SHADE_CUT_MAX, "{fill} and {outline}");
-    assert!(
-        fill + outline < SHADE_MAX / 2,
-        "the pool is not what refuses it"
-    );
-    assert_eq!((p.route, cuts.made()), (Route::Whole, 1));
+    let pool = planned[1].left.shade.min(SHADE_MAX / 2);
+    assert!(fill + outline < pool, "the pool is not what refuses it");
+    assert_eq!((p.route, cuts.made()), (route, 1));
 }
 
 /// The editor's canvas at a fixed size, inset from its window's left and top as beside a panel
@@ -833,7 +858,7 @@ fn the_canvas_strokes_its_cuts_where_it_sits_in_the_window(cx: &mut gpui_kit::Te
 }
 
 /// The curves `p`'s sets paint in `view`, through `held` and `cuts`.
-fn painted(
+pub(super) fn painted(
     p: &Planned<'_>,
     board: &Board,
     view: View,
@@ -930,7 +955,8 @@ fn details(planned: &[Planned<'_>]) -> [usize; 3] {
 fn a_pool_cut_never_costs_a_stack_its_outlines() {
     let board = stacked_hachure_boxes(1000);
     let scene = Scene::build(&board, &MEASURE);
-    for (scale, want) in [(1.0, [9, 17, 74]), (2.0, [1, 31, 68])] {
+    // At scale 2 the slot hatches one box more.
+    for (scale, want) in [(1.0, [9, 17, 74]), (2.0, [2, 30, 68])] {
         let mut view = fitted(&scene);
         view.scale = scale;
         for (dx, dy) in &STEPS[..3] {
@@ -952,9 +978,11 @@ fn a_stack_zoomed_in_shows_every_box_that_is_cheap_to_cut() {
         let (planned, ..) = fresh_plan(&scene, &board, view);
         let shades: Vec<u64> = planned
             .iter()
-            .filter(|p| p.route == Route::Cut)
+            .filter(|p| p.route == Route::Cut && p.raised.is_none())
             .map(|p| p.cost.full_shade)
             .collect();
+        let raised = planned.iter().filter(|p| p.raised.is_some());
+        assert_eq!(raised.count(), 1, "x{scale}: the slot hatches one more");
         assert!(
             want.contains(&shades.len()),
             "x{scale}: {} cuts, {shades:?}",
@@ -1377,7 +1405,7 @@ fn the_gpu_frames_take_the_route_they_are_timed_for() {
 const DEAREST_E1: f64 = 1.3128e9;
 
 /// The burst's drag from the zoomed view to the dearest one, in logical px.
-const DRAG: (f64, f64) = (-115.0, -451.0);
+pub(super) const DRAG: (f64, f64) = (-115.0, -451.0);
 
 #[test]
 fn the_gpu_frames_off_the_middle_are_the_dearest_view() {

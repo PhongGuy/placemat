@@ -268,44 +268,38 @@ async fn board_gpu_calibration() {
     pilot.ok("close", json!({})).await;
 }
 
-/// Times one 4,000-unit cross-hatched box at scale 2 in short pans, each on a fresh launch: the
-/// GPU leaves full clocks a few seconds after one. Prints every run and judges none.
+/// Times `board_util::timed_frames` at scale 2 in short pans, each on a fresh launch: the GPU
+/// leaves full clocks a few seconds after one. Prints every run and judges none.
 #[tokio::test]
 #[ignore = "records GPU queries; run alone with heavy make pilot-gpu"]
 async fn hatched_burst() {
     let dir = tempfile::TempDir::new().unwrap();
-    let centred = board_util::cross_hatched_boxes(1, 4000);
-    let centred = written(dir.path(), "hatched-box.board", &centred);
-    let marked = board_util::cross_hatched_box_with_a_mark();
-    let marked = written(dir.path(), "marked-box.board", &marked);
+    // BURST_ONLY keeps the frames whose name contains it.
+    let only = std::env::var("BURST_ONLY").unwrap_or_default();
+    let mut frames = Vec::new();
+    for f in board_util::timed_frames() {
+        if f.name.contains(&only) {
+            let path = written(dir.path(), &format!("{}.board", f.name), &f.board);
+            frames.push((f, path));
+        }
+    }
+    assert!(!frames.is_empty(), "no frame is named like {only}");
     let pilot = Pilot::start().await;
-    // BURST_ONLY keeps the cells of one notch count.
-    let only = std::env::var("BURST_ONLY").map(|n| n.parse::<u32>().unwrap());
     for round in 0..BURSTS {
-        for (canvas, notches, off) in [
-            (766, 4, false),
-            (766, 5, false),
-            (766, 8, false),
-            (766, 5, true),
-            (800, 7, false),
-            (800, 12, false),
-        ] {
-            if only.as_ref().is_ok_and(|n| *n != notches) {
-                continue;
-            }
-            let mut args = launch_scaled("headless", &[if off { &marked } else { &centred }], 2.0);
+        for (f, path) in &frames {
+            let mut args = launch_scaled("headless", &[path], 2.0);
             args["width"] = json!(1280);
-            args["height"] = json!(canvas + BARS);
+            args["height"] = json!(f.canvas + BARS);
             let tree = open(&pilot, args).await;
             let height = rect(node(&tree, "board")).3;
             assert!(
-                (height - f64::from(canvas)).abs() < 0.5,
+                (height - f64::from(f.canvas)).abs() < 0.5,
                 "canvas {height} px high"
             );
             let (x, y) = centre(&tree);
-            let zoom = json!({"target": {"x": x, "y": y}, "notches": -i64::from(notches)});
+            let zoom = json!({"target": {"x": x, "y": y}, "notches": -f.notches});
             pilot.ok("scroll", zoom).await;
-            if off {
+            if f.far {
                 // To the dearest view that paints whole, zoom 0.2558, camera at (-2051, 60).
                 let to = json!({"x": x - 115.0, "y": y - 226.0});
                 let from = json!({"x": x, "y": y + 225.0});
@@ -313,22 +307,21 @@ async fn hatched_burst() {
                     json!({"from": from, "to": to, "button": "middle", "steps": 2, "settle_ms": 0});
                 pilot.ok("drag", drag).await;
             }
-            let cell = format!("canvas={canvas} notch={notches} off={off}");
             if round == 0
                 && let Ok(dir) = std::env::var("GPU_SHOTS")
             {
-                let path = Path::new(&dir).join(format!("{canvas}-{notches}-{off}.png"));
-                pilot.ok("screenshot", json!({"save_to": path})).await;
+                let shot = Path::new(&dir).join(format!("{}.png", f.name));
+                pilot.ok("screenshot", json!({"save_to": shot})).await;
             }
             // A pan down would leave the dearest view for the cut on its first step.
-            let to = if off { (x + 30.0, y) } else { (x, y + 30.0) };
-            burst(&pilot, &format!("{cell} round={round}"), (x, y), to).await;
+            let to = if f.far { (x + 30.0, y) } else { (x, y + 30.0) };
+            burst(&pilot, &format!("{} round={round}", f.name), (x, y), to).await;
         }
     }
     pilot.ok("close", json!({})).await;
 }
 
-/// Launches per cell in `hatched_burst`.
+/// Launches per frame in `hatched_burst`.
 const BURSTS: usize = 10;
 
 /// The window's height less the board canvas's, in logical px.

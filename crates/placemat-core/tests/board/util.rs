@@ -437,3 +437,122 @@ pub fn cross_hatched_box_with_a_mark() -> Board {
     b.insert(el("a", 1, "a1", Kind::Rect(mark))).unwrap();
     b
 }
+
+/// One frame the GPU burst times, at scale 2 in a window 1,280 px wide.
+pub struct TimedFrame {
+    pub name: &'static str,
+    pub board: Board,
+    /// The canvas height, and the wheel notches in at its middle from the board's fit.
+    pub canvas: i32,
+    pub notches: i32,
+    /// Whether to drag on from there to the dearest view that paints the box whole.
+    pub far: bool,
+}
+
+/// Squares strewn over an area, `over` of them on top of the box and `under` beneath it.
+#[derive(Clone, Copy)]
+struct Strewn {
+    side: i32,
+    style: FillStyle,
+    /// The stroke's width in tenths.
+    width: u16,
+    over: u32,
+    under: u32,
+    /// The left, top, width and height they lie within.
+    area: [i32; 4],
+}
+
+impl Strewn {
+    fn elements(self) -> impl Iterator<Item = Element> {
+        let [left, top, width, height] = self.area;
+        (0..self.over + self.under).map(move |i| {
+            let along = |from: i32, length: i32, step: f64| {
+                from + ((f64::from(i) * step).fract() * f64::from(length - self.side)) as i32
+            };
+            let at = Point::new(along(left, width, 0.618_034), along(top, height, 0.754_877));
+            let mut body = Boxed::new(at, Size::new(self.side, self.side));
+            body.fill = Fill::Colour {
+                colour: Colour::rgb(0xff, 0xc9, 0xc9),
+                style: self.style,
+            };
+            // Equal z keys paint in id order, and the box is a "c".
+            let layer = if i < self.over { "t" } else { "a" };
+            let mut e = el(&format!("{layer}{i:05}"), 1, "a1", Kind::Rect(body));
+            (e.stroke.width, e.stroke.dash) = (self.width, Dash::Solid);
+            e
+        })
+    }
+}
+
+/// An outlined square with a stroke of width 1.
+fn outlined(i: &str, at: (i32, i32), side: i32) -> Element {
+    let body = Boxed::new(Point::new(at.0, at.1), Size::new(side, side));
+    let mut e = el(i, 1, "a1", Kind::Rect(body));
+    (e.stroke.width, e.stroke.dash) = (10, Dash::Solid);
+    e
+}
+
+fn joined(mut b: Board, elements: impl IntoIterator<Item = Element>) -> Board {
+    for e in elements {
+        b.insert(e).unwrap();
+    }
+    b
+}
+
+/// The 4,000-unit cross-hatched box alone, under one small outline, and among squares that spend
+/// much of the shade pool; and the last of those squares without the box.
+pub fn timed_frames() -> Vec<TimedFrame> {
+    let (lone, marked) = (cross_hatched_box(1), cross_hatched_box_with_a_mark());
+    let under = |b: &Board, x, y| joined(b.clone(), [outlined("t", (x - 100, y - 100), 200)]);
+    let (top, far_top) = (under(&lone, 0, 0), under(&marked, 450, 1557));
+    let crossed = |side, over, under, area| Strewn {
+        side,
+        style: FillStyle::CrossHatch,
+        width: 10,
+        over,
+        under,
+        area,
+    };
+    let near = crossed(200, 5, 19, [-1800, -1200, 3600, 2400]);
+    let far = crossed(400, 3, 3, [-1900, 150, 3800, 1750]);
+    let tall = Strewn {
+        style: FillStyle::Solid,
+        width: 40,
+        ..crossed(300, 270, 270, [-1700, -1050, 3400, 2100])
+    };
+    // Marks in the box's corners keep the fit it gives the board.
+    let corners = [(-2000, -2000), (1990, -2000), (-2000, 1990), (1990, 1990)];
+    let marks = corners.iter().enumerate();
+    let marks = marks.map(|(i, at)| outlined(&format!("m{i}"), *at, 10));
+    let frame = |name, board: &Board, canvas, notches, far| TimedFrame {
+        name,
+        board: board.clone(),
+        canvas,
+        notches,
+        far,
+    };
+    let among = |b: &Board, s: Strewn| joined(b.clone(), s.elements());
+    vec![
+        frame("lone-4", &lone, 766, 4, false),
+        frame("lone-5", &lone, 766, 5, false),
+        frame("lone-8", &lone, 766, 8, false),
+        frame("lone-far", &marked, 766, 5, true),
+        frame("lone-tall-7", &lone, 800, 7, false),
+        frame("lone-tall-12", &lone, 800, 12, false),
+        frame("top-4", &top, 766, 4, false),
+        frame("top-5", &top, 766, 5, false),
+        frame("top-8", &top, 766, 8, false),
+        frame("top-far", &far_top, 766, 5, true),
+        frame("top-tall-7", &top, 800, 7, false),
+        frame("pool-5", &among(&lone, near), 766, 5, false),
+        frame("pool-far", &among(&marked, far), 766, 5, true),
+        frame("pool-tall-7", &among(&lone, tall), 800, 7, false),
+        frame(
+            "squares-tall-7",
+            &among(&joined(Board::new(), marks), tall),
+            800,
+            7,
+            false,
+        ),
+    ]
+}

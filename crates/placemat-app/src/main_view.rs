@@ -23,7 +23,7 @@ use placemat_core::scene::TextMeasure;
 
 use crate::export::{self, Failure, Format, default_name};
 use crate::lifecycle::{self, Expected, Landing, Reaction, ReloadAnswer, SaveQuestion, Stamps};
-use crate::recovery::{AMONG_COPIES, Recovery, clear, holds};
+use crate::recovery::{AMONG_COPIES, Recovery, clear, holds, replace};
 use crate::theme;
 use crate::ui::{banner_button, named_button};
 use crate::updates::{self, NoticeButton, Updater, notice_buttons, notice_text};
@@ -344,9 +344,9 @@ impl MainView {
 
     /// Shows `opened` in place of the shown board, with its file and notes; clears the error,
     /// the last save's failure and warning and the export note, which belonged to the board it
-    /// replaces, and lets go of that board's recovery copy. One that no file holds shows as
-    /// unsaved, and no undo makes it clean. Its own note on why it has no file replaces the last
-    /// board's.
+    /// replaces, and lets go of that board's recovery copy, or has a copy opened by hand written
+    /// over it. One that no file holds shows as unsaved, and no undo makes it clean. Its own note
+    /// on why it has no file replaces the last board's.
     fn show(
         &mut self,
         opened: OpenedBoard,
@@ -370,15 +370,22 @@ impl MainView {
             Access::ReadWrite | _ => None,
         };
         let unsaved = opened.unsaved;
+        let by_hand = opened.by_hand;
         let editor = cx.new(|cx| BoardEditor::new(opened, measure, cx));
         // The shown board takes the keys at once, unless a prompt that is up holds them.
         if self.pending.is_none() {
             editor.update(cx, |editor, cx| editor.focus(window, cx));
         }
         self._board_changes = Some(cx.observe(&editor, |_, _, cx| cx.notify()));
-        self.board = Some(editor);
         // Whoever shows a board has settled what becomes of the one before, so its copy may go.
-        clear(cx);
+        // That may be the very file a copy opened by hand was read from, so it is written over and
+        // not removed first.
+        if by_hand {
+            replace(cx, editor.read(cx).document().board().clone());
+        } else {
+            clear(cx);
+        }
+        self.board = Some(editor);
         if unsaved {
             self.mark_diverged(cx);
         }

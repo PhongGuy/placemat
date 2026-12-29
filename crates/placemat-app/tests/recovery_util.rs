@@ -163,7 +163,13 @@ pub fn shapes(path: &Path) -> usize {
 
 /// Makes a new board and draws one rectangle on it, so that it is unsaved.
 pub fn draw(window: &mut VisualTestContext) {
-    window.simulate_keystrokes("secondary-n r");
+    window.simulate_keystrokes("secondary-n");
+    draw_box(window);
+}
+
+/// Draws one rectangle on the shown board.
+pub fn draw_box(window: &mut VisualTestContext) {
+    window.simulate_keystrokes("r");
     let (from, to) = (point(px(300.), px(300.)), point(px(420.), px(380.)));
     window.simulate_mouse_down(from, MouseButton::Left, Modifiers::default());
     window.simulate_mouse_move(to, MouseButton::Left, Modifiers::default());

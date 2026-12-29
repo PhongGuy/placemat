@@ -23,6 +23,9 @@ pub struct OpenedBoard {
     pub loaded: Loaded,
     /// Whether the board holds work that no file of its own does, so that it opens unsaved.
     pub unsaved: bool,
+    /// Whether the board is a recovery copy opened like any other file, which gets a new copy of
+    /// its own as soon as it is shown. Never set for a read-only one.
+    pub by_hand: bool,
     /// Why a board from a recovery copy opens without a file, when that needs saying.
     pub note: Option<String>,
     /// The scene built from the board, without fill lines.
@@ -42,6 +45,7 @@ impl OpenedBoard {
             stamp: None,
             loaded,
             unsaved: false,
+            by_hand: false,
             note: None,
             scene,
             fills: FillStore::default(),
@@ -72,6 +76,7 @@ impl OpenedBoard {
             path: None,
             stamp: None,
             unsaved,
+            by_hand: unsaved,
             note: unsaved.then(|| BY_HAND.to_owned()),
             ..self
         }
@@ -91,6 +96,7 @@ impl OpenedBoard {
             stamp,
             loaded,
             unsaved: false,
+            by_hand: false,
             note: None,
             scene,
             fills,

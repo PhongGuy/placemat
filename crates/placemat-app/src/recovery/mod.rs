@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use gpui_kit::{App, Global};
-use placemat_core::board::{LoadError, OpenError};
-use placemat_core::recovery::{self as core, Found, Keeper, Stuck, scan};
+use placemat_core::board::{Board, LoadError, OpenError};
+use placemat_core::recovery::{self as core, Found, Keeper, Origin, Stuck, scan};
 use placemat_core::update::Os;
 
 pub use offers::{Kind, Offer, Offers, StuckNotes};
@@ -61,6 +61,14 @@ pub fn init_in(cx: &mut App, folder: Option<PathBuf>) {
 pub fn clear(cx: &App) {
     if let Some(recovery) = cx.try_global::<Recovery>() {
         recovery.keeper.clear();
+    }
+}
+
+/// Has `board`, which no file but a copy holds, copied at once over the current board's copy, and
+/// removes nothing. Does nothing before recovery is set up.
+pub fn replace(cx: &App, board: Board) {
+    if let Some(recovery) = cx.try_global::<Recovery>() {
+        recovery.keeper.replace(board, Origin::default());
     }
 }
 

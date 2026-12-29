@@ -16,7 +16,7 @@ use crate::recovery_util::{
 use crate::update_at_quit::ready_to_restart;
 
 /// `mine.board` with one box in `dir`, restored from a copy with two that is still there.
-fn restored(cx: &mut TestAppContext, dir: &Path) -> (VisualTestContext, PathBuf, PathBuf) {
+pub fn restored(cx: &mut TestAppContext, dir: &Path) -> (VisualTestContext, PathBuf, PathBuf) {
     let file = dir.join("mine.board");
     put(&file, &write(&boxes(1)).unwrap());
     let folder = dir.join("recovery");
@@ -28,7 +28,7 @@ fn restored(cx: &mut TestAppContext, dir: &Path) -> (VisualTestContext, PathBuf,
 }
 
 /// Waits until neither the copy nor its lock file is there.
-fn gone(copy: &Path) {
+pub fn gone(copy: &Path) {
     until("the copy goes", || {
         !copy.exists() && !copy.with_extension("lock").exists()
     });
@@ -174,12 +174,12 @@ mod refused {
 
 // A folder that cannot be opened can still be written into, but not synced.
 #[cfg(unix)]
-mod unconfirmed {
+pub mod unconfirmed {
     use super::*;
     use crate::recovery_util::mode;
 
     /// The board restored in `dir` and saved to its file, which the system did not confirm.
-    fn saved(cx: &mut TestAppContext, dir: &Path) -> (VisualTestContext, PathBuf) {
+    pub fn saved(cx: &mut TestAppContext, dir: &Path) -> (VisualTestContext, PathBuf) {
         let (mut window, file, copy) = restored(cx, dir);
         mode(dir, 0o300);
         window.simulate_keystrokes("secondary-s");

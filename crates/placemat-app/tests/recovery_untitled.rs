@@ -4,12 +4,12 @@ use std::path::Path;
 
 use gpui_kit::{Role, TestAppContext};
 use placemat_app::recovery::holds;
-use placemat_core::board::{Board, write};
+use placemat_core::board::{Board, load, write};
 use placemat_core::recovery::Origin;
 
 use crate::recovery_util::{
-    boxes, click, copies, free_names, from_file, label, leave, leave_at, put, shapes, shown, title,
-    window,
+    boxes, click, copies, free_names, from_file, is_free, label, leave, leave_at, put, shapes,
+    shown, title, until, window,
 };
 
 const MOVED: &str = "Placemat could not confirm that mine.board is unchanged since this copy was \
@@ -19,7 +19,7 @@ const BY_HAND: &str = "This is a recovery copy, so it opened as Untitled. Save i
                        to keep it.";
 
 /// Presses Save on a restored board without a file and saves it to `path`.
-fn save_new(window: &mut gpui_kit::VisualTestContext, cx: &TestAppContext, path: &Path) {
+pub fn save_new(window: &mut gpui_kit::VisualTestContext, cx: &TestAppContext, path: &Path) {
     window.simulate_keystrokes("secondary-s");
     window.run_until_parked();
     assert!(cx.did_prompt_for_new_path(), "saved without asking where");
@@ -128,7 +128,16 @@ fn a_copy_opened_by_hand_is_unsaved_has_no_file_and_says_why(cx: &mut TestAppCon
     window.run_until_parked();
     assert!(cx.did_prompt_for_new_path(), "saved over the copy");
     assert_eq!(std::fs::read(&copy).unwrap(), before);
-    assert_eq!(copies(dir.path()), [copy]);
+    let mut own = Vec::new();
+    until("the board gets a copy of its own", || {
+        own = copies(dir.path());
+        own.retain(|path| *path != copy);
+        !own.is_empty()
+    });
+    assert_eq!(own.len(), 1, "{own:?}");
+    assert!(!is_free(&own[0]), "its own copy is not held");
+    let boards = [&copy, &own[0]].map(|path| load(&std::fs::read(path).unwrap()).unwrap().board);
+    assert_eq!(boards[0], boards[1]);
     assert!(free_names(dir.path()).is_empty(), "no longer on offer");
 }
 

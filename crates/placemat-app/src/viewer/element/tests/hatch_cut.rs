@@ -598,7 +598,7 @@ fn a_repaint_after_the_canvas_moved_paints_the_stored_cut_where_the_canvas_is() 
 }
 
 /// One frame of `board` in `view` with the caches a fresh editor starts with.
-fn fresh_plan<'a>(
+pub(super) fn fresh_plan<'a>(
     scene: &'a Scene,
     board: &Board,
     view: View,
@@ -1405,7 +1405,7 @@ fn the_gpu_frames_take_the_route_they_are_timed_for() {
 const DEAREST_E1: f64 = 1.3128e9;
 
 /// The burst's drag from the zoomed view to the dearest one, in logical px.
-const DRAG: (f64, f64) = (-115.0, -451.0);
+pub(super) const DRAG: (f64, f64) = (-115.0, -451.0);
 
 #[test]
 fn the_gpu_frames_off_the_middle_are_the_dearest_view() {

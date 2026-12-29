@@ -2254,6 +2254,7 @@ mod tests {
 
     mod bench_pan;
     mod done;
+    mod frames;
     mod hatch_cut;
     mod replay;
     mod slot;

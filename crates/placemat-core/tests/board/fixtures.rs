@@ -8,7 +8,7 @@ use crate::boardgen;
 use crate::util::{
     CANONICAL, STACKED_BOXES, all_kinds_board, cross_hatched_box, cross_hatched_box_with_a_mark,
     cross_hatched_boxes, el, extremes_board, fixture, hachured_box, id, limit, limits_board, rect,
-    stacked_hachure_board, stacked_hachure_boxes,
+    stacked_hachure_board, stacked_hachure_boxes, timed_frames,
 };
 
 /// The warnings a canonical fixture loads with: only `unknown` holds newer data.
@@ -260,4 +260,20 @@ fn the_marked_box_is_the_hatched_box_over_a_mark_that_makes_the_board_taller() {
         [(-2415, 10), (-2000, 4000)],
         "the mark lies under the box"
     );
+}
+
+#[test]
+fn every_timed_frame_has_its_own_name_and_a_board_that_reopens() {
+    let mut names = std::collections::BTreeSet::new();
+    for f in timed_frames() {
+        assert!(names.insert(f.name), "{} twice", f.name);
+        let again = load(write(&f.board).unwrap().as_bytes()).unwrap();
+        assert_eq!(again.board, f.board, "{}", f.name);
+        assert!(f.canvas >= 766 && f.notches > 0, "{}", f.name);
+        assert!(
+            !f.far || f.board.len() > 1,
+            "{} is reached by its mark",
+            f.name
+        );
+    }
 }

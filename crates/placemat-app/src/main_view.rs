@@ -23,7 +23,7 @@ use placemat_core::scene::TextMeasure;
 
 use crate::export::{self, Failure, Format, default_name};
 use crate::lifecycle::{self, Expected, Landing, Reaction, ReloadAnswer, SaveQuestion, Stamps};
-use crate::recovery::{Recovery, holds};
+use crate::recovery::{AMONG_COPIES, Recovery, holds};
 use crate::theme;
 use crate::ui::{banner_button, named_button};
 use crate::updates::{self, NoticeButton, Updater, notice_buttons, notice_text};
@@ -708,9 +708,10 @@ impl MainView {
     /// Ends the text edit, then writes the shown board to `path`, if the file is as `expected` or
     /// whatever is there for None, and says how it ended. Refused text writes nothing. Once the
     /// write lands, `path` becomes the board's file and the written file its chosen target; it
-    /// clears the notes about the file and warns while the board is over the team-server cap or the save went
-    /// unconfirmed. A failure keeps the board dirty and shows why until a later save succeeds or
-    /// it is dismissed; a file that was not as `expected` shows nothing, and the caller asks.
+    /// clears the notes about the file and warns while the board is over the team-server cap or the
+    /// save went unconfirmed. A failure, which a file in the recovery folder always is, keeps the
+    /// board dirty and shows why until a later save succeeds or it is dismissed; a file that was
+    /// not as `expected` shows nothing, and the caller asks.
     fn write_to(
         &mut self,
         path: PathBuf,
@@ -726,6 +727,11 @@ impl MainView {
         let Some(editor) = &self.board else {
             return Wrote::Failed;
         };
+        if recovery::is_among_copies(&path, cx) {
+            self.save_error = Some(AMONG_COPIES.into());
+            cx.notify();
+            return Wrote::Failed;
+        }
         let name = path
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())

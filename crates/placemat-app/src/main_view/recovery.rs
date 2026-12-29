@@ -1,22 +1,22 @@
 //! The recovery copies in the window: the look for them at the start, the rows that offer them or
 //! say which could not be opened or removed, and what Restore, Discard and Later do.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::button::Button;
 use gpui_kit::{
-    AnyElement, Context, Hsla, IntoElement as _, ParentElement as _, PromptLevel, Role,
+    AnyElement, App, Context, Hsla, IntoElement as _, ParentElement as _, PromptLevel, Role,
     SharedString, Styled as _, Task, TestSupportExt as _, Window, div,
 };
-use placemat_core::board::OpenError;
+use placemat_core::board::{OpenError, write_target};
 
 use super::{MainView, Pending, Then, banner, measure};
 use crate::recovery::{
     DISCARD_ANSWERS, Kind, Look, Offers, Recovery, StuckNotes, copy_name, discard_question,
-    gone_text, is_gone, kind_of, look, offer_text, read_failed_text,
+    gone_text, holds, is_gone, kind_of, look, offer_text, read_failed_text,
 };
 use crate::ui::banner_button;
 use crate::viewer::open::OpenedBoard;
@@ -92,6 +92,14 @@ pub(super) struct Restoring {
     opened: OpenedBoard,
     /// The path of the copy, which finds its offer again.
     file: PathBuf,
+}
+
+/// Whether a save to `path` would write a file in the recovery folder itself, which could then be
+/// removed as a copy. `false` for a path that leads nowhere, since the save says what is wrong.
+pub(super) fn is_among_copies(path: &Path, cx: &App) -> bool {
+    cx.try_global::<Recovery>()
+        .and_then(Recovery::folder)
+        .is_some_and(|folder| write_target(path).is_ok_and(|target| holds(folder, &target)))
 }
 
 impl MainView {

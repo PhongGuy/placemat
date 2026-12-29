@@ -132,6 +132,29 @@ fn a_copy_opened_by_hand_is_unsaved_has_no_file_and_says_why(cx: &mut TestAppCon
     assert!(free_names(dir.path()).is_empty(), "no longer on offer");
 }
 
+#[cfg(unix)]
+#[gpui_kit::test]
+fn a_copy_opened_through_a_link_has_no_file_either(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("recovery");
+    let copy = leave_at(&folder, 'a', "a.board", 1);
+    let link = dir.path().join("mine.board");
+    std::os::unix::fs::symlink(&copy, &link).unwrap();
+    let mut window = window(cx, &folder, Some(link));
+    assert_eq!(title(&mut window), "*Untitled - Placemat");
+    assert_eq!(label(&mut window, "recovery-moved"), BY_HAND);
+}
+
+#[gpui_kit::test]
+fn a_board_opened_from_a_subfolder_keeps_its_file(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("sub/mine.board");
+    put(&file, &write(&boxes(1)).unwrap());
+    let mut window = window(cx, dir.path(), Some(file));
+    assert_eq!(title(&mut window), "mine.board - Placemat");
+    assert!(shown(&mut window, "recovery-moved").is_none());
+}
+
 #[gpui_kit::test]
 fn a_newer_copy_opened_by_hand_is_read_only_and_asks_nothing(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();

@@ -15,8 +15,8 @@ use placemat_core::update::Os;
 pub use offers::{Kind, Offer, Offers, StuckNotes};
 pub(crate) use text::shown_name;
 pub use text::{
-    BY_HAND, DISCARD_ANSWERS, age_text, copy_name, discard_question, gone_text, look_failed_text,
-    moved_text, offer_text, read_failed_text, stuck_text, unread_text,
+    AMONG_COPIES, BY_HAND, DISCARD_ANSWERS, age_text, copy_name, discard_question, gone_text,
+    look_failed_text, moved_text, offer_text, read_failed_text, stuck_text, unread_text,
 };
 
 /// How long a quit waits for the keeper's work.

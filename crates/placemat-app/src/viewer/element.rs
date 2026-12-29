@@ -2253,6 +2253,7 @@ mod tests {
     use crate::viewer::prices::{L1_EPS, Record};
 
     mod bench_pan;
+    mod done;
     mod hatch_cut;
     mod replay;
     mod slot;

@@ -319,6 +319,9 @@ pub(super) struct Checked {
     pub(super) items: Vec<Asked>,
     pub(super) grants: Vec<Grant>,
     pub(super) no_slot: Replay,
+    pub(super) want: Replay,
+    /// The same frame without a memory limit.
+    pub(super) unlimited: Replay,
     /// The item the slot paid, and whether it was the first one shaded.
     pub(super) slot: Option<(usize, bool)>,
 }
@@ -399,7 +402,7 @@ impl Seen {
         self.first += usize::from(first.is_some());
         self.later += usize::from(later.is_some());
         // What shade does beneath it shows only without a memory limit.
-        self.beneath_a_first_item(name, &items);
+        let unlimited = self.beneath_a_first_item(name, &items);
 
         let shade: u64 = planned.iter().map(granted_shade).sum();
         assert!(shade <= SHADE_SOLO_MAX + SHADE_MAX, "{name}: {shade}");
@@ -424,15 +427,18 @@ impl Seen {
             slot: want.slot,
             items,
             no_slot,
+            want,
+            unlimited,
         }
     }
 
-    /// Asserts that a first item paid by the slot costs nothing beneath it any detail.
-    fn beneath_a_first_item(&mut self, name: &str, items: &[Asked]) {
+    /// Asserts that a first item paid by the slot costs nothing beneath it any detail. Returns the
+    /// frame without a memory limit.
+    fn beneath_a_first_item(&mut self, name: &str, items: &[Asked]) -> Replay {
         let new = replay(items, u64::MAX, Rule::Slot);
         let old = replay(items, u64::MAX, Rule::NoSlot);
         let Some((at, true)) = new.slot else {
-            return;
+            return new;
         };
         let steps = || old.pass.iter().zip(&new.pass).enumerate().skip(at);
         if old.pass[at].paid.1 > SHADE_MAX {
@@ -442,7 +448,7 @@ impl Seen {
                 let kept = rank(n.detail) >= rank(o.detail) || o.paid.1 == 0;
                 assert!(kept, "{name} #{i}: {o:?}, {n:?}");
             }
-            return;
+            return new;
         }
         self.reserve += 1;
         assert!(new.pass[at].cut && old.pass[at].left.shade < SHADE_CUT_MAX);
@@ -453,6 +459,7 @@ impl Seen {
             }
             assert!(n.left.shade >= o.left.shade, "{name} #{i}: {o:?}, {n:?}");
         }
+        new
     }
 
     /// Checks every `every`th of the 440 views of a 4000 box at each board of `boards`.

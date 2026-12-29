@@ -8,8 +8,8 @@ use std::time::{Duration, SystemTime};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::button::Button;
 use gpui_kit::{
-    AnyElement, App, Context, Hsla, IntoElement as _, ParentElement as _, PromptLevel, Role,
-    SharedString, Styled as _, Task, TestSupportExt as _, Window, div,
+    AnyElement, App, ClickEvent, Context, Hsla, IntoElement as _, ParentElement as _, PromptLevel,
+    Role, SharedString, Styled as _, Task, TestSupportExt as _, Window, div,
 };
 use placemat_core::board::{OpenError, write_target};
 
@@ -308,8 +308,14 @@ impl MainView {
         });
         let discard = banner_button("recovery-discard", "Discard", bg, fg, cx)
             .on_click(cx.listener(|view, _, window, cx| view.discard(window, cx)));
-        let later = banner_button("recovery-later", "Later", bg, fg, cx)
-            .on_click(cx.listener(|view, _, _, cx| view.later(cx)));
+        let later = banner_button("recovery-later", "Later", bg, fg, cx).on_click(cx.listener(
+            |view, click: &ClickEvent, _, cx| {
+                // The second half of a double click lands on the next offer, which nobody has read.
+                if click.click_count() <= 1 {
+                    view.later(cx);
+                }
+            },
+        ));
         let buttons = restore.into_iter().chain([discard, later]);
         Some(row("recovery-offer", role, text.into(), bg, fg, buttons))
     }

@@ -1,6 +1,7 @@
 //! Later: the copy is put away for this window only, unchanged and free for another one.
 
 use gpui_kit::TestAppContext;
+use gpui_kit::test::TestWindowExt as _;
 use placemat_app::recovery::{Offers, look};
 
 use crate::recovery_util::{
@@ -25,6 +26,22 @@ fn later_keeps_the_copy_frees_its_lock_and_shows_the_next(cx: &mut TestAppContex
     assert!(shown(&mut window, "recovery-offer").is_none());
     assert_eq!(copies(dir.path()), [old, new.clone()]);
     assert_eq!(std::fs::read(&new).unwrap(), before);
+}
+
+// The next offer's Later comes up under the pointer, and nobody has read that offer yet.
+#[gpui_kit::test]
+fn a_double_click_puts_only_one_offer_away(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let old = leave_at(dir.path(), 'a', "old.board", 1);
+    leave_at(dir.path(), 'b', "new.board", 2);
+    let mut window = window(cx, dir.path(), None);
+    window.update(|window, cx| window.double_click("recovery-later", cx));
+    window.run_until_parked();
+    let text = label(&mut window, "recovery-offer");
+    assert!(text.contains("old.board"), "{text}");
+    assert!(!is_free(&old), "let go of the lock");
+    click(&mut window, "recovery-later");
+    assert!(shown(&mut window, "recovery-offer").is_none());
 }
 
 #[gpui_kit::test]

@@ -896,10 +896,9 @@ fn upgrade(seen: &mut [Planned<'_>], pools: &mut Pools) {
     }
 }
 
-/// Looks at the fill of one item of `seen`, topmost first, that the pass skipped, and raises the
-/// item if the slot, still free, can pay for it: the topmost whose outline alone charges over
-/// [`SHADE_CUT_MAX`] and fits the slot and the bytes left. If it cannot be paid for it keeps its
-/// grant, and no other is tried. It runs after `upgrade`, so no other item's grant changes.
+/// Looks at one fill the pass skipped, that of the topmost item in `seen` whose outline charges
+/// over [`SHADE_CUT_MAX`] and fits the free slot and the bytes left, and raises the item if they
+/// can pay for its hatching. No second one is tried, and no other item's grant changes.
 #[expect(
     clippy::too_many_arguments,
     reason = "one call site threading the frame's state"

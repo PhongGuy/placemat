@@ -3,7 +3,7 @@
 use placemat_core::board::{Boxed, Dash, Fill, Kind};
 
 use super::hatch_cut::{CANVAS, Shaped, at_notch, centred, on_every_core, painted};
-use super::replay::{Checked, Seen, TALL, with};
+use super::replay::{Asked, Checked, Seen, TALL, with};
 use super::*;
 
 pub(super) const CROSS: Option<FillStyle> = Some(FillStyle::CrossHatch);
@@ -466,6 +466,74 @@ fn no_second_box_is_looked_at_when_the_first_cannot_be_paid_for() {
     for id in ["c", "d"] {
         assert_eq!(detail_of(&frame, id), Detail::Simple, "{id}");
     }
+}
+
+/// The pass refuses the upper box's cut, and the dotted shapes leave no memory to raise it. That
+/// ended cutting, so the lower box's cut is not priced either, though it would fit.
+#[test]
+fn no_box_is_cut_late_once_the_pass_has_refused_a_cut() {
+    let view = corner(2.0, 3.0);
+    // No edge of the upper box shows, so the pass looks at its fill.
+    let upper = boxed("d", (-4000, -4000), (4000, 4000), CROSS, 10);
+    let above = dotted(ROOM + 1).enumerate().map(|(i, mut e)| {
+        e.id = placemat_core::board::ElementId::new(&format!("s{i:03}")).unwrap();
+        e
+    });
+    let lower = background(FillStyle::Hachure, Dash::Solid, 10);
+    let lower = with(with(lower, above), [mark()]);
+    let frame = checked("the lower alone", &lower, view);
+    assert_eq!(detail_of(&frame, "c"), Detail::Full);
+    let frame = checked("both", &with(lower, [upper]), view);
+    let at = frame.at("c").unwrap();
+    assert_eq!((frame.slot, frame.want.late), (None, Some(at)));
+    assert!(!frame.want.pass[at].left.cutting);
+    // What it holds counts too, so its cut is within the memory and the slot.
+    let (cut, held) = (frame.items[at].cut.unwrap(), frame.want.steps[at].paid.0);
+    assert!(cut.0 <= frame.want.end.bytes + held && cut.1 <= SHADE_SOLO_MAX);
+    assert_ne!(detail_of(&frame, "c"), Detail::Full);
+}
+
+/// Whether hatching `item` whole charges more than is cheap, and still no more than the slot.
+fn is_dear(item: &Asked) -> bool {
+    item.whole.1 > SHADE_WHOLE_MAX && item.whole.1 <= SHADE_SOLO_MAX
+}
+
+/// On a 5K display a box inside the canvas can charge that much. There is nothing to cut off it,
+/// so the slot pays it whole.
+#[test]
+fn a_late_look_hatches_a_dear_box_inside_the_canvas_whole() {
+    let mut e = boxed("c", (-750, -750), (1500, 1500), CROSS, 5);
+    e.stroke.dash = Dash::Dotted;
+    let board = with(Board::new(), [e]);
+    let view = at_notch(&Scene::build(&board, &MEASURE), (2560.0, 1406.0), 2.0, 0);
+    // Four dotted frames about it leave the pool less than its outline.
+    let frames = (0..4).map(|i| {
+        let mut e = boxed(&format!("t{i}"), (-750, -750), (1500, 1500), None, 5);
+        e.stroke.dash = Dash::Dotted;
+        e
+    });
+    let frame = checked("inside", &with(board, frames), view);
+    let at = frame.at("c").unwrap();
+    let item = &frame.items[at];
+    assert!(is_dear(item) && item.cut.is_none(), "{item:?}");
+    assert_eq!((frame.slot, frame.want.late), (Some((at, false)), Some(at)));
+    assert_eq!(detail_of(&frame, "c"), Detail::Full);
+}
+
+/// Reaching off the canvas, an item that charges that much is cut although the slot could pay it
+/// whole.
+#[test]
+fn a_late_look_cuts_what_the_slot_could_pay_whole() {
+    let mut e = boxed("c", (-4000, -4000), (8000, 8000), HACHURE, 40);
+    e.stroke.dash = Dash::Dotted;
+    let board = with(Board::new(), [shaped(e, SHAPES[1])]);
+    let view = at_notch(&Scene::build(&board, &MEASURE), CANVAS, 2.0, 10);
+    let small = boxed("t", (-4, -4), (8, 8), None, 10);
+    let frame = checked("reaching off", &with(board, [small]), view);
+    let at = frame.at("c").unwrap();
+    assert!(is_dear(&frame.items[at]), "{:?}", frame.items[at]);
+    assert_eq!((frame.slot, frame.want.late), (Some((at, false)), Some(at)));
+    assert!(frame.want.steps[at].cut);
 }
 
 #[test]

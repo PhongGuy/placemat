@@ -23,7 +23,7 @@ enum Rule {
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Asked {
     pub(super) natural: Detail,
-    whole: Price,
+    pub(super) whole: Price,
     /// The rough outline without the fill.
     pub(super) rest: Price,
     pub(super) simple: Price,

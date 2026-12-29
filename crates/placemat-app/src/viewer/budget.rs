@@ -18,15 +18,16 @@ pub const CURVES_PER_SUBPATH: u64 = 3;
 /// The shade one frame may paint, in curve-pixel evaluations, calibrated against GPU time.
 // Largest pool whose frames stay under 8 ms of GPU time at p95 on the dev GPU; see docs/research/2026-12-15-shade-calibration.md.
 pub const SHADE_MAX: u64 = 1 << 29;
-/// The shade the first shaded item of a frame may take on its own, so a single zoomed shape
-/// keeps its detail.
+/// The slot beside the pool: the shade a frame's first shaded item may take when the pool cannot
+/// pay for it, so a single zoomed shape keeps its detail and the shapes beneath it theirs.
 // The largest cap measured, not a limit: one-shape frames met the GPU target at it; see docs/research/2026-12-15-shade-calibration.md.
 pub const SHADE_SOLO_MAX: u64 = 1 << 33;
 /// The most shade a fill that fits may charge and still be painted whole without trying it cut
 /// to the canvas.
 pub const SHADE_WHOLE_MAX: u64 = 1 << 32;
 /// The most shade a cut item may take from the ordinary pool, an eighth of it, so one cut never
-/// leaves the outlines under it without shade.
+/// leaves the outlines under it without shade. A frame's first cut may take more, but only from
+/// the slot unless it leaves the pool this much.
 pub const SHADE_CUT_MAX: u64 = 1 << 26;
 
 /// The fill subpaths one frame looks at before it looks at no further fill.
@@ -564,6 +565,8 @@ pub struct Pools {
     solo_max: u64,
     /// Whether no item has been granted shade yet, so the next may take up to `solo_max`.
     solo: bool,
+    /// Whether the slot beside the pool, of `solo_max`, has paid for no item yet.
+    slot: bool,
     /// Subpaths of the fills looked at so far.
     looked: u64,
     /// Whether no cut has been refused yet.
@@ -578,8 +581,8 @@ impl Default for Pools {
 }
 
 impl Pools {
-    /// Full pools of glyphs, path bytes and shade, where the first item granted any shade may
-    /// take up to `solo_max` of it alone.
+    /// Full pools of glyphs, path bytes and shade, and a slot beside them that pays for the first
+    /// item granted any shade, up to `solo_max`, when the shade pool cannot.
     pub fn new(glyphs_max: usize, path_bytes_max: u64, shade_max: u64, solo_max: u64) -> Self {
         Self {
             glyphs: glyphs_max,
@@ -587,6 +590,7 @@ impl Pools {
             shade: shade_max,
             solo_max,
             solo: true,
+            slot: true,
             looked: 0,
             cutting: true,
         }
@@ -595,7 +599,7 @@ impl Pools {
     /// Whether `bytes` and `shade` both still fit.
     pub fn fits(&self, bytes: u64, shade: u64) -> bool {
         // Until some item is granted shade the limit is the solo cap, so one large shape keeps
-        // its detail; what it takes is then charged to the pool.
+        // its detail; the slot pays for what the pool cannot.
         let limit = if self.solo {
             self.shade.max(self.solo_max)
         } else {
@@ -620,6 +624,13 @@ impl Pools {
         self.fits(bytes, shade) && (self.solo || shade <= SHADE_CUT_MAX)
     }
 
+    /// Whether the pool may pay for a cut of `shade`: a first shaded item must leave it
+    /// [`SHADE_CUT_MAX`], so small shapes beneath do not come and go during a pan. Later cuts have
+    /// their own cap in [`Pools::fits_cut`].
+    pub fn keeps_reserve(&self, shade: u64) -> bool {
+        !self.solo || shade.saturating_add(SHADE_CUT_MAX) <= self.shade
+    }
+
     /// Whether no cut has been refused yet, so the next item may be cut too.
     pub fn may_cut(&self) -> bool {
         self.cutting
@@ -630,7 +641,8 @@ impl Pools {
         self.cutting = false;
     }
 
-    /// Grants the next item down and takes its cost from the pools.
+    /// Grants the next item down and takes its cost from the pools. A first shaded item that
+    /// charges more than the shade pool holds is paid by the slot.
     pub fn grant(&mut self, cost: &Cost) -> Grant {
         // The item takes the richest detail that still fits, dots being free, then its whole
         // label if the glyph pool still holds it.
@@ -648,12 +660,39 @@ impl Pools {
             .find(|&(_, bytes, shade)| self.fits(bytes, shade))
             .unwrap_or((Detail::Dot, 0, 0));
         self.bytes -= bytes;
-        // A solo grant can exceed the pool.
-        self.shade = self.shade.saturating_sub(shade);
+        // Only a first item fits with more than the pool holds, so the slot is still free here.
+        if shade > self.shade {
+            self.spend_slot(cost.simple_shade.min(shade));
+        } else {
+            self.shade -= shade;
+        }
         self.solo &= shade == 0;
-        let label = detail != Detail::Dot && cost.glyphs > 0 && cost.glyphs <= self.glyphs;
+        self.grant_label(detail, cost.glyphs)
+    }
+
+    /// Grants the frame's first shaded item Full and has the slot pay its shade, though the pool
+    /// could. The caller has checked `cost`'s Full charges with [`Pools::fits_cut`].
+    pub fn grant_from_slot(&mut self, cost: &Cost) -> Grant {
+        self.bytes -= cost.full;
+        self.spend_slot(cost.simple_shade.min(cost.full_shade));
+        self.solo = false;
+        self.grant_label(Detail::Full, cost.glyphs)
+    }
+
+    /// Spends the slot on an item and charges the pool its `outline`, as if it had stepped down,
+    /// or nothing when the pool holds less.
+    fn spend_slot(&mut self, outline: u64) {
+        debug_assert!(self.slot, "the slot pays for one item a frame");
+        self.slot = false;
+        self.shade = self.shade.checked_sub(outline).unwrap_or(self.shade);
+    }
+
+    /// The grant of `detail`, with its whole label of `glyphs` if it is no dot and the glyph pool
+    /// still holds it.
+    fn grant_label(&mut self, detail: Detail, glyphs: usize) -> Grant {
+        let label = detail != Detail::Dot && glyphs > 0 && glyphs <= self.glyphs;
         if label {
-            self.glyphs -= cost.glyphs;
+            self.glyphs -= glyphs;
         }
         Grant { detail, label }
     }
@@ -666,7 +705,7 @@ impl Pools {
             bytes: self.bytes,
             shade: self.shade,
             solo: self.solo,
-            slot: true,
+            slot: self.slot,
             looked: self.looked,
             cutting: self.cutting,
         }
@@ -701,9 +740,9 @@ pub fn allocate_within(
     allocate_solo(costs, glyphs_max, path_bytes_max, shade_max, shade_max)
 }
 
-/// One grant per cost, topmost first, from the given pools, where the first item granted any
-/// shade may take up to `solo_max` of it alone. Total granted shade never exceeds
-/// `max(shade_max, solo_max)`.
+/// One grant per cost, topmost first, from the given pools, where a slot of `solo_max` pays for
+/// the first item granted any shade when the shade pool cannot. Total granted shade never exceeds
+/// `shade_max + solo_max`.
 pub fn allocate_solo(
     costs: &[Cost],
     glyphs_max: usize,
@@ -885,37 +924,39 @@ pub(crate) mod tests {
                 .collect();
             let grants = allocate_solo(&costs, 0, bytes_max, shade_max, solo_max);
             let (mut total, mut largest) = (0_u64, 0_u64);
-            for (c, g) in costs.iter().zip(grants) {
+            // Topmost first, as the pools are handed out.
+            for (c, g) in costs.iter().zip(grants).rev() {
                 let s = match g.detail {
                     Detail::Full => c.full_shade,
                     Detail::Simple => c.simple_shade,
                     Detail::Dot | _ => 0,
                 };
-                total += s;
-                largest = largest.max(s);
+                if s > shade_max {
+                    prop_assert!(total == 0 && largest == 0, "only the first goes past the pool");
+                    prop_assert!(s <= solo_max, "{s} shade granted of a slot of {solo_max}");
+                    largest = s;
+                } else {
+                    total += s;
+                }
             }
-            let cap = shade_max.max(solo_max);
-            prop_assert!(total <= cap, "{total} shade granted of {cap}");
-            if largest <= shade_max {
-                prop_assert!(total <= shade_max, "{total} shade granted of {shade_max}");
-            }
+            prop_assert!(total <= shade_max, "{total} shade granted of {shade_max}");
         }
     }
 
     #[test]
-    fn the_first_shaded_item_may_take_the_solo_cap_and_leaves_the_pool_spent() {
+    fn the_first_shaded_item_may_take_the_solo_cap_and_leaves_the_pool_less_its_outline() {
         // Paint order: the topmost item is last.
         let below = Cost::new(Detail::Full, 0, 0, 0, 10, 10);
         let top = Cost::new(Detail::Full, 0, 0, 0, 500, 50);
-        let details: Vec<Detail> = allocate_solo(&[below, top], 0, u64::MAX, 100, 1000)
-            .iter()
-            .map(|g| g.detail)
-            .collect();
-        assert_eq!(
-            details,
-            [Detail::Dot, Detail::Full],
-            "solo slot then nothing"
-        );
+        let details = |below: [Cost; 1]| -> Vec<Detail> {
+            allocate_solo(&[below[0], top], 0, u64::MAX, 100, 1000)
+                .iter()
+                .map(|g| g.detail)
+                .collect()
+        };
+        assert_eq!(details([below]), [Detail::Full, Detail::Full]);
+        let over = Cost::new(Detail::Full, 0, 0, 0, 51, 51);
+        assert_eq!(details([over]), [Detail::Dot, Detail::Full], "50 are left");
     }
 
     #[test]
@@ -1597,6 +1638,48 @@ pub(crate) mod tests {
         left.grant(&Cost::new(Detail::Full, 0, 0, 0, 1, 1));
         assert!(left.fits(0, 49), "the pool, less the one granted");
         assert!(!left.fits(0, 50), "the solo cap is gone");
+    }
+
+    #[test]
+    fn the_slot_and_the_reserve_are_the_sizes_the_limits_were_set_for() {
+        // Spelled out, because every other test takes them from the constants.
+        assert_eq!(SHADE_SOLO_MAX, 8_589_934_592);
+        assert_eq!(SHADE_CUT_MAX, 67_108_864);
+    }
+
+    #[test]
+    fn the_slot_pays_a_first_item_the_pool_cannot_and_the_pool_its_outline() {
+        // Full charge, outline, and the shade left of 100.
+        for (full, outline, want) in [(101, 30, 70), (101, 100, 0), (101, 101, 100)] {
+            let mut left = pools(100, 100);
+            let grant = left.grant(&Cost::new(Detail::Full, 60, 1, 0, full, outline));
+            assert_eq!(grant.detail, Detail::Full);
+            let got = left.left();
+            assert_eq!((got.shade, got.slot), (want, false), "{full} and {outline}");
+            assert_eq!((got.bytes, got.solo), (40, false));
+        }
+        let mut left = pools(100, 100);
+        left.grant(&Cost::new(Detail::Full, 60, 1, 0, 100, 30));
+        assert_eq!((left.left().shade, left.left().slot), (0, true), "it fits");
+    }
+
+    #[test]
+    fn a_first_cut_leaves_the_pool_its_reserve_or_goes_to_the_slot() {
+        let reserve = SHADE_MAX - SHADE_CUT_MAX;
+        let mut left = Pools::default();
+        assert!(left.keeps_reserve(reserve) && !left.keeps_reserve(reserve + 1));
+        assert!(!left.keeps_reserve(u64::MAX));
+        // An outline that charges more than the cut takes no more than the cut would.
+        let cut = Cost::new(Detail::Full, 60, 1, 3, reserve + 1, SHADE_MAX);
+        assert_eq!(left.grant_from_slot(&cut), Grant::new(Detail::Full, true));
+        let got = left.left();
+        assert_eq!((got.shade, got.slot), (SHADE_CUT_MAX - 1, false));
+        assert_eq!(got.bytes, PATH_BYTES_MAX - 60);
+        assert_eq!((got.glyphs, got.solo), (GLYPHS_MAX - 3, false));
+        assert!(
+            left.keeps_reserve(SHADE_CUT_MAX),
+            "a later cut has its own cap"
+        );
     }
 
     #[test]

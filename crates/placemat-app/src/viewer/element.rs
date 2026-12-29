@@ -485,6 +485,15 @@ enum Route {
     Cut,
 }
 
+/// What pays for an item's shade on the route picked for it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Source {
+    /// The shade pool, or the slot if the item turns out to charge more than the pool holds.
+    Pool,
+    /// The slot, so that a cut the pool could pay leaves it a reserve.
+    Slot,
+}
+
 /// The prices of the sets one item could paint this frame.
 #[derive(Debug, PartialEq)]
 struct ItemPrices {
@@ -742,7 +751,7 @@ fn plan<'a>(
             let mut priced = price_sets(
                 &v, natural, lookup, view, prices, fills, &mut culls, &mut pools,
             );
-            let route = route(&v, &mut priced, lookup, view, cuts, &mut pools);
+            let (route, source) = route(&v, &mut priced, lookup, view, cuts, &mut pools);
             let simple: Vec<Priced> = v
                 .geometry
                 .outline
@@ -783,7 +792,11 @@ fn plan<'a>(
                 #[cfg(test)]
                 left: pools.left(),
             };
-            planned.grant = pools.grant(&planned.offered());
+            let offered = planned.offered();
+            planned.grant = match source {
+                Source::Pool => pools.grant(&offered),
+                Source::Slot => pools.grant_from_slot(&offered),
+            };
             #[cfg(test)]
             {
                 planned.left = pools.left();
@@ -879,10 +892,11 @@ fn price_sets<'b>(
     item
 }
 
-/// Picks how `v`'s fill lines paint with what `pools` has left, and on the cut route replaces
-/// their prices in `priced` by the cut's. Whole while that fits and is cheap; else cut, if the item
-/// reaches off the canvas and `pools` grants the cut; else whole again, for the pools to grant or
-/// step down. The first cut refused ends cutting for the frame.
+/// Picks how `v`'s fill lines paint with what `pools` has left, and what pays for the item. On the
+/// cut route it replaces their prices in `priced` by the cut's. Whole while that fits and is cheap;
+/// else cut, if the item reaches off the canvas and `pools` grants the cut; else whole again, for
+/// the pools to grant or step down. The first cut refused ends cutting for the frame. The slot is
+/// named only for a cut that would leave the pool less than its reserve.
 fn route<'b>(
     v: &Visible<'_>,
     priced: &mut ItemPrices,
@@ -890,19 +904,19 @@ fn route<'b>(
     view: View,
     cuts: &mut CutStore,
     pools: &mut Pools,
-) -> Route {
+) -> (Route, Source) {
     let lines = fill_lines(v.geometry, priced.lines.as_deref());
     // A skipped fill, or one that would not build, has no line prices to replace.
     if !matches!(priced.fill, FillLook::Looked { .. }) || lines.is_empty() {
-        return Route::Whole;
+        return (Route::Whole, Source::Pool);
     }
     let whole = total(&priced.rough);
     let cheap = whole.shade <= SHADE_WHOLE_MAX && pools.fits(whole.bytes, whole.shade);
     if cheap || priced.inside || !pools.may_cut() {
-        return Route::Whole;
+        return (Route::Whole, Source::Pool);
     }
     let Some(e) = lookup() else {
-        return Route::Whole;
+        return (Route::Whole, Source::Pool);
     };
     let (x, y) = view.camera.to_screen(v.origin);
     let anchor = (x * view.scale, y * view.scale);
@@ -931,12 +945,18 @@ fn route<'b>(
         .collect();
     let (fill, rest) = (total(&cut), total(&priced.rough[lines.len()..]));
     let bytes = fill.bytes.saturating_add(rest.bytes);
-    if !pools.fits_cut(bytes, fill.shade.saturating_add(rest.shade)) {
+    let shade = fill.shade.saturating_add(rest.shade);
+    if !pools.fits_cut(bytes, shade) {
         pools.end_cuts();
-        return Route::Whole;
+        return (Route::Whole, Source::Pool);
     }
     priced.rough.splice(..lines.len(), cut);
-    Route::Cut
+    let source = if pools.keeps_reserve(shade) {
+        Source::Pool
+    } else {
+        Source::Slot
+    };
+    (Route::Cut, source)
 }
 
 /// Prices `sets`, `v`'s sets of `list`, in list order through `prices`. A miss walks every set
@@ -3442,7 +3462,8 @@ mod tests {
 
     /// Asserts the allocation rule: the pools hold everything granted, and an item was cut
     /// only when the next detail up cost more than was left at its turn, topmost first. Until
-    /// an item is granted shade, what is left is the solo cap if that is larger.
+    /// an item is granted shade, what is left is the solo cap if that is larger. One item is paid
+    /// by the slot, and then the pool holds its outline or nothing of it.
     fn assert_the_rule(name: &str, planned: &[Planned<'_>]) {
         let glyphs: usize = planned
             .iter()
@@ -3451,7 +3472,7 @@ mod tests {
             .sum();
         assert!(glyphs <= GLYPHS_MAX, "{name}: {glyphs} glyphs granted");
         let (mut bytes, mut shade) = (PATH_BYTES_MAX, SHADE_MAX);
-        let (mut solo, mut looked) = (true, 0_u64);
+        let (mut solo, mut slot, mut looked) = (true, true, 0_u64);
         for p in planned.iter().rev() {
             let left = if solo {
                 shade.max(SHADE_SOLO_MAX)
@@ -3501,7 +3522,16 @@ mod tests {
                 p.item.id
             );
             bytes -= b;
-            shade = shade.saturating_sub(s);
+            let short = p.route == Route::Cut && solo && s + SHADE_CUT_MAX > shade;
+            if s > shade || short {
+                assert!(slot, "{name} {}: the slot was spent", p.item.id);
+                slot = false;
+                shade = shade
+                    .checked_sub(p.cost.simple_shade.min(s))
+                    .unwrap_or(shade);
+            } else {
+                shade -= s;
+            }
             solo &= s == 0;
         }
     }
@@ -4209,9 +4239,9 @@ mod tests {
                 "PERF shaded {label}: worst real/estimate {:.3}, frame shade/e1 {ratio}",
                 b.worst
             );
-            // Only the frame's first shaded item may overdraw the pool, and never past the solo cap.
+            // One item is paid beside the pool, and never past the slot.
             assert!(
-                b.frame_shade <= (SHADE_MAX as f64).max(b.item_shade_max),
+                b.frame_shade <= SHADE_MAX as f64 + b.item_shade_max,
                 "{label}: granted frame shade {} over the pool of {SHADE_MAX} and the largest item's {}",
                 b.frame_shade,
                 b.item_shade_max
@@ -7133,18 +7163,22 @@ mod tests {
     }
 
     #[test]
-    fn stacked_boxes_at_fit_look_at_one_fill() {
+    fn stacked_boxes_at_fit_look_at_fills_up_to_the_limit() {
         let board = cross_hatched_boxes(BOXES, 4000);
         let scene = Scene::build(&board, &MEASURE);
         let view = fitted(&scene);
         let (planned, walked) = plan_counted(&scene, &board, view, &mut PriceCache::default());
         assert_eq!(planned.len(), BOXES);
-        // The top box takes the solo slot, so no outline under it fits the shade left.
-        assert_eq!(looked(&planned), [BOX_SUBPATHS]);
-        assert_eq!(walked, BOX_SUBPATHS, "no other fill was walked");
+        // The slot pays the top box, so the outlines under it still fit the pool, and only the
+        // limit stops the looking.
+        assert_eq!(looked(&planned), [BOX_SUBPATHS; 13]);
+        assert_eq!(walked, 13 * BOX_SUBPATHS, "no other fill was walked");
         let top = planned.last().unwrap();
         assert!(whole(&top.cost, &top.grant), "{:?}", top.grant);
         for p in &planned[..BOXES - 1] {
+            assert_eq!(p.grant.detail, Detail::Simple, "{:?}", p.cost);
+        }
+        for p in &planned[..BOXES - 13] {
             assert!(matches!(p.fill, FillLook::Skipped { .. }), "{:?}", p.fill);
             assert!(p.rough.is_empty(), "nothing to paint at Full");
         }
@@ -7328,6 +7362,7 @@ mod tests {
             let mut lines = 0;
             let mut want = (Route::Whole, whole);
             let mut offered = whole;
+            let mut from_slot = false;
             if whole.natural == Detail::Full && !fills.is_empty() {
                 lines = fills.len();
                 let rest = &sets.0[lines..];
@@ -7348,6 +7383,9 @@ mod tests {
                     let cut = sum(&mut fills.iter().map(cut));
                     let all = sum(&mut [cut, rest].iter().map(|c| PathCost::new(c.0, c.1)));
                     if pools.fits_cut(all.0, all.1) {
+                        // Only while nothing is shaded does more than the pool fit.
+                        let first = pools.fits(0, SHADE_MAX + 1);
+                        from_slot = first && all.1 + SHADE_CUT_MAX > SHADE_MAX;
                         want.0 = Route::Cut;
                         (want.1.full, want.1.full_shade) = all;
                         offered = want.1;
@@ -7356,7 +7394,11 @@ mod tests {
                     }
                 }
             }
-            let grant = pools.grant(&offered);
+            let grant = if from_slot {
+                pools.grant_from_slot(&offered)
+            } else {
+                pools.grant(&offered)
+            };
             assert_eq!((p.route, p.cost), want, "{name} {id}");
             assert_eq!(p.grant, grant, "{name} {id}: {:?}", p.cost);
             // Every set that is not cut keeps the price and the kept lines it always had.
@@ -7684,13 +7726,13 @@ mod tests {
         let (mut prices, mut fills) = (PriceCache::default(), FillStore::default());
         let at_fit = fitted(&scene);
         let (planned, built) = plan_built(&scene, &board, at_fit, &mut prices, &mut fills);
-        assert_eq!(looked(&planned), [BOX_SUBPATHS]);
-        assert_eq!(built, (1, BOX_SUBPATHS), "the top box alone");
-        // The top box is held, so the frame builds the twelve others it looks at.
+        assert_eq!(looked(&planned), [BOX_SUBPATHS; 13]);
+        assert_eq!(built, (13, 13 * BOX_SUBPATHS), "up to the limit");
+        // All it looks at now is held.
         let mut view = fit_times(&scene, 4.0);
         let (planned, built) = plan_built(&scene, &board, view, &mut prices, &mut fills);
         assert_eq!(looked(&planned), [BOX_SUBPATHS; 13]);
-        assert_eq!(built, (12, 12 * BOX_SUBPATHS));
+        assert_eq!(built, (0, 0));
         assert!(planned[0].lines.is_none(), "the skipped box has no lines");
         for step in 1..=4 {
             view.camera.pan(60.0, 0.0);

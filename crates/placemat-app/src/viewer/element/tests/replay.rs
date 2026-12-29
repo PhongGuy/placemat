@@ -287,27 +287,98 @@ fn prices_of(
     planned.iter().rev().map(asked).collect()
 }
 
-/// The checks of one test's frames.
+fn rank(detail: Detail) -> u8 {
+    match detail {
+        Detail::Full => 2,
+        Detail::Simple => 1,
+        Detail::Dot | _ => 0,
+    }
+}
+
+/// The checks of one test's frames, and how many of each kind it saw, so that no test passes on
+/// views that miss the rule.
 #[derive(Debug, Default)]
 struct Seen {
     /// The records its price caches may hold; None for the app's own cap.
     cap: Option<usize>,
+    /// Views whose first shaded item the slot paid.
+    first: usize,
+    /// Those among them that it paid to keep the pool's reserve.
+    reserve: usize,
+    /// First cuts the pool paid.
+    pool_cuts: usize,
 }
 
 impl Seen {
-    /// Plans one view and asserts that the planner granted what the replay does.
+    /// Plans one view and asserts what every frame must keep to.
     fn check(&mut self, name: &str, scene: &Scene, board: &Board, view: View) {
         let (planned, _, cuts) = plan_with(cache(self.cap), scene, board, view);
         let items = prices_of(&planned, scene, board, view, self.cap);
-        let want = replay(&items, PATH_BYTES_MAX, Rule::NoSlot);
-        assert_eq!(want.steps, want.pass, "{name}: no slot, no upgrade");
-        for (at, (p, s)) in planned.iter().rev().zip(&want.pass).enumerate() {
+        let no_slot = replay(&items, PATH_BYTES_MAX, Rule::NoSlot);
+        let want = replay(&items, PATH_BYTES_MAX, Rule::Slot);
+        let top: Vec<&Planned<'_>> = planned.iter().rev().collect();
+        for (at, (p, s)) in top.iter().zip(&want.pass).enumerate() {
             let got = (p.grant, p.route == Route::Cut, p.left);
             let want = (Grant::new(s.detail, s.label), s.cut, s.left);
             assert_eq!(got, want, "{name} #{at} {}: {:?}", p.item.id, items[at]);
         }
-        let made = cut_items(&planned) + want.unpainted;
-        assert_eq!(cuts.made(), made, "{name}: cuts priced");
+
+        // Down to the item the slot paid, the frame is the one without a slot.
+        let first = want.slot.filter(|s| s.1).map(|s| s.0);
+        let same = first.map_or(top.len(), |at| at + 1);
+        for (at, (p, old)) in top.iter().zip(&no_slot.steps).enumerate().take(same) {
+            let got = (p.grant, p.route == Route::Cut);
+            let old = (Grant::new(old.detail, old.label), old.cut);
+            assert_eq!(got, old, "{name} #{at} {}: {:?}", p.item.id, items[at]);
+        }
+        self.first += usize::from(first.is_some());
+        // What shade does beneath it shows only without a memory limit.
+        self.beneath_a_first_item(name, &items);
+
+        let shade: u64 = planned.iter().map(granted_shade).sum();
+        assert!(shade <= SHADE_SOLO_MAX + SHADE_MAX, "{name}: {shade}");
+        let bytes: u64 = planned.iter().map(granted_bytes).sum();
+        assert!(bytes <= PATH_BYTES_MAX, "{name}: {bytes} bytes");
+        assert!(
+            want.unpainted <= 1,
+            "{name}: {} cuts refused",
+            want.unpainted
+        );
+        let painted = cut_items(&planned);
+        assert!((painted..=painted + 1).contains(&cuts.made()), "{name}");
+
+        // A first cut the pool paid leaves the reserve.
+        let shaded = top.iter().find(|p| !p.left.solo);
+        if let Some(p) = shaded.filter(|p| p.route == Route::Cut && p.left.slot) {
+            assert!(p.left.shade >= SHADE_CUT_MAX, "{name}: {:?}", p.left);
+            self.pool_cuts += 1;
+        }
+    }
+
+    /// Asserts that a first item paid by the slot costs nothing beneath it any detail.
+    fn beneath_a_first_item(&mut self, name: &str, items: &[Asked]) {
+        let new = replay(items, u64::MAX, Rule::Slot);
+        let old = replay(items, u64::MAX, Rule::NoSlot);
+        let Some((at, true)) = new.slot else { return };
+        let steps = || old.pass.iter().zip(&new.pass).enumerate().skip(at);
+        if old.pass[at].paid.1 > SHADE_MAX {
+            // It emptied the one pool, so what shades a pixel beneath it was a dot.
+            assert_eq!(old.pass[at].left.shade, 0, "{name}");
+            for (i, (o, n)) in steps().skip(1) {
+                let kept = rank(n.detail) >= rank(o.detail) || o.paid.1 == 0;
+                assert!(kept, "{name} #{i}: {o:?}, {n:?}");
+            }
+            return;
+        }
+        self.reserve += 1;
+        assert!(new.pass[at].cut && old.pass[at].left.shade < SHADE_CUT_MAX);
+        for (i, (o, n)) in steps() {
+            if o.detail != n.detail {
+                assert!(rank(n.detail) > rank(o.detail), "{name} #{i}: {o:?}, {n:?}");
+                break;
+            }
+            assert!(n.left.shade >= o.left.shade, "{name} #{i}: {o:?}, {n:?}");
+        }
     }
 
     /// Checks every `every`th of the 440 views of a 4000 box at each board of `boards`.
@@ -403,16 +474,18 @@ fn notch_views() -> Vec<(String, View)> {
 }
 
 #[test]
-fn the_planner_grants_as_the_replay() {
+fn a_frame_keeps_its_guarantees_on_the_fixtures_and_on_stacks() {
     let mut seen = Seen::default();
     seen.fixtures(7);
     seen.stacks(41);
     seen.slivers(9);
+    assert!(seen.reserve > 0 && seen.first > seen.reserve, "{seen:?}");
+    assert!(seen.pool_cuts > 0, "{seen:?}");
 }
 
 #[test]
 #[ignore = "the full sweep of the sample above; run in release"]
-fn the_planner_grants_as_the_replay_everywhere() {
+fn a_frame_keeps_its_guarantees_on_every_fixture_and_stack() {
     let mut seen = Seen::default();
     seen.fixtures(1);
     seen.stacks(1);

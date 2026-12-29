@@ -2255,6 +2255,7 @@ mod tests {
     mod bench_pan;
     mod hatch_cut;
     mod replay;
+    mod slot;
 
     /// `super::plan` for a full scene, which leaves the fill store alone.
     fn plan<'a>(

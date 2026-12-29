@@ -129,7 +129,10 @@ fn pick_of(path: &Path, scale: f64) -> (u64, f64) {
 }
 
 /// `work` on each of `items`, one worker a core, in no set order.
-fn on_every_core<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> R + Sync) -> Vec<R> {
+pub(super) fn on_every_core<T: Sync, R: Send>(
+    items: &[T],
+    work: impl Fn(&T) -> R + Sync,
+) -> Vec<R> {
     let next = std::sync::atomic::AtomicUsize::new(0);
     let workers = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
     std::thread::scope(|s| {
@@ -855,7 +858,7 @@ fn the_canvas_strokes_its_cuts_where_it_sits_in_the_window(cx: &mut gpui_kit::Te
 }
 
 /// The curves `p`'s sets paint in `view`, through `held` and `cuts`.
-fn painted(
+pub(super) fn painted(
     p: &Planned<'_>,
     board: &Board,
     view: View,

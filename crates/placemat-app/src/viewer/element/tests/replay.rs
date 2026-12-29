@@ -7,7 +7,7 @@ use super::hatch_cut::{
 use super::*;
 
 /// Path bytes and shade.
-type Price = (u64, u64);
+pub(super) type Price = (u64, u64);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Rule {
@@ -19,14 +19,14 @@ enum Rule {
 
 /// Every price the rule may ask of one item.
 #[derive(Clone, Copy, Debug)]
-struct Asked {
-    natural: Detail,
+pub(super) struct Asked {
+    pub(super) natural: Detail,
     whole: Price,
     /// The rough outline without the fill.
-    rest: Price,
-    simple: Price,
+    pub(super) rest: Price,
+    pub(super) simple: Price,
     /// None without a fill, or inside the canvas.
-    cut: Option<Price>,
+    pub(super) cut: Option<Price>,
     /// The size of its fill, if it has one to paint.
     subpaths: Option<u64>,
     glyphs: usize,
@@ -34,22 +34,22 @@ struct Asked {
 
 /// What the rule granted one item.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Step {
-    detail: Detail,
-    cut: bool,
+pub(super) struct Step {
+    pub(super) detail: Detail,
+    pub(super) cut: bool,
     label: bool,
-    paid: Price,
-    looked: bool,
+    pub(super) paid: Price,
+    pub(super) looked: bool,
     /// The pools after its turn.
-    left: Left,
+    pub(super) left: Left,
 }
 
 #[derive(Debug)]
-struct Replay {
+pub(super) struct Replay {
     /// The grants of the pass, topmost first.
-    pass: Vec<Step>,
+    pub(super) pass: Vec<Step>,
     /// `pass`, with the later item the slot raised.
-    steps: Vec<Step>,
+    pub(super) steps: Vec<Step>,
     /// The item the slot paid, and whether it was the first one shaded.
     slot: Option<(usize, bool)>,
     end: Left,
@@ -298,25 +298,59 @@ pub(super) fn rank(detail: Detail) -> u8 {
 /// The checks of one test's frames, and how many of each kind it saw, so that no test passes on
 /// views that miss the rule.
 #[derive(Debug, Default)]
-struct Seen {
+pub(super) struct Seen {
     /// The records its price caches may hold; None for the app's own cap.
     cap: Option<usize>,
     /// Views whose first shaded item the slot paid.
-    first: usize,
+    pub(super) first: usize,
     /// Those among them that it paid to keep the pool's reserve.
-    reserve: usize,
+    pub(super) reserve: usize,
     /// First cuts the pool paid.
-    pool_cuts: usize,
+    pub(super) pool_cuts: usize,
     /// Views in which the slot raised a later item.
-    later: usize,
+    pub(super) later: usize,
     /// Those among them whose item was a dot.
     dots: usize,
 }
 
+/// One checked frame, topmost item first: the planner's grants, and the replays it was held to.
+pub(super) struct Checked {
+    pub(super) ids: Vec<String>,
+    pub(super) items: Vec<Asked>,
+    pub(super) grants: Vec<Grant>,
+    pub(super) no_slot: Replay,
+    /// The item the slot paid, and whether it was the first one shaded.
+    pub(super) slot: Option<(usize, bool)>,
+}
+
+impl Checked {
+    /// The place of the item `id`, if it is in view.
+    pub(super) fn at(&self, id: &str) -> Option<usize> {
+        self.ids.iter().position(|i| i == id)
+    }
+}
+
 impl Seen {
+    /// Checks as a price cache does that is full from the start, so that no set is culled.
+    pub(super) fn full_cache() -> Self {
+        Self {
+            cap: Some(0),
+            ..Self::default()
+        }
+    }
+
     /// Plans one view and asserts what every frame must keep to.
-    fn check(&mut self, name: &str, scene: &Scene, board: &Board, view: View) {
-        let (planned, _, cuts) = plan_with(cache(self.cap), scene, board, view);
+    pub(super) fn check(
+        &mut self,
+        name: &str,
+        scene: &Scene,
+        board: &Board,
+        view: View,
+    ) -> Checked {
+        let (planned, prices, cuts) = plan_with(cache(self.cap), scene, board, view);
+        if self.cap == Some(0) {
+            assert_eq!(prices.records(), 0, "{name}");
+        }
         let items = prices_of(&planned, scene, board, view, self.cap);
         let no_slot = replay(&items, PATH_BYTES_MAX, Rule::NoSlot);
         let want = replay(&items, PATH_BYTES_MAX, Rule::Slot);
@@ -384,13 +418,22 @@ impl Seen {
             assert!(p.left.shade >= SHADE_CUT_MAX, "{name}: {:?}", p.left);
             self.pool_cuts += 1;
         }
+        Checked {
+            ids: top.iter().map(|p| p.item.id.to_string()).collect(),
+            grants: top.iter().map(|p| p.grant).collect(),
+            slot: want.slot,
+            items,
+            no_slot,
+        }
     }
 
     /// Asserts that a first item paid by the slot costs nothing beneath it any detail.
     fn beneath_a_first_item(&mut self, name: &str, items: &[Asked]) {
         let new = replay(items, u64::MAX, Rule::Slot);
         let old = replay(items, u64::MAX, Rule::NoSlot);
-        let Some((at, true)) = new.slot else { return };
+        let Some((at, true)) = new.slot else {
+            return;
+        };
         let steps = || old.pass.iter().zip(&new.pass).enumerate().skip(at);
         if old.pass[at].paid.1 > SHADE_MAX {
             // It emptied the one pool, so what shades a pixel beneath it was a dot.
@@ -413,7 +456,7 @@ impl Seen {
     }
 
     /// Checks every `every`th of the 440 views of a 4000 box at each board of `boards`.
-    fn sweep(&mut self, boards: &[(&str, Board)], every: usize) {
+    pub(super) fn sweep(&mut self, boards: &[(&str, Board)], every: usize) {
         let views = notch_views();
         for (name, board) in boards {
             let scene = Scene::build(board, &MEASURE);
@@ -424,7 +467,7 @@ impl Seen {
     }
 
     /// Every `every`th view of the fixtures: three zooms at both scales, each over `STEPS`' pans.
-    fn fixtures(&mut self, every: usize) {
+    pub(super) fn fixtures(&mut self, every: usize) {
         let mut n = 0;
         for (name, board) in &fixtures() {
             let scene = Scene::build(board, &MEASURE);
@@ -445,7 +488,7 @@ impl Seen {
         }
     }
 
-    fn stacks(&mut self, every: usize) {
+    pub(super) fn stacks(&mut self, every: usize) {
         let boards = [
             ("one box", cross_hatched_boxes(1, 4000)),
             ("13 boxes", cross_hatched_boxes(13, 4000)),
@@ -455,7 +498,7 @@ impl Seen {
     }
 
     /// Every `every`th of 80 views of a sliver of one hatched box over another.
-    fn slivers(&mut self, every: usize) {
+    pub(super) fn slivers(&mut self, every: usize) {
         let over = Shaped {
             at: (100, 100),
             size: (4000, 4000),
@@ -473,7 +516,7 @@ impl Seen {
     }
 }
 
-fn with(mut board: Board, items: impl IntoIterator<Item = BoardItem>) -> Board {
+pub(super) fn with(mut board: Board, items: impl IntoIterator<Item = BoardItem>) -> Board {
     for e in items {
         board.insert(e).unwrap();
     }
@@ -481,10 +524,10 @@ fn with(mut board: Board, items: impl IntoIterator<Item = BoardItem>) -> Board {
 }
 
 /// The canvas of a window without the bar, in logical px.
-const TALL: (f64, f64) = (1280.0, 800.0);
+pub(super) const TALL: (f64, f64) = (1280.0, 800.0);
 
 /// Both canvases at both scales.
-fn windows() -> impl Iterator<Item = ((f64, f64), f64)> {
+pub(super) fn windows() -> impl Iterator<Item = ((f64, f64), f64)> {
     let canvases = [CANVAS, TALL].into_iter();
     canvases.flat_map(|canvas| [1.0, 2.0].map(|scale| (canvas, scale)))
 }

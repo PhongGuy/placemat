@@ -2,6 +2,9 @@
 
 use std::time::{Duration, Instant};
 
+use super::hatch_cut::{CANVAS, centred};
+use super::replay::with;
+use super::slot::boxed;
 use super::*;
 use crate::viewer::input::NOTCH_ZOOM;
 
@@ -74,28 +77,130 @@ fn bench_pan_frames() {
             ..fitted(&scene)
         };
         view.scale = scale;
-        let mut kept = Kept::default();
-        // The first two frames of a zoom build fills and fill the caches; a pan is what follows.
-        for _ in 0..2 {
-            view.camera.pan(1.0, 0.0);
-            frame(&scene, board, view, &mut kept);
+        pan_row(name, &scene, board, view);
+    }
+}
+
+/// Prints the times of 60 pan frames of `board` from `view`, and returns how many items each frame
+/// painted Full.
+fn pan_row(name: &str, scene: &Scene, board: &Board, mut view: View) -> Vec<usize> {
+    let mut kept = Kept::default();
+    // The first two frames of a zoom build fills and fill the caches; a pan is what follows.
+    for _ in 0..2 {
+        view.camera.pan(1.0, 0.0);
+        frame(scene, board, view, &mut kept);
+    }
+    let (mut totals, mut parts, mut full) = (Vec::new(), [const { Vec::new() }; 3], Vec::new());
+    for _ in 0..60 {
+        view.camera.pan(1.0, 1.0);
+        let start = Instant::now();
+        let (hatched, took) = frame(scene, board, view, &mut kept);
+        totals.push(start.elapsed().as_secs_f64() * 1e3);
+        full.push(hatched);
+        for (part, took) in parts.iter_mut().zip(took) {
+            part.push(took.as_secs_f64() * 1e3);
         }
-        let (mut totals, mut parts, mut full) = (Vec::new(), [const { Vec::new() }; 3], 0);
-        for _ in 0..60 {
-            view.camera.pan(1.0, 1.0);
-            let start = Instant::now();
-            let (hatched, took) = frame(&scene, board, view, &mut kept);
-            totals.push(start.elapsed().as_secs_f64() * 1e3);
-            full = hatched;
-            for (part, took) in parts.iter_mut().zip(took) {
-                part.push(took.as_secs_f64() * 1e3);
+    }
+    let (median, max) = spread(totals);
+    let [plan, build, bin] = parts.map(|part| spread(part).0);
+    let last = full[full.len() - 1];
+    println!(
+        "PAN {name} x{} | {last} hatched | median {median:.2} ms, max {max:.2} ms | \
+         plan {plan:.2}, build {build:.2}, bin {bin:.2}",
+        view.scale
+    );
+    full
+}
+
+/// `zoom` at scale 2 with the top left corner of a 4000 box in the middle of the canvas.
+fn at_the_corner(zoom: f64) -> View {
+    centred(CANVAS, 2.0, zoom, (-2000.0, -2000.0))
+}
+
+/// `board` under an outlined square 60 px wide in the middle of `view`.
+fn under_60px(board: Board, view: View) -> Board {
+    let side = (60.0 / view.camera.zoom).round().max(1.0) as i32;
+    let at = -2000 - side / 2;
+    with(board, [boxed("top", (at, at), (side, side), None, 10)])
+}
+
+/// Where each rim row is timed: from the first zoom at which a small shape on top spent the box's
+/// hatching to the largest.
+const RIM_ZOOMS: [f64; 3] = [3.0, 8.0, 30.0];
+
+/// Whether the build under test looks once more for the free slot. `RIM_BUILD` names it, so a row
+/// whose frames did not do what that build should do fails instead of printing a time.
+fn looks_once_more() -> bool {
+    let build = std::env::var("RIM_BUILD").unwrap_or_default();
+    assert!(
+        ["base", "branch"].contains(&build.as_str()),
+        "set RIM_BUILD to base or branch"
+    );
+    build == "branch"
+}
+
+#[test]
+#[ignore = "a timing table, not a check; run in release"]
+fn bench_rim_frames() {
+    let raised = usize::from(looks_once_more());
+    for zoom in RIM_ZOOMS {
+        let (view, one) = (at_the_corner(zoom), cross_hatched_boxes(1, 4000));
+        let under = under_60px(one.clone(), view);
+        // The small shape is Full in every frame; the box beneath it only once it is looked at.
+        for (name, board, want) in [("lone", one, 1), ("under 60 px", under, 1 + raised)] {
+            let scene = Scene::outline(&board, &MEASURE);
+            let full = pan_row(&format!("rim {name}, zoom {zoom}"), &scene, &board, view);
+            assert_eq!(full, [want; 60], "{name}, zoom {zoom}: items at Full");
+        }
+    }
+}
+
+/// Plans of stacks with their corner on the canvas: one fresh, and the worst of eight 60 px pan
+/// steps, medians of five rounds. The pan goes left, which brings in more of the boxes' top edge:
+/// their outlines stay past the pool, so every step looks once more.
+#[test]
+#[ignore = "a timing table, not a check; run in release"]
+fn bench_rim_stacks() {
+    let raised = usize::from(looks_once_more());
+    for count in [1_000, 10_000] {
+        for zoom in RIM_ZOOMS {
+            let start = at_the_corner(zoom);
+            // A board holds at most 10,000 elements, and the small shape is one of them.
+            let under = under_60px(cross_hatched_boxes(count - 1, 4000), start);
+            let bare = cross_hatched_boxes(count, 4000);
+            // Fills looked at and items at Full, the same in every frame. A bare stack's top box
+            // has the slot already.
+            for (name, board, want) in [
+                ("bare", bare, (1, 1)),
+                ("under 60 px", under, (raised, 1 + raised)),
+            ] {
+                let scene = Scene::build(&board, &MEASURE);
+                let (mut fresh, mut worst, mut did) = (Vec::new(), Vec::new(), Vec::new());
+                for _ in 0..5 {
+                    let (mut view, mut prices) = (start, PriceCache::default());
+                    did.clear();
+                    let mut step = || {
+                        let from = Instant::now();
+                        let planned =
+                            plan(&scene, &board, view, None, &BTreeSet::new(), &mut prices);
+                        let took = from.elapsed().as_secs_f64() * 1e3;
+                        let full = planned.iter().filter(|p| p.grant.detail == Detail::Full);
+                        did.push((looked(&planned).len(), full.count()));
+                        view.camera.pan(-60.0, 0.0);
+                        took
+                    };
+                    fresh.push(step());
+                    worst.push((0..8).map(|_| step()).fold(0.0, f64::max));
+                    assert_eq!(did, [want; 9], "{count} {name}, zoom {zoom}: (fills, Full)");
+                }
+                let fills: Vec<usize> = did.iter().map(|(fills, _)| *fills).collect();
+                println!(
+                    "RIM {count} {name}, zoom {zoom} | fills {fills:?} | fresh {:.2} ms, worst \
+                     60 px pan step {:.2} ms",
+                    spread(fresh).0,
+                    spread(worst).0
+                );
             }
         }
-        let (median, max) = spread(totals);
-        let [plan, build, bin] = parts.map(|part| spread(part).0);
-        println!(
-            "PAN {name} x{scale} | {full} hatched | median {median:.2} ms, max {max:.2} ms | \
-             plan {plan:.2}, build {build:.2}, bin {bin:.2}"
-        );
     }
 }

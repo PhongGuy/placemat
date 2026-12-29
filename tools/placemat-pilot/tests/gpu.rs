@@ -297,8 +297,20 @@ async fn hatched_burst() {
                 "canvas {height} px high"
             );
             let (x, y) = centre(&tree);
-            let zoom = json!({"target": {"x": x, "y": y}, "notches": -f.notches});
+            let at = if f.rim {
+                let leaf = rect(node(&tree, "shape-c00000"));
+                (leaf.0, leaf.1)
+            } else {
+                (x, y)
+            };
+            let zoom = json!({"target": {"x": at.0, "y": at.1}, "notches": -f.notches});
             pilot.ok("scroll", zoom).await;
+            if f.rim {
+                let (from, to) = (json!({"x": at.0, "y": at.1}), json!({"x": x, "y": y}));
+                let drag =
+                    json!({"from": from, "to": to, "button": "middle", "steps": 2, "settle_ms": 0});
+                pilot.ok("drag", drag).await;
+            }
             if f.far {
                 // To the dearest view that paints whole, zoom 0.2558, camera at (-2051, 60).
                 let to = json!({"x": x - 115.0, "y": y - 226.0});

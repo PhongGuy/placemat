@@ -447,6 +447,8 @@ pub struct TimedFrame {
     pub notches: i32,
     /// Whether to drag on from there to the dearest view that paints the box whole.
     pub far: bool,
+    /// Whether to zoom in at the box's top left corner instead, and drag that to the middle.
+    pub rim: bool,
 }
 
 /// Squares strewn over an area, `over` of them on top of the box and `under` beneath it.
@@ -530,7 +532,19 @@ pub fn timed_frames() -> Vec<TimedFrame> {
         canvas,
         notches,
         far,
+        rim: false,
     };
+    let rim = |name, board: &Board, notches| TimedFrame {
+        rim: true,
+        ..frame(name, board, 766, notches, false)
+    };
+    // What shows at the corner is a few hundred units wide, then a hundred and fifty.
+    let corner = |side: i32| {
+        let at = -2000 - side / 2;
+        joined(lone.clone(), [outlined("t", (at, at), side)])
+    };
+    let wide = crossed(24, 130, 130, [-2180, -2110, 360, 220]);
+    let close = crossed(20, 51, 51, [-2070, -2040, 140, 80]);
     let among = |b: &Board, s: Strewn| joined(b.clone(), s.elements());
     vec![
         frame("lone-4", &lone, 766, 4, false),
@@ -554,5 +568,11 @@ pub fn timed_frames() -> Vec<TimedFrame> {
             7,
             false,
         ),
+        rim("lone-rim-30", &lone, 30),
+        rim("lone-rim-40", &lone, 40),
+        rim("top-rim-30", &corner(20), 30),
+        rim("top-rim-40", &corner(8), 40),
+        rim("pool-rim-30", &among(&lone, wide), 30),
+        rim("pool-rim-40", &among(&lone, close), 40),
     ]
 }

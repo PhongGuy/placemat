@@ -4,11 +4,21 @@ use super::hatch_cut::{DRAG, centred, fresh_plan, on_every_core, panned};
 use super::*;
 use crate::viewer::input::NOTCH_ZOOM;
 
-/// Where the burst's own steps leave the canvas: fit, notches in at the middle, a drag.
+/// Where the burst's own steps leave the canvas: fit, notches in at the middle or at the box's
+/// corner, a drag.
 fn view_of(f: &board_util::TimedFrame, scene: &Scene) -> View {
     let canvas = (1280.0, f64::from(f.canvas));
     let mut camera = Framing::default().camera_for(scene.bounds(), canvas);
-    camera.zoom_about((canvas.0 / 2.0, canvas.1 / 2.0), NOTCH_ZOOM.powi(f.notches));
+    let middle = (canvas.0 / 2.0, canvas.1 / 2.0);
+    let at = if f.rim {
+        camera.to_screen((-2000.0, -2000.0))
+    } else {
+        middle
+    };
+    camera.zoom_about(at, NOTCH_ZOOM.powi(f.notches));
+    if f.rim {
+        camera.pan(middle.0 - at.0, middle.1 - at.1);
+    }
     if f.far {
         camera.pan(DRAG.0, DRAG.1);
     }
@@ -80,6 +90,12 @@ fn every_timed_frame_keeps_its_route_and_share_of_the_pool_through_its_pan() {
         ("pool-far", whole, 7, 63, 50),
         ("pool-tall-7", cut, 541, 58, 96),
         ("squares-tall-7", None, 540, 28, 96),
+        ("lone-rim-30", cut, 1, 2, 0),
+        ("lone-rim-40", cut, 1, 1, 0),
+        ("top-rim-30", cut, 2, 2, 0),
+        ("top-rim-40", cut, 2, 1, 0),
+        ("pool-rim-30", cut, 261, 52, 94),
+        ("pool-rim-40", cut, 103, 47, 87),
     ];
     let want = want.map(|(name, route, shapes, mib, share)| {
         let took = Took {

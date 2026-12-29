@@ -1,12 +1,17 @@
-//! Shared by the recovery tests: copies made through the core in a fresh folder.
+//! Shared by the recovery tests: copies made through the core in a fresh folder, and the app's own
+//! window looking there.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use gpui_kit::test::{ElementSnapshot, TestWindowExt as _};
+use gpui_kit::{TestAppContext, VisualTestContext};
 use placemat_core::board::{
     Board, Boxed, Element, ElementId, Kind, Point, Seed, Size, ZKey, save_bytes_exact, write,
 };
 use placemat_core::recovery::{Keeper, Origin, Status, scan};
+
+use crate::ready;
 
 const LONG: Duration = Duration::from_secs(20);
 
@@ -96,4 +101,67 @@ pub fn free_names(folder: &Path) -> Vec<String> {
         .iter()
         .map(|found| found.name().unwrap_or("").to_owned())
         .collect()
+}
+
+/// The app's window looking for copies in `folder`, with the board at `path` open when one is
+/// named, once it has settled.
+pub fn window(cx: &mut TestAppContext, folder: &Path, path: Option<PathBuf>) -> VisualTestContext {
+    let opening = cx.update(|cx| {
+        placemat_app::theme::init_kit(cx);
+        placemat_app::theme::install(cx);
+        placemat_app::viewer::init(cx);
+        placemat_app::recovery::init_in(cx, Some(folder.to_path_buf()));
+        placemat_app::app::on_quit(cx);
+        placemat_app::app::start(cx, path)
+    });
+    cx.run_until_parked();
+    let window = ready(opening).unwrap();
+    let window = VisualTestContext::from_window(window, cx);
+    window.run_until_parked();
+    window
+}
+
+/// The element `id`, if it is on screen now.
+pub fn shown(window: &mut VisualTestContext, id: &'static str) -> Option<ElementSnapshot> {
+    window.run_until_parked();
+    window.update(|window, cx| {
+        window.render_frame(cx);
+        window.try_find(id)
+    })
+}
+
+/// The accessible name of the element `id`; empty when it is not on screen.
+pub fn label(window: &mut VisualTestContext, id: &'static str) -> String {
+    let element = shown(window, id);
+    let label = element.and_then(|element| element.label().map(ToString::to_string));
+    label.unwrap_or_default()
+}
+
+/// Clicks the button `id` and lets what it starts settle.
+#[cfg(unix)]
+pub fn click(window: &mut VisualTestContext, id: &'static str) {
+    window.update(|window, cx| window.click(id, cx));
+    window.run_until_parked();
+}
+
+/// Lets `time` pass on the app's clock.
+pub fn pass(window: &VisualTestContext, time: Duration) {
+    window.executor().advance_clock(time);
+    window.run_until_parked();
+}
+
+/// Sets the permissions of `path`.
+#[cfg(unix)]
+pub fn mode(path: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+}
+
+/// Makes the entry of `copy` one that cannot be locked. Returns its lock file.
+#[cfg(unix)]
+pub fn bar(copy: &Path) -> PathBuf {
+    let lock = copy.with_extension("lock");
+    std::fs::write(&lock, "").unwrap();
+    mode(&lock, 0o0);
+    lock
 }

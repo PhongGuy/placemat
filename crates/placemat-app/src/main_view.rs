@@ -1,6 +1,8 @@
 //! The main window's content: the title bar over the board editor, or over a centred empty
 //! state offering to make or open a board while none is open.
 
+mod recovery;
+
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -150,6 +152,8 @@ pub struct MainView {
     pending: Option<Pending>,
     warnings: Option<WarningList>,
     readonly: Option<SharedString>,
+    /// The recovery copies this window offers, and what it says about the others.
+    copies: recovery::Copies,
     focus: FocusHandle,
     tickets: Tickets,
     _appearance: Subscription,
@@ -213,6 +217,7 @@ impl MainView {
             pending: None,
             warnings: None,
             readonly: None,
+            copies: recovery::Copies::start(window, cx),
             focus,
             tickets: Tickets::default(),
             _appearance: appearance,
@@ -1440,6 +1445,7 @@ impl Render for MainView {
                     ),
             )
             .children(self.update_banner(cx))
+            .children(self.copies_banners(cx))
             .children(self.error_banner(cx))
             .children(self.save_error_banner(cx))
             .children(self.export_note_banner(cx))

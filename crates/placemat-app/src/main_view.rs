@@ -669,8 +669,9 @@ impl MainView {
 
     /// Exports a snapshot of the shown board as `format` to a file picked beside the board's own
     /// (or in the working directory), writing it on the background executor. Edits made while
-    /// the dialog is open stay out of the file. An empty board says so without a dialog; while
-    /// an export or another prompt is up, it does nothing.
+    /// the dialog is open stay out of the file. A file in the recovery folder is refused and stays
+    /// as it was. An empty board says so without a dialog; while an export or another prompt is
+    /// up, it does nothing.
     fn export(&mut self, format: Format, window: &mut Window, cx: &mut Context<Self>) {
         if self.exporting.is_some() || self.pending.is_some() || !self.end_text(window, cx) {
             return;
@@ -695,6 +696,10 @@ impl MainView {
             None => std::env::current_dir().ok(),
         }
         .unwrap_or_else(|| PathBuf::from("."));
+        // Taken now, since the export goes on when the window closes under the dialog.
+        let copies = cx
+            .try_global::<Recovery>()
+            .and_then(|recovery| recovery.folder().map(Path::to_path_buf));
         self.exporting = Some(Exporting::Picking);
         let reply = cx.prompt_for_new_path(&dir, Some(&name.to_string_lossy()));
         cx.spawn_in(window, async move |this, cx| {
@@ -731,7 +736,13 @@ impl MainView {
             let worker_flag = Arc::clone(&flag);
             let outcome = cx
                 .background_executor()
-                .spawn(async move { export::run(&board, format, &target, &worker_flag) })
+                .spawn(async move {
+                    // An image over a copy would take the work in it along.
+                    if copies.is_some_and(|folder| recovery::writes_into(&folder, &target)) {
+                        return Err(Failure::AmongCopies);
+                    }
+                    export::run(&board, format, &target, &worker_flag)
+                })
                 .await;
             let stopping = flag.load(Ordering::Relaxed);
             let _ = this.update(cx, |view, cx| {

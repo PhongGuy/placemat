@@ -11,6 +11,7 @@ use placemat_core::export::{ExportError, PNG_PIXELS_MAX, PNG_SIDE_MAX, Stats};
 use placemat_core::text;
 
 use crate::export::{Failure, Format};
+use crate::recovery::AMONG_COPIES;
 
 /// The most chars one banner line shows, the closing ellipsis included.
 pub const NOTICE_CHARS: usize = 240;
@@ -152,6 +153,7 @@ pub fn export_text(
         }
         // The user asked for the stop, so there is nothing to tell them.
         Err(Failure::Export(ExportError::Cancelled)) => return None,
+        Err(Failure::AmongCopies) => AMONG_COPIES.to_owned(),
         Err(Failure::Export(e)) => format!("Could not export {name}: {e}"),
         Err(Failure::Save(e)) => format!("Could not export {name}: {e}"),
     };

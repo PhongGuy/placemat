@@ -118,7 +118,12 @@ pub(super) struct Restoring {
 pub(super) fn is_among_copies(path: &Path, cx: &App) -> bool {
     cx.try_global::<Recovery>()
         .and_then(Recovery::folder)
-        .is_some_and(|folder| write_target(path).is_ok_and(|target| holds(folder, &target)))
+        .is_some_and(|folder| writes_into(folder, path))
+}
+
+/// [`is_among_copies`] for the recovery folder `folder`, off the window's thread.
+pub(super) fn writes_into(folder: &Path, path: &Path) -> bool {
+    write_target(path).is_ok_and(|target| holds(folder, &target))
 }
 
 impl MainView {

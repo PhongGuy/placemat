@@ -8,8 +8,8 @@ use placemat_app::viewer::NewBoard;
 use placemat_core::board::write;
 
 use crate::recovery_util::{
-    boxes, click, copies, draw, free_names, from_file, label, leave, leave_at, put, shapes, shown,
-    title, window,
+    boxes, click, copies, draw, free_names, from_file, label, leave, leave_at, put, second_click,
+    shapes, shown, title, window,
 };
 
 /// `mine.board` with one box in it, and a copy of it with two.
@@ -385,6 +385,24 @@ fn a_second_restore_asks_about_the_first(cx: &mut TestAppContext) {
     cx.simulate_prompt_answer("Cancel");
     cx.run_until_parked();
     assert_eq!(copies(dir.path()), [second, first]);
+}
+
+// The next offer's buttons come up under the pointer, and nobody has read that offer yet.
+#[gpui_kit::test]
+fn the_second_half_of_a_double_click_leaves_the_next_offer_alone(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    leave_at(dir.path(), 'b', "first.board", 2);
+    leave_at(dir.path(), 'a', "second.board", 1);
+    let mut window = window(cx, dir.path(), None);
+    click(&mut window, "recovery-restore");
+    for id in ["recovery-restore", "recovery-discard", "recovery-later"] {
+        second_click(&mut window, id);
+        assert!(!cx.has_pending_prompt(), "{id} asked");
+        let text = label(&mut window, "recovery-offer");
+        assert!(text.contains("second.board"), "{id}: {text}");
+    }
+    click(&mut window, "recovery-restore");
+    assert!(cx.has_pending_prompt(), "a click of its own did nothing");
 }
 
 #[cfg(unix)]

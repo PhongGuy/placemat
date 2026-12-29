@@ -5,7 +5,10 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use gpui_kit::test::{ElementSnapshot, TestWindowExt as _};
-use gpui_kit::{Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px};
+use gpui_kit::{
+    Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, TestAppContext, VisualTestContext, point,
+    px,
+};
 use placemat_core::board::{
     Board, Boxed, Element, ElementId, Kind, Point, Seed, Size, ZKey, load, read_file_stamped,
     save_bytes_exact, write,
@@ -147,6 +150,26 @@ pub fn label(window: &mut VisualTestContext, id: &'static str) -> String {
 /// Clicks the button `id` and lets what it starts settle.
 pub fn click(window: &mut VisualTestContext, id: &'static str) {
     window.update(|window, cx| window.click(id, cx));
+    window.run_until_parked();
+}
+
+/// The second half of a double click on the button `id`, whose first half pressed something else
+/// in its place.
+pub fn second_click(window: &mut VisualTestContext, id: &'static str) {
+    let position = shown(window, id).unwrap().bounds().center();
+    window.simulate_event(MouseDownEvent {
+        position,
+        modifiers: Modifiers::default(),
+        button: MouseButton::Left,
+        click_count: 2,
+        first_mouse: false,
+    });
+    window.simulate_event(MouseUpEvent {
+        position,
+        modifiers: Modifiers::default(),
+        button: MouseButton::Left,
+        click_count: 2,
+    });
     window.run_until_parked();
 }
 

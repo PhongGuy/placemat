@@ -84,7 +84,7 @@ pub(crate) fn shown_name(name: Option<&str>) -> String {
 
 /// Says that the copies `unread` could not be opened: the first in full, the rest by number.
 /// `None` when there are none.
-pub fn unread_text(unread: &[Unread]) -> Option<String> {
+pub(crate) fn unread_text(unread: &[Unread]) -> Option<String> {
     let (first, rest) = unread.split_first()?;
     let mut text = format!(
         "A recovery copy could not be opened: {}. It is kept at {}.",

@@ -1,4 +1,5 @@
-//! The recovery copies an earlier run left: what each one is, and what the window says about it.
+//! The recovery copies: those an earlier run left, what the window says about each, and the keeper
+//! of the shown board's own.
 
 mod offers;
 mod text;
@@ -13,11 +14,11 @@ use placemat_core::recovery::{self as core, Found, Keeper, Origin, Stuck, scan};
 use placemat_core::update::Os;
 
 pub use offers::{Kind, Offer, Offers, StuckNotes};
-pub(crate) use text::shown_name;
 pub use text::{
     AMONG_COPIES, BY_HAND, DISCARD_ANSWERS, age_text, copy_name, discard_question, gone_text,
-    look_failed_text, moved_text, offer_text, read_failed_text, stuck_text, unread_text,
+    look_failed_text, moved_text, offer_text, read_failed_text, stuck_text,
 };
+pub(crate) use text::{shown_name, unread_text};
 
 /// How long a quit waits for the keeper's work.
 const QUIT_WAIT: Duration = Duration::from_secs(3);
@@ -134,7 +135,7 @@ pub fn holds(folder: &Path, target: &Path) -> bool {
 }
 
 /// Whether `e` says that the copy is no longer there.
-pub fn is_gone(e: &OpenError) -> bool {
+pub(crate) fn is_gone(e: &OpenError) -> bool {
     matches!(e, OpenError::Io(e) if e.kind() == ErrorKind::NotFound)
 }
 

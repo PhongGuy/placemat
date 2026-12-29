@@ -94,7 +94,7 @@ fn a_board_opened_at_the_start_shows_under_the_offer(cx: &mut TestAppContext) {
 #[cfg(unix)]
 mod unread {
     use super::*;
-    use crate::recovery_util::{bar, click, mode, pass};
+    use crate::recovery_util::{bar, click, mode, pass, second_click};
 
     #[gpui_kit::test]
     fn what_a_second_look_still_cannot_open_is_said_until_dismissed(cx: &mut TestAppContext) {
@@ -111,6 +111,10 @@ mod unread {
         let text = label(&mut window, "recovery-unread");
         assert!(text.contains(&bad.display().to_string()), "{text}");
         assert!(label(&mut window, "recovery-offer").contains("good.board"));
+        // The row above goes with the first half of a double click, and this one takes its place.
+        click(&mut window, "recovery-later");
+        second_click(&mut window, "recovery-unread-dismiss");
+        assert!(shown(&mut window, "recovery-unread").is_some(), "not read");
         click(&mut window, "recovery-unread-dismiss");
         assert!(shown(&mut window, "recovery-unread").is_none());
         assert!(bad.is_file(), "Dismiss removed it");

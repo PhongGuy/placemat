@@ -326,18 +326,12 @@ impl MainView {
         };
         let restore = ready.then(|| {
             banner_button("recovery-restore", "Restore", bg, fg, cx)
-                .on_click(cx.listener(|view, _, window, cx| view.restore(window, cx)))
+                .on_click(first_click(cx, Self::restore))
         });
         let discard = banner_button("recovery-discard", "Discard", bg, fg, cx)
-            .on_click(cx.listener(|view, _, window, cx| view.discard(window, cx)));
-        let later = banner_button("recovery-later", "Later", bg, fg, cx).on_click(cx.listener(
-            |view, click: &ClickEvent, _, cx| {
-                // The second half of a double click lands on the next offer, which nobody has read.
-                if click.click_count() <= 1 {
-                    view.later(cx);
-                }
-            },
-        ));
+            .on_click(first_click(cx, Self::discard));
+        let later = banner_button("recovery-later", "Later", bg, fg, cx)
+            .on_click(first_click(cx, |view, _, cx| view.later(cx)));
         let buttons = restore.into_iter().chain([discard, later]);
         Some(row("recovery-offer", role, text.into(), bg, fg, buttons))
     }
@@ -348,7 +342,7 @@ impl MainView {
         let theme = cx.theme();
         let (bg, fg) = (theme.warning, theme.warning_foreground);
         let dismiss = banner_button("recovery-moved-dismiss", "Dismiss", bg, fg, cx).on_click(
-            cx.listener(|view, _, _, cx| {
+            first_click(cx, |view, _, cx| {
                 view.copies.moved = None;
                 cx.notify();
             }),
@@ -362,7 +356,7 @@ impl MainView {
         let theme = cx.theme();
         let (bg, fg) = (theme.danger, theme.danger_foreground);
         let dismiss = banner_button("recovery-unread-dismiss", "Dismiss", bg, fg, cx).on_click(
-            cx.listener(|view, _, _, cx| {
+            first_click(cx, |view, _, cx| {
                 view.copies.unread = None;
                 cx.notify();
             }),
@@ -376,13 +370,26 @@ impl MainView {
         let theme = cx.theme();
         let (bg, fg) = (theme.warning, theme.warning_foreground);
         let dismiss = banner_button("recovery-stuck-dismiss", "Dismiss", bg, fg, cx).on_click(
-            cx.listener(|view, _, _, cx| {
+            first_click(cx, |view, _, cx| {
                 view.copies.stuck.dismiss();
                 cx.notify();
             }),
         );
         Some(row("recovery-stuck", Role::Status, text, bg, fg, [dismiss]))
     }
+}
+
+/// `act` on a click, but not on the second half of a double click: the first half may have put
+/// another row there, which nobody has read.
+fn first_click(
+    cx: &Context<MainView>,
+    act: impl Fn(&mut MainView, &mut Window, &mut Context<MainView>) + 'static,
+) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
+    cx.listener(move |view, click: &ClickEvent, window, cx| {
+        if click.click_count() <= 1 {
+            act(view, window, cx);
+        }
+    })
 }
 
 /// A banner row with `buttons` at its end. They keep their width, so a long text wraps beside them.

@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use gpui_kit::{Role, TestAppContext};
 
-use crate::recovery_util::{free_names, label, leave_at, shown, window};
+use crate::recovery_util::{free_names, is_free, label, leave_at, shown, until, window};
 
 const SECOND: Duration = Duration::from_secs(1);
 
@@ -53,6 +53,7 @@ fn an_unanswered_offer_is_kept_and_only_one_window_has_it(cx: &mut TestAppContex
     window.update(|window, _| window.remove_window());
     cx.run_until_parked();
     cx.quit();
+    until("the lock is let go of", || is_free(&copy));
     assert_eq!(free_names(dir.path()), ["a.board"]);
     assert_eq!(std::fs::read(&copy).unwrap(), before);
 }

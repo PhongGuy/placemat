@@ -3,7 +3,9 @@
 use gpui_kit::TestAppContext;
 use placemat_app::recovery::{Offers, look};
 
-use crate::recovery_util::{click, copies, free_names, label, leave_at, put, shown, window};
+use crate::recovery_util::{
+    click, copies, free_names, is_free, label, leave_at, put, shown, until, window,
+};
 
 #[gpui_kit::test]
 fn later_keeps_the_copy_frees_its_lock_and_shows_the_next(cx: &mut TestAppContext) {
@@ -17,6 +19,7 @@ fn later_keeps_the_copy_frees_its_lock_and_shows_the_next(cx: &mut TestAppContex
     let text = label(&mut window, "recovery-offer");
     assert!(text.contains("old.board"), "{text}");
     assert!(!text.contains("more after this one"), "{text}");
+    until("the lock is let go of", || is_free(&new));
     assert_eq!(free_names(dir.path()), ["new.board"]);
     click(&mut window, "recovery-later");
     assert!(shown(&mut window, "recovery-offer").is_none());
@@ -57,9 +60,10 @@ fn every_kind_of_offer_has_later_at_its_end(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn a_new_window_offers_it_again(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
-    leave_at(dir.path(), 'a', "a.board", 1);
+    let copy = leave_at(dir.path(), 'a', "a.board", 1);
     let mut first = window(cx, dir.path(), None);
     click(&mut first, "recovery-later");
+    until("the lock is let go of", || is_free(&copy));
     let mut second = window(cx, dir.path(), None);
     assert!(label(&mut second, "recovery-offer").contains("a.board"));
     assert!(shown(&mut first, "recovery-offer").is_none());
@@ -105,9 +109,10 @@ mod unix {
     fn the_second_look_leaves_it_out(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         bar(&leave_at(dir.path(), 'a', "bad.board", 1));
-        leave_at(dir.path(), 'b', "good.board", 2);
+        let good = leave_at(dir.path(), 'b', "good.board", 2);
         let mut window = window(cx, dir.path(), None);
         click(&mut window, "recovery-later");
+        until("the lock is let go of", || is_free(&good));
         pass(&window, Duration::from_secs(3));
         assert!(
             shown(&mut window, "recovery-unread").is_some(),
@@ -117,6 +122,7 @@ mod unix {
             shown(&mut window, "recovery-offer").is_none(),
             "offered again"
         );
+        until("the second look lets go of it", || is_free(&good));
         assert_eq!(free_names(dir.path()), ["good.board"]);
     }
 

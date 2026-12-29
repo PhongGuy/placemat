@@ -21,8 +21,8 @@ use crate::recovery::{
 use crate::ui::banner_button;
 use crate::viewer::open::OpenedBoard;
 
-/// How long after a look that could not open everything the second one starts. Another window that
-/// is just starting or closing may hold an entry for a moment.
+/// How long after a look that could not open everything the second one starts. A lock file may be
+/// out of reach only for a moment, as one that Windows is still deleting is.
 const LOOK_AGAIN: Duration = Duration::from_secs(2);
 
 /// How often the removals that failed are tried again.

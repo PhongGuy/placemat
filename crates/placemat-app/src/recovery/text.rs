@@ -10,8 +10,8 @@ use placemat_core::recovery::{Found, Unread};
 use super::Kind;
 use crate::viewer::notice::clean;
 
-/// The answers to [`discard_question`]. Cancel comes first, since Return presses the first button
-/// and nothing brings a discarded copy back.
+/// The answers to [`discard_question`]. Cancel comes first, so that Discard, which nothing undoes,
+/// is never the default choice by position.
 pub const DISCARD_ANSWERS: [&str; 2] = ["Cancel", "Discard"];
 
 /// Says why a recovery copy opened like any other file has none of its own.

@@ -216,6 +216,7 @@ fn the_folder_is_the_one_given_and_starting_touches_nothing(cx: &mut TestAppCont
     let folder = dir.path().join("recovery");
     cx.update(|cx| {
         recovery::clear(cx);
+        recovery::replace(cx, boxes(1));
         assert!(recovery::retry(cx).is_none(), "before it is set up");
         recovery::quit(cx);
         recovery::init_in(cx, Some(folder.clone()));

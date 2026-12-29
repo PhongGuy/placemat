@@ -109,7 +109,67 @@ fn a_failed_discard_is_said_until_dismissed_or_done() {
     assert_eq!(notes.shown(), None);
 }
 
-// The other tests answer by label, and Return presses whichever button comes first.
+#[cfg(unix)]
+mod keeper {
+    use std::path::Path;
+    use std::time::Duration;
+
+    use placemat_core::recovery::{Keeper, Status, Stuck};
+
+    use super::*;
+    use crate::recovery_util::{boxes, mode, named};
+
+    const LONG: Duration = Duration::from_secs(20);
+
+    /// What a keeper says of a copy of `kept.board` that `folder` does not let it remove.
+    fn stuck(folder: &Path) -> Stuck {
+        let keeper = Keeper::new(Some(folder.to_path_buf()));
+        let copied = keeper.finish(Some((boxes(1), named("kept.board"))), LONG);
+        assert_eq!(copied, Status::Idle, "no copy was made");
+        mode(folder, 0o500);
+        keeper.clear();
+        keeper.finish(None, LONG);
+        mode(folder, 0o700);
+        keeper.stuck().expect("(root defeats this test)")
+    }
+
+    fn says(notes: &StuckNotes, name: &str) -> bool {
+        notes.shown().is_some_and(|text| text.contains(name))
+    }
+
+    #[test]
+    fn a_failed_discard_shows_before_the_keepers_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let stuck = stuck(dir.path());
+        let mut notes = StuckNotes::default();
+        assert!(notes.keeper(Some(stuck.clone())));
+        assert!(says(&notes, "kept.board"));
+        notes.discard_failed(&dir.path().join("x.board"), "x.board", "no");
+        assert!(says(&notes, "x.board"));
+        assert!(!notes.keeper(Some(stuck.clone())), "took its place");
+        assert!(says(&notes, "x.board"));
+        notes.dismiss();
+        assert!(says(&notes, "kept.board"), "went with the other note");
+        notes.dismiss();
+        assert!(!notes.keeper(Some(stuck)), "said again");
+        assert_eq!(notes.shown(), None);
+    }
+
+    #[test]
+    fn the_keepers_note_goes_once_nothing_is_stuck() {
+        let dir = tempfile::tempdir().unwrap();
+        let stuck = stuck(dir.path());
+        let mut notes = StuckNotes::default();
+        assert!(notes.keeper(Some(stuck.clone())));
+        assert!(notes.keeper(None), "nothing changed");
+        assert_eq!(notes.shown(), None);
+        // Nobody dismissed it, so it is said if it is stuck again.
+        assert!(notes.keeper(Some(stuck)));
+        assert!(says(&notes, "kept.board"));
+    }
+}
+
+// The other tests answer by label. Discard may never be the default choice by position.
 #[test]
 fn cancel_is_the_first_answer() {
     assert_eq!(DISCARD_ANSWERS, ["Cancel", "Discard"]);

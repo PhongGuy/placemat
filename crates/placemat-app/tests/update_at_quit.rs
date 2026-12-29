@@ -101,12 +101,24 @@ fn updater_beside(
 ) -> Arc<Starts> {
     let starts = Arc::new(Starts::default());
     let launcher = Arc::<Starts>::clone(&starts);
+    updater_with(windows, launcher, model, cfg, dir, cx);
+    starts
+}
+
+/// [`updater_beside`], starting what it installs through `launcher`.
+fn updater_with(
+    windows: Arc<dyn Windows>,
+    launcher: Arc<dyn Launcher>,
+    model: UpdateModel<Available, Staged>,
+    cfg: UpdateConfig,
+    dir: &Path,
+    cx: &mut TestAppContext,
+) {
     let updater = Updater::new(model, cfg, Some(dir.into()), launcher, windows);
     cx.update(|cx| {
         cx.set_global(updater);
         placemat_app::app::on_quit(cx);
     });
-    starts
 }
 
 /// An [`updater`] for `kind` with 99.0.0 downloaded into `dir`. Returns what it starts, and the
@@ -129,14 +141,19 @@ fn downloaded_as(
     (updater(model, cfg, dir, cx), claim)
 }
 
-/// An updater with 99.0.0 downloaded into `dir`, looking for other windows through `windows`.
-/// Returns the claim to hold until the quit.
-pub fn ready_to_restart(windows: Arc<dyn Windows>, dir: &Path, cx: &mut TestAppContext) -> Claim {
+/// An updater with 99.0.0 downloaded into `dir`, looking for other windows through `windows` and
+/// starting its setup through `launcher`. Returns the claim to hold until the quit.
+pub fn ready_to_restart(
+    windows: Arc<dyn Windows>,
+    launcher: Arc<dyn Launcher>,
+    dir: &Path,
+    cx: &mut TestAppContext,
+) -> Claim {
     let (mut model, cfg) = offered(InstallKind::WindowsNsis, BODY);
     let offer = model.start_download().unwrap();
     let claim = Claim::new(dir).unwrap();
     model.downloaded(Ok(download(&offer, &claim, |_, _| {}).unwrap()));
-    updater_beside(windows, model, cfg, dir, cx);
+    updater_with(windows, launcher, model, cfg, dir, cx);
     claim
 }
 

@@ -231,6 +231,70 @@ fn a_press_during_a_reload_does_not_stop_the_reload(cx: &mut TestAppContext) {
     assert!(ignored > 0, "no press came during the reload");
 }
 
+// The board on its way was read before the save, so its file is no longer the one it knows.
+#[gpui_kit::test]
+fn a_second_copy_of_the_file_just_saved_does_not_replace_it_unasked(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (file, _) = edited(dir.path());
+    let folder = dir.path().join("recovery");
+    leave(&folder, boxes(3), from_file(&file));
+    let mut window = window(cx, &folder, None);
+    click(&mut window, "recovery-restore");
+    assert_eq!(title(&mut window), "*mine.board - Placemat");
+    click(&mut window, "recovery-restore");
+    let (message, _) = cx.pending_prompt().unwrap();
+    assert_eq!(message, "Save changes to mine.board?");
+    cx.simulate_prompt_answer("Save");
+    assert_eq!(title(&mut window), "*mine.board - Placemat");
+    assert!(!cx.has_pending_prompt());
+    assert!(shown(&mut window, "recovery-offer").is_none());
+    let saved = shapes(&file);
+    assert!([2, 3].contains(&saved), "the save did not land: {saved}");
+    window.simulate_keystrokes("secondary-s");
+    window.run_until_parked();
+    let (message, _) = cx.pending_prompt().expect("replaced the file unasked");
+    assert_eq!(message, "mine.board changed on disk since you opened it.");
+    assert_eq!(shapes(&file), saved);
+    // The board shown is the other copy's, and only the answer puts it in the file.
+    cx.simulate_prompt_answer("Overwrite");
+    assert_eq!(title(&mut window), "mine.board - Placemat");
+    assert_eq!(shapes(&file), 5 - saved);
+}
+
+// The load shows nothing while it runs, so Restore is pressed after every single step of it.
+#[gpui_kit::test]
+fn a_restore_pressed_while_a_file_loads_wins_over_the_file(cx: &mut TestAppContext) {
+    let mut during = 0;
+    for steps in 0.. {
+        let dir = tempfile::tempdir().unwrap();
+        edited(dir.path());
+        let other = dir.path().join("other.board");
+        put(&other, &write(&boxes(4)).unwrap());
+        let mut window = window(cx, &dir.path().join("recovery"), None);
+        window.simulate_keystrokes("secondary-o");
+        window.run_until_parked();
+        cx.simulate_path_prompt_response(|_| Some(vec![other]));
+        let settled = (0..steps).any(|_| !window.executor().tick());
+        window.update(|window, cx| window.render_frame(cx));
+        let loading = window.window_title().as_deref() == Some("Placemat");
+        click(&mut window, "recovery-restore");
+        // An offer that is still there means the dialog was up, and the press did nothing.
+        if shown(&mut window, "recovery-offer").is_none() {
+            during += usize::from(loading);
+            assert_eq!(title(&mut window), "*mine.board - Placemat", "{steps}");
+            assert!(!cx.has_pending_prompt(), "{steps} steps");
+        } else {
+            assert_eq!(title(&mut window), "other.board - Placemat", "{steps}");
+        }
+        window.update(|window, _| window.remove_window());
+        cx.run_until_parked();
+        if settled {
+            break;
+        }
+    }
+    assert!(during > 0, "no press came during the load");
+}
+
 // A board restored before the next one is one more board with unsaved work.
 #[gpui_kit::test]
 fn a_second_restore_asks_about_the_first(cx: &mut TestAppContext) {

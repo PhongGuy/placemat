@@ -15,7 +15,7 @@ use crate::recovery_util::{
 };
 
 /// Waits until the keeper has done all it was asked for and tried the waiting removals again.
-fn settle(cx: &TestAppContext) {
+pub fn settle(cx: &TestAppContext) {
     let done = |recovery: &Recovery, _: &_| recovery.keeper().finish(None, Duration::from_secs(20));
     assert_eq!(cx.read_global(done), Status::Idle, "a copy was not made");
 }

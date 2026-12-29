@@ -29,6 +29,9 @@ const LOOK_AGAIN: Duration = Duration::from_secs(2);
 #[derive(Default)]
 pub(super) struct Copies {
     offers: Offers,
+    /// Why the shown board, which came from a copy, has no file, until it is saved or this is
+    /// dismissed.
+    pub(super) moved: Option<SharedString>,
     /// What to say about the copies that could not be opened, until dismissed.
     unread: Option<SharedString>,
     /// What to say about the copies that could not be removed.
@@ -245,11 +248,12 @@ impl MainView {
         }
     }
 
-    /// The rows about recovery copies: the first offer, then what could not be opened, then what
-    /// could not be removed.
+    /// The rows about recovery copies: the first offer, then why the shown board has no file, then
+    /// what could not be opened, then what could not be removed.
     pub(super) fn copies_banners(&self, cx: &Context<Self>) -> Vec<AnyElement> {
         self.offer_banner(cx)
             .into_iter()
+            .chain(self.moved_banner(cx))
             .chain(self.unread_banner(cx))
             .chain(self.stuck_banner(cx))
             .collect()
@@ -281,6 +285,20 @@ impl MainView {
             .on_click(cx.listener(|view, _, _, cx| view.later(cx)));
         let buttons = restore.into_iter().chain([discard, later]);
         Some(row("recovery-offer", role, text.into(), bg, fg, buttons))
+    }
+
+    /// Why the shown board, which came from a copy, has no file, until dismissed.
+    fn moved_banner(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let text = self.copies.moved.clone()?;
+        let theme = cx.theme();
+        let (bg, fg) = (theme.warning, theme.warning_foreground);
+        let dismiss = banner_button("recovery-moved-dismiss", "Dismiss", bg, fg, cx).on_click(
+            cx.listener(|view, _, _, cx| {
+                view.copies.moved = None;
+                cx.notify();
+            }),
+        );
+        Some(row("recovery-moved", Role::Status, text, bg, fg, [dismiss]))
     }
 
     /// What the second look still could not open, until dismissed. The copies stay as they are.

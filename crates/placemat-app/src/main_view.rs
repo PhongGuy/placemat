@@ -23,6 +23,7 @@ use placemat_core::scene::TextMeasure;
 
 use crate::export::{self, Failure, Format, default_name};
 use crate::lifecycle::{self, Expected, Landing, Reaction, ReloadAnswer, SaveQuestion, Stamps};
+use crate::recovery::{Recovery, holds};
 use crate::theme;
 use crate::ui::{banner_button, named_button};
 use crate::updates::{self, NoticeButton, Updater, notice_buttons, notice_text};
@@ -258,6 +259,7 @@ impl MainView {
     /// loads, unless a later open has started meanwhile. A board that fails to open keeps the
     /// shown one and its notes and says why in the error banner, without asking anything. A
     /// `reload` ends the `Reloading` hold and lands as `reload_landing` says, without the guard.
+    /// Any other open of a file in the recovery folder lands as a board without a file.
     fn open(&mut self, path: PathBuf, reload: bool, window: &mut Window, cx: &mut Context<Self>) {
         let ticket = if reload {
             self.tickets.issue()
@@ -265,13 +267,26 @@ impl MainView {
             self.tickets.issue_open()
         };
         let measure = measure(cx);
+        let copies = cx
+            .try_global::<Recovery>()
+            .filter(|_| !reload)
+            .and_then(|recovery| recovery.folder().map(Path::to_path_buf));
         cx.spawn_in(window, async move |this, cx| {
             let opened = cx
                 .background_executor()
                 .spawn({
                     let path = path.clone();
                     let measure = Arc::clone(&measure);
-                    async move { open_board(path, measure) }
+                    async move {
+                        open_board(path, measure).map(|opened| {
+                            // A save there would go with the copy's offer. The stamp's path is
+                            // resolved, so a link to a copy is seen too.
+                            let held = copies
+                                .zip(opened.stamp.as_ref())
+                                .is_some_and(|(folder, stamp)| holds(&folder, stamp.target()));
+                            if held { opened.detached() } else { opened }
+                        })
+                    }
                 })
                 .await;
             // The window may have closed while the board loaded; then there is nothing to
@@ -327,7 +342,8 @@ impl MainView {
 
     /// Shows `opened` in place of the shown board, with its file and notes; clears the error,
     /// the last save's failure and warning and the export note, which belonged to the board it
-    /// replaces. One that no file holds shows as unsaved, and no undo makes it clean.
+    /// replaces. One that no file holds shows as unsaved, and no undo makes it clean. Its own note
+    /// on why it has no file replaces the last board's.
     fn show(
         &mut self,
         opened: OpenedBoard,
@@ -343,6 +359,7 @@ impl MainView {
         self.save_error = None;
         self.save_warning = None;
         self.export_note = None;
+        self.copies.moved = opened.note.clone().map(Into::into);
         self.set_file_note(None, cx);
         self.warnings = warning_list(&opened.loaded.warnings);
         self.readonly = match opened.loaded.access {
@@ -691,7 +708,7 @@ impl MainView {
     /// Ends the text edit, then writes the shown board to `path`, if the file is as `expected` or
     /// whatever is there for None, and says how it ended. Refused text writes nothing. Once the
     /// write lands, `path` becomes the board's file and the written file its chosen target; it
-    /// clears the file note and warns while the board is over the team-server cap or the save went
+    /// clears the notes about the file and warns while the board is over the team-server cap or the save went
     /// unconfirmed. A failure keeps the board dirty and shows why until a later save succeeds or
     /// it is dismissed; a file that was not as `expected` shows nothing, and the caller asks.
     fn write_to(
@@ -721,6 +738,7 @@ impl MainView {
                         .map(Into::into);
                 self.file = Some(FileState::new(path, saved.disk));
                 self.save_error = None;
+                self.copies.moved = None;
                 self.set_file_note(None, cx);
                 Wrote::Landed
             }

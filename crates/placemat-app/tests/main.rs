@@ -27,6 +27,7 @@ mod recovery_later;
 mod recovery_look;
 mod recovery_restore;
 mod recovery_text;
+mod recovery_untitled;
 mod recovery_util;
 mod refusals;
 mod repaint;

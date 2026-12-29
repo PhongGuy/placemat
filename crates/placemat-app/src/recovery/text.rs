@@ -14,6 +14,10 @@ use crate::viewer::notice::clean;
 /// and nothing brings a discarded copy back.
 pub const DISCARD_ANSWERS: [&str; 2] = ["Cancel", "Discard"];
 
+/// Says why a recovery copy opened like any other file has none of its own.
+pub const BY_HAND: &str = "This is a recovery copy, so it opened as Untitled. Save it under a new \
+                           name to keep it.";
+
 /// How long ago `age` is, in its largest whole unit up to days: "just now", "3 minutes ago".
 pub fn age_text(age: Duration) -> String {
     let minutes = age.as_secs() / 60;
@@ -67,7 +71,7 @@ pub fn copy_name(found: &Found) -> String {
 }
 
 /// `name` cleaned, or "an untitled board" when there is none or it is empty.
-pub(super) fn shown_name(name: Option<&str>) -> String {
+pub(crate) fn shown_name(name: Option<&str>) -> String {
     match name {
         Some(name) if !name.is_empty() => clean(name),
         _ => "an untitled board".to_owned(),

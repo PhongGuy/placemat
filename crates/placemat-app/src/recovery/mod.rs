@@ -13,8 +13,9 @@ use placemat_core::recovery::{self as core, Found, Keeper, Stuck, scan};
 use placemat_core::update::Os;
 
 pub use offers::{Kind, Offer, Offers, StuckNotes};
+pub(crate) use text::shown_name;
 pub use text::{
-    DISCARD_ANSWERS, age_text, copy_name, discard_question, gone_text, look_failed_text,
+    BY_HAND, DISCARD_ANSWERS, age_text, copy_name, discard_question, gone_text, look_failed_text,
     moved_text, offer_text, read_failed_text, stuck_text, unread_text,
 };
 
@@ -114,6 +115,14 @@ pub fn offer_of(found: Found) -> Option<Offer> {
         Err(e) => kind_of(&e),
     };
     Some(Offer::new(found, kind))
+}
+
+/// Whether the resolved path `target` lies directly in `folder`, which is resolved here. `false`
+/// when the folder is missing or cannot be resolved.
+pub fn holds(folder: &Path, target: &Path) -> bool {
+    folder
+        .canonicalize()
+        .is_ok_and(|folder| target.parent() == Some(folder.as_path()))
 }
 
 /// Whether `e` says that the copy is no longer there.

@@ -4,10 +4,11 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use placemat_core::board::{DiskStamp, Loaded, OpenError, read_file_stamped};
+use placemat_core::board::{Access, DiskStamp, Loaded, OpenError, read_file_stamped};
 use placemat_core::recovery::Restored;
 use placemat_core::scene::{Scene, TextMeasure};
 
+use crate::recovery::{BY_HAND, moved_text, shown_name};
 use crate::viewer::fills::{FillStore, PREBUILD_MAX_BYTES};
 
 /// A board with its scene built, ready to hand to the UI thread.
@@ -22,6 +23,8 @@ pub struct OpenedBoard {
     pub loaded: Loaded,
     /// Whether the board holds work that no file of its own does, so that it opens unsaved.
     pub unsaved: bool,
+    /// Why a board from a recovery copy opens without a file, when that needs saying.
+    pub note: Option<String>,
     /// The scene built from the board, without fill lines.
     pub scene: Scene,
     /// The topmost fills, built ahead of the first frame.
@@ -39,17 +42,38 @@ impl OpenedBoard {
             stamp: None,
             loaded,
             unsaved: false,
+            note: None,
             scene,
             fills: FillStore::default(),
         }
     }
 
     /// The board given back from a recovery copy, unsaved, with its file if the copy still vouches
-    /// for one. Builds the scene and topmost fills with `m`, so it is background work.
+    /// for one, and a note if it names one it no longer vouches for. Builds the scene and topmost
+    /// fills with `m`, so it is background work.
     pub fn restored(restored: Restored, m: &dyn TextMeasure) -> OpenedBoard {
+        let Restored {
+            loaded, name, file, ..
+        } = restored;
+        // Without a name no file was ever chosen, so there is nothing to explain.
+        let lost = name.filter(|_| file.is_none());
         OpenedBoard {
             unsaved: true,
-            ..Self::built(restored.file, restored.loaded, m)
+            note: lost.map(|name| moved_text(&shown_name(Some(&name)))),
+            ..Self::built(file, loaded, m)
+        }
+    }
+
+    /// The board of a recovery copy that was opened like any other file: without that file, since
+    /// an offer could remove it later. Unsaved, with a note, unless it is read-only.
+    pub fn detached(self) -> OpenedBoard {
+        let unsaved = matches!(self.loaded.access, Access::ReadWrite);
+        OpenedBoard {
+            path: None,
+            stamp: None,
+            unsaved,
+            note: unsaved.then(|| BY_HAND.to_owned()),
+            ..self
         }
     }
 
@@ -67,6 +91,7 @@ impl OpenedBoard {
             stamp,
             loaded,
             unsaved: false,
+            note: None,
             scene,
             fills,
         }

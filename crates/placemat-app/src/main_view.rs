@@ -23,7 +23,7 @@ use placemat_core::scene::TextMeasure;
 
 use crate::export::{self, Failure, Format, default_name};
 use crate::lifecycle::{self, Expected, Landing, Reaction, ReloadAnswer, SaveQuestion, Stamps};
-use crate::recovery::{AMONG_COPIES, Recovery, holds};
+use crate::recovery::{AMONG_COPIES, Recovery, clear, holds};
 use crate::theme;
 use crate::ui::{banner_button, named_button};
 use crate::updates::{self, NoticeButton, Updater, notice_buttons, notice_text};
@@ -249,6 +249,8 @@ impl MainView {
             return false;
         }
         if !self.is_dirty(cx) {
+            // A clean board may still have a copy, when its save was not confirmed on disk.
+            clear(cx);
             return true;
         }
         self.guard(Then::Close, window, cx);
@@ -342,8 +344,9 @@ impl MainView {
 
     /// Shows `opened` in place of the shown board, with its file and notes; clears the error,
     /// the last save's failure and warning and the export note, which belonged to the board it
-    /// replaces. One that no file holds shows as unsaved, and no undo makes it clean. Its own note
-    /// on why it has no file replaces the last board's.
+    /// replaces, and lets go of that board's recovery copy. One that no file holds shows as
+    /// unsaved, and no undo makes it clean. Its own note on why it has no file replaces the last
+    /// board's.
     fn show(
         &mut self,
         opened: OpenedBoard,
@@ -374,6 +377,8 @@ impl MainView {
         }
         self._board_changes = Some(cx.observe(&editor, |_, _, cx| cx.notify()));
         self.board = Some(editor);
+        // Whoever shows a board has settled what becomes of the one before, so its copy may go.
+        clear(cx);
         if unsaved {
             self.mark_diverged(cx);
         }
@@ -436,14 +441,23 @@ impl MainView {
                 cx.notify();
             }
             Then::Restore(restoring) => self.land_restored(*restoring, window, cx),
-            Then::Close => window.remove_window(),
+            Then::Close => {
+                clear(cx);
+                window.remove_window();
+            }
             // Quitting skips every window's close check, so it only ever runs past the guard.
-            Then::Quit => updates::quit_app(cx),
+            Then::Quit => {
+                clear(cx);
+                updates::quit_app(cx);
+            }
             Then::Restart => {
                 // Read only now, so a board saved on the way out reopens from its new file.
                 let board = self.file.as_ref().map(|f| f.path.as_path());
                 let reopen = board.and_then(|path| std::path::absolute(path).ok());
-                updates::restart_now(cx, reopen);
+                // A refused restart leaves the board in the window, still unsaved.
+                if updates::restart_now(cx, reopen) {
+                    clear(cx);
+                }
             }
         }
     }
@@ -739,9 +753,13 @@ impl MainView {
         let expect = expected.map(Expected::as_expect);
         let wrote = match editor.update(cx, |editor, cx| editor.save_to(&path, expect, cx)) {
             Ok(saved) => {
+                let unconfirmed = saved.unconfirmed.is_some();
                 self.save_warning =
-                    lifecycle::save_warning_text(&name, saved.bytes, saved.unconfirmed.is_some())
-                        .map(Into::into);
+                    lifecycle::save_warning_text(&name, saved.bytes, unconfirmed).map(Into::into);
+                // A power cut could still take an unconfirmed save back, so the copy stays then.
+                if !unconfirmed {
+                    clear(cx);
+                }
                 self.file = Some(FileState::new(path, saved.disk));
                 self.save_error = None;
                 self.copies.moved = None;

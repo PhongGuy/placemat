@@ -117,12 +117,13 @@ pub fn init(cx: &mut App) {
     on_quit(cx);
 }
 
-/// Registers the one quit hook, in whose body the staged update installs, and marks the last
-/// window's close as the app's own quit.
+/// Registers the one quit hook, in whose body the recovery work ends and then the staged update
+/// installs, and marks the last window's close as the app's own quit.
 pub fn on_quit(cx: &mut App) {
     cx.on_app_quit(|cx| {
         // GPUI waits 200 ms at most for a quit future, so the work runs in this body.
-        // An edit flush, once boards are edited, goes here, before the install.
+        // Copies let go of are removed before the install, which may start the next process.
+        crate::recovery::quit(cx);
         crate::updates::quit(cx);
         async {}
     })

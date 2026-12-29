@@ -355,12 +355,15 @@ pub fn may_restart(cx: &mut App) -> bool {
 }
 
 /// Restart now: asks quit to relaunch after the install and open the board `reopen` again, then
-/// quits. With other windows open it does neither, and the notice says why.
-pub fn restart_now(cx: &mut App, reopen: Option<PathBuf>) {
+/// quits. With other windows open it does neither, and the notice says why. Returns whether it
+/// quits.
+pub fn restart_now(cx: &mut App, reopen: Option<PathBuf>) -> bool {
     // Looks again, since a window may have opened while the unsaved-changes question was up.
-    if with_windows(cx, |model, windows| ask_restart(model, windows, reopen)) {
+    let quits = with_windows(cx, |model, windows| ask_restart(model, windows, reopen));
+    if quits {
         quit_app(cx);
     }
+    quits
 }
 
 /// Runs `ask` on the model and the look for other windows; false without the global.

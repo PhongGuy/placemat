@@ -16,7 +16,7 @@ use placemat_core::board::{OpenError, write_target};
 use super::{MainView, Pending, Then, banner, measure};
 use crate::recovery::{
     DISCARD_ANSWERS, Kind, Look, Offers, Recovery, StuckNotes, copy_name, discard_question,
-    gone_text, holds, is_gone, kind_of, look, offer_text, read_failed_text,
+    gone_text, holds, is_gone, kind_of, look, offer_text, read_failed_text, retry,
 };
 use crate::ui::banner_button;
 use crate::viewer::open::OpenedBoard;
@@ -24,6 +24,9 @@ use crate::viewer::open::OpenedBoard;
 /// How long after a look that could not open everything the second one starts. Another window that
 /// is just starting or closing may hold an entry for a moment.
 const LOOK_AGAIN: Duration = Duration::from_secs(2);
+
+/// How often the removals that failed are tried again.
+const TURN: Duration = Duration::from_secs(2);
 
 /// What the window knows of the recovery copies. Each offer keeps its copy locked while it lives.
 #[derive(Default)]
@@ -42,7 +45,8 @@ pub(super) struct Copies {
 
 impl Copies {
     /// Starts looking for copies on the background executor, and once more later if some could
-    /// not be opened. Without a recovery folder there is nothing to look for.
+    /// not be opened, and keeps trying the removals that failed. Without a recovery folder there is
+    /// nothing to do.
     pub(super) fn start(window: &mut Window, cx: &mut Context<MainView>) -> Self {
         let folder = cx
             .try_global::<Recovery>()
@@ -79,8 +83,23 @@ impl Copies {
                 cx.notify();
             });
         });
+        let turns = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(TURN).await;
+                let turned = this.update(cx, |view, cx| {
+                    let stuck = retry(cx);
+                    if view.copies.stuck.keeper(stuck) {
+                        cx.notify();
+                    }
+                });
+                // The view is gone, and the quit makes the last try.
+                if turned.is_err() {
+                    break;
+                }
+            }
+        });
         Self {
-            _tasks: vec![task],
+            _tasks: vec![task, turns],
             ..Self::default()
         }
     }

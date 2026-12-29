@@ -7,7 +7,7 @@ use gpui_kit::{Role, TestAppContext, VisualTestContext};
 use crate::recovery_util::{copies, draw, is_free, label, leave_at, shapes, shown, title, window};
 
 const REFUSED: &str = "This folder holds Placemat's recovery copies, which are removed when they \
-                       are no longer needed. Save the board in another folder.";
+                       are no longer needed. Choose another folder.";
 
 /// Answers the save dialog that is up with `path`.
 fn pick(window: &mut VisualTestContext, cx: &TestAppContext, path: &Path) {

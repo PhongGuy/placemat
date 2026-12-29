@@ -18,9 +18,9 @@ pub const DISCARD_ANSWERS: [&str; 2] = ["Cancel", "Discard"];
 pub const BY_HAND: &str = "This is a recovery copy, so it opened as Untitled. Save it under a new \
                            name to keep it.";
 
-/// Refuses a save into the recovery folder.
+/// Refuses a save or an export into the recovery folder.
 pub const AMONG_COPIES: &str = "This folder holds Placemat's recovery copies, which are removed \
-                                when they are no longer needed. Save the board in another folder.";
+                                when they are no longer needed. Choose another folder.";
 
 /// How long ago `age` is, in its largest whole unit up to days: "just now", "3 minutes ago".
 pub fn age_text(age: Duration) -> String {

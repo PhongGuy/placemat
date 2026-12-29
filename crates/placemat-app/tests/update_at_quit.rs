@@ -10,7 +10,7 @@ use gpui_kit::{
     Window, point, px,
 };
 use placemat_app::updates::{
-    self, Launcher, Offer, OtherWindows, QuitBy, UpdateModel, Updater, quit_by,
+    self, Launcher, Offer, OtherWindows, QuitBy, UpdateModel, Updater, Windows, quit_by,
 };
 use placemat_core::update::{Available, Claim, InstallKind, Staged, UpdateConfig, check, download};
 
@@ -88,15 +88,37 @@ fn updater(
     dir: &Path,
     cx: &mut TestAppContext,
 ) -> Arc<Starts> {
+    updater_beside(Arc::new(Others(OtherWindows::None)), model, cfg, dir, cx)
+}
+
+/// [`updater`], looking for other windows through `windows`.
+fn updater_beside(
+    windows: Arc<dyn Windows>,
+    model: UpdateModel<Available, Staged>,
+    cfg: UpdateConfig,
+    dir: &Path,
+    cx: &mut TestAppContext,
+) -> Arc<Starts> {
     let starts = Arc::new(Starts::default());
-    let alone = Arc::new(Others(OtherWindows::None));
     let launcher = Arc::<Starts>::clone(&starts);
-    let updater = Updater::new(model, cfg, Some(dir.into()), launcher, alone);
+    updater_with(windows, launcher, model, cfg, dir, cx);
+    starts
+}
+
+/// [`updater_beside`], starting what it installs through `launcher`.
+fn updater_with(
+    windows: Arc<dyn Windows>,
+    launcher: Arc<dyn Launcher>,
+    model: UpdateModel<Available, Staged>,
+    cfg: UpdateConfig,
+    dir: &Path,
+    cx: &mut TestAppContext,
+) {
+    let updater = Updater::new(model, cfg, Some(dir.into()), launcher, windows);
     cx.update(|cx| {
         cx.set_global(updater);
         placemat_app::app::on_quit(cx);
     });
-    starts
 }
 
 /// An [`updater`] for `kind` with 99.0.0 downloaded into `dir`. Returns what it starts, and the
@@ -117,6 +139,22 @@ fn downloaded_as(
     let claim = Claim::new(dir).unwrap();
     model.downloaded(Ok(download(&offer, &claim, |_, _| {}).unwrap()));
     (updater(model, cfg, dir, cx), claim)
+}
+
+/// An updater with 99.0.0 downloaded into `dir`, looking for other windows through `windows` and
+/// starting its setup through `launcher`. Returns the claim to hold until the quit.
+pub fn ready_to_restart(
+    windows: Arc<dyn Windows>,
+    launcher: Arc<dyn Launcher>,
+    dir: &Path,
+    cx: &mut TestAppContext,
+) -> Claim {
+    let (mut model, cfg) = offered(InstallKind::WindowsNsis, BODY);
+    let offer = model.start_download().unwrap();
+    let claim = Claim::new(dir).unwrap();
+    model.downloaded(Ok(download(&offer, &claim, |_, _| {}).unwrap()));
+    updater_with(windows, launcher, model, cfg, dir, cx);
+    claim
 }
 
 struct Blank;
@@ -203,7 +241,7 @@ fn only_closing_the_last_window_is_a_quit(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn a_restart_with_nothing_to_install_is_no_quit(cx: &mut TestAppContext) {
-    cx.update(|cx| updates::restart_now(cx, None));
+    assert!(!cx.update(|cx| updates::restart_now(cx, None)));
     assert_eq!(cx.read(quit_by), QuitBy::System);
 }
 
@@ -250,7 +288,7 @@ fn on_windows_restart_now_starts_the_setup_with_the_board(cx: &mut TestAppContex
     let dir = tempfile::tempdir().unwrap();
     let (starts, _claim) = downloaded(InstallKind::WindowsNsis, dir.path(), cx);
     let board = dir.path().join("a.board");
-    cx.update(|cx| updates::restart_now(cx, Some(board.clone())));
+    assert!(cx.update(|cx| updates::restart_now(cx, Some(board.clone()))));
     assert_eq!(cx.read(quit_by), QuitBy::App);
     cx.quit();
     let setup = dir.path().join("placemat-update-99.0.0-setup.exe");

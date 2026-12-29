@@ -90,6 +90,12 @@ impl Found {
         Ok(Restored { loaded, name, file })
     }
 
+    /// Whether [`restore`](Self::restore) would give the board back, with its errors. Reads the
+    /// copy alone, and does not count as giving the board back.
+    pub fn check(&self) -> Result<(), OpenError> {
+        self.load().map(drop)
+    }
+
     /// The board and what its last line says, by reading the copy alone; fails as
     /// [`restore`](Self::restore) does.
     pub(super) fn load(&self) -> Result<(Loaded, Option<Meta>), OpenError> {

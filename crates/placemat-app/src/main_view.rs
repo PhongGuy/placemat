@@ -1,6 +1,8 @@
 //! The main window's content: the title bar over the board editor, or over a centred empty
 //! state offering to make or open a board while none is open.
 
+mod recovery;
+
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -21,6 +23,7 @@ use placemat_core::scene::TextMeasure;
 
 use crate::export::{self, Failure, Format, default_name};
 use crate::lifecycle::{self, Expected, Landing, Reaction, ReloadAnswer, SaveQuestion, Stamps};
+use crate::recovery::{AMONG_COPIES, Recovery, clear, holds, replace};
 use crate::theme;
 use crate::ui::{banner_button, named_button};
 use crate::updates::{self, NoticeButton, Updater, notice_buttons, notice_text};
@@ -85,11 +88,30 @@ enum FileNote {
     ReloadFailed(SharedString),
 }
 
+/// What the error banner says.
+struct OpenFailure {
+    text: SharedString,
+    /// The recovery copy whose offer this is about, and with which it goes.
+    copy: Option<PathBuf>,
+}
+
+impl From<String> for OpenFailure {
+    /// A failure that is about no offer.
+    fn from(text: String) -> Self {
+        Self {
+            text: text.into(),
+            copy: None,
+        }
+    }
+}
+
 /// What runs once the guard lets the shown board go, or once a save it asked for lands.
 enum Then {
     Nothing,
     New,
     Land(Box<OpenedBoard>),
+    /// Show a board read from its recovery copy, whose offer waits until then.
+    Restore(Box<recovery::Restoring>),
     Close,
     Quit,
     Restart,
@@ -126,7 +148,9 @@ pub struct MainView {
     file: Option<FileState>,
     /// Re-renders on the board editor's changes, so the title follows its unsaved state.
     _board_changes: Option<Subscription>,
-    error: Option<SharedString>,
+    /// Why the last open or Restore failed, until a board is shown or the offer it is about is
+    /// settled.
+    error: Option<OpenFailure>,
     /// Why the last save failed, until a save succeeds or it is dismissed.
     save_error: Option<SharedString>,
     /// That the last save wrote a board too large for a team server, until dismissed.
@@ -150,6 +174,8 @@ pub struct MainView {
     pending: Option<Pending>,
     warnings: Option<WarningList>,
     readonly: Option<SharedString>,
+    /// The recovery copies this window offers, and what it says about the others.
+    copies: recovery::Copies,
     focus: FocusHandle,
     tickets: Tickets,
     _appearance: Subscription,
@@ -213,6 +239,7 @@ impl MainView {
             pending: None,
             warnings: None,
             readonly: None,
+            copies: recovery::Copies::start(window, cx),
             focus,
             tickets: Tickets::default(),
             _appearance: appearance,
@@ -241,6 +268,8 @@ impl MainView {
             return false;
         }
         if !self.is_dirty(cx) {
+            // A clean board may still have a copy, when its save was not confirmed on disk.
+            clear(cx);
             return true;
         }
         self.guard(Then::Close, window, cx);
@@ -251,6 +280,7 @@ impl MainView {
     /// loads, unless a later open has started meanwhile. A board that fails to open keeps the
     /// shown one and its notes and says why in the error banner, without asking anything. A
     /// `reload` ends the `Reloading` hold and lands as `reload_landing` says, without the guard.
+    /// Any other open of a file in the recovery folder lands as a board without a file.
     fn open(&mut self, path: PathBuf, reload: bool, window: &mut Window, cx: &mut Context<Self>) {
         let ticket = if reload {
             self.tickets.issue()
@@ -258,13 +288,26 @@ impl MainView {
             self.tickets.issue_open()
         };
         let measure = measure(cx);
+        let copies = cx
+            .try_global::<Recovery>()
+            .filter(|_| !reload)
+            .and_then(|recovery| recovery.folder().map(Path::to_path_buf));
         cx.spawn_in(window, async move |this, cx| {
             let opened = cx
                 .background_executor()
                 .spawn({
                     let path = path.clone();
                     let measure = Arc::clone(&measure);
-                    async move { open_board(path, measure) }
+                    async move {
+                        open_board(path, measure).map(|opened| {
+                            // A save there would go with the copy's offer. The stamp's path is
+                            // resolved, so a link to a copy is seen too.
+                            let held = copies
+                                .zip(opened.stamp.as_ref())
+                                .is_some_and(|(folder, stamp)| holds(&folder, stamp.target()));
+                            if held { opened.detached() } else { opened }
+                        })
+                    }
                 })
                 .await;
             // The window may have closed while the board loaded; then there is nothing to
@@ -320,7 +363,9 @@ impl MainView {
 
     /// Shows `opened` in place of the shown board, with its file and notes; clears the error,
     /// the last save's failure and warning and the export note, which belonged to the board it
-    /// replaces.
+    /// replaces, and lets go of that board's recovery copy, or has a copy opened by hand written
+    /// over it. One that no file holds shows as unsaved, and no undo makes it clean. Its own note
+    /// on why it has no file replaces the last board's.
     fn show(
         &mut self,
         opened: OpenedBoard,
@@ -336,19 +381,33 @@ impl MainView {
         self.save_error = None;
         self.save_warning = None;
         self.export_note = None;
+        self.copies.moved = opened.note.clone().map(Into::into);
         self.set_file_note(None, cx);
         self.warnings = warning_list(&opened.loaded.warnings);
         self.readonly = match opened.loaded.access {
             Access::ReadOnly { found } => Some(readonly_text(found).into()),
             Access::ReadWrite | _ => None,
         };
+        let unsaved = opened.unsaved;
+        let by_hand = opened.by_hand;
         let editor = cx.new(|cx| BoardEditor::new(opened, measure, cx));
         // The shown board takes the keys at once, unless a prompt that is up holds them.
         if self.pending.is_none() {
             editor.update(cx, |editor, cx| editor.focus(window, cx));
         }
         self._board_changes = Some(cx.observe(&editor, |_, _, cx| cx.notify()));
+        // Whoever shows a board has settled what becomes of the one before, so its copy may go.
+        // That may be the very file a copy opened by hand was read from, so it is written over and
+        // not removed first.
+        if by_hand {
+            replace(cx, editor.read(cx).document().board().clone());
+        } else {
+            clear(cx);
+        }
         self.board = Some(editor);
+        if unsaved {
+            self.mark_diverged(cx);
+        }
         self.error = None;
     }
 
@@ -407,14 +466,24 @@ impl MainView {
                 self.show(*opened, measure(cx), window, cx);
                 cx.notify();
             }
-            Then::Close => window.remove_window(),
+            Then::Restore(restoring) => self.land_restored(*restoring, window, cx),
+            Then::Close => {
+                clear(cx);
+                window.remove_window();
+            }
             // Quitting skips every window's close check, so it only ever runs past the guard.
-            Then::Quit => updates::quit_app(cx),
+            Then::Quit => {
+                clear(cx);
+                updates::quit_app(cx);
+            }
             Then::Restart => {
                 // Read only now, so a board saved on the way out reopens from its new file.
                 let board = self.file.as_ref().map(|f| f.path.as_path());
                 let reopen = board.and_then(|path| std::path::absolute(path).ok());
-                updates::restart_now(cx, reopen);
+                // A refused restart leaves the board in the window, still unsaved.
+                if updates::restart_now(cx, reopen) {
+                    clear(cx);
+                }
             }
         }
     }
@@ -600,8 +669,9 @@ impl MainView {
 
     /// Exports a snapshot of the shown board as `format` to a file picked beside the board's own
     /// (or in the working directory), writing it on the background executor. Edits made while
-    /// the dialog is open stay out of the file. An empty board says so without a dialog; while
-    /// an export or another prompt is up, it does nothing.
+    /// the dialog is open stay out of the file. A file in the recovery folder is refused and stays
+    /// as it was. An empty board says so without a dialog; while an export or another prompt is
+    /// up, it does nothing.
     fn export(&mut self, format: Format, window: &mut Window, cx: &mut Context<Self>) {
         if self.exporting.is_some() || self.pending.is_some() || !self.end_text(window, cx) {
             return;
@@ -626,6 +696,10 @@ impl MainView {
             None => std::env::current_dir().ok(),
         }
         .unwrap_or_else(|| PathBuf::from("."));
+        // Taken now, since the export goes on when the window closes under the dialog.
+        let copies = cx
+            .try_global::<Recovery>()
+            .and_then(|recovery| recovery.folder().map(Path::to_path_buf));
         self.exporting = Some(Exporting::Picking);
         let reply = cx.prompt_for_new_path(&dir, Some(&name.to_string_lossy()));
         cx.spawn_in(window, async move |this, cx| {
@@ -662,7 +736,13 @@ impl MainView {
             let worker_flag = Arc::clone(&flag);
             let outcome = cx
                 .background_executor()
-                .spawn(async move { export::run(&board, format, &target, &worker_flag) })
+                .spawn(async move {
+                    // An image over a copy would take the work in it along.
+                    if copies.is_some_and(|folder| recovery::writes_into(&folder, &target)) {
+                        return Err(Failure::AmongCopies);
+                    }
+                    export::run(&board, format, &target, &worker_flag)
+                })
                 .await;
             let stopping = flag.load(Ordering::Relaxed);
             let _ = this.update(cx, |view, cx| {
@@ -679,9 +759,10 @@ impl MainView {
     /// Ends the text edit, then writes the shown board to `path`, if the file is as `expected` or
     /// whatever is there for None, and says how it ended. Refused text writes nothing. Once the
     /// write lands, `path` becomes the board's file and the written file its chosen target; it
-    /// clears the file note and warns while the board is over the team-server cap or the save went
-    /// unconfirmed. A failure keeps the board dirty and shows why until a later save succeeds or
-    /// it is dismissed; a file that was not as `expected` shows nothing, and the caller asks.
+    /// clears the notes about the file and warns while the board is over the team-server cap or the
+    /// save went unconfirmed. A failure, which a file in the recovery folder always is, keeps the
+    /// board dirty and shows why until a later save succeeds or it is dismissed; a file that was
+    /// not as `expected` shows nothing, and the caller asks.
     fn write_to(
         &mut self,
         path: PathBuf,
@@ -697,6 +778,11 @@ impl MainView {
         let Some(editor) = &self.board else {
             return Wrote::Failed;
         };
+        if recovery::is_among_copies(&path, cx) {
+            self.save_error = Some(AMONG_COPIES.into());
+            cx.notify();
+            return Wrote::Failed;
+        }
         let name = path
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
@@ -704,11 +790,16 @@ impl MainView {
         let expect = expected.map(Expected::as_expect);
         let wrote = match editor.update(cx, |editor, cx| editor.save_to(&path, expect, cx)) {
             Ok(saved) => {
+                let unconfirmed = saved.unconfirmed.is_some();
                 self.save_warning =
-                    lifecycle::save_warning_text(&name, saved.bytes, saved.unconfirmed.is_some())
-                        .map(Into::into);
+                    lifecycle::save_warning_text(&name, saved.bytes, unconfirmed).map(Into::into);
+                // A power cut could still take an unconfirmed save back, so the copy stays then.
+                if !unconfirmed {
+                    clear(cx);
+                }
                 self.file = Some(FileState::new(path, saved.disk));
                 self.save_error = None;
+                self.copies.moved = None;
                 self.set_file_note(None, cx);
                 Wrote::Landed
             }
@@ -1016,9 +1107,9 @@ impl MainView {
         Some(row.test_support().into_any_element())
     }
 
-    /// The banner saying why the last open failed, while it stands.
+    /// The banner saying why the last open or Restore failed, while it stands.
     fn error_banner(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        let text = self.error.clone()?;
+        let text = self.error.as_ref()?.text.clone();
         let theme = cx.theme();
         let row = banner(
             "board-error",
@@ -1440,6 +1531,7 @@ impl Render for MainView {
                     ),
             )
             .children(self.update_banner(cx))
+            .children(self.copies_banners(cx))
             .children(self.error_banner(cx))
             .children(self.save_error_banner(cx))
             .children(self.export_note_banner(cx))

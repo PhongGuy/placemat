@@ -4,21 +4,30 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use placemat_core::board::{DiskStamp, Loaded, OpenError, read_file_stamped};
+use placemat_core::board::{Access, DiskStamp, Loaded, OpenError, read_file_stamped};
+use placemat_core::recovery::Restored;
 use placemat_core::scene::{Scene, TextMeasure};
 
+use crate::recovery::{BY_HAND, moved_text, shown_name};
 use crate::viewer::fills::{FillStore, PREBUILD_MAX_BYTES};
 
-/// A board read from disk with its scene built, ready to hand to the UI thread.
+/// A board with its scene built, ready to hand to the UI thread.
 #[derive(Debug)]
 #[non_exhaustive]
 pub struct OpenedBoard {
-    /// The path the board was read from; None for a board that has no file yet.
+    /// The path of the board's file; None for a board that has no file yet.
     pub path: Option<PathBuf>,
-    /// The file as it was read, None for a board that has no file yet.
+    /// The file as it was last read, None for a board that has no file yet.
     pub stamp: Option<DiskStamp>,
     /// The loaded board, its warnings and whether it may be saved.
     pub loaded: Loaded,
+    /// Whether the board holds work that no file of its own does, so that it opens unsaved.
+    pub unsaved: bool,
+    /// Whether the board is a recovery copy opened like any other file, which gets a new copy of
+    /// its own as soon as it is shown. Never set for a read-only one.
+    pub by_hand: bool,
+    /// Why a board from a recovery copy opens without a file, when that needs saying.
+    pub note: Option<String>,
     /// The scene built from the board, without fill lines.
     pub scene: Scene,
     /// The topmost fills, built ahead of the first frame.
@@ -35,8 +44,62 @@ impl OpenedBoard {
             path: None,
             stamp: None,
             loaded,
+            unsaved: false,
+            by_hand: false,
+            note: None,
             scene,
             fills: FillStore::default(),
+        }
+    }
+
+    /// The board given back from a recovery copy, unsaved, with its file if the copy still vouches
+    /// for one, and a note if it names one it no longer vouches for. Builds the scene and topmost
+    /// fills with `m`, so it is background work.
+    pub fn restored(restored: Restored, m: &dyn TextMeasure) -> OpenedBoard {
+        let Restored {
+            loaded, name, file, ..
+        } = restored;
+        // Without a name no file was ever chosen, so there is nothing to explain.
+        let lost = name.filter(|_| file.is_none());
+        OpenedBoard {
+            unsaved: true,
+            note: lost.map(|name| moved_text(&shown_name(Some(&name)))),
+            ..Self::built(file, loaded, m)
+        }
+    }
+
+    /// The board of a recovery copy that was opened like any other file: without that file, since
+    /// an offer could remove it later. Unsaved, with a note, unless it is read-only.
+    pub fn detached(self) -> OpenedBoard {
+        let unsaved = matches!(self.loaded.access, Access::ReadWrite);
+        OpenedBoard {
+            path: None,
+            stamp: None,
+            unsaved,
+            by_hand: unsaved,
+            note: unsaved.then(|| BY_HAND.to_owned()),
+            ..self
+        }
+    }
+
+    /// `loaded` as the board of `file`, with its outline scene and topmost fills built with `m`.
+    fn built(
+        file: Option<(PathBuf, DiskStamp)>,
+        loaded: Loaded,
+        m: &dyn TextMeasure,
+    ) -> OpenedBoard {
+        let (path, stamp) = file.unzip();
+        let scene = Scene::outline(&loaded.board, m);
+        let fills = FillStore::prebuilt(&scene, PREBUILD_MAX_BYTES);
+        OpenedBoard {
+            path,
+            stamp,
+            loaded,
+            unsaved: false,
+            by_hand: false,
+            note: None,
+            scene,
+            fills,
         }
     }
 }
@@ -45,15 +108,7 @@ impl OpenedBoard {
 /// background executor.
 pub fn open_board(path: PathBuf, m: Arc<dyn TextMeasure>) -> Result<OpenedBoard, OpenError> {
     let (loaded, stamp) = read_file_stamped(&path)?;
-    let scene = Scene::outline(&loaded.board, m.as_ref());
-    let fills = FillStore::prebuilt(&scene, PREBUILD_MAX_BYTES);
-    Ok(OpenedBoard {
-        path: Some(path),
-        stamp: Some(stamp),
-        loaded,
-        scene,
-        fills,
-    })
+    Ok(OpenedBoard::built(Some((path, stamp)), loaded, m.as_ref()))
 }
 
 #[cfg(test)]

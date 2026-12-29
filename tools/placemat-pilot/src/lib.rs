@@ -51,13 +51,15 @@ impl PilotApp for Placemat {
     }
 }
 
-/// Parses the launch's args and starts the updater as [`INSTALL_VAR`] names; the board path
-/// to open, or Err naming what was refused.
+/// Parses the launch's args, sets up recovery in the launch's data dir and starts the updater as
+/// [`INSTALL_VAR`] names; the board path to open, or Err naming what was refused.
 fn prepare(launch: &PilotLaunch, cx: &mut App) -> anyhow::Result<Option<PathBuf>> {
     let path = match launch::parse(launch.args.iter().map(Into::into))? {
         Launch::Open { path } => path,
         other => bail!("the pilot host only opens the window, not {other:?}"),
     };
+    // Each launch has its own recovery folder, so none ever sees the user's copies.
+    placemat_app::recovery::init_in(cx, Some(launch.data_dir.join("recovery")));
     // The updater starts before the window, so its sweep of leftovers runs before `Hello`.
     let windows: Arc<dyn Windows> = match parse_install(std::env::var_os(INSTALL_VAR).as_deref())? {
         PilotInstall::Source => {

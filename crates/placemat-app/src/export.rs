@@ -19,6 +19,8 @@ pub enum Failure {
     TooLargeForAny(ExportError),
     /// The export was made but could not be written.
     Save(SaveError),
+    /// The file would lie in the recovery folder, so nothing was tried.
+    AmongCopies,
 }
 
 /// Exports `board` and writes it to `path` through `save_bytes`, unless `cancel` is set first.

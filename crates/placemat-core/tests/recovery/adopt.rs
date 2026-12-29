@@ -60,6 +60,22 @@ fn an_adopted_entry_is_renewed_and_the_one_before_it_goes() {
     assert!(names(dir.path()).is_empty(), "{:?}", names(dir.path()));
 }
 
+// The app checks every offer before it shows it, and nobody has seen the board by then.
+#[test]
+fn a_checked_entry_nobody_was_given_is_not_adopted() {
+    let dir = tempfile::tempdir().unwrap();
+    let copy = earlier(dir.path());
+    let offer = found(dir.path(), 1).remove(0);
+    offer.check().unwrap();
+    let keeper = Keeper::new(Some(dir.path().to_path_buf()));
+    keeper.adopt(offer);
+    keeper.clear();
+    assert_eq!(keeper.finish(None, LONG), Status::Idle);
+    assert!(label_of(&copy, "earlier"));
+    fs::write(&copy, "not a board").unwrap();
+    assert!(found(dir.path(), 1)[0].check().is_err());
+}
+
 #[test]
 fn a_newer_entry_is_never_adopted() {
     let dir = tempfile::tempdir().unwrap();
@@ -264,6 +280,33 @@ fn half_read(folder: &Path) -> (PathBuf, PathBuf, Found) {
     assert_eq!(offer.file(), copy, "(running as root defeats this test)");
     offer.restore().unwrap();
     (copy, temp, offer)
+}
+
+#[cfg(unix)]
+#[test]
+fn replace_makes_an_entry_beside_an_adopted_one_until_the_next_clear() {
+    let dir = tempfile::tempdir().unwrap();
+    let (copy, temp, offer) = half_read(dir.path());
+    let before = [&copy, &temp].map(|file| fs::read_to_string(file).unwrap());
+    let keeper = Keeper::new(Some(dir.path().to_path_buf()));
+    keeper.adopt(offer);
+    let mut own = None;
+    for label in ["one", "two"] {
+        keeper.replace(board(label), Origin::default());
+        assert_eq!(keeper.finish(None, LONG), Status::Idle);
+        let after = [&copy, &temp].map(|file| fs::read_to_string(file).unwrap());
+        assert_eq!(after, before, "{label}");
+        let made = holding(dir.path(), label).expect("no copy");
+        assert_ne!(made, copy, "{label}");
+        assert_eq!(*own.get_or_insert(made.clone()), made, "a third entry");
+        assert!(free(dir.path()).is_empty(), "a free entry");
+    }
+    keeper.clear();
+    assert_eq!(keeper.finish(None, LONG), Status::Idle);
+    assert!(!own.unwrap().exists(), "the new entry stayed");
+    // The file given back went, and the one nobody could read is offered in its place.
+    assert_eq!(found(dir.path(), 1)[0].name(), Some("u.board"));
+    assert_eq!(fs::read_to_string(&copy).unwrap(), before[1]);
 }
 
 #[cfg(unix)]

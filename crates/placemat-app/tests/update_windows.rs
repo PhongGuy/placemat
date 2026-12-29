@@ -67,7 +67,15 @@ fn a_running_program_is_found_by_its_name_until_it_ends() {
     child.kill().unwrap();
     child.wait().unwrap();
     assert_eq!(found, [OtherWindows::Some; 3]);
-    assert_eq!(others_named(&name), OtherWindows::None);
+    // Windows may list a program for a moment after its end was reported.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while others_named(&name) != OtherWindows::None {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "still found after it ended"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
     assert!(
         best < std::time::Duration::from_millis(100),
         "one look took {best:?}"

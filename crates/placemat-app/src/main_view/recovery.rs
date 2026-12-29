@@ -1,17 +1,21 @@
-//! The recovery copies in the window: the look for them at the start, and the rows that offer them
-//! or say which could not be opened.
+//! The recovery copies in the window: the look for them at the start, the rows that offer them or
+//! say which could not be opened or removed, and what Discard and Later do.
 
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::button::Button;
 use gpui_kit::{
-    AnyElement, Context, Hsla, IntoElement as _, ParentElement as _, Role, SharedString,
-    Styled as _, Task, TestSupportExt as _, Window, div,
+    AnyElement, Context, Hsla, IntoElement as _, ParentElement as _, PromptLevel, Role,
+    SharedString, Styled as _, Task, TestSupportExt as _, Window, div,
 };
 
-use super::{MainView, banner};
-use crate::recovery::{Kind, Look, Offers, Recovery, copy_name, look, offer_text};
+use super::{MainView, Pending, banner};
+use crate::recovery::{
+    DISCARD_ANSWERS, Kind, Look, Offers, Recovery, StuckNotes, copy_name, discard_question, look,
+    offer_text,
+};
 use crate::ui::banner_button;
 
 /// How long after a look that could not open everything the second one starts. Another window that
@@ -24,6 +28,8 @@ pub(super) struct Copies {
     offers: Offers,
     /// What to say about the copies that could not be opened, until dismissed.
     unread: Option<SharedString>,
+    /// What to say about the copies that could not be removed.
+    stuck: StuckNotes,
     /// The work under way, which ends with the view.
     _tasks: Vec<Task<()>>,
 }
@@ -75,11 +81,86 @@ impl Copies {
 }
 
 impl MainView {
-    /// The rows about recovery copies: the first offer, then what could not be opened.
+    /// Asks whether to remove the first offer's copy for good, and removes it only on a Discard.
+    /// Does nothing while another prompt or dialog is up or work on an offer runs. A failed removal
+    /// says why and keeps the offer for another try.
+    fn discard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pending.is_some() {
+            return;
+        }
+        let Some(offer) = self.copies.offers.begin() else {
+            return;
+        };
+        let found = offer.found;
+        let name = copy_name(&found);
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            &discard_question(&name),
+            Some("It cannot be brought back."),
+            &DISCARD_ANSWERS,
+            cx,
+        );
+        self.pending = Some(Pending::Confirm);
+        cx.spawn_in(window, async move |this, cx| {
+            let answer = answer.await;
+            // Fails when the window went away meanwhile, and then nothing may be removed.
+            let confirmed = this.update_in(cx, |view, _, cx| {
+                view.pending = None;
+                // A prompt that closed without an answer is an error here, and keeps the copy.
+                let confirmed = matches!(answer, Ok(1));
+                if !confirmed {
+                    view.copies.offers.end();
+                }
+                cx.notify();
+                confirmed
+            });
+            if !matches!(confirmed, Ok(true)) {
+                return;
+            }
+            let removed = {
+                let found = Arc::clone(&found);
+                cx.background_executor()
+                    .spawn(async move { found.discard() })
+                    .await
+            };
+            // An error means the view is gone, and its offers with it.
+            let _ = this.update(cx, |view, cx| {
+                let copies = &mut view.copies;
+                match removed {
+                    Ok(()) => {
+                        copies.offers.take(found.file());
+                        copies.stuck.offer_gone(found.file());
+                    }
+                    Err(e) => copies
+                        .stuck
+                        .discard_failed(found.file(), &name, &e.to_string()),
+                }
+                copies.offers.end();
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Puts the first offer away for this window, unchanged, and lets go of its lock so that
+    /// another window can offer it. Does nothing while a prompt or dialog is up or work runs.
+    fn later(&mut self, cx: &mut Context<Self>) {
+        if self.pending.is_some() {
+            return;
+        }
+        if let Some(offer) = self.copies.offers.put_away() {
+            self.copies.stuck.offer_gone(offer.found.file());
+            cx.notify();
+        }
+    }
+
+    /// The rows about recovery copies: the first offer, then what could not be opened, then what
+    /// could not be removed.
     pub(super) fn copies_banners(&self, cx: &Context<Self>) -> Vec<AnyElement> {
         self.offer_banner(cx)
             .into_iter()
             .chain(self.unread_banner(cx))
+            .chain(self.stuck_banner(cx))
             .collect()
     }
 
@@ -100,8 +181,11 @@ impl MainView {
             (Role::Alert, theme.danger, theme.danger_foreground)
         };
         let restore = ready.then(|| banner_button("recovery-restore", "Restore", bg, fg, cx));
-        let discard = banner_button("recovery-discard", "Discard", bg, fg, cx);
-        let buttons = restore.into_iter().chain([discard]);
+        let discard = banner_button("recovery-discard", "Discard", bg, fg, cx)
+            .on_click(cx.listener(|view, _, window, cx| view.discard(window, cx)));
+        let later = banner_button("recovery-later", "Later", bg, fg, cx)
+            .on_click(cx.listener(|view, _, _, cx| view.later(cx)));
+        let buttons = restore.into_iter().chain([discard, later]);
         Some(row("recovery-offer", role, text.into(), bg, fg, buttons))
     }
 
@@ -117,6 +201,20 @@ impl MainView {
             }),
         );
         Some(row("recovery-unread", Role::Alert, text, bg, fg, [dismiss]))
+    }
+
+    /// The copy that could not be removed, until dismissed. Dismiss leaves the copy as it is.
+    fn stuck_banner(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let text = self.copies.stuck.shown()?.clone();
+        let theme = cx.theme();
+        let (bg, fg) = (theme.warning, theme.warning_foreground);
+        let dismiss = banner_button("recovery-stuck-dismiss", "Dismiss", bg, fg, cx).on_click(
+            cx.listener(|view, _, _, cx| {
+                view.copies.stuck.dismiss();
+                cx.notify();
+            }),
+        );
+        Some(row("recovery-stuck", Role::Status, text, bg, fg, [dismiss]))
     }
 }
 

@@ -22,6 +22,8 @@ mod notice;
 mod open;
 mod paint;
 mod recovery_banners;
+mod recovery_discard;
+mod recovery_later;
 mod recovery_look;
 mod recovery_text;
 mod recovery_util;

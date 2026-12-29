@@ -138,7 +138,6 @@ pub fn label(window: &mut VisualTestContext, id: &'static str) -> String {
 }
 
 /// Clicks the button `id` and lets what it starts settle.
-#[cfg(unix)]
 pub fn click(window: &mut VisualTestContext, id: &'static str) {
     window.update(|window, cx| window.click(id, cx));
     window.run_until_parked();

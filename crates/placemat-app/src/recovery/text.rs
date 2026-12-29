@@ -10,6 +10,10 @@ use placemat_core::recovery::{Found, Unread};
 use super::Kind;
 use crate::viewer::notice::clean;
 
+/// The answers to [`discard_question`]. Cancel comes first, since Return presses the first button
+/// and nothing brings a discarded copy back.
+pub const DISCARD_ANSWERS: [&str; 2] = ["Cancel", "Discard"];
+
 /// How long ago `age` is, in its largest whole unit up to days: "just now", "3 minutes ago".
 pub fn age_text(age: Duration) -> String {
     let minutes = age.as_secs() / 60;
@@ -57,9 +61,16 @@ pub fn offer_text(
 /// board" when that names none or an empty one, and "a board" when the line could not be read.
 pub fn copy_name(found: &Found) -> String {
     match (found.name(), found.time()) {
-        (Some(name), _) if !name.is_empty() => clean(name),
-        (Some(_), _) | (None, Some(_)) => "an untitled board".to_owned(),
         (None, None) => "a board".to_owned(),
+        (name, _) => shown_name(name),
+    }
+}
+
+/// `name` cleaned, or "an untitled board" when there is none or it is empty.
+pub(super) fn shown_name(name: Option<&str>) -> String {
+    match name {
+        Some(name) if !name.is_empty() => clean(name),
+        _ => "an untitled board".to_owned(),
     }
 }
 

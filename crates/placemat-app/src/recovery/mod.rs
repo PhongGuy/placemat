@@ -12,10 +12,10 @@ use placemat_core::board::{LoadError, OpenError};
 use placemat_core::recovery::{self as core, Found, Keeper, Stuck, scan};
 use placemat_core::update::Os;
 
-pub use offers::{Kind, Offer, Offers};
+pub use offers::{Kind, Offer, Offers, StuckNotes};
 pub use text::{
-    age_text, copy_name, discard_question, gone_text, look_failed_text, moved_text, offer_text,
-    read_failed_text, stuck_text, unread_text,
+    DISCARD_ANSWERS, age_text, copy_name, discard_question, gone_text, look_failed_text,
+    moved_text, offer_text, read_failed_text, stuck_text, unread_text,
 };
 
 /// How long a quit waits for the keeper's work.

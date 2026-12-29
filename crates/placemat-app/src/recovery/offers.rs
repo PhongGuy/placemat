@@ -1,9 +1,13 @@
 //! The recovery copies a window can offer.
 
-use std::path::Path;
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use placemat_core::recovery::Found;
+use gpui_kit::SharedString;
+use placemat_core::recovery::{Found, Stuck};
+
+use super::text::{shown_name, stuck_text};
 
 /// What a recovery copy is to this build.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,12 +46,18 @@ impl Offer {
 pub struct Offers {
     waiting: Vec<Offer>,
     working: bool,
+    /// The copies put away, whose locks are free, so a later look can find them again.
+    away: HashSet<PathBuf>,
 }
 
 impl Offers {
     /// Puts `offers` behind those there, so the one on screen does not change under the pointer.
+    /// Those of copies that were put away are dropped.
     pub fn add(&mut self, offers: Vec<Offer>) {
-        self.waiting.extend(offers);
+        let new = offers
+            .into_iter()
+            .filter(|offer| !self.away.contains(offer.found.file()));
+        self.waiting.extend(new);
     }
 
     /// The offer to show, and how many wait behind it.
@@ -84,5 +94,79 @@ impl Offers {
     pub fn take(&mut self, file: &Path) -> Option<Offer> {
         let at = self.waiting.iter().position(|o| o.found.file() == file)?;
         Some(self.waiting.remove(at))
+    }
+
+    /// Takes the first offer out of the queue for good: [`add`](Self::add) leaves its copy out from
+    /// now on. Dropping what this returns lets go of the lock. `None` when there is no offer, or
+    /// while work runs.
+    pub fn put_away(&mut self) -> Option<Offer> {
+        if self.working || self.waiting.is_empty() {
+            return None;
+        }
+        let first = self.waiting.remove(0);
+        self.away.insert(first.found.file().to_owned());
+        Some(first)
+    }
+}
+
+/// What to say about the copies that could not be removed, one at a time: a failed Discard first,
+/// then the copy the keeper let go of.
+#[derive(Debug, Default)]
+#[non_exhaustive]
+pub struct StuckNotes {
+    discard: Option<Note>,
+    keeper: Option<Note>,
+    /// The keeper's copies whose note was dismissed.
+    dismissed: HashSet<PathBuf>,
+}
+
+/// What is said of one copy that is still there.
+#[derive(Debug)]
+struct Note {
+    file: PathBuf,
+    text: SharedString,
+}
+
+impl StuckNotes {
+    /// Says that Discard could not remove the copy `file` of the board `name`, because of `why`.
+    /// Said again after a dismissal, since each Discard was asked for.
+    pub fn discard_failed(&mut self, file: &Path, name: &str, why: &str) {
+        self.discard = Some(Note {
+            file: file.to_owned(),
+            text: stuck_text(name, why).into(),
+        });
+    }
+
+    /// Drops what was said of a failed Discard of the copy `file`, whose offer is gone.
+    pub fn offer_gone(&mut self, file: &Path) {
+        self.discard.take_if(|note| note.file == file);
+    }
+
+    /// Takes over what the keeper could not remove, `None` once nothing is stuck. A copy whose note
+    /// was dismissed is not said again. Returns whether the shown text changed.
+    pub fn keeper(&mut self, stuck: Option<Stuck>) -> bool {
+        let before = self.shown().cloned();
+        self.keeper = stuck
+            .filter(|stuck| !self.dismissed.contains(&stuck.file))
+            .map(|stuck| Note {
+                text: stuck_text(&shown_name(stuck.name.as_deref()), &stuck.reason).into(),
+                file: stuck.file,
+            });
+        self.shown() != before.as_ref()
+    }
+
+    /// The text to show, if there is one.
+    pub fn shown(&self) -> Option<&SharedString> {
+        let note = self.discard.as_ref().or(self.keeper.as_ref())?;
+        Some(&note.text)
+    }
+
+    /// Puts the shown text away, after which the other one shows, if there is one.
+    pub fn dismiss(&mut self) {
+        if self.discard.take().is_none()
+            && let Some(note) = self.keeper.take()
+        {
+            self.dismissed.insert(note.file);
+        }
     }
 }

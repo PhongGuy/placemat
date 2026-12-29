@@ -45,13 +45,13 @@ impl Top {
     /// Whether it is a shape, and in `view` a size, that the promise speaks of.
     fn within_bound(self, view: View) -> bool {
         let (zoom, canvas) = (view.camera.zoom, view.viewport);
-        let shown = |lo: (f64, f64), hi: (f64, f64), by: f64| {
+        let shown = |lo: (f64, f64), hi: (f64, f64)| {
             let (a, b) = (view.camera.to_screen(lo), view.camera.to_screen(hi));
-            a.0 >= by && a.1 >= by && b.0 <= canvas.0 - by && b.1 <= canvas.1 - by
+            a.0 >= 0.0 && a.1 >= 0.0 && b.0 <= canvas.0 && b.1 <= canvas.1
         };
         let (x, y) = (f64::from(self.at.0), f64::from(self.at.1));
         let (w, h) = (f64::from(self.size.0) / 2.0, f64::from(self.size.1) / 2.0);
-        let wholly = shown((x - w, y - h), (x + w, y + h), 0.0);
+        let wholly = shown((x - w, y - h), (x + w, y + h));
         let most = if wholly { 2.0 / 3.0 } else { 0.5 };
         let small = self.side() <= 1000.0 && self.side() * zoom <= most * canvas.1;
         let outlined_rect = self.shape == 0 && self.style.is_none();
@@ -80,12 +80,12 @@ fn rim_shows(view: View) -> bool {
     a.0 > 0.0 || a.1 > 0.0 || b.0 < view.viewport.0 || b.1 < view.viewport.1
 }
 
-/// Views judged, those promised, and the hatchings lost outside the promise. `rim` counts those
-/// of them under a shape within the bound, lost to the edge of the box alone.
+/// Views judged, those that kept a promised hatching, and those that lost theirs, promised or not.
+/// `rim` counts the lost ones under a shape within the bound, lost to the edge of the box alone.
 #[derive(Clone, Copy, Debug, Default)]
 struct Judged {
     views: usize,
-    promised: usize,
+    kept: usize,
     lost: usize,
     rim: usize,
 }
@@ -151,7 +151,7 @@ fn judge(seen: &mut Seen, top: Top, scene: &Scene, board: &Board, view: View) ->
     }
     Judged {
         views: 1,
-        promised: usize::from(promised),
+        kept: usize::from(promised && !lost),
         lost: usize::from(lost),
         rim: usize::from(rim),
     }
@@ -177,7 +177,7 @@ fn kinds() -> impl Iterator<Item = (usize, Option<FillStyle>)> {
 fn sum(judged: impl IntoIterator<Item = Judged>) -> Judged {
     let add = |a: Judged, b: Judged| Judged {
         views: a.views + b.views,
-        promised: a.promised + b.promised,
+        kept: a.kept + b.kept,
         lost: a.lost + b.lost,
         rim: a.rim + b.rim,
     };
@@ -280,13 +280,13 @@ fn random_tops(boards: usize, views: usize) -> Judged {
 #[test]
 fn a_box_under_one_centred_shape_keeps_its_hatching() {
     let judged = centred_tops(&[60, 300, 900], 397);
-    assert!(judged.promised > 100 && judged.lost > 0, "{judged:?}");
+    assert!(judged.kept > 100 && judged.lost > 0, "{judged:?}");
 }
 
 #[test]
 fn a_box_under_one_shape_anywhere_keeps_its_hatching() {
     let judged = random_tops(48, 8);
-    assert!(judged.promised > 100 && judged.lost > 0, "{judged:?}");
+    assert!(judged.kept > 100 && judged.lost > 0, "{judged:?}");
     assert!(judged.rim > 0, "{judged:?}");
 }
 
@@ -298,7 +298,7 @@ fn a_box_under_any_one_shape_keeps_its_hatching_everywhere() {
     ];
     let (centred, anywhere) = (centred_tops(&sides, 1), random_tops(1920, 50));
     for judged in [centred, anywhere] {
-        assert!(judged.promised > judged.views / 3, "{judged:?}");
+        assert!(judged.kept > judged.views / 3, "{judged:?}");
     }
     assert!(anywhere.rim > 0, "{anywhere:?}");
 }

@@ -15,19 +15,22 @@ pub const CURVES_PER_SEGMENT: u64 = 5;
 /// close. Round caps cost [`round_cap_curves`] each instead.
 pub const CURVES_PER_SUBPATH: u64 = 3;
 
-/// The shade one frame may paint, in curve-pixel evaluations, calibrated against GPU time.
+/// The shade pool every item of a frame shares, in curve-pixel evaluations, calibrated against GPU
+/// time. The slot of [`SHADE_SOLO_MAX`] comes beside it, for one item.
 // Largest pool whose frames stay under 8 ms of GPU time at p95 on the dev GPU; see docs/research/2026-12-15-shade-calibration.md.
 pub const SHADE_MAX: u64 = 1 << 29;
-/// The slot beside the pool: the shade a frame's first shaded item may take when the pool cannot
-/// pay for it, so a single zoomed shape keeps its detail and the shapes beneath it theirs.
+/// The slot beside the pool: the shade one item a frame may take, so a large shape keeps its detail
+/// and the shapes beneath it theirs. It pays for the first shaded item when the pool cannot, or
+/// would keep less than [`SHADE_CUT_MAX`] after its cut; else for one item raised after the pass.
 // The largest cap measured, not a limit: one-shape frames met the GPU target at it; see docs/research/2026-12-15-shade-calibration.md.
 pub const SHADE_SOLO_MAX: u64 = 1 << 33;
 /// The most shade a fill that fits may charge and still be painted whole without trying it cut
 /// to the canvas.
 pub const SHADE_WHOLE_MAX: u64 = 1 << 32;
 /// The most shade a cut item may take from the ordinary pool, an eighth of it, so one cut never
-/// leaves the outlines under it without shade. A frame's first cut may take more, but only from
-/// the slot unless it leaves the pool this much.
+/// leaves the outlines under it without shade. Only a cut that is the frame's first shaded item
+/// may take more, and then it leaves the pool this much or the slot pays. Also the floor for a
+/// raise after the pass: an item whose whole charge is at most this is never raised.
 pub const SHADE_CUT_MAX: u64 = 1 << 26;
 
 /// The fill subpaths one frame looks at before it looks at no further fill.

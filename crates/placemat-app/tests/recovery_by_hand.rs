@@ -21,7 +21,7 @@ pub fn settle(cx: &TestAppContext) {
 }
 
 /// Picks `path` in the Open dialog of a window that shows a board or none.
-fn open(window: &mut VisualTestContext, cx: &TestAppContext, path: &Path) {
+pub fn open(window: &mut VisualTestContext, cx: &TestAppContext, path: &Path) {
     window.simulate_keystrokes("secondary-o");
     window.run_until_parked();
     assert!(cx.did_prompt_for_paths(), "did not ask which");

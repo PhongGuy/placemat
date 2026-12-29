@@ -142,6 +142,83 @@ fn a_copy_that_cannot_be_read_just_now_can_be_tried_again(cx: &mut TestAppContex
     assert_eq!(copies(&folder), [copy]);
 }
 
+/// What the window says of a copy whose Restore could not read it just now.
+#[cfg(unix)]
+mod read_failed {
+    use super::*;
+    use crate::recovery_by_hand::open;
+    use crate::recovery_util::mode;
+
+    /// A window whose Restore of `copy`, the only one in `folder`, just failed that way.
+    fn tried(cx: &mut TestAppContext, folder: &Path, copy: &Path) -> gpui_kit::VisualTestContext {
+        let mut window = window(cx, folder, None);
+        mode(copy, 0o0);
+        click(&mut window, "recovery-restore");
+        mode(copy, 0o600);
+        let text = label(&mut window, "board-error");
+        assert!(text.ends_with("Restore tries again."), "{text}");
+        window
+    }
+
+    #[gpui_kit::test]
+    fn it_goes_once_the_copy_is_discarded(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let copy = leave_at(dir.path(), 'a', "a.board", 1);
+        let mut window = tried(cx, dir.path(), &copy);
+        for (answer, stays) in [("Cancel", true), ("Discard", false)] {
+            click(&mut window, "recovery-discard");
+            cx.simulate_prompt_answer(answer);
+            cx.run_until_parked();
+            assert_eq!(copy.exists(), stays, "{answer}");
+            let said = shown(&mut window, "board-error").is_some();
+            assert_eq!(said, stays, "{answer}");
+        }
+    }
+
+    #[gpui_kit::test]
+    fn it_goes_once_the_copy_is_put_away(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let copy = leave_at(dir.path(), 'a', "a.board", 1);
+        let mut window = tried(cx, dir.path(), &copy);
+        click(&mut window, "recovery-later");
+        assert!(shown(&mut window, "recovery-offer").is_none());
+        assert!(shown(&mut window, "board-error").is_none());
+        assert!(copy.is_file());
+    }
+
+    #[gpui_kit::test]
+    fn it_goes_once_the_copy_proves_damaged(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let copy = leave_at(dir.path(), 'a', "a.board", 1);
+        let mut window = tried(cx, dir.path(), &copy);
+        std::fs::write(&copy, "not a board").unwrap();
+        click(&mut window, "recovery-restore");
+        assert!(shown(&mut window, "recovery-offer").is_some());
+        assert!(shown(&mut window, "recovery-restore").is_none());
+        assert!(shown(&mut window, "board-error").is_none());
+    }
+
+    #[gpui_kit::test]
+    fn another_error_in_its_place_stays(cx: &mut TestAppContext) {
+        for button in ["recovery-later", "recovery-discard"] {
+            let dir = tempfile::tempdir().unwrap();
+            let folder = dir.path().join("recovery");
+            let copy = leave_at(&folder, 'a', "a.board", 1);
+            let mut window = tried(cx, &folder, &copy);
+            open(&mut window, cx, &dir.path().join("missing.board"));
+            let text = label(&mut window, "board-error");
+            assert!(text.contains("missing.board"), "{text}");
+            click(&mut window, button);
+            if cx.has_pending_prompt() {
+                cx.simulate_prompt_answer("Discard");
+                cx.run_until_parked();
+            }
+            assert!(shown(&mut window, "recovery-offer").is_none(), "{button}");
+            assert_eq!(label(&mut window, "board-error"), text, "{button}");
+        }
+    }
+}
+
 #[gpui_kit::test]
 fn a_copy_that_is_gone_ends_its_offer_and_the_next_one_shows(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();

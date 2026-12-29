@@ -13,7 +13,7 @@ use gpui_kit::{
 };
 use placemat_core::board::{OpenError, write_target};
 
-use super::{MainView, Pending, Then, banner, measure};
+use super::{MainView, OpenFailure, Pending, Then, banner, measure};
 use crate::recovery::{
     DISCARD_ANSWERS, Kind, Look, Offers, Recovery, StuckNotes, copy_name, discard_question,
     gone_text, holds, is_gone, kind_of, look, offer_text, read_failed_text, retry,
@@ -163,15 +163,20 @@ impl MainView {
                     }
                     Err(e) if is_gone(&e) => {
                         view.copies.offers.take(&file);
-                        view.copies.stuck.offer_gone(&file);
+                        view.offer_gone(&file);
                         view.error = Some(gone_text(&name).into());
                     }
                     Err(e) => {
                         let kind = kind_of(&e);
                         view.copies.offers.judge(kind);
+                        // It said that Restore tries again, which may no longer be offered.
+                        view.forget_failed_read(&file);
                         // The offer of a copy that may be read later does not say what went wrong.
                         if let (Kind::Ready, OpenError::Io(e)) = (kind, &e) {
-                            view.error = Some(read_failed_text(&name, e, &file).into());
+                            view.error = Some(OpenFailure {
+                                text: read_failed_text(&name, e, &file).into(),
+                                copy: Some(file),
+                            });
                         }
                     }
                 }
@@ -190,7 +195,7 @@ impl MainView {
         let Restoring { opened, file } = restoring;
         // Until the board is shown, the copy is the only place that holds the work.
         self.show(opened, measure(cx), window, cx);
-        self.copies.stuck.offer_gone(&file);
+        self.offer_gone(&file);
         let found = self
             .copies
             .offers
@@ -246,17 +251,17 @@ impl MainView {
             };
             // An error means the view is gone, and its offers with it.
             let _ = this.update(cx, |view, cx| {
-                let copies = &mut view.copies;
                 match removed {
                     Ok(()) => {
-                        copies.offers.take(found.file());
-                        copies.stuck.offer_gone(found.file());
+                        view.copies.offers.take(found.file());
+                        view.offer_gone(found.file());
                     }
-                    Err(e) => copies
-                        .stuck
-                        .discard_failed(found.file(), &name, &e.to_string()),
+                    Err(e) => {
+                        let stuck = &mut view.copies.stuck;
+                        stuck.discard_failed(found.file(), &name, &e.to_string());
+                    }
                 }
-                copies.offers.end();
+                view.copies.offers.end();
                 cx.notify();
             });
         })
@@ -270,9 +275,21 @@ impl MainView {
             return;
         }
         if let Some(offer) = self.copies.offers.put_away() {
-            self.copies.stuck.offer_gone(offer.found.file());
+            self.offer_gone(offer.found.file());
             cx.notify();
         }
+    }
+
+    /// Drops what was said of the copy `file`, whose offer is gone.
+    fn offer_gone(&mut self, file: &Path) {
+        self.copies.stuck.offer_gone(file);
+        self.forget_failed_read(file);
+    }
+
+    /// Drops the error that the copy `file` could not be read just now. Any other error stays.
+    fn forget_failed_read(&mut self, file: &Path) {
+        self.error
+            .take_if(|error| error.copy.as_deref() == Some(file));
     }
 
     /// The rows about recovery copies: the first offer, then why the shown board has no file, then

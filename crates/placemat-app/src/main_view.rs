@@ -88,6 +88,23 @@ enum FileNote {
     ReloadFailed(SharedString),
 }
 
+/// What the error banner says.
+struct OpenFailure {
+    text: SharedString,
+    /// The recovery copy whose offer this is about, and with which it goes.
+    copy: Option<PathBuf>,
+}
+
+impl From<String> for OpenFailure {
+    /// A failure that is about no offer.
+    fn from(text: String) -> Self {
+        Self {
+            text: text.into(),
+            copy: None,
+        }
+    }
+}
+
 /// What runs once the guard lets the shown board go, or once a save it asked for lands.
 enum Then {
     Nothing,
@@ -131,7 +148,9 @@ pub struct MainView {
     file: Option<FileState>,
     /// Re-renders on the board editor's changes, so the title follows its unsaved state.
     _board_changes: Option<Subscription>,
-    error: Option<SharedString>,
+    /// Why the last open or Restore failed, until a board is shown or the offer it is about is
+    /// settled.
+    error: Option<OpenFailure>,
     /// Why the last save failed, until a save succeeds or it is dismissed.
     save_error: Option<SharedString>,
     /// That the last save wrote a board too large for a team server, until dismissed.
@@ -1077,9 +1096,9 @@ impl MainView {
         Some(row.test_support().into_any_element())
     }
 
-    /// The banner saying why the last open failed, while it stands.
+    /// The banner saying why the last open or Restore failed, while it stands.
     fn error_banner(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        let text = self.error.clone()?;
+        let text = self.error.as_ref()?.text.clone();
         let theme = cx.theme();
         let row = banner(
             "board-error",

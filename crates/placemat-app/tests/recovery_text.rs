@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use placemat_app::recovery::{
     Kind, age_text, discard_question, gone_text, look_failed_text, moved_text, offer_text,
-    stuck_text,
+    read_failed_text, stuck_text,
 };
 
 const FILE: &str = "/state/recovery/0123456789abcdef.board";
@@ -73,7 +73,15 @@ fn the_other_texts_name_the_board_and_the_reason() {
     );
     assert_eq!(
         gone_text("a.board"),
-        "The recovery copy of a.board is no longer there."
+        "The recovery copy of a.board could not be found."
+    );
+    let error = std::io::Error::other("the share is busy.");
+    assert_eq!(
+        read_failed_text("a.board", &error, Path::new(FILE)),
+        format!(
+            "The recovery copy of a.board could not be read: the share is busy. It is kept at {FILE}. \
+             Restore tries again."
+        )
     );
     assert_eq!(
         discard_question("a.board"),
@@ -89,6 +97,12 @@ fn a_hostile_path_stays_on_one_line_and_shows_what_it_hides() {
     assert_eq!(
         text,
         "The recovery copy of x could not be read. It is kept at /state/a b<U+202E>c.board."
+    );
+    let error = std::io::Error::other("no\u{202e}\nway");
+    assert_eq!(
+        read_failed_text("x", &error, file),
+        "The recovery copy of x could not be read: no<U+202E> way. It is kept at \
+         /state/a b<U+202E>c.board. Restore tries again."
     );
     let why = stuck_text("x", "no\u{202e}\nway");
     assert!(why.contains("removed: no<U+202E> way. It may"), "{why}");

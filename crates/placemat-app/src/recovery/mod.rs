@@ -15,7 +15,7 @@ use placemat_core::update::Os;
 pub use offers::{Kind, Offer, Offers};
 pub use text::{
     age_text, copy_name, discard_question, gone_text, look_failed_text, moved_text, offer_text,
-    stuck_text, unread_text,
+    read_failed_text, stuck_text, unread_text,
 };
 
 /// How long a quit waits for the keeper's work.
@@ -121,10 +121,14 @@ pub fn is_gone(e: &OpenError) -> bool {
     matches!(e, OpenError::Io(e) if e.kind() == ErrorKind::NotFound)
 }
 
-/// What a copy that failed to be read with `e` is offered as.
+/// What a copy that failed to be read with `e` is offered as. Asks nothing about a copy that is
+/// gone, which [`is_gone`] tells first.
 pub fn kind_of(e: &OpenError) -> Kind {
     if matches!(e, OpenError::Load(LoadError::Newer { .. })) {
         Kind::Newer
+    } else if matches!(e, OpenError::Io(e) if e.kind() != ErrorKind::UnexpectedEof) {
+        // The error may pass, and calling a good copy damaged would invite its Discard.
+        Kind::Ready
     } else {
         Kind::Damaged
     }

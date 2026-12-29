@@ -9,11 +9,11 @@ use placemat_core::recovery::Found;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Kind {
-    /// Its board can be restored.
+    /// Its board can be restored, or the copy could not be read just now and Restore tries again.
     Ready,
     /// A newer Placemat made it, so only that version can restore it.
     Newer,
-    /// It could not be read as a board.
+    /// It was read and does not load, was cut short, is too large or is not a regular file.
     Damaged,
 }
 

@@ -54,11 +54,11 @@ pub fn offer_text(
 }
 
 /// The name to show for the board of `found`, cleaned: what its last line says, "an untitled
-/// board" when that names none, and "a board" when the line could not be read.
+/// board" when that names none or an empty one, and "a board" when the line could not be read.
 pub fn copy_name(found: &Found) -> String {
     match (found.name(), found.time()) {
-        (Some(name), _) => clean(name),
-        (None, Some(_)) => "an untitled board".to_owned(),
+        (Some(name), _) if !name.is_empty() => clean(name),
+        (Some(_), _) | (None, Some(_)) => "an untitled board".to_owned(),
         (None, None) => "a board".to_owned(),
     }
 }
@@ -101,9 +101,20 @@ pub fn stuck_text(name: &str, why: &str) -> String {
     )
 }
 
-/// Says that the copy of `name` went away while it was offered.
+/// Says that the copy `file` of the board `name` could not be read just now, because of `e`, and
+/// that Restore is the way to try again.
+pub fn read_failed_text(name: &str, e: &io::Error, file: &Path) -> String {
+    format!(
+        "The recovery copy of {name} could not be read: {}. It is kept at {}. Restore tries again.",
+        reason(&e.to_string()),
+        clean(&file.to_string_lossy())
+    )
+}
+
+/// Says that the copy of `name` was not found when it was asked for. It may only be out of reach: a
+/// network share that drops says the same.
 pub fn gone_text(name: &str) -> String {
-    format!("The recovery copy of {name} is no longer there.")
+    format!("The recovery copy of {name} could not be found.")
 }
 
 /// The question Discard asks before it removes the copy of `name`.

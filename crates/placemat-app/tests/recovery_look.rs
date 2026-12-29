@@ -1,9 +1,13 @@
 //! Looking into the recovery folder: what each kind of copy is offered as, and the order offers
 //! are answered in.
 
+use std::io::{Error, ErrorKind};
+
 use gpui_kit::TestAppContext;
-use placemat_app::recovery::{self, Kind, Look, Offers, Recovery, copy_name, look, offer_of};
-use placemat_core::board::write;
+use placemat_app::recovery::{
+    self, Kind, Look, Offers, Recovery, copy_name, kind_of, look, offer_of,
+};
+use placemat_core::board::{LoadError, OpenError, write};
 use placemat_core::recovery::{Origin, scan};
 
 use crate::recovery_util::{boxes, free_names, leave, leave_at, named, put};
@@ -50,6 +54,7 @@ fn a_copy_is_named_by_what_its_last_line_says() {
     let cases = [
         (Some(hostile), "a<U+202E>b Discard me.board"),
         (None, "an untitled board"),
+        (Some(""), "an untitled board"),
     ];
     for (i, (name, want)) in cases.into_iter().enumerate() {
         let folder = dir.path().join(i.to_string());
@@ -62,6 +67,69 @@ fn a_copy_is_named_by_what_its_last_line_says() {
     let copy = leave_at(&folder, 'a', "x", 1);
     put(&copy, &write(&boxes(1)).unwrap());
     assert_eq!(kinds(&look(&folder)), [("a board".to_owned(), Kind::Ready)]);
+}
+
+// Only a copy that was read, or never can be, is damaged. Any other error may pass.
+#[test]
+fn an_error_that_may_pass_does_not_make_a_copy_damaged() {
+    let newer = LoadError::Newer { found: 2 };
+    assert_eq!(kind_of(&OpenError::Load(newer)), Kind::Newer);
+    let syntax = LoadError::Syntax {
+        line: 1,
+        col: 1,
+        msg: "x".to_owned(),
+    };
+    let invalid = LoadError::Invalid {
+        id: None,
+        line: 1,
+        col: 1,
+        msg: "x".to_owned(),
+    };
+    let over = LoadError::OverLimit {
+        limit: "nodes",
+        id: None,
+    };
+    for error in [
+        OpenError::Load(LoadError::TooLarge),
+        OpenError::Load(LoadError::NotUtf8),
+        OpenError::Load(LoadError::NotABoard),
+        OpenError::Load(syntax),
+        OpenError::Load(invalid),
+        OpenError::Load(over),
+        OpenError::TooLarge,
+        OpenError::NotAFile,
+        OpenError::Io(ErrorKind::UnexpectedEof.into()),
+    ] {
+        assert_eq!(kind_of(&error), Kind::Damaged, "{error:?}");
+    }
+    for error in [
+        ErrorKind::PermissionDenied.into(),
+        ErrorKind::TimedOut.into(),
+        ErrorKind::ResourceBusy.into(),
+        Error::from_raw_os_error(5),
+        Error::other("x"),
+    ] {
+        let error = OpenError::Io(error);
+        assert_eq!(kind_of(&error), Kind::Ready, "{error:?}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_copy_that_cannot_be_read_just_now_is_offered_with_restore() {
+    use crate::recovery_util::mode;
+    let dir = tempfile::tempdir().unwrap();
+    let copy = leave_at(dir.path(), 'a', "a.board", 1);
+    let before = std::fs::read(&copy).unwrap();
+    mode(&copy, 0o0);
+    let found = look(dir.path());
+    let kinds = kinds(&found);
+    mode(&copy, 0o600);
+    // Its last line could not be read either, so nothing names the board.
+    assert_eq!(kinds, [("a board".to_owned(), Kind::Ready)]);
+    assert_eq!(found.unread, None);
+    assert!(free_names(dir.path()).is_empty(), "let go of the lock");
+    assert_eq!(std::fs::read(&copy).unwrap(), before);
 }
 
 #[test]
@@ -147,7 +215,9 @@ fn the_folder_is_the_one_given_and_starting_touches_nothing(cx: &mut TestAppCont
     let dir = tempfile::tempdir().unwrap();
     let folder = dir.path().join("recovery");
     cx.update(|cx| {
-        assert!(recovery::retry(cx).is_none(), "without a folder");
+        recovery::clear(cx);
+        assert!(recovery::retry(cx).is_none(), "before it is set up");
+        recovery::quit(cx);
         recovery::init_in(cx, Some(folder.clone()));
         assert_eq!(cx.global::<Recovery>().folder(), Some(folder.as_path()));
         recovery::clear(cx);

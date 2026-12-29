@@ -1545,6 +1545,7 @@ mod tests {
     use std::path::PathBuf;
 
     use gpui_kit::accesskit::Node;
+    use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
         AnyWindowHandle, AppContext as _, Context, Entity, EntityInputHandler as _, Hsla, Role,
         SharedString, TestAppContext, Window, WindowOptions,
@@ -1706,11 +1707,11 @@ mod tests {
             cx.run_until_parked();
         }
 
+        /// Draws a frame, as the app would, then presses undo with the focus left as it is.
         fn undo(&self, cx: &mut TestAppContext) {
-            let editor = self.editor(cx);
-            self.update(cx, |_, window, cx| {
-                editor.update(cx, |e, cx| e.focus(window, cx));
-            });
+            cx.update_window(self.win, |_, w, cx| w.render_frame(cx))
+                .unwrap();
+            cx.run_until_parked();
             cx.simulate_keystrokes(self.win, "secondary-z");
         }
 
@@ -1804,5 +1805,16 @@ mod tests {
         assert!(!rig.is_editing(cx) && rig.is_dirty(cx));
         rig.undo(cx);
         assert_eq!(rig.text(cx), "hello", "one undo takes the text back");
+    }
+
+    #[gpui_kit::test]
+    fn the_undo_key_works_right_after_the_save_key_ends_an_edit(cx: &mut TestAppContext) {
+        let rig = rig(cx);
+        rig.type_behind(cx, "typed");
+        cx.simulate_keystrokes(rig.win, "secondary-s");
+        assert_eq!(rig.read("c.board"), board_file("typed"));
+        assert!(!rig.is_editing(cx));
+        rig.undo(cx);
+        assert_eq!(rig.text(cx), "hello", "the undo key reaches the board");
     }
 }

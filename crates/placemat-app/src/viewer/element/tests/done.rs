@@ -20,10 +20,6 @@ struct Top {
     seed: u32,
 }
 
-/// How far past the canvas an edge of the box still counts as on it, world units: the drawn edge
-/// wobbles about the nominal one.
-const RIM: f64 = 20.0;
-
 impl Top {
     fn board(self) -> Board {
         let at = (self.at.0 - self.size.0 / 2, self.at.1 - self.size.1 / 2);
@@ -57,37 +53,16 @@ impl Top {
         let outlined_rect = self.shape == 0 && self.style.is_none();
         outlined_rect || small
     }
-
-    /// Whether the box is promised its hatching in `view`.
-    fn promised(self, view: View) -> bool {
-        self.within_bound(view) && !rim_too_near(view)
-    }
-}
-
-/// Whether an edge of the box shows at a zoom past the one the promise holds to there.
-fn rim_too_near(view: View) -> bool {
-    let deep = if view.scale > 1.0 { 2.0 } else { 4.0 };
-    view.camera.zoom > deep && rim_shows(view)
-}
-
-/// Whether an edge of the box is on the canvas or within `RIM` of it.
-fn rim_shows(view: View) -> bool {
-    let (lo, hi) = (-2000.0 + RIM, 2000.0 - RIM);
-    let (a, b) = (
-        view.camera.to_screen((lo, lo)),
-        view.camera.to_screen((hi, hi)),
-    );
-    a.0 > 0.0 || a.1 > 0.0 || b.0 < view.viewport.0 || b.1 < view.viewport.1
 }
 
 /// Views judged, those that kept a promised hatching, and those that lost theirs, promised or not.
-/// `rim` counts the lost ones under a shape within the bound, lost to the edge of the box alone.
+/// `late` counts the kept ones whose fill was looked at only after the pass.
 #[derive(Clone, Copy, Debug, Default)]
 struct Judged {
     views: usize,
     kept: usize,
     lost: usize,
-    rim: usize,
+    late: usize,
 }
 
 /// Checks one view against the promise. Inside it only memory explains a box without hatching or
@@ -105,7 +80,7 @@ fn judge(seen: &mut Seen, top: Top, scene: &Scene, board: &Board, view: View) ->
     if frame.items[at].natural != Detail::Full {
         return Judged::default();
     }
-    let promised = top.promised(view);
+    let promised = top.within_bound(view);
     // Memory is to blame only for what an unlimited frame would paint.
     let whole: u64 = frame.unlimited.steps.iter().map(|s| s.paid.0).sum();
     let memory = |at: usize, least| {
@@ -113,20 +88,16 @@ fn judge(seen: &mut Seen, top: Top, scene: &Scene, board: &Board, view: View) ->
     };
     let lost = frame.grants[at].detail != Detail::Full;
     let before = at.checked_sub(1).map(|i| frame.want.pass[i].left);
-    let mut rim = false;
     if lost && !memory(at, Detail::Full) {
         let asked = frame.items[at];
         assert!(!promised, "{name}: lost, {asked:?}, {before:?}");
         // A shape above took the slot, or its refused cut ended cutting, or the shapes above left
-        // the pool less than the box's outline charges, so that its fill was never looked at.
+        // the pool less than an outline too cheap for the slot, so its fill was never looked at.
         let taken = frame.slot.is_some_and(|(s, _)| s < at);
         let ended = before.is_some_and(|left| !left.cutting);
-        let unlooked =
-            !frame.want.pass[at].looked && before.is_some_and(|left| asked.rest.1 > left.shade);
-        // Under a shape within the bound, the edge took the hatching, and only that way.
-        rim = top.within_bound(view) && rim_too_near(view);
+        let cheap = !frame.want.pass[at].looked && asked.rest.1 <= SHADE_CUT_MAX;
         assert!(
-            unlooked || !rim && (taken || ended),
+            taken || ended || cheap,
             "{name}: unexplained, {asked:?}, {before:?}"
         );
     }
@@ -153,7 +124,7 @@ fn judge(seen: &mut Seen, top: Top, scene: &Scene, board: &Board, view: View) ->
         views: 1,
         kept: usize::from(promised && !lost),
         lost: usize::from(lost),
-        rim: usize::from(rim),
+        late: usize::from(promised && !lost && frame.want.late == Some(at)),
     }
 }
 
@@ -179,7 +150,7 @@ fn sum(judged: impl IntoIterator<Item = Judged>) -> Judged {
         views: a.views + b.views,
         kept: a.kept + b.kept,
         lost: a.lost + b.lost,
-        rim: a.rim + b.rim,
+        late: a.late + b.late,
     };
     judged.into_iter().fold(Judged::default(), add)
 }
@@ -286,8 +257,7 @@ fn a_box_under_one_centred_shape_keeps_its_hatching() {
 #[test]
 fn a_box_under_one_shape_anywhere_keeps_its_hatching() {
     let judged = random_tops(48, 8);
-    assert!(judged.kept > 100 && judged.lost > 0, "{judged:?}");
-    assert!(judged.rim > 0, "{judged:?}");
+    assert!(judged.kept > 100 && judged.late > 0, "{judged:?}");
 }
 
 #[test]
@@ -300,13 +270,13 @@ fn a_box_under_any_one_shape_keeps_its_hatching_everywhere() {
     for judged in [centred, anywhere] {
         assert!(judged.kept > judged.views / 3, "{judged:?}");
     }
-    assert!(anywhere.rim > 0, "{anywhere:?}");
+    assert!(anywhere.late > 0, "{anywhere:?}");
 }
 
-/// The ninth known limit: with its edge on the canvas and past the promised zoom, the box's own
-/// outline charges more than the pool, so its fill is never looked at.
+/// With its edge on the canvas far in, the box's own outline charges more than the pool, so the
+/// pass never looks at its fill. The slot nobody took still hatches it.
 #[test]
-fn a_box_whose_edge_shows_far_in_keeps_the_outline_it_has_without_a_slot() {
+fn a_box_whose_edge_shows_far_in_is_hatched_from_the_free_slot() {
     let top = Top {
         shape: 0,
         style: None,
@@ -318,8 +288,10 @@ fn a_box_whose_edge_shows_far_in_keeps_the_outline_it_has_without_a_slot() {
     let board = top.board();
     let frame = Seen::default().check("rim", &Scene::build(&board, &MEASURE), &board, view);
     let at = frame.at("c").unwrap();
-    assert!(!top.promised(view) && !frame.want.pass[at].looked);
+    assert!(top.within_bound(view) && !frame.want.pass[at].looked);
     assert!(frame.items[at].rest.1 > SHADE_MAX, "{:?}", frame.items[at]);
     let details = (frame.grants[at].detail, frame.no_slot.steps[at].detail);
-    assert_eq!(details, (Detail::Simple, Detail::Simple));
+    assert_eq!(details, (Detail::Full, Detail::Simple));
+    let paid = (frame.slot, frame.want.late, frame.want.steps[at].cut);
+    assert_eq!(paid, (Some((at, false)), Some(at), true));
 }

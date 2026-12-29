@@ -31,8 +31,8 @@ use crate::console;
 #[cfg(test)]
 use crate::viewer::budget::Left;
 use crate::viewer::budget::{
-    CULL_PX, Cost, Grant, PathCost, Pools, SHADE_WHOLE_MAX, label_cost, stroke_curves, stroke_l1,
-    whole,
+    CULL_PX, Cost, Grant, PathCost, Pools, SHADE_CUT_MAX, SHADE_WHOLE_MAX, label_cost,
+    stroke_curves, stroke_l1, whole,
 };
 use crate::viewer::cut::{Cut, Pen};
 use crate::viewer::cuts::CutStore;
@@ -505,6 +505,8 @@ struct ItemPrices {
     /// One price per outline set in list order, empty for a dot.
     outline: Vec<Priced>,
     fill: FillLook,
+    /// The prices of its cut fill lines when `pools` refused them, else empty.
+    refused_cut: Vec<Priced>,
     /// Whether the item lies inside the canvas, where a cut could save nothing; false for a dot.
     inside: bool,
 }
@@ -527,8 +529,24 @@ struct Planned<'a> {
     /// Each of `v.geometry.outline`'s Stroke and Ink sets priced in outline order, empty when
     /// the item paints as a dot.
     simple: Vec<Priced>,
+    /// The prices of its cut fill lines when the pools refused them at its turn, else empty.
+    refused_cut: Vec<Priced>,
     /// The pools after its turn.
     #[cfg(test)]
+    left: Left,
+    /// What it was before the slot raised it; None for every item but that one.
+    #[cfg(test)]
+    raised: Option<Raised>,
+}
+
+/// An item the slot raised after the pass, as the pass left it.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug)]
+struct Raised {
+    was: Grant,
+    /// What it charges at Full uncut.
+    whole: PathCost,
+    /// The pools at the end of the frame.
     left: Left,
 }
 
@@ -665,6 +683,16 @@ fn total(sets: &[Priced]) -> PathCost {
     })
 }
 
+/// What an item costs at Full with its fill lines priced `fill` and its other rough sets `rest`,
+/// saturating.
+fn joined(fill: &[Priced], rest: &[Priced]) -> PathCost {
+    let (fill, rest) = (total(fill), total(rest));
+    PathCost::new(
+        fill.bytes.saturating_add(rest.bytes),
+        fill.shade.saturating_add(rest.shade),
+    )
+}
+
 /// Where the frame paints: the canvas as the camera sees it, and the device scale.
 #[derive(Clone, Copy, Debug)]
 struct View {
@@ -707,9 +735,10 @@ struct TagColours {
 }
 
 /// Culls the scene through the camera, then prices each visible element and grants it what is
-/// left of the frame budget, topmost first; returns them in paint order. `drag` is a move
-/// preview: the offset in world units and the selection it shifts. `hidden` are elements left
-/// out, as the original of a resize or a following arrow, whose drafts paint in their place.
+/// left of the frame budget, topmost first, then raises one refused item with what nobody took;
+/// returns them in paint order. `drag` is a move preview: the offset in world units and the
+/// selection it shifts. `hidden` are elements left out, as the original of a resize or a following
+/// arrow, whose drafts paint in their place.
 /// Each set is priced through `prices`, which walks it only the first time it is seen at this
 /// zoom. Fill lines the scene left out come from `fills`, built there when first looked at. `cuts`
 /// is left holding the fills this frame cut to the canvas.
@@ -789,8 +818,11 @@ fn plan<'a>(
                 lines: priced.lines,
                 rough: priced.rough,
                 simple,
+                refused_cut: priced.refused_cut,
                 #[cfg(test)]
                 left: pools.left(),
+                #[cfg(test)]
+                raised: None,
             };
             let offered = planned.offered();
             planned.grant = match source {
@@ -804,11 +836,55 @@ fn plan<'a>(
             planned
         })
         .collect();
+    upgrade(&mut seen, &mut pools);
     seen.reverse();
     prices.hold_culls(culls);
     fills.trim();
     cuts.trim();
     seen
+}
+
+/// Raises the topmost item of `seen`, topmost first, that lost its fill lines and fits what `pools`
+/// has left with the slot paying its shade; at most one. It runs once every item has its grant, so
+/// it takes no memory from the items beneath. An item whose whole charge is at most
+/// [`SHADE_CUT_MAX`] leaves the slot alone. Uses only prices the pass already has.
+fn upgrade(seen: &mut [Planned<'_>], pools: &mut Pools) {
+    for p in seen {
+        let lines = p.fill_sets();
+        let looked = matches!(p.fill, FillLook::Looked { .. }) && lines > 0;
+        let refused = looked && p.grant.detail != Detail::Full;
+        if !refused || p.cost.full_shade <= SHADE_CUT_MAX {
+            continue;
+        }
+        // Whole while that is cheap, as `route` prefers, else the cut it refused, else whole.
+        let whole = PathCost::new(p.cost.full, p.cost.full_shade);
+        let cheap = (whole.shade <= SHADE_WHOLE_MAX).then_some((Route::Whole, whole));
+        let cut = (!p.refused_cut.is_empty())
+            .then(|| (Route::Cut, joined(&p.refused_cut, &p.rough[lines..])));
+        let forms = [cheap, cut, Some((Route::Whole, whole))];
+        let raised = forms.into_iter().flatten().find_map(|(route, form)| {
+            let mut cost = p.cost;
+            (cost.full, cost.full_shade) = (form.bytes, form.shade);
+            let grant = pools.upgrade(p.grant, &cost)?;
+            Some((route, cost, grant))
+        });
+        let Some((route, cost, grant)) = raised else {
+            continue;
+        };
+        #[cfg(test)]
+        {
+            p.raised = Some(Raised {
+                was: p.grant,
+                whole,
+                left: pools.left(),
+            });
+        }
+        if route == Route::Cut {
+            p.rough.splice(..lines, p.refused_cut.drain(..));
+        }
+        (p.route, p.cost, p.grant) = (route, cost, grant);
+        return;
+    }
 }
 
 /// Prices the sets an item at `natural` detail could paint with what `pools` has left: `rough` for
@@ -838,6 +914,7 @@ fn price_sets<'b>(
         outline: Vec::new(),
         fill: FillLook::Absent,
         lines: None,
+        refused_cut: Vec::new(),
         inside: false,
     };
     if !matches!(natural, Detail::Full | Detail::Simple) {
@@ -895,8 +972,9 @@ fn price_sets<'b>(
 /// Picks how `v`'s fill lines paint with what `pools` has left, and what pays for the item. On the
 /// cut route it replaces their prices in `priced` by the cut's. Whole while that fits and is cheap;
 /// else cut, if the item reaches off the canvas and `pools` grants the cut; else whole again, for
-/// the pools to grant or step down. The first cut refused ends cutting for the frame. The slot is
-/// named only for a cut that would leave the pool less than its reserve.
+/// the pools to grant or step down. The first cut refused ends cutting for the frame, and its
+/// prices are kept in `priced` for `upgrade`. The slot is named only for a cut that would leave the
+/// pool less than its reserve.
 fn route<'b>(
     v: &Visible<'_>,
     priced: &mut ItemPrices,
@@ -943,15 +1021,14 @@ fn route<'b>(
             dash: [0.0; 2],
         })
         .collect();
-    let (fill, rest) = (total(&cut), total(&priced.rough[lines.len()..]));
-    let bytes = fill.bytes.saturating_add(rest.bytes);
-    let shade = fill.shade.saturating_add(rest.shade);
-    if !pools.fits_cut(bytes, shade) {
+    let cost = joined(&cut, &priced.rough[lines.len()..]);
+    if !pools.fits_cut(cost.bytes, cost.shade) {
         pools.end_cuts();
+        priced.refused_cut = cut;
         return (Route::Whole, Source::Pool);
     }
     priced.rough.splice(..lines.len(), cut);
-    let source = if pools.keeps_reserve(shade) {
+    let source = if pools.keeps_reserve(cost.shade) {
         Source::Pool
     } else {
         Source::Slot
@@ -2169,8 +2246,8 @@ mod tests {
     use super::*;
     use crate::theme::THEME_JSON;
     use crate::viewer::budget::{
-        FILL_SUBPATHS_MAX, GLYPHS_MAX, PATH_BYTES_MAX, SHADE_CUT_MAX, SHADE_MAX, SHADE_SOLO_MAX,
-        allocate, allocate_within, path_cost_near,
+        FILL_SUBPATHS_MAX, GLYPHS_MAX, PATH_BYTES_MAX, SHADE_MAX, SHADE_SOLO_MAX, allocate,
+        allocate_within, path_cost_near,
     };
     use crate::viewer::measure::{HAND_FACE, PLAIN_FACE};
     use crate::viewer::prices::{L1_EPS, Record};
@@ -3463,7 +3540,8 @@ mod tests {
     /// Asserts the allocation rule: the pools hold everything granted, and an item was cut
     /// only when the next detail up cost more than was left at its turn, topmost first. Until
     /// an item is granted shade, what is left is the solo cap if that is larger. One item is paid
-    /// by the slot, and then the pool holds its outline or nothing of it.
+    /// by the slot, and then the pool holds its outline or nothing of it: a first item, or a later
+    /// one raised after the pass, which is checked as the pass left it and once more at the end.
     fn assert_the_rule(name: &str, planned: &[Planned<'_>]) {
         let glyphs: usize = planned
             .iter()
@@ -3473,7 +3551,23 @@ mod tests {
         assert!(glyphs <= GLYPHS_MAX, "{name}: {glyphs} glyphs granted");
         let (mut bytes, mut shade) = (PATH_BYTES_MAX, SHADE_MAX);
         let (mut solo, mut slot, mut looked) = (true, true, 0_u64);
+        let mut raised = None;
         for p in planned.iter().rev() {
+            let paid = PathCost::new(granted_bytes(p), granted_shade(p));
+            let (was, whole, paid) = match p.raised {
+                None => {
+                    let whole = PathCost::new(p.cost.full, p.cost.full_shade);
+                    (p.grant.detail, whole, paid)
+                }
+                Some(r) => {
+                    assert!(raised.is_none(), "{name}: two items were raised");
+                    let simple = r.was.detail == Detail::Simple;
+                    let simple = simple.then_some((p.cost.simple, p.cost.simple_shade));
+                    let (bytes, shade) = simple.unwrap_or_default();
+                    raised = Some((p, paid.bytes - bytes));
+                    (r.was.detail, r.whole, PathCost::new(bytes, shade))
+                }
+            };
             let left = if solo {
                 shade.max(SHADE_SOLO_MAX)
             } else {
@@ -3494,9 +3588,9 @@ mod tests {
                 ),
             }
             let limited = matches!(p.fill, FillLook::Skipped { .. }) && !may_look;
-            let up = match (p.cost.natural, p.grant.detail) {
+            let up = match (p.cost.natural, was) {
                 (Detail::Full, Detail::Simple) if limited => None,
-                (Detail::Full, Detail::Simple) => Some((p.cost.full, p.cost.full_shade)),
+                (Detail::Full, Detail::Simple) => Some((whole.bytes, whole.shade)),
                 (Detail::Full | Detail::Simple, Detail::Dot) => {
                     Some((p.cost.simple, p.cost.simple_shade))
                 }
@@ -3510,9 +3604,10 @@ mod tests {
                     p.cost
                 );
             }
-            let (b, s) = (granted_bytes(p), granted_shade(p));
+            let (b, s) = (paid.bytes, paid.shade);
+            let cut = p.route == Route::Cut && p.raised.is_none();
             assert!(
-                p.route == Route::Whole || solo || s <= SHADE_CUT_MAX,
+                !cut || solo || s <= SHADE_CUT_MAX,
                 "{name} {}: a cut took {s} shade from the pool",
                 p.item.id
             );
@@ -3522,7 +3617,7 @@ mod tests {
                 p.item.id
             );
             bytes -= b;
-            let short = p.route == Route::Cut && solo && s + SHADE_CUT_MAX > shade;
+            let short = cut && solo && s + SHADE_CUT_MAX > shade;
             if s > shade || short {
                 assert!(slot, "{name} {}: the slot was spent", p.item.id);
                 slot = false;
@@ -3533,6 +3628,14 @@ mod tests {
                 shade -= s;
             }
             solo &= s == 0;
+        }
+        if let Some((p, more)) = raised {
+            let id = p.item.id;
+            assert!(slot, "{name} {id}: raised without a slot");
+            assert_eq!(p.grant.detail, Detail::Full, "{name} {id}");
+            let shade = granted_shade(p);
+            assert!(more <= bytes, "{name} {id}: raised past the bytes left");
+            assert!(shade <= SHADE_SOLO_MAX, "{name} {id}: {shade} of the slot");
         }
     }
 
@@ -7268,8 +7371,9 @@ mod tests {
         )
     }
 
-    /// Asserts `planned` grants and paints what `allocate` does with every fill priced, through
-    /// `full`, a cache that has seen the same frames. `culls` is `planned`'s table.
+    /// Asserts `planned` grants and paints what `allocate` does with every fill priced and the
+    /// slot then raises, through `full`, a cache that has seen the same frames. `culls` is
+    /// `planned`'s table.
     fn assert_as_with_every_fill(
         name: &str,
         planned: &[Planned<'_>],
@@ -7288,7 +7392,18 @@ mod tests {
             .zip(&priced)
             .map(|(p, sets)| full_cost(p, sets))
             .collect();
-        let grants = allocate(&costs);
+        let mut pools = Pools::default();
+        let mut grants: Vec<Grant> = costs.iter().rev().map(|c| pools.grant(c)).collect();
+        grants.reverse();
+        assert_eq!(grants, allocate(&costs), "{name}");
+        // Nothing is cut at these views, so the slot can only raise an item whole.
+        for ((p, cost), grant) in planned.iter().zip(&costs).zip(&mut grants).rev() {
+            let looked = matches!(p.fill, FillLook::Looked { .. });
+            let refused = looked && grant.detail != Detail::Full && cost.full_shade > SHADE_CUT_MAX;
+            if let Some(full) = refused.then(|| pools.upgrade(*grant, cost)).flatten() {
+                *grant = full;
+            }
+        }
         for (((p, grant), cost), (rough, simple)) in
             planned.iter().zip(grants).zip(&costs).zip(&priced)
         {
@@ -7352,7 +7467,7 @@ mod tests {
         let mut pools = Pools::default();
         let (mut cutting, mut cuts) = (true, 0);
         let mut wholes = Vec::new();
-        let mut above = 0;
+        let (mut above, mut wants) = (0, Vec::new());
         for p in planned.iter().rev() {
             let id = p.item.id;
             let sets = every_set(p, board, view, full, &mut table);
@@ -7362,7 +7477,7 @@ mod tests {
             let mut lines = 0;
             let mut want = (Route::Whole, whole);
             let mut offered = whole;
-            let mut from_slot = false;
+            let (mut from_slot, mut refused_cut) = (false, None);
             if whole.natural == Detail::Full && !fills.is_empty() {
                 lines = fills.len();
                 let rest = &sets.0[lines..];
@@ -7391,6 +7506,7 @@ mod tests {
                         offered = want.1;
                     } else {
                         cutting = false;
+                        refused_cut = Some(all);
                     }
                 }
             }
@@ -7399,10 +7515,12 @@ mod tests {
             } else {
                 pools.grant(&offered)
             };
-            assert_eq!((p.route, p.cost), want, "{name} {id}");
-            assert_eq!(p.grant, grant, "{name} {id}: {:?}", p.cost);
+            let refused = lines > 0 && offered.natural == Detail::Full;
+            let refused = refused && grant.detail != Detail::Full;
+            let may_raise = refused && whole.full_shade > SHADE_CUT_MAX;
+            wants.push((want, grant, may_raise, refused_cut));
             // Every set that is not cut keeps the price and the kept lines it always had.
-            let from = if want.0 == Route::Cut { lines } else { 0 };
+            let from = if p.route == Route::Cut { lines } else { 0 };
             if !matches!(p.fill, FillLook::Skipped { .. }) {
                 assert_eq!(
                     price_rows(&p.rough[from..], culls),
@@ -7418,8 +7536,27 @@ mod tests {
             above += usize::from(cuts == 0);
             cuts += usize::from(want.0 == Route::Cut);
         }
+        // The slot's turn after the pass: whole while cheap, else the refused cut, else whole.
+        let mut raised = None;
+        for (i, (want, grant, may_raise, cut)) in wants.iter_mut().enumerate() {
+            let whole = (want.1.full, want.1.full_shade);
+            let cheap = (whole.1 <= SHADE_WHOLE_MAX).then_some((Route::Whole, whole));
+            let cut = cut.map(|c| (Route::Cut, c));
+            let forms = [cheap, cut, Some((Route::Whole, whole))];
+            for (route, form) in forms.into_iter().flatten().filter(|_| *may_raise) {
+                let mut cost = want.1;
+                (cost.full, cost.full_shade) = form;
+                if let Some(full) = pools.upgrade(*grant, &cost) {
+                    (*want, *grant, raised) = ((route, cost), full, Some(i));
+                }
+            }
+        }
+        for (p, (want, grant, ..)) in planned.iter().rev().zip(&wants) {
+            assert_eq!((p.route, p.cost), *want, "{name} {}", p.item.id);
+            assert_eq!(p.grant, *grant, "{name} {}: {:?}", p.item.id, p.cost);
+        }
         // Down to the first cut the frame is what whole prices alone would give, and that cut
-        // item loses nothing by it.
+        // item loses nothing by it, nor does the one the slot raised.
         wholes.reverse();
         let detail = |g: &Grant| match g.detail {
             Detail::Full => 2,
@@ -7434,7 +7571,9 @@ mod tests {
             .take(above)
             .enumerate()
         {
-            if p.route == Route::Cut {
+            if raised == Some(i) {
+                assert!(detail(&p.grant) > detail(old), "{name} {}", p.item.id);
+            } else if p.route == Route::Cut {
                 assert_eq!(i + 1, above, "{name}: only the last of these is cut");
                 assert!(detail(&p.grant) >= detail(old), "{name} {}", p.item.id);
             } else {

@@ -287,7 +287,7 @@ fn prices_of(
     planned.iter().rev().map(asked).collect()
 }
 
-fn rank(detail: Detail) -> u8 {
+pub(super) fn rank(detail: Detail) -> u8 {
     match detail {
         Detail::Full => 2,
         Detail::Simple => 1,
@@ -307,6 +307,10 @@ struct Seen {
     reserve: usize,
     /// First cuts the pool paid.
     pool_cuts: usize,
+    /// Views in which the slot raised a later item.
+    later: usize,
+    /// Those among them whose item was a dot.
+    dots: usize,
 }
 
 impl Seen {
@@ -317,39 +321,66 @@ impl Seen {
         let no_slot = replay(&items, PATH_BYTES_MAX, Rule::NoSlot);
         let want = replay(&items, PATH_BYTES_MAX, Rule::Slot);
         let top: Vec<&Planned<'_>> = planned.iter().rev().collect();
-        for (at, (p, s)) in top.iter().zip(&want.pass).enumerate() {
+        for (at, p) in top.iter().enumerate() {
+            let (s, left) = (want.steps[at], want.pass[at].left);
             let got = (p.grant, p.route == Route::Cut, p.left);
-            let want = (Grant::new(s.detail, s.label), s.cut, s.left);
+            let want = (Grant::new(s.detail, s.label), s.cut, left);
             assert_eq!(got, want, "{name} #{at} {}: {:?}", p.item.id, items[at]);
         }
 
-        // Down to the item the slot paid, the frame is the one without a slot.
+        // The upgrade comes last, so only the end of the frame can show a wrong refund.
+        let raised = top.iter().find_map(|p| p.raised).map(|r| r.left);
+        let end = raised.or(top.last().map(|p| p.left)).unwrap_or(want.end);
+        assert_eq!(end, want.end, "{name}: the end of the frame");
+        let sets = |p: &Planned<'_>| match p.grant.detail {
+            Detail::Full => total(&p.rough).bytes,
+            Detail::Simple => total(&p.simple).bytes,
+            Detail::Dot | _ => 0,
+        };
+        let bytes: u64 = planned.iter().map(sets).sum();
+        let labelled = planned.iter().filter(|p| p.grant.label);
+        let glyphs: usize = labelled.map(|p| p.cost.glyphs).sum();
+        let left = (
+            PATH_BYTES_MAX.checked_sub(bytes),
+            GLYPHS_MAX.checked_sub(glyphs),
+        );
+        assert_eq!(left, (Some(end.bytes), Some(end.glyphs)), "{name}");
+
+        // Down to a first item the slot paid, the frame is the one without a slot. When it raised
+        // a later one, that holds for every other item, memory included.
         let first = want.slot.filter(|s| s.1).map(|s| s.0);
+        let later = want.slot.filter(|s| !s.1).map(|s| s.0);
         let same = first.map_or(top.len(), |at| at + 1);
         for (at, (p, old)) in top.iter().zip(&no_slot.steps).enumerate().take(same) {
             let got = (p.grant, p.route == Route::Cut);
+            if later == Some(at) {
+                assert_eq!(got.0.detail, Detail::Full, "{name} #{at}");
+                assert_ne!(old.detail, Detail::Full, "{name} #{at}");
+                self.dots += usize::from(old.detail == Detail::Dot);
+                continue;
+            }
             let old = (Grant::new(old.detail, old.label), old.cut);
             assert_eq!(got, old, "{name} #{at} {}: {:?}", p.item.id, items[at]);
         }
         self.first += usize::from(first.is_some());
+        self.later += usize::from(later.is_some());
         // What shade does beneath it shows only without a memory limit.
         self.beneath_a_first_item(name, &items);
 
         let shade: u64 = planned.iter().map(granted_shade).sum();
         assert!(shade <= SHADE_SOLO_MAX + SHADE_MAX, "{name}: {shade}");
-        let bytes: u64 = planned.iter().map(granted_bytes).sum();
-        assert!(bytes <= PATH_BYTES_MAX, "{name}: {bytes} bytes");
         assert!(
             want.unpainted <= 1,
             "{name}: {} cuts refused",
             want.unpainted
         );
-        let painted = cut_items(&planned);
-        assert!((painted..=painted + 1).contains(&cuts.made()), "{name}");
+        let made = cut_items(&planned) + want.unpainted;
+        assert_eq!(cuts.made(), made, "{name}: cuts priced");
 
         // A first cut the pool paid leaves the reserve.
         let shaded = top.iter().find(|p| !p.left.solo);
-        if let Some(p) = shaded.filter(|p| p.route == Route::Cut && p.left.slot) {
+        let pool_cut = |p: &&&Planned<'_>| p.route == Route::Cut && p.raised.is_none();
+        if let Some(p) = shaded.filter(pool_cut).filter(|p| p.left.slot) {
             assert!(p.left.shade >= SHADE_CUT_MAX, "{name}: {:?}", p.left);
             self.pool_cuts += 1;
         }
@@ -481,6 +512,7 @@ fn a_frame_keeps_its_guarantees_on_the_fixtures_and_on_stacks() {
     seen.slivers(9);
     assert!(seen.reserve > 0 && seen.first > seen.reserve, "{seen:?}");
     assert!(seen.pool_cuts > 0, "{seen:?}");
+    assert!(seen.dots > 0 && seen.later > seen.dots, "{seen:?}");
 }
 
 #[test]

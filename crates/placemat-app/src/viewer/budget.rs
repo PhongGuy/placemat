@@ -581,8 +581,9 @@ impl Default for Pools {
 }
 
 impl Pools {
-    /// Full pools of glyphs, path bytes and shade, and a slot beside them that pays for the first
-    /// item granted any shade, up to `solo_max`, when the shade pool cannot.
+    /// Full pools of glyphs, path bytes and shade, and a slot beside them that pays up to
+    /// `solo_max` for one item: the first granted any shade, when the shade pool cannot, or else
+    /// one raised by [`Pools::upgrade`].
     pub fn new(glyphs_max: usize, path_bytes_max: u64, shade_max: u64, solo_max: u64) -> Self {
         Self {
             glyphs: glyphs_max,
@@ -677,6 +678,28 @@ impl Pools {
         self.spend_slot(cost.simple_shade.min(cost.full_shade));
         self.solo = false;
         self.grant_label(Detail::Full, cost.glyphs)
+    }
+
+    /// Raises an item granted `was` to Full at `cost`, with the slot paying its shade. The bytes
+    /// `was` holds count towards the new ones, and what it paid the shade pool stays paid. A label
+    /// it has is kept; another is granted only if the glyph pool still holds it. None, with nothing
+    /// changed, when the bytes do not suffice, the slot is spent or the shade is over `solo_max`.
+    pub fn upgrade(&mut self, was: Grant, cost: &Cost) -> Option<Grant> {
+        // An outline gives its bytes back; a dot holds none.
+        let held = if was.detail == Detail::Simple {
+            cost.simple
+        } else {
+            0
+        };
+        if !self.slot || cost.full_shade > self.solo_max {
+            return None;
+        }
+        self.bytes = self.bytes.saturating_add(held).checked_sub(cost.full)?;
+        self.slot = false;
+        if was.label {
+            return Some(Grant::new(Detail::Full, true));
+        }
+        Some(self.grant_label(Detail::Full, cost.glyphs))
     }
 
     /// Spends the slot on an item and charges the pool its `outline`, as if it had stepped down,
@@ -1680,6 +1703,62 @@ pub(crate) mod tests {
             left.keeps_reserve(SHADE_CUT_MAX),
             "a later cut has its own cap"
         );
+    }
+
+    #[test]
+    fn an_upgrade_refunds_the_outline_and_takes_the_slot_and_leaves_the_pool() {
+        // 100 bytes and 3 glyphs, of which an outline or a dot above took `was`.
+        let start = || Pools::new(3, 100, 50, 1000);
+        let top = Cost::new(Detail::Full, 10, 1, 0, 40, 4);
+        let mut spent = start();
+        spent.grant(&top);
+        let outline = Cost::new(Detail::Full, 95, 5, 0, 1000, 8);
+        let was = spent.grant(&outline);
+        assert_eq!(was, Grant::new(Detail::Simple, false));
+        let before = spent.left();
+        assert_eq!((before.bytes, before.shade), (85, 2));
+        let over = Cost::new(Detail::Full, 91, 5, 0, 1000, 8);
+        assert_eq!(spent.upgrade(was, &over), None, "a byte short");
+        let dear = Cost::new(Detail::Full, 90, 5, 0, 1001, 8);
+        assert_eq!(spent.upgrade(was, &dear), None, "past the slot");
+        assert_eq!(spent.left(), before, "a refusal changes nothing");
+        let fits = Cost::new(Detail::Full, 90, 5, 0, 1000, 8);
+        let full = Grant::new(Detail::Full, false);
+        assert_eq!(spent.upgrade(was, &fits), Some(full));
+        let after = Left {
+            bytes: 0,
+            slot: false,
+            ..before
+        };
+        assert_eq!(spent.left(), after);
+        let free = Cost::new(Detail::Full, 0, 0, 0, 1, 1);
+        assert_eq!(spent.upgrade(was, &free), None, "one slot");
+    }
+
+    #[test]
+    fn an_upgraded_dot_holds_no_bytes_and_gets_a_label_only_if_glyphs_are_left() {
+        for (glyphs, label) in [(3, true), (4, false)] {
+            let mut left = Pools::new(3, 100, 50, 1000);
+            let dot = Grant::new(Detail::Dot, false);
+            let cost = Cost::new(Detail::Full, 100, 5, glyphs, 900, 60);
+            assert_eq!(
+                left.upgrade(dot, &cost),
+                Some(Grant::new(Detail::Full, label))
+            );
+            assert_eq!(left.left().bytes, 0);
+            assert_eq!(left.left().glyphs, if label { 0 } else { 3 });
+        }
+        // A label it already has is not paid for twice.
+        let mut left = Pools::new(3, 100, 50, 1000);
+        let cost = Cost::new(Detail::Full, 100, 5, 3, 1001, 20);
+        let was = left.grant(&cost);
+        assert_eq!(was, Grant::new(Detail::Simple, true));
+        let cost = Cost::new(Detail::Full, 100, 5, 3, 1000, 20);
+        assert_eq!(
+            left.upgrade(was, &cost),
+            Some(Grant::new(Detail::Full, true))
+        );
+        assert_eq!((left.left().bytes, left.left().glyphs), (0, 0));
     }
 
     #[test]

@@ -746,7 +746,7 @@ fn a_box_whose_outline_does_not_fit_leaves_the_one_beneath_its_cut() {
 
 #[test]
 fn a_cut_whose_outline_takes_it_over_the_cap_is_refused() {
-    // The small box on top takes the solo limit, so the cap holds for the one beneath.
+    // The small box on top is the first one shaded, so the cap holds for the one beneath.
     let top = Shaped {
         at: (-497, -2),
         size: (4, 4),
@@ -755,10 +755,25 @@ fn a_cut_whose_outline_takes_it_over_the_cap_is_refused() {
     };
     let mut board = hachured_box(1000);
     board.insert(top.item("top")).unwrap();
-    let scene = Scene::build(&board, &MEASURE);
+    // The slot paints the refused cut while it is free, and not once a shape on top has taken it.
+    refuses_the_lowest_cut_and_ends(&board, Route::Cut);
+    let mut ring = top.item("u");
+    let mut body = Boxed::new(At::new(-485, -500), Side::new(1000, 1000));
+    body.fill = Fill::None;
+    ring.kind = Kind::Diamond(body);
+    board.insert(ring).unwrap();
+    refuses_the_lowest_cut_and_ends(&board, Route::Whole);
+}
+
+/// Asserts that only the cap refuses the cut of `board`'s lowest box, which is the one cut priced,
+/// and that the box ends on `route`.
+fn refuses_the_lowest_cut_and_ends(board: &Board, route: Route) {
+    let scene = Scene::build(board, &MEASURE);
     // The box's left edge runs down the middle of the canvas.
     let view = centred(CANVAS, 2.0, 26.0, (-495.0, 0.0));
-    let (planned, _, cuts) = fresh_plan(&scene, &board, view);
+    let (planned, _, cuts) = fresh_plan(&scene, board, view);
+    let spent = planned[1..].iter().map(granted_shade).max().unwrap();
+    assert_eq!(spent > SHADE_MAX, route == Route::Whole, "{spent} on top");
     let p = &planned[0];
     let e = board.get(p.item.id).unwrap();
     let cut = fresh_cut(&p.v.geometry.rough[0], e, p.v.origin, view);
@@ -766,11 +781,9 @@ fn a_cut_whose_outline_takes_it_over_the_cap_is_refused() {
     let outline = total(&p.rough[p.fill_sets()..]).shade;
     assert!(fill <= SHADE_CUT_MAX, "the hatching alone is under the cap");
     assert!(fill + outline > SHADE_CUT_MAX, "{fill} and {outline}");
-    assert!(
-        fill + outline < SHADE_MAX / 2,
-        "the pool is not what refuses it"
-    );
-    assert_eq!((p.route, cuts.made()), (Route::Whole, 1));
+    let pool = planned[1].left.shade.min(SHADE_MAX / 2);
+    assert!(fill + outline < pool, "the pool is not what refuses it");
+    assert_eq!((p.route, cuts.made()), (route, 1));
 }
 
 /// The editor's canvas at a fixed size, inset from its window's left and top as beside a panel
@@ -939,7 +952,8 @@ fn details(planned: &[Planned<'_>]) -> [usize; 3] {
 fn a_pool_cut_never_costs_a_stack_its_outlines() {
     let board = stacked_hachure_boxes(1000);
     let scene = Scene::build(&board, &MEASURE);
-    for (scale, want) in [(1.0, [9, 17, 74]), (2.0, [1, 31, 68])] {
+    // At scale 2 the slot hatches one box more.
+    for (scale, want) in [(1.0, [9, 17, 74]), (2.0, [2, 30, 68])] {
         let mut view = fitted(&scene);
         view.scale = scale;
         for (dx, dy) in &STEPS[..3] {
@@ -961,9 +975,11 @@ fn a_stack_zoomed_in_shows_every_box_that_is_cheap_to_cut() {
         let (planned, ..) = fresh_plan(&scene, &board, view);
         let shades: Vec<u64> = planned
             .iter()
-            .filter(|p| p.route == Route::Cut)
+            .filter(|p| p.route == Route::Cut && p.raised.is_none())
             .map(|p| p.cost.full_shade)
             .collect();
+        let raised = planned.iter().filter(|p| p.raised.is_some());
+        assert_eq!(raised.count(), 1, "x{scale}: the slot hatches one more");
         assert!(
             want.contains(&shades.len()),
             "x{scale}: {} cuts, {shades:?}",

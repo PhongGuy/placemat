@@ -109,8 +109,10 @@ pub fn start(
     cx.spawn(async move |_| Ok(opening.await?.0))
 }
 
-/// The app-wide setup the binary runs after the theme: the updater and the one quit hook.
+/// The app-wide setup the binary runs after the theme: the recovery folder, the updater and the one
+/// quit hook.
 pub fn init(cx: &mut App) {
+    crate::recovery::init(cx);
     crate::updates::init(cx);
     on_quit(cx);
 }

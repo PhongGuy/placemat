@@ -5,6 +5,8 @@ use std::io;
 use std::path::Path;
 use std::time::Duration;
 
+use placemat_core::recovery::{Found, Unread};
+
 use super::Kind;
 use crate::viewer::notice::clean;
 
@@ -49,6 +51,31 @@ pub fn offer_text(
         text.push_str(&format!(" {more} more after this one."));
     }
     text
+}
+
+/// The name to show for the board of `found`, cleaned: what its last line says, "an untitled
+/// board" when that names none, and "a board" when the line could not be read.
+pub fn copy_name(found: &Found) -> String {
+    match (found.name(), found.time()) {
+        (Some(name), _) => clean(name),
+        (None, Some(_)) => "an untitled board".to_owned(),
+        (None, None) => "a board".to_owned(),
+    }
+}
+
+/// Says that the copies `unread` could not be opened: the first in full, the rest by number.
+/// `None` when there are none.
+pub fn unread_text(unread: &[Unread]) -> Option<String> {
+    let (first, rest) = unread.split_first()?;
+    let mut text = format!(
+        "A recovery copy could not be opened: {}. It is kept at {}.",
+        reason(&first.error.to_string()),
+        clean(&first.file.to_string_lossy())
+    );
+    if !rest.is_empty() {
+        text.push_str(&format!(" {} more could not be opened.", rest.len()));
+    }
+    Some(text)
 }
 
 /// Says that the recovery folder could not be looked through, because of `e`.

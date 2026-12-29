@@ -5885,6 +5885,7 @@ dependencies = [
  "proptest",
  "resvg 0.49.0",
  "roughr",
+ "rustix",
  "semver",
  "serde",
  "serde_json",

@@ -567,7 +567,8 @@ impl BoardEditor {
         self.text.as_ref().map(|s| s.input.clone())
     }
 
-    /// Commits the session; true when none remains. A refusal keeps it with the banner set.
+    /// Commits the session; true when none remains. A refusal keeps it with the banner set. The
+    /// board takes the focus if the closed input had it.
     pub fn end_text(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(session) = self.text.as_ref() else {
             return true;
@@ -604,6 +605,11 @@ impl BoardEditor {
                 self.pin_view();
             } else {
                 self.release_pin(session.unpin);
+            }
+            // The focus would go with the input, out of reach of the board's keys. Focus that has
+            // already moved elsewhere stays there.
+            if input.focus_handle(cx).is_focused(window) {
+                window.focus(&self.focus, cx);
             }
         }
         let effect = self.tools.text_ended();

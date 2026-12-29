@@ -1,8 +1,9 @@
 # The gate on every push to master and every pull request. The Linux job runs what `make check`
 # runs locally, with a locked Cargo.lock, plus the workflow lint, the script tests, the icons
-# and the notices. macOS runs clippy only, and the pilot job drives the app through the headless
-# gpui-pilot scenarios on software Vulkan. The Windows job runs clippy and the whole workspace
-# test suite on windows-latest, so Windows-only code is compiled and tested on every change.
+# and the notices. macOS runs clippy and the tests of code that behaves differently there, and the
+# pilot job drives the app through the headless gpui-pilot scenarios on software Vulkan. The
+# Windows job runs clippy and the whole workspace test suite on windows-latest, so Windows-only
+# code is compiled and tested on every change.
 name: CI
 
 # Pull requests test the merged result, so master runs only to refresh the caches they restore: when
@@ -150,6 +151,15 @@ jobs:
         run: cargo test --locked -p placemat-core --test recovery --no-fail-fast
       - name: Recovery unit tests
         run: cargo test --locked -p placemat-core --lib recovery --no-fail-fast
+      # A save works through a search-only handle on the folder, which Linux opens another way.
+      - name: Board file tests
+        run: cargo test --locked -p placemat-core --test board --no-fail-fast
+      # cargo passes when a filter matches nothing, so the count is checked too.
+      - name: Save unit tests
+        run: |
+          set -o pipefail
+          cargo test --locked -p placemat-core --lib --no-fail-fast board::save | tee "$RUNNER_TEMP/save-unit.txt"
+          grep -qE '^test result: ok\. [1-9]' "$RUNNER_TEMP/save-unit.txt"
       # A person reads these: a quit waits at most 3 s for its last copy.
       - name: Recovery copy times
         run: cargo test --locked --release -p placemat-core --test recovery copy_times -- --ignored --nocapture

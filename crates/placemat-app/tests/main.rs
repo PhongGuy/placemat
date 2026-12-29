@@ -21,6 +21,7 @@ mod lifecycle;
 mod notice;
 mod open;
 mod paint;
+mod recovery_text;
 mod refusals;
 mod repaint;
 mod text_edit;

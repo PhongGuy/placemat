@@ -60,6 +60,22 @@ fn an_adopted_entry_is_renewed_and_the_one_before_it_goes() {
     assert!(names(dir.path()).is_empty(), "{:?}", names(dir.path()));
 }
 
+// The app checks every offer before it shows it, and nobody has seen the board by then.
+#[test]
+fn a_checked_entry_nobody_was_given_is_not_adopted() {
+    let dir = tempfile::tempdir().unwrap();
+    let copy = earlier(dir.path());
+    let offer = found(dir.path(), 1).remove(0);
+    offer.check().unwrap();
+    let keeper = Keeper::new(Some(dir.path().to_path_buf()));
+    keeper.adopt(offer);
+    keeper.clear();
+    assert_eq!(keeper.finish(None, LONG), Status::Idle);
+    assert!(label_of(&copy, "earlier"));
+    fs::write(&copy, "not a board").unwrap();
+    assert!(found(dir.path(), 1)[0].check().is_err());
+}
+
 #[test]
 fn a_newer_entry_is_never_adopted() {
     let dir = tempfile::tempdir().unwrap();

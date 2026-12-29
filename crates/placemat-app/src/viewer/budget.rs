@@ -558,6 +558,15 @@ pub fn whole(cost: &Cost, grant: &Grant) -> bool {
     grant.detail == cost.natural && grant.label == label
 }
 
+/// The bytes an item granted `was` gives back when it is raised: an outline's; a dot holds none.
+fn held(was: Grant, cost: &Cost) -> u64 {
+    if was.detail == Detail::Simple {
+        cost.simple
+    } else {
+        0
+    }
+}
+
 /// What is left of a frame's budget while it is handed out, topmost item first.
 #[non_exhaustive]
 #[derive(Clone, Debug)]
@@ -586,7 +595,7 @@ impl Default for Pools {
 impl Pools {
     /// Full pools of glyphs, path bytes and shade, and a slot beside them that pays up to
     /// `solo_max` for one item: the first granted any shade, when the shade pool cannot, or else
-    /// one raised by [`Pools::upgrade`].
+    /// one raised by [`Pools::upgrade`], refused by the pass or skipped by it.
     pub fn new(glyphs_max: usize, path_bytes_max: u64, shade_max: u64, solo_max: u64) -> Self {
         Self {
             glyphs: glyphs_max,
@@ -688,21 +697,23 @@ impl Pools {
     /// it has is kept; another is granted only if the glyph pool still holds it. None, with nothing
     /// changed, when the bytes do not suffice, the slot is spent or the shade is over `solo_max`.
     pub fn upgrade(&mut self, was: Grant, cost: &Cost) -> Option<Grant> {
-        // An outline gives its bytes back; a dot holds none.
-        let held = if was.detail == Detail::Simple {
-            cost.simple
-        } else {
-            0
-        };
-        if !self.slot || cost.full_shade > self.solo_max {
+        if !self.slot_holds(was, cost) {
             return None;
         }
-        self.bytes = self.bytes.saturating_add(held).checked_sub(cost.full)?;
+        self.bytes = self.bytes.saturating_add(held(was, cost)) - cost.full;
         self.slot = false;
         if was.label {
             return Some(Grant::new(Detail::Full, true));
         }
         Some(self.grant_label(Detail::Full, cost.glyphs))
+    }
+
+    /// Whether the slot is free and holds `cost`'s Full charges for an item granted `was`, whose
+    /// bytes count towards the new ones, as in [`Pools::upgrade`]. Changes nothing.
+    pub fn slot_holds(&self, was: Grant, cost: &Cost) -> bool {
+        self.slot
+            && cost.full_shade <= self.solo_max
+            && cost.full <= self.bytes.saturating_add(held(was, cost))
     }
 
     /// Spends the slot on an item and charges the pool its `outline`, as if it had stepped down,

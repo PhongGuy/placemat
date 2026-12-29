@@ -3,7 +3,7 @@
 use placemat_core::board::{Boxed, Dash, Fill, Kind};
 
 use super::hatch_cut::{CANVAS, Shaped, at_notch, centred, on_every_core, painted};
-use super::replay::{Checked, Seen, TALL, with};
+use super::replay::{Asked, Checked, Seen, TALL, with};
 use super::*;
 
 pub(super) const CROSS: Option<FillStyle> = Some(FillStyle::CrossHatch);
@@ -379,12 +379,235 @@ fn a_box_whose_outline_the_pool_cannot_hold_is_hatched_from_the_slot() {
     );
 }
 
+/// The top left corner of `cross_box` mid canvas: far enough in, its outline alone charges more
+/// than the pool.
+fn corner(scale: f64, zoom: f64) -> View {
+    centred(CANVAS, scale, zoom, (-2000.0, -2000.0))
+}
+
+/// A small outline over that corner: it takes the first item's allowance.
+fn mark() -> BoardItem {
+    boxed("t", (-2004, -2004), (8, 8), None, 10)
+}
+
+/// Checks `board` in `view` and returns the frame.
+fn checked(name: &str, board: &Board, view: View) -> Checked {
+    Seen::default().check(name, &Scene::build(board, &MEASURE), board, view)
+}
+
+#[test]
+fn a_box_at_its_rim_keeps_its_outline_when_the_slot_is_taken() {
+    let view = corner(2.0, 3.0);
+    // By the first item, a box like it.
+    let twin = boxed("d", (-2000, -2000), (4000, 4000), CROSS, 10);
+    let frame = checked("twins", &with(cross_box(), [twin]), view);
+    assert_eq!((frame.slot, frame.want.late), (Some((0, true)), None));
+    assert_eq!(detail_of(&frame, "c"), Detail::Simple);
+    // By a box beneath it, whose fill the pass looked at and refused.
+    let low = boxed("b", (-4000, -4000), (4000, 4000), CROSS, 10);
+    let board = with(cross_box(), [mark(), low]);
+    let frame = checked("a lower one", &board, view);
+    let at = frame.at("b").unwrap();
+    assert_eq!((frame.slot, frame.want.late), (Some((at, false)), None));
+    assert_eq!(detail_of(&frame, "c"), Detail::Simple);
+}
+
+#[test]
+fn a_box_at_its_rim_keeps_its_outline_past_the_look_limit() {
+    let view = corner(2.0, 8.0);
+    for (count, want) in [(12, Detail::Full), (13, Detail::Simple)] {
+        // The corner of each shows a unit or so at the far end of the canvas.
+        let place = |i| boxed(&format!("t{i:02}"), (-1921, -1953), (4000, 4000), CROSS, 10);
+        let frame = checked("limit", &with(cross_box(), (0..count).map(place)), view);
+        let left = frame.want.pass.last().unwrap().left;
+        assert!(left.slot, "under {count}");
+        assert_eq!(left.looked >= FILL_SUBPATHS_MAX, want == Detail::Simple);
+        assert_eq!(detail_of(&frame, "c"), want, "under {count}");
+    }
+}
+
+/// `count` dotted outlines beneath the box: much memory for little shade.
+fn dotted(count: usize) -> impl Iterator<Item = BoardItem> {
+    (0..count).map(|i| {
+        let mut e = boxed(&format!("a{i:03}"), (-1990, -1990), (40, 40), None, 5);
+        e.stroke.dash = Dash::Dotted;
+        e
+    })
+}
+
+/// The most of `dotted` beneath the box that leave its cut the memory it needs.
+const ROOM: usize = 257;
+
+#[test]
+fn a_box_at_its_rim_keeps_its_outline_when_memory_is_short() {
+    let view = corner(2.0, 3.0);
+    for (count, want) in [(ROOM, Detail::Full), (ROOM + 1, Detail::Simple)] {
+        let board = with(with(cross_box(), dotted(count)), [mark()]);
+        let frame = checked("memory", &board, view);
+        assert_eq!(frame.want.late, frame.at("c"), "looked at over {count}");
+        assert_eq!(detail_of(&frame, "c"), want, "over {count}");
+        let full = frame.grants.iter().filter(|g| g.detail == Detail::Full);
+        let hatched = usize::from(want == Detail::Full);
+        assert_eq!(full.count(), count + 1 + hatched);
+    }
+}
+
+/// The upper of two boxes needs more memory than is left. The lower would fit, and is not tried.
+#[test]
+fn no_second_box_is_looked_at_when_the_first_cannot_be_paid_for() {
+    let view = corner(2.0, 3.0);
+    let upper = boxed("d", (-2000, -2000), (4000, 4000), CROSS, 10);
+    let lower = background(FillStyle::Hachure, Dash::Solid, 10);
+    let lower = with(with(lower, dotted(ROOM + 1)), [mark()]);
+    let frame = checked("the lower alone", &lower, view);
+    assert_eq!(detail_of(&frame, "c"), Detail::Full);
+    let frame = checked("both", &with(lower, [upper]), view);
+    assert_eq!((frame.slot, frame.want.late), (None, frame.at("d")));
+    for id in ["c", "d"] {
+        assert_eq!(detail_of(&frame, id), Detail::Simple, "{id}");
+    }
+}
+
+/// The pass refuses the upper box's cut, and the dotted shapes leave no memory to raise it. That
+/// ended cutting, so the lower box's cut is not priced either, though it would fit.
+#[test]
+fn no_box_is_cut_late_once_the_pass_has_refused_a_cut() {
+    let view = corner(2.0, 3.0);
+    // No edge of the upper box shows, so the pass looks at its fill.
+    let upper = boxed("d", (-4000, -4000), (4000, 4000), CROSS, 10);
+    let above = dotted(ROOM + 1).enumerate().map(|(i, mut e)| {
+        e.id = placemat_core::board::ElementId::new(&format!("s{i:03}")).unwrap();
+        e
+    });
+    let lower = background(FillStyle::Hachure, Dash::Solid, 10);
+    let lower = with(with(lower, above), [mark()]);
+    let frame = checked("the lower alone", &lower, view);
+    assert_eq!(detail_of(&frame, "c"), Detail::Full);
+    let frame = checked("both", &with(lower, [upper]), view);
+    let at = frame.at("c").unwrap();
+    assert_eq!((frame.slot, frame.want.late), (None, Some(at)));
+    assert!(!frame.want.pass[at].left.cutting);
+    // What it holds counts too, so its cut is within the memory and the slot.
+    let (cut, held) = (frame.items[at].cut.unwrap(), frame.want.steps[at].paid.0);
+    assert!(cut.0 <= frame.want.end.bytes + held && cut.1 <= SHADE_SOLO_MAX);
+    assert_ne!(detail_of(&frame, "c"), Detail::Full);
+}
+
+/// Whether hatching `item` whole charges more than is cheap, and still no more than the slot.
+fn is_dear(item: &Asked) -> bool {
+    item.whole.1 > SHADE_WHOLE_MAX && item.whole.1 <= SHADE_SOLO_MAX
+}
+
+/// On a 5K display a box inside the canvas can charge that much. There is nothing to cut off it,
+/// so the slot pays it whole.
+#[test]
+fn a_late_look_hatches_a_dear_box_inside_the_canvas_whole() {
+    let mut e = boxed("c", (-750, -750), (1500, 1500), CROSS, 5);
+    e.stroke.dash = Dash::Dotted;
+    let board = with(Board::new(), [e]);
+    let view = at_notch(&Scene::build(&board, &MEASURE), (2560.0, 1406.0), 2.0, 0);
+    // Four dotted frames about it leave the pool less than its outline.
+    let frames = (0..4).map(|i| {
+        let mut e = boxed(&format!("t{i}"), (-750, -750), (1500, 1500), None, 5);
+        e.stroke.dash = Dash::Dotted;
+        e
+    });
+    let frame = checked("inside", &with(board, frames), view);
+    let at = frame.at("c").unwrap();
+    let item = &frame.items[at];
+    assert!(is_dear(item) && item.cut.is_none(), "{item:?}");
+    assert_eq!((frame.slot, frame.want.late), (Some((at, false)), Some(at)));
+    assert_eq!(detail_of(&frame, "c"), Detail::Full);
+}
+
+/// Reaching off the canvas, an item that charges that much is cut although the slot could pay it
+/// whole.
+#[test]
+fn a_late_look_cuts_what_the_slot_could_pay_whole() {
+    let mut e = boxed("c", (-4000, -4000), (8000, 8000), HACHURE, 40);
+    e.stroke.dash = Dash::Dotted;
+    let board = with(Board::new(), [shaped(e, SHAPES[1])]);
+    let view = at_notch(&Scene::build(&board, &MEASURE), CANVAS, 2.0, 10);
+    let small = boxed("t", (-4, -4), (8, 8), None, 10);
+    let frame = checked("reaching off", &with(board, [small]), view);
+    let at = frame.at("c").unwrap();
+    assert!(is_dear(&frame.items[at]), "{:?}", frame.items[at]);
+    assert_eq!((frame.slot, frame.want.late), (Some((at, false)), Some(at)));
+    assert!(frame.want.steps[at].cut);
+}
+
+#[test]
+fn a_dashed_box_is_hatched_at_its_rim_while_its_outline_fits_the_slot() {
+    let board = with(
+        background(FillStyle::CrossHatch, Dash::Dashed, 10),
+        [mark()],
+    );
+    for (scale, want) in [(1.0, Detail::Full), (2.0, Detail::Dot)] {
+        let frame = checked("dashed", &board, corner(scale, 3.0));
+        let at = frame.at("c").unwrap();
+        let fits = frame.items[at].rest.1 <= SHADE_SOLO_MAX;
+        assert_eq!(fits, want == Detail::Full);
+        assert_eq!(frame.want.late, fits.then_some(at));
+        assert_eq!(frame.no_slot.steps[at].detail, Detail::Dot);
+        assert_eq!(frame.grants[at].detail, want, "x{scale}");
+    }
+}
+
+#[test]
+fn an_ellipse_whose_outline_is_past_the_slot_stays_as_it_was() {
+    for (half, zoom, want) in [(2000, 2.0, Detail::Full), (10_000, 3.0, Detail::Dot)] {
+        let round = boxed("c", (-half, -half), (2 * half, 2 * half), CROSS, 10);
+        // Where the outline runs at 45 degrees.
+        let at = -f64::from(half) * std::f64::consts::FRAC_1_SQRT_2;
+        let on = at as i32 - 4;
+        let small = boxed("t", (on, on), (8, 8), None, 10);
+        let board = with(Board::new(), [shaped(round, SHAPES[1]), small]);
+        let frame = checked("ellipse", &board, centred(CANVAS, 2.0, zoom, (at, at)));
+        let at = frame.at("c").unwrap();
+        let past = frame.items[at].rest.1 > SHADE_SOLO_MAX;
+        assert_eq!(past, want == Detail::Dot, "{:?}", frame.items[at]);
+        assert_eq!(frame.want.late, (!past).then_some(at));
+        assert_eq!(frame.grants[at].detail, want);
+        assert_ne!(frame.no_slot.steps[at].detail, Detail::Full);
+    }
+}
+
+/// A fill that will not build costs its look and leaves the outline, and no later frame tries it.
+#[test]
+fn a_late_look_at_a_fill_that_fails_leaves_the_outline() {
+    let board = with(cross_box(), [mark()]);
+    let scene = Scene::outline(&board, &MEASURE);
+    let (mut prices, mut fills) = (PriceCache::default(), FillStore::default());
+    for v in scene.visible(scene.bounds().unwrap()) {
+        v.fill.iter().for_each(|key| fills.doom(*key));
+    }
+    for tried in [true, false] {
+        let mut cuts = CutStore::default();
+        let planned = super::super::plan(
+            &scene,
+            &board,
+            corner(2.0, 8.0),
+            None,
+            &BTreeSet::new(),
+            &mut prices,
+            &mut fills,
+            &mut cuts,
+        );
+        let p = &planned[0];
+        assert_eq!((p.item.id.as_str(), p.grant.detail), ("c", Detail::Simple));
+        assert!(p.raised.is_none() && cuts.made() == 0);
+        let looked = p.late.map(|left| (left.looked, left.slot));
+        assert_eq!(looked, tried.then_some((FAILED_SUBPATHS, true)));
+    }
+}
+
 /// A raised box paints its cut as it does with nothing on top, whether the scene holds its fill or
-/// the planner built it.
+/// the planner built it, and whether the pass looked at it or skipped it at its rim.
 #[test]
 fn a_raised_box_paints_the_curves_it_paints_alone() {
     let (alone, top) = (cross_box(), boxed("t", (-100, -100), (200, 200), None, 10));
-    let under = with(alone.clone(), [top]);
+    let rim = boxed("t2", (-2004, -2004), (8, 8), None, 10);
+    let under = with(alone.clone(), [top, rim]);
     let of = Scene::build(&alone, &MEASURE);
     let paint = |scene: &Scene, board: &Board, view: View| {
         let (mut prices, mut cuts) = (PriceCache::default(), CutStore::default());
@@ -405,8 +628,12 @@ fn a_raised_box_paints_the_curves_it_paints_alone() {
         let curves = painted(p, board, view, &prices, &mut held, &mut cuts);
         (p.raised.is_some(), p.route, curves)
     };
-    for (notch, route) in [(0, Route::Whole), (15, Route::Cut)] {
-        let view = at_notch(&of, CANVAS, 2.0, notch);
+    let notch = |n| at_notch(&of, CANVAS, 2.0, n);
+    for (at, view, route) in [
+        ("fit", notch(0), Route::Whole),
+        ("notch 15", notch(15), Route::Cut),
+        ("the corner", corner(2.0, 8.0), Route::Cut),
+    ] {
         let (raised, on, want) = paint(&of, &alone, view);
         assert_eq!((raised, on), (false, route));
         for scene in [
@@ -414,8 +641,8 @@ fn a_raised_box_paints_the_curves_it_paints_alone() {
             Scene::outline(&under, &MEASURE),
         ] {
             let (raised, on, got) = paint(&scene, &under, view);
-            assert_eq!((raised, on), (true, route), "notch {notch}");
-            assert!(got == want, "notch {notch}: other curves");
+            assert_eq!((raised, on), (true, route), "{at}");
+            assert!(got == want, "{at}: other curves");
         }
     }
 }

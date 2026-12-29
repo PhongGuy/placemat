@@ -270,6 +270,7 @@ fn every_timed_frame_has_its_own_name_and_a_board_that_reopens() {
         let again = load(write(&f.board).unwrap().as_bytes()).unwrap();
         assert_eq!(again.board, f.board, "{}", f.name);
         assert!(f.canvas >= 766 && f.notches > 0, "{}", f.name);
+        assert!(!(f.far && f.rim), "{} goes one way", f.name);
         assert!(
             !f.far || f.board.len() > 1,
             "{} is reached by its mark",

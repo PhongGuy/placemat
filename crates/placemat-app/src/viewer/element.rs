@@ -499,8 +499,8 @@ enum Source {
 struct ItemPrices {
     /// The fill lines looked at that the scene left out.
     lines: Option<Arc<OpSet>>,
-    /// One price per set of `lines`, then per rough set, in paint order; empty when the item
-    /// cannot paint at Full this frame, a skipped fill included.
+    /// One price per set of `lines`, then per rough set, in paint order; empty when the pass
+    /// cannot paint the item at Full, a skipped fill included.
     rough: Vec<Priced>,
     /// One price per outline set in list order, empty for a dot.
     outline: Vec<Priced>,
@@ -524,7 +524,7 @@ struct Planned<'a> {
     /// The fill lines looked at that the scene left out.
     lines: Option<Arc<OpSet>>,
     /// `lines`, then each of `v.geometry.rough`'s sets, priced; empty when the item cannot paint
-    /// at Full this frame, a skipped fill included.
+    /// at Full this frame, or its fill was skipped and `second_chance` did not look at it.
     rough: Vec<Priced>,
     /// Each of `v.geometry.outline`'s Stroke and Ink sets priced in outline order, empty when
     /// the item paints as a dot.
@@ -537,6 +537,9 @@ struct Planned<'a> {
     /// What it was before the slot raised it; None for every item but that one.
     #[cfg(test)]
     raised: Option<Raised>,
+    /// The pools once its fill was looked at after the pass; None for every item but that one.
+    #[cfg(test)]
+    late: Option<Left>,
 }
 
 /// An item the slot raised after the pass, as the pass left it.
@@ -735,10 +738,10 @@ struct TagColours {
 }
 
 /// Culls the scene through the camera, then prices each visible element and grants it what is
-/// left of the frame budget, topmost first, then raises one refused item with what nobody took;
-/// returns them in paint order. `drag` is a move preview: the offset in world units and the
-/// selection it shifts. `hidden` are elements left out, as the original of a resize or a following
-/// arrow, whose drafts paint in their place.
+/// left of the frame budget, topmost first, then raises one item with what nobody took: one whose
+/// fill was refused, or else one whose fill was skipped. Returns them in paint order. `drag` is a
+/// move preview: the offset in world units and the selection it shifts. `hidden` are elements left
+/// out, as the original of a resize or a following arrow, whose drafts paint in their place.
 /// Each set is priced through `prices`, which walks it only the first time it is seen at this
 /// zoom. Fill lines the scene left out come from `fills`, built there when first looked at. `cuts`
 /// is left holding the fills this frame cut to the canvas.
@@ -768,8 +771,8 @@ fn plan<'a>(
     // One table serves every item's culled sets; its buffers survive from frame to frame.
     let mut culls = prices.take_culls();
     let shown: Vec<_> = culled.filter(|(v, _)| !hidden.contains(v.id)).collect();
-    // Granting as it prices tells each item what the ones above it left, so a fill that could
-    // not be granted anyway is never walked.
+    // Granting as it prices tells each item what the ones above it left, so the pass never walks
+    // a fill it could not grant anyway.
     let mut pools = Pools::default();
     let mut seen: Vec<Planned<'a>> = shown
         .into_iter()
@@ -823,6 +826,8 @@ fn plan<'a>(
                 left: pools.left(),
                 #[cfg(test)]
                 raised: None,
+                #[cfg(test)]
+                late: None,
             };
             let offered = planned.offered();
             planned.grant = match source {
@@ -837,6 +842,9 @@ fn plan<'a>(
         })
         .collect();
     upgrade(&mut seen, &mut pools);
+    second_chance(
+        &mut seen, board, view, prices, fills, cuts, &mut culls, &mut pools,
+    );
     seen.reverse();
     prices.hold_culls(culls);
     fills.trim();
@@ -847,7 +855,8 @@ fn plan<'a>(
 /// Raises the topmost item of `seen`, topmost first, that lost its fill lines and fits what `pools`
 /// has left with the slot paying its shade; at most one. It runs once every item has its grant, so
 /// it takes no memory from the items beneath. An item whose whole charge is at most
-/// [`SHADE_CUT_MAX`] leaves the slot alone. Uses only prices the pass already has.
+/// [`SHADE_CUT_MAX`] leaves the slot alone. Uses only prices the pass already has; a skipped fill
+/// has none and is left to `second_chance`.
 fn upgrade(seen: &mut [Planned<'_>], pools: &mut Pools) {
     for p in seen {
         let lines = p.fill_sets();
@@ -884,6 +893,105 @@ fn upgrade(seen: &mut [Planned<'_>], pools: &mut Pools) {
         }
         (p.route, p.cost, p.grant) = (route, cost, grant);
         return;
+    }
+}
+
+/// Looks at one fill the pass skipped, that of the topmost item in `seen` whose outline charges
+/// over [`SHADE_CUT_MAX`] and fits the free slot and the bytes left, and raises the item if they
+/// can pay for its hatching. No second one is tried, and no other item's grant changes.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one call site threading the frame's state"
+)]
+fn second_chance(
+    seen: &mut [Planned<'_>],
+    board: &Board,
+    view: View,
+    prices: &mut PriceCache,
+    fills: &mut FillStore,
+    cuts: &mut CutStore,
+    culls: &mut Culls,
+    pools: &mut Pools,
+) {
+    if !pools.may_look() {
+        return;
+    }
+    // A skipped item's Full cost is its outline's, the least its hatching could charge.
+    let candidate = |p: &&mut Planned<'_>| {
+        let FillLook::Skipped { at_least } = p.fill else {
+            return false;
+        };
+        p.cost.natural == Detail::Full
+            && at_least.shade > SHADE_CUT_MAX
+            && pools.slot_holds(p.grant, &p.cost)
+    };
+    let Some(p) = seen.iter_mut().find(candidate) else {
+        return;
+    };
+    // Looked at as `price_sets` does: built if the scene left it out, and always counted.
+    if let Some(key) = &p.v.fill {
+        p.lines = fills.look(key);
+        if p.lines.is_none() {
+            pools.look(FAILED_SUBPATHS);
+            #[cfg(test)]
+            {
+                p.late = Some(pools.left());
+            }
+            return;
+        }
+    }
+    let lines = fill_lines(p.v.geometry, p.lines.as_deref());
+    let subpaths = u64::from(prices.fill_subpaths(p.v.rank, || subpaths_of(lines)));
+    pools.look(subpaths);
+    p.fill = FillLook::Looked { subpaths };
+    // The pass dropped the rough sets' prices with the skipped fill, but the cache holds them.
+    let id = p.v.id;
+    let lookup = || board.get(id);
+    let inside = within(item_reach(&p.v, view), clip_of(view));
+    let mut priced =
+        |list, sets| cached_list(prices, (list, sets), &p.v, lookup, view, inside, culls);
+    p.rough = priced(List::Fill, lines);
+    p.rough.append(&mut priced(
+        List::Rough,
+        list_sets(p.v.geometry, List::Rough),
+    ));
+    let whole = total(&p.rough);
+    (p.cost.full, p.cost.full_shade) = (whole.bytes, whole.shade);
+    // The forms in `upgrade`'s order, but the cut is priced only once the cheap whole fails.
+    let mut raised = None;
+    if whole.shade <= SHADE_WHOLE_MAX {
+        raised = pools.upgrade(p.grant, &p.cost);
+    }
+    if raised.is_none()
+        && !inside
+        && pools.may_cut()
+        && let Some(cut) = cut_prices(&p.v, lines, lookup, view, cuts)
+    {
+        let form = joined(&cut, &p.rough[lines.len()..]);
+        let mut cost = p.cost;
+        (cost.full, cost.full_shade) = (form.bytes, form.shade);
+        raised = pools.upgrade(p.grant, &cost);
+        if raised.is_some() {
+            p.rough.splice(..lines.len(), cut);
+            (p.route, p.cost) = (Route::Cut, cost);
+        } else {
+            pools.end_cuts();
+        }
+    }
+    if let Some(grant) = raised.or_else(|| pools.upgrade(p.grant, &p.cost)) {
+        #[cfg(test)]
+        {
+            p.raised = Some(Raised {
+                was: p.grant,
+                whole,
+                left: pools.left(),
+            });
+        }
+        p.grant = grant;
+    }
+    #[cfg(test)]
+    {
+        p.late = Some(pools.left());
     }
 }
 
@@ -993,9 +1101,34 @@ fn route<'b>(
     if cheap || priced.inside || !pools.may_cut() {
         return (Route::Whole, Source::Pool);
     }
-    let Some(e) = lookup() else {
+    let Some(cut) = cut_prices(v, lines, lookup, view, cuts) else {
         return (Route::Whole, Source::Pool);
     };
+    let cost = joined(&cut, &priced.rough[lines.len()..]);
+    if !pools.fits_cut(cost.bytes, cost.shade) {
+        pools.end_cuts();
+        priced.refused_cut = cut;
+        return (Route::Whole, Source::Pool);
+    }
+    priced.rough.splice(..lines.len(), cut);
+    let source = if pools.keeps_reserve(cost.shade) {
+        Source::Pool
+    } else {
+        Source::Slot
+    };
+    (Route::Cut, source)
+}
+
+/// The prices of `lines`, `v`'s fill, cut to the canvas, one per set, with the cuts left in `cuts`;
+/// None for an element gone from the board.
+fn cut_prices<'b>(
+    v: &Visible<'_>,
+    lines: &[OpSet],
+    lookup: impl Fn() -> Option<&'b BoardItem>,
+    view: View,
+    cuts: &mut CutStore,
+) -> Option<Vec<Priced>> {
+    let e = lookup()?;
     let (x, y) = view.camera.to_screen(v.origin);
     let anchor = (x * view.scale, y * view.scale);
     let clip = clip_of(view);
@@ -1012,28 +1145,14 @@ fn route<'b>(
         };
         lines.iter().map(cut).collect()
     };
-    let cut: Vec<Priced> = cuts
-        .prices(v.rank, anchor, make)
-        .map(|c| Priced {
-            bytes: c.bytes,
-            shade: c.shade,
-            culled: Culled::WHOLE,
-            dash: [0.0; 2],
-        })
-        .collect();
-    let cost = joined(&cut, &priced.rough[lines.len()..]);
-    if !pools.fits_cut(cost.bytes, cost.shade) {
-        pools.end_cuts();
-        priced.refused_cut = cut;
-        return (Route::Whole, Source::Pool);
-    }
-    priced.rough.splice(..lines.len(), cut);
-    let source = if pools.keeps_reserve(cost.shade) {
-        Source::Pool
-    } else {
-        Source::Slot
-    };
-    (Route::Cut, source)
+    let prices = cuts.prices(v.rank, anchor, make);
+    let priced = prices.map(|c| Priced {
+        bytes: c.bytes,
+        shade: c.shade,
+        culled: Culled::WHOLE,
+        dash: [0.0; 2],
+    });
+    Some(priced.collect())
 }
 
 /// Prices `sets`, `v`'s sets of `list`, in list order through `prices`. A miss walks every set
@@ -2256,6 +2375,7 @@ mod tests {
     mod done;
     mod frames;
     mod hatch_cut;
+    mod pan;
     mod replay;
     mod slot;
 

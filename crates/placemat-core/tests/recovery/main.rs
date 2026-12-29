@@ -12,6 +12,7 @@ mod finish;
 mod folder;
 mod kill;
 mod leftovers;
+mod replace;
 mod restore;
 mod scan;
 mod times;

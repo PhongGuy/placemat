@@ -78,6 +78,16 @@ impl Keeper {
         self.let_go(self.jobs().as_ref());
     }
 
+    /// Withdraws the copies asked for so far, forgets a failure, and copies `board`, which came from
+    /// `origin`, over the current entry, made if there is none. Removes nothing; a failure leaves
+    /// the entry as it was.
+    pub fn replace(&self, board: Board, origin: Origin) {
+        // One lock for both, or a copy asked for in between could land last.
+        let mut jobs = self.jobs();
+        self.withdraw();
+        self.ask(&mut jobs, board, origin);
+    }
+
     /// [`clear`](Self::clear), then `found` is the current entry. It stays as it is until the next
     /// copy is complete. Only an entry whose board [`Found::restore`] has given back is taken over:
     /// any other is let go of untouched and can be found again, since the next clear would remove
@@ -91,8 +101,9 @@ impl Keeper {
     }
 
     /// Does everything asked for so far, then copies `last` if given, then tries the removals that
-    /// failed again. Waits at most `wait` and returns how copying went, [`Status::Working`] when
-    /// that was not enough; the work then goes on.
+    /// failed again, which removes nothing after a failed copy, as in [`retry`](Self::retry). Waits
+    /// at most `wait` and returns how copying went, [`Status::Working`] when that was not enough;
+    /// the work then goes on.
     pub fn finish(&self, last: Option<(Board, Origin)>, wait: Duration) -> Status {
         let (sender, answer) = mpsc::sync_channel(1);
         {
@@ -113,6 +124,8 @@ impl Keeper {
     }
 
     /// Tries again to remove the copies let go of that are still there, never the current one.
+    /// Removes nothing after a wanted copy that failed, until one succeeds or
+    /// [`clear`](Self::clear): what waits may be the only trace of the board that was not copied.
     pub fn retry(&self) {
         Self::tell(self.jobs().as_ref(), Job::Retry);
     }
@@ -155,12 +168,16 @@ impl Keeper {
 
     /// Withdraws the copies asked for so far, forgets a failure and has the entry removed.
     fn let_go(&self, jobs: Option<&Sender<Job>>) {
-        {
-            let mut state = self.shared.state();
-            state.turn += 1;
-            state.failure = None;
-        }
+        self.withdraw();
         Self::tell(jobs, Job::Clear);
+    }
+
+    /// Withdraws the copies asked for so far and forgets a failure. For a caller that holds the
+    /// jobs.
+    fn withdraw(&self) {
+        let mut state = self.shared.state();
+        state.turn += 1;
+        state.failure = None;
     }
 
     /// Hands `job` to the thread if there is one: without it no copy was ever made.
@@ -183,6 +200,7 @@ impl Keeper {
                     current: None,
                     adopted: None,
                     waiting: Vec::new(),
+                    owed: false,
                 };
                 std::thread::Builder::new()
                     .name("recovery".to_owned())
@@ -282,6 +300,9 @@ struct Worker {
     adopted: Option<Held>,
     /// The entries let go of and not yet removed, oldest first. Nothing else is ever removed.
     waiting: Vec<Held>,
+    /// Whether the last wanted copy failed, so that a waiting entry may be all there is of its
+    /// board. No retry removes anything then.
+    owed: bool,
 }
 
 impl Worker {
@@ -292,14 +313,21 @@ impl Worker {
                 Job::Copy(work) => {
                     let (shared, turn) = (Arc::clone(&self.shared), work.turn);
                     let result = guarded(|| self.copy(*work, || shared.wants(turn)));
+                    // A withdrawn copy says nothing about the board that is shown now.
+                    if shared.wants(turn) {
+                        self.owed = result.is_err();
+                    }
                     shared.ended(turn, result);
                 }
                 Job::Clear => {
+                    // The board is saved or given up, so nothing is owed to it any more.
+                    self.owed = false;
                     self.waiting.extend(self.adopted.take());
                     self.waiting.extend(self.current.take());
                     self.remove_waiting();
                 }
                 Job::Adopt(found) => self.adopt(*found),
+                Job::Retry if self.owed => {}
                 Job::Retry => self.remove_waiting(),
                 Job::Answer(sender) => {
                     // Nobody waits any more once the time is up.
@@ -449,6 +477,7 @@ mod tests {
             current: None,
             adopted: None,
             waiting: Vec::new(),
+            owed: false,
         }
     }
 
@@ -587,6 +616,31 @@ mod tests {
         assert!(keeper.shared.wants(turn), "withdrawn too early");
         keeper.clear();
         assert!(!keeper.shared.wants(turn), "still wanted");
+    }
+
+    // Here the test is the thread. A clear among the jobs would remove the entry before the new
+    // board is in it.
+    #[test]
+    fn replace_asks_for_one_copy_and_only_that_one_is_wanted() {
+        let keeper = Keeper::new(None);
+        let (sender, jobs) = mpsc::channel();
+        *keeper.jobs() = Some(sender);
+        keeper.shared.state().failure = Some("before".to_owned());
+        let Work { board, origin, .. } = work("running");
+        assert!(keeper.copy(board, origin));
+        let Work { board, origin, .. } = work("new");
+        keeper.replace(board, origin);
+        let asked: Vec<Job> = jobs.try_iter().collect();
+        let [Job::Copy(running), Job::Copy(new)] = &asked[..] else {
+            panic!("not two copies alone: {} jobs", asked.len())
+        };
+        assert_eq!(new.origin.name.as_deref(), Some("new"));
+        assert!(!keeper.shared.wants(running.turn), "not withdrawn");
+        assert!(keeper.shared.wants(new.turn), "withdrawn too");
+        // The withdrawn copy ends last here, and is not heard any more.
+        keeper.shared.ended(new.turn, Ok(()));
+        keeper.shared.ended(running.turn, Err("late".to_owned()));
+        assert_eq!(keeper.status(), Status::Idle);
     }
 
     // Without its lock the only copy would be offered, and could be discarded, in another window.

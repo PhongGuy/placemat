@@ -92,6 +92,8 @@ enum Then {
     Nothing,
     New,
     Land(Box<OpenedBoard>),
+    /// Show a board read from its recovery copy, whose offer waits until then.
+    Restore(Box<recovery::Restoring>),
     Close,
     Quit,
     Restart,
@@ -325,7 +327,7 @@ impl MainView {
 
     /// Shows `opened` in place of the shown board, with its file and notes; clears the error,
     /// the last save's failure and warning and the export note, which belonged to the board it
-    /// replaces.
+    /// replaces. One that no file holds shows as unsaved, and no undo makes it clean.
     fn show(
         &mut self,
         opened: OpenedBoard,
@@ -347,6 +349,7 @@ impl MainView {
             Access::ReadOnly { found } => Some(readonly_text(found).into()),
             Access::ReadWrite | _ => None,
         };
+        let unsaved = opened.unsaved;
         let editor = cx.new(|cx| BoardEditor::new(opened, measure, cx));
         // The shown board takes the keys at once, unless a prompt that is up holds them.
         if self.pending.is_none() {
@@ -354,6 +357,9 @@ impl MainView {
         }
         self._board_changes = Some(cx.observe(&editor, |_, _, cx| cx.notify()));
         self.board = Some(editor);
+        if unsaved {
+            self.mark_diverged(cx);
+        }
         self.error = None;
     }
 
@@ -412,6 +418,7 @@ impl MainView {
                 self.show(*opened, measure(cx), window, cx);
                 cx.notify();
             }
+            Then::Restore(restoring) => self.land_restored(*restoring, window, cx),
             Then::Close => window.remove_window(),
             // Quitting skips every window's close check, so it only ever runs past the guard.
             Then::Quit => updates::quit_app(cx),

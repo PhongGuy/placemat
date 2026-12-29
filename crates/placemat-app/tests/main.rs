@@ -25,6 +25,7 @@ mod recovery_banners;
 mod recovery_discard;
 mod recovery_later;
 mod recovery_look;
+mod recovery_restore;
 mod recovery_text;
 mod recovery_util;
 mod refusals;

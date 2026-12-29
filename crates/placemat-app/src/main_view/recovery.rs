@@ -1,6 +1,7 @@
 //! The recovery copies in the window: the look for them at the start, the rows that offer them or
-//! say which could not be opened or removed, and what Discard and Later do.
+//! say which could not be opened or removed, and what Restore, Discard and Later do.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
@@ -10,13 +11,15 @@ use gpui_kit::{
     AnyElement, Context, Hsla, IntoElement as _, ParentElement as _, PromptLevel, Role,
     SharedString, Styled as _, Task, TestSupportExt as _, Window, div,
 };
+use placemat_core::board::OpenError;
 
-use super::{MainView, Pending, banner};
+use super::{MainView, Pending, Then, banner, measure};
 use crate::recovery::{
-    DISCARD_ANSWERS, Kind, Look, Offers, Recovery, StuckNotes, copy_name, discard_question, look,
-    offer_text,
+    DISCARD_ANSWERS, Kind, Look, Offers, Recovery, StuckNotes, copy_name, discard_question,
+    gone_text, is_gone, kind_of, look, offer_text, read_failed_text,
 };
 use crate::ui::banner_button;
+use crate::viewer::open::OpenedBoard;
 
 /// How long after a look that could not open everything the second one starts. Another window that
 /// is just starting or closing may hold an entry for a moment.
@@ -80,7 +83,95 @@ impl Copies {
     }
 }
 
+/// A board read from its recovery copy, on its way through the guard. It only names the copy: the
+/// guard drops this on Cancel, and the offer must keep its lock then.
+pub(super) struct Restoring {
+    opened: OpenedBoard,
+    /// The path of the copy, which finds its offer again.
+    file: PathBuf,
+}
+
 impl MainView {
+    /// Reads the first offer's copy in the background and lands its board through the guard, unless
+    /// a later open has started meanwhile. Does nothing while a prompt, dialog or reload is up or
+    /// work on an offer runs. The offer stays until the board lands or the copy proves to be gone;
+    /// a copy that fails to be read is offered as what it now is.
+    fn restore(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // The ticket taken below would supersede a reload, and the old board would stay.
+        if self.pending.is_some() {
+            return;
+        }
+        let Some(offer) = self.copies.offers.begin() else {
+            return;
+        };
+        let found = offer.found;
+        let (name, file) = (copy_name(&found), found.file().to_owned());
+        let ticket = self.tickets.issue_open();
+        let measure = measure(cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let opened = cx
+                .background_executor()
+                .spawn(async move {
+                    let restored = found.restore();
+                    // The keeper can adopt the copy only once the offer holds the last handle.
+                    drop(found);
+                    restored.map(|restored| OpenedBoard::restored(restored, measure.as_ref()))
+                })
+                .await;
+            // An error means the view is gone, and its offers with it; the copy stays.
+            let _ = this.update_in(cx, |view, window, cx| {
+                view.tickets.settle(ticket);
+                view.copies.offers.end();
+                cx.notify();
+                if !view.tickets.is_latest(ticket) {
+                    return;
+                }
+                match opened {
+                    Ok(opened) => {
+                        let restoring = Restoring { opened, file };
+                        view.guard(Then::Restore(Box::new(restoring)), window, cx);
+                    }
+                    Err(e) if is_gone(&e) => {
+                        view.copies.offers.take(&file);
+                        view.copies.stuck.offer_gone(&file);
+                        view.error = Some(gone_text(&name).into());
+                    }
+                    Err(e) => {
+                        let kind = kind_of(&e);
+                        view.copies.offers.judge(kind);
+                        // The offer of a copy that may be read later does not say what went wrong.
+                        if let (Kind::Ready, OpenError::Io(e)) = (kind, &e) {
+                            view.error = Some(read_failed_text(&name, e, &file).into());
+                        }
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Shows the restored board and hands its copy, still locked, from the offer to the keeper.
+    pub(super) fn land_restored(
+        &mut self,
+        restoring: Restoring,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Restoring { opened, file } = restoring;
+        // Until the board is shown, the copy is the only place that holds the work.
+        self.show(opened, measure(cx), window, cx);
+        self.copies.stuck.offer_gone(&file);
+        let found = self
+            .copies
+            .offers
+            .take(&file)
+            .and_then(|offer| Arc::into_inner(offer.found));
+        if let (Some(found), Some(recovery)) = (found, cx.try_global::<Recovery>()) {
+            recovery.keeper().adopt(found);
+        }
+        cx.notify();
+    }
+
     /// Asks whether to remove the first offer's copy for good, and removes it only on a Discard.
     /// Does nothing while another prompt or dialog is up or work on an offer runs. A failed removal
     /// says why and keeps the offer for another try.
@@ -180,7 +271,10 @@ impl MainView {
         } else {
             (Role::Alert, theme.danger, theme.danger_foreground)
         };
-        let restore = ready.then(|| banner_button("recovery-restore", "Restore", bg, fg, cx));
+        let restore = ready.then(|| {
+            banner_button("recovery-restore", "Restore", bg, fg, cx)
+                .on_click(cx.listener(|view, _, window, cx| view.restore(window, cx)))
+        });
         let discard = banner_button("recovery-discard", "Discard", bg, fg, cx)
             .on_click(cx.listener(|view, _, window, cx| view.discard(window, cx)));
         let later = banner_button("recovery-later", "Later", bg, fg, cx)

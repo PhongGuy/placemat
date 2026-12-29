@@ -5,20 +5,23 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use placemat_core::board::{DiskStamp, Loaded, OpenError, read_file_stamped};
+use placemat_core::recovery::Restored;
 use placemat_core::scene::{Scene, TextMeasure};
 
 use crate::viewer::fills::{FillStore, PREBUILD_MAX_BYTES};
 
-/// A board read from disk with its scene built, ready to hand to the UI thread.
+/// A board with its scene built, ready to hand to the UI thread.
 #[derive(Debug)]
 #[non_exhaustive]
 pub struct OpenedBoard {
-    /// The path the board was read from; None for a board that has no file yet.
+    /// The path of the board's file; None for a board that has no file yet.
     pub path: Option<PathBuf>,
-    /// The file as it was read, None for a board that has no file yet.
+    /// The file as it was last read, None for a board that has no file yet.
     pub stamp: Option<DiskStamp>,
     /// The loaded board, its warnings and whether it may be saved.
     pub loaded: Loaded,
+    /// Whether the board holds work that no file of its own does, so that it opens unsaved.
+    pub unsaved: bool,
     /// The scene built from the board, without fill lines.
     pub scene: Scene,
     /// The topmost fills, built ahead of the first frame.
@@ -35,8 +38,37 @@ impl OpenedBoard {
             path: None,
             stamp: None,
             loaded,
+            unsaved: false,
             scene,
             fills: FillStore::default(),
+        }
+    }
+
+    /// The board given back from a recovery copy, unsaved, with its file if the copy still vouches
+    /// for one. Builds the scene and topmost fills with `m`, so it is background work.
+    pub fn restored(restored: Restored, m: &dyn TextMeasure) -> OpenedBoard {
+        OpenedBoard {
+            unsaved: true,
+            ..Self::built(restored.file, restored.loaded, m)
+        }
+    }
+
+    /// `loaded` as the board of `file`, with its outline scene and topmost fills built with `m`.
+    fn built(
+        file: Option<(PathBuf, DiskStamp)>,
+        loaded: Loaded,
+        m: &dyn TextMeasure,
+    ) -> OpenedBoard {
+        let (path, stamp) = file.unzip();
+        let scene = Scene::outline(&loaded.board, m);
+        let fills = FillStore::prebuilt(&scene, PREBUILD_MAX_BYTES);
+        OpenedBoard {
+            path,
+            stamp,
+            loaded,
+            unsaved: false,
+            scene,
+            fills,
         }
     }
 }
@@ -45,15 +77,7 @@ impl OpenedBoard {
 /// background executor.
 pub fn open_board(path: PathBuf, m: Arc<dyn TextMeasure>) -> Result<OpenedBoard, OpenError> {
     let (loaded, stamp) = read_file_stamped(&path)?;
-    let scene = Scene::outline(&loaded.board, m.as_ref());
-    let fills = FillStore::prebuilt(&scene, PREBUILD_MAX_BYTES);
-    Ok(OpenedBoard {
-        path: Some(path),
-        stamp: Some(stamp),
-        loaded,
-        scene,
-        fills,
-    })
+    Ok(OpenedBoard::built(Some((path, stamp)), loaded, m.as_ref()))
 }
 
 #[cfg(test)]

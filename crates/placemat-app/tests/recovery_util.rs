@@ -5,9 +5,10 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use gpui_kit::test::{ElementSnapshot, TestWindowExt as _};
-use gpui_kit::{TestAppContext, VisualTestContext};
+use gpui_kit::{Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px};
 use placemat_core::board::{
-    Board, Boxed, Element, ElementId, Kind, Point, Seed, Size, ZKey, save_bytes_exact, write,
+    Board, Boxed, Element, ElementId, Kind, Point, Seed, Size, ZKey, load, read_file_stamped,
+    save_bytes_exact, write,
 };
 use placemat_core::recovery::{Keeper, Origin, Status, scan};
 
@@ -45,6 +46,12 @@ pub fn named(name: &str) -> Origin {
     let mut origin = Origin::default();
     origin.name = Some(name.to_owned());
     origin
+}
+
+/// The origin of the board in the file `path`, as that is now.
+pub fn from_file(path: &Path) -> Origin {
+    let (_, base) = read_file_stamped(path).unwrap();
+    Origin::of_file(path.to_path_buf(), base.target().to_path_buf(), base)
 }
 
 /// Leaves a copy of `board` in `folder` as a Placemat that was killed does. Returns its path.
@@ -147,6 +154,28 @@ pub fn click(window: &mut VisualTestContext, id: &'static str) {
 pub fn pass(window: &VisualTestContext, time: Duration) {
     window.executor().advance_clock(time);
     window.run_until_parked();
+}
+
+/// How many shapes the board in `path` has.
+pub fn shapes(path: &Path) -> usize {
+    load(&std::fs::read(path).unwrap()).unwrap().board.len()
+}
+
+/// Makes a new board and draws one rectangle on it, so that it is unsaved.
+pub fn draw(window: &mut VisualTestContext) {
+    window.simulate_keystrokes("secondary-n r");
+    let (from, to) = (point(px(300.), px(300.)), point(px(420.), px(380.)));
+    window.simulate_mouse_down(from, MouseButton::Left, Modifiers::default());
+    window.simulate_mouse_move(to, MouseButton::Left, Modifiers::default());
+    window.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
+    window.run_until_parked();
+}
+
+/// The window's title once what was started has settled.
+pub fn title(window: &mut VisualTestContext) -> String {
+    window.run_until_parked();
+    window.update(|window, cx| window.render_frame(cx));
+    window.window_title().unwrap_or_default()
 }
 
 /// Sets the permissions of `path`.

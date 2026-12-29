@@ -2376,6 +2376,7 @@ mod tests {
     mod done;
     mod frames;
     mod hatch_cut;
+    mod pan;
     mod replay;
     mod slot;
 

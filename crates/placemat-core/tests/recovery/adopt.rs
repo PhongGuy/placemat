@@ -284,6 +284,33 @@ fn half_read(folder: &Path) -> (PathBuf, PathBuf, Found) {
 
 #[cfg(unix)]
 #[test]
+fn replace_makes_an_entry_beside_an_adopted_one_until_the_next_clear() {
+    let dir = tempfile::tempdir().unwrap();
+    let (copy, temp, offer) = half_read(dir.path());
+    let before = [&copy, &temp].map(|file| fs::read_to_string(file).unwrap());
+    let keeper = Keeper::new(Some(dir.path().to_path_buf()));
+    keeper.adopt(offer);
+    let mut own = None;
+    for label in ["one", "two"] {
+        keeper.replace(board(label), Origin::default());
+        assert_eq!(keeper.finish(None, LONG), Status::Idle);
+        let after = [&copy, &temp].map(|file| fs::read_to_string(file).unwrap());
+        assert_eq!(after, before, "{label}");
+        let made = holding(dir.path(), label).expect("no copy");
+        assert_ne!(made, copy, "{label}");
+        assert_eq!(*own.get_or_insert(made.clone()), made, "a third entry");
+        assert!(free(dir.path()).is_empty(), "a free entry");
+    }
+    keeper.clear();
+    assert_eq!(keeper.finish(None, LONG), Status::Idle);
+    assert!(!own.unwrap().exists(), "the new entry stayed");
+    // The file given back went, and the one nobody could read is offered in its place.
+    assert_eq!(found(dir.path(), 1)[0].name(), Some("u.board"));
+    assert_eq!(fs::read_to_string(&copy).unwrap(), before[1]);
+}
+
+#[cfg(unix)]
+#[test]
 fn a_failed_removal_of_an_adopted_entry_ends_later_without_its_unread_file() {
     let dir = tempfile::tempdir().unwrap();
     let (copy, temp, offer) = half_read(dir.path());

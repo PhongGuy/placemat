@@ -643,6 +643,41 @@ mod tests {
         assert_eq!(keeper.status(), Status::Idle);
     }
 
+    // The board shown now was not copied, and a retry queued behind the withdrawn copy would remove
+    // what may be the only trace of it.
+    #[test]
+    fn a_withdrawn_copy_leaves_the_hold_on_removals() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut worker = worker(dir.path());
+        worker.copy(work("waits"), || true).unwrap();
+        let waits = worker.current.take().unwrap();
+        let copy = waits.entry.copy();
+        worker.waiting.push(waits);
+        {
+            let mut state = worker.shared.state();
+            // Only the first copy is of this turn, and it is the one that fails.
+            (state.turn, state.copies, state.fault) = (1, 2, true);
+        }
+        let shared = Arc::clone(&worker.shared);
+        let failing = Work {
+            turn: 1,
+            ..work("fails")
+        };
+        let (sender, jobs) = mpsc::channel();
+        for job in [
+            Job::Copy(Box::new(failing)),
+            Job::Copy(Box::new(work("withdrawn"))),
+            Job::Retry,
+        ] {
+            sender.send(job).unwrap();
+        }
+        drop(sender);
+        worker.run(&jobs);
+        assert_eq!(shared.state().copies, 0, "not every copy ended");
+        assert!(shared.state().failure.is_some(), "the first did not fail");
+        assert!(copy.is_file(), "the only trace of the work is gone");
+    }
+
     // Without its lock the only copy would be offered, and could be discarded, in another window.
     #[test]
     fn a_panic_during_a_copy_is_a_failure_and_the_one_before_stays_locked() {

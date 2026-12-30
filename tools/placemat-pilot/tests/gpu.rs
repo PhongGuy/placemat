@@ -6,6 +6,7 @@ mod common;
 use std::path::{Path, PathBuf};
 
 use common::{Pilot, fixture, launch_scaled, node, rect, zoom_to};
+use placemat_core::board::{Kind, Point, Size};
 use serde_json::{Value, json};
 
 #[allow(dead_code)]
@@ -34,7 +35,12 @@ async fn open(pilot: &Pilot, mut args: Value) -> Value {
 
 /// The centre of the board canvas in `tree`.
 fn centre(tree: &Value) -> (f64, f64) {
-    let b = rect(node(tree, "board"));
+    centre_of(tree, "board")
+}
+
+/// The centre of the leaf `id` in `tree`.
+fn centre_of(tree: &Value, id: &str) -> (f64, f64) {
+    let b = rect(node(tree, id));
     (b.0 + b.2 / 2.0, b.1 + b.3 / 2.0)
 }
 
@@ -327,20 +333,91 @@ async fn hatched_burst() {
             }
             // A pan down would leave the dearest view for the cut on its first step.
             let to = if f.far { (x + 30.0, y) } else { (x, y + 30.0) };
-            burst(&pilot, &format!("{} round={round}", f.name), (x, y), to).await;
+            let cell = format!("{} round={round}", f.name);
+            burst(&pilot, &cell, "middle", (x, y), to).await;
         }
     }
     pilot.ok("close", json!({})).await;
 }
 
-/// Launches per frame in `hatched_burst`.
+/// Times a cross-hatched box pulled by its south-east corner at scale 2, thirty steps up and to the
+/// left, each run on a fresh launch. Prints every run and judges none; the app's log says whether
+/// a frame was too large to paint.
+#[tokio::test]
+#[ignore = "records GPU queries; run alone with heavy make pilot-gpu"]
+async fn resize_burst() {
+    let dir = tempfile::TempDir::new().unwrap();
+    // Wheel notches in from the fit of each box: zoom 8, the most, and the most again.
+    let mut large = board_util::cross_hatched_box(1);
+    let mut e = large.elements().next().unwrap().clone();
+    if let Kind::Rect(b) = &mut e.kind {
+        (b.at, b.size) = (Point::new(-4000, -4000), Size::new(8000, 8000));
+    }
+    large.remove(&e.id);
+    large.insert(e).unwrap();
+    let lone = board_util::cross_hatched_box(1);
+    let id = lone.elements().next().unwrap().id.clone();
+    let views = [
+        ("4000", &lone, 40),
+        ("4000", &lone, 60),
+        ("8000", &large, 60),
+    ];
+    let pilot = Pilot::start().await;
+    for round in 0..BURSTS {
+        for (side, board, notches) in views {
+            let path = written(dir.path(), &format!("{side}.board"), board);
+            let mut args = launch_scaled("headless", &[&path], 2.0);
+            (args["width"], args["height"]) = (json!(1280), json!(766 + BARS));
+            let tree = open(&pilot, args).await;
+            let (x, y) = centre(&tree);
+            let handle = format!("handle-{id}-se");
+            let click = json!({"target": {"x": x, "y": y}});
+            pilot.ok("click", click).await;
+            // The least zoom leaves the larger box's corner just below the canvas.
+            let (from, to) = (json!({"x": x, "y": y}), json!({"x": x, "y": y - 100.0}));
+            let up =
+                json!({"from": from, "to": to, "button": "middle", "steps": 2, "settle_ms": 0});
+            pilot.ok("drag", up).await;
+            // The pointer holds the box's corner, 4 px inside its handle, while the board grows,
+            // then brings it in.
+            let tree = pilot.ok("tree", json!({})).await;
+            let at = centre_of(&tree, &handle);
+            let at = (at.0 - 4.0, at.1 - 4.0);
+            let zoom = json!({"target": {"x": at.0, "y": at.1}, "notches": -notches});
+            pilot.ok("scroll", zoom).await;
+            let from = json!({"x": at.0, "y": at.1});
+            let to = json!({"x": x + 200.0, "y": y + 200.0});
+            let drag =
+                json!({"from": from, "to": to, "button": "middle", "steps": 2, "settle_ms": 0});
+            pilot.ok("drag", drag).await;
+            let tree = pilot.ok("tree", json!({})).await;
+            let at = centre_of(&tree, &handle);
+            let cell = format!("resize {side} notches={notches} round={round}");
+            let to = (at.0 - 30.0, at.1 - 30.0);
+            burst(&pilot, &cell, "left", at, to).await;
+            let end = centre_of(&pilot.ok("tree", json!({})).await, &handle);
+            let off = (end.0 - to.0).abs().max((end.1 - to.1).abs());
+            assert!(off < 2.0, "{cell}: the corner went to {end:?}, not {to:?}");
+            if round == 0
+                && let Ok(dir) = std::env::var("GPU_SHOTS")
+            {
+                let shot = Path::new(&dir).join(format!("resize-{side}-{notches}.png"));
+                pilot.ok("screenshot", json!({"save_to": shot})).await;
+            }
+        }
+    }
+    pilot.ok("close", json!({})).await;
+}
+
+/// Launches per frame in the bursts.
 const BURSTS: usize = 10;
 
 /// The window's height less the board canvas's, in logical px.
 const BARS: i32 = 34;
 
-/// Records one pan of thirty 1 px steps from `from` to `to`, its clocks sampled every 20 ms.
-async fn burst(pilot: &Pilot, cell: &str, from: (f64, f64), to: (f64, f64)) {
+/// Records one drag of `button` in thirty steps from `from` to `to`, its clocks sampled every
+/// 20 ms.
+async fn burst(pilot: &Pilot, cell: &str, button: &str, from: (f64, f64), to: (f64, f64)) {
     let sampler = std::process::Command::new("nvidia-smi")
         .args(["--query-gpu=pstate,clocks.sm,clocks.mem"])
         .args(["--format=csv,noheader,nounits", "-i", "0", "-lms", "20"])
@@ -351,7 +428,7 @@ async fn burst(pilot: &Pilot, cell: &str, from: (f64, f64), to: (f64, f64)) {
     let mut sampler = Sampler(sampler.unwrap());
     pilot.ok("frames", json!({"action": "start"})).await;
     let pan = json!({"from": {"x": from.0, "y": from.1}, "to": {"x": to.0, "y": to.1},
-        "button": "middle", "steps": 30, "settle_ms": 0});
+        "button": button, "steps": 30, "settle_ms": 0});
     pilot.ok("drag", pan).await;
     let report = pilot.ok("frames", json!({"action": "stop"})).await;
     let stdout = sampler.0.stdout.take();

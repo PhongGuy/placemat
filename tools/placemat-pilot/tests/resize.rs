@@ -2,10 +2,10 @@
 
 mod common;
 
-use common::{Pilot, find_node, launch_with, node, rect, segment};
+use common::{Pilot, decode, find_node, launch_with, node, rect, segment};
 use placemat_core::board::{
-    Board, Boxed, Colour, Element, ElementId, Fill, FillStyle, Kind, Path, Point, Seed, Size, ZKey,
-    write,
+    Anchor, Arrow, ArrowEnd, Board, Boxed, Colour, Element, ElementId, Fill, FillStyle, Kind, Path,
+    Point, Seed, Size, ZKey, write,
 };
 use serde_json::{Value, json};
 
@@ -325,4 +325,70 @@ async fn a_held_move_carries_every_handle_with_the_box() {
         );
     }
     pilot.ok("drag", json!({})).await;
+}
+
+/// A labelled, cross-hatched box and an arrow bound to it, held mid-resize and then let go. The
+/// arrow lies under the box and touches nothing else, so both frames paint in the same order.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_held_resize_shows_what_its_release_shows() {
+    let mut a = filled("a", "a2", 0);
+    if let Kind::Rect(b) = &mut a.kind {
+        b.label = Some("Orders".to_owned());
+        b.fill = Fill::Colour {
+            colour: Colour::rgb(0xa5, 0xd8, 0xff),
+            style: FillStyle::CrossHatch,
+        };
+    }
+    let from = ArrowEnd::Bound {
+        target: ElementId::new("a").unwrap(),
+        anchor: Anchor::new(10_000, 5_000),
+    };
+    let mut arrow = Arrow::new(from, ArrowEnd::Free(Point::new(700, 300)));
+    arrow.label = Some("places".to_owned());
+    let b = Element::new(
+        ElementId::new("b").unwrap(),
+        Seed::new(2).unwrap(),
+        ZKey::new("a1").unwrap(),
+        Kind::Arrow(arrow),
+    );
+    let mut board = Board::new();
+    board.insert(a).unwrap();
+    board.insert(b).unwrap();
+    let (pilot, dir, _path) = open(&write(&board).unwrap()).await;
+    let shot = |name: &str| dir.path().join(name);
+    let tree = pilot.ok("tree", json!({})).await;
+    // Off the middle, where the label is.
+    let leaf = rect(node(&tree, "shape-a"));
+    let tree = click(&pilot, (leaf.0 + leaf.2 / 5.0, leaf.1 + leaf.3 / 5.0)).await;
+    let from = leaf_centre(&tree, "handle-a-se");
+    let to = (from.0 + 60.0, from.1 + 80.0);
+    let hold = json!({"from": at(from), "to": at(to), "hold": true});
+    pilot.ok("drag", hold).await;
+    // Only what the board holds has a leaf, so a tool that drags reads the shape once it is let go.
+    let tree = pilot.ok("tree", json!({})).await;
+    assert!(find_node(&tree, "shape-a").is_none(), "{tree}");
+    let held = shot("held.png");
+    pilot.ok("screenshot", json!({"save_to": held})).await;
+    pilot.ok("drag", json!({})).await;
+    let after = shot("released.png");
+    pilot.ok("screenshot", json!({"save_to": after})).await;
+    if let Ok(keep) = std::env::var("RESIZE_SHOTS") {
+        for name in ["held.png", "released.png"] {
+            std::fs::copy(shot(name), std::path::Path::new(&keep).join(name)).unwrap();
+        }
+    }
+    // The title bar above the canvas marks the board as changed.
+    let (held, after) = (decode(&held), decode(&after));
+    let top = rect(node(&tree, "board")).1 as usize;
+    let rows = |shot: &common::Shot| -> Vec<Vec<u8>> {
+        shot.data
+            .chunks(shot.line)
+            .skip(top)
+            .map(<[u8]>::to_vec)
+            .collect()
+    };
+    let (held, after) = (rows(&held), rows(&after));
+    assert_eq!(held.len(), after.len());
+    let apart = held.iter().zip(&after).filter(|(a, b)| a != b).count();
+    assert_eq!(apart, 0, "rows of the canvas that differ");
 }

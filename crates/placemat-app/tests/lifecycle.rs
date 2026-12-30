@@ -159,9 +159,10 @@ fn a_reload_lands_only_on_an_idle_clean_board_and_keeps_it_when_the_read_fails()
 #[test]
 fn only_the_keep_button_accepts_a_changed_file() {
     for (pressed, want) in [
-        (Some(0), ReloadAnswer::Reload),
-        (Some(1), ReloadAnswer::Keep),
-        (Some(2), ReloadAnswer::Unanswered),
+        (Some(0), ReloadAnswer::Unanswered),
+        (Some(1), ReloadAnswer::Reload),
+        (Some(2), ReloadAnswer::Keep),
+        (Some(3), ReloadAnswer::Unanswered),
         (None, ReloadAnswer::Unanswered),
     ] {
         assert_eq!(reload_answer(pressed), want, "pressed {pressed:?}");

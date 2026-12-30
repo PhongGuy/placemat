@@ -767,7 +767,7 @@ async fn a_file_that_cannot_be_checked_is_asked_about_and_saved_anyway() {
     );
     assert_eq!(
         shown["dialog"]["buttons"],
-        json!(["Save Anyway", "Cancel"]),
+        json!(["Cancel", "Save Anyway"]),
         "{shown}"
     );
     pilot.ok("dialog", json!({"button": "Save Anyway"})).await;

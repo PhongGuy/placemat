@@ -12,9 +12,9 @@ use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::{ActiveTheme as _, TitleBar};
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Div, Entity, FocusHandle, Hsla,
-    InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, PromptLevel,
-    Render, Role, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Task, TestSupportExt as _, Window, div,
+    InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, PromptButton,
+    PromptLevel, Render, Role, SharedString, Stateful, StatefulInteractiveElement as _,
+    Styled as _, Subscription, Task, TestSupportExt as _, Window, div,
 };
 use placemat_core::board::{Access, DiskCheck, DiskStamp, check};
 use placemat_core::edit::StateId;
@@ -588,7 +588,7 @@ impl MainView {
             PromptLevel::Warning,
             &question.message,
             Some(&question.detail),
-            &[question.confirm, "Cancel"],
+            &["Cancel", question.confirm],
             cx,
         );
         self.pending = Some(Pending::Confirm);
@@ -596,7 +596,7 @@ impl MainView {
             let answer = answer.await;
             let _ = this.update_in(cx, |view, window, cx| {
                 view.pending = None;
-                if matches!(answer, Ok(0)) {
+                if matches!(answer, Ok(1)) {
                     view.try_save(path, &question.retry, then, window, cx);
                 }
                 cx.notify();
@@ -652,12 +652,12 @@ impl MainView {
                                 PromptLevel::Warning,
                                 &message,
                                 Some("A file with that name already exists."),
-                                &["Replace", "Cancel"],
+                                &["Cancel", "Replace"],
                                 cx,
                             )
                         })
                         .ok()?;
-                    if !matches!(answer.await, Ok(0)) {
+                    if !matches!(answer.await, Ok(1)) {
                         return None;
                     }
                 }
@@ -970,11 +970,14 @@ impl MainView {
     /// Keep my changes lets a save replace the file without a question.
     fn ask_reload(&mut self, stamp: DiskStamp, window: &mut Window, cx: &mut Context<Self>) {
         let message = format!("{} changed on disk.", self.name());
+        let [not_now, reload, keep] = lifecycle::RELOAD_ANSWERS;
+        // Only a cancelling answer is Escape's, and GPUI makes one by itself for "Cancel" alone.
+        let answers = [PromptButton::cancel(not_now), reload.into(), keep.into()];
         let answer = window.prompt(
             PromptLevel::Warning,
             &message,
             Some("Reloading discards your unsaved changes."),
-            &["Reload", "Keep my changes"],
+            &answers,
             cx,
         );
         self.pending = Some(Pending::Reload);

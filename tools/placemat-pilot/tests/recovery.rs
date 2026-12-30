@@ -20,18 +20,18 @@ async fn data_dir(pilot: &Pilot) -> PathBuf {
     std::fs::canonicalize(closed["data_dir"].as_str().unwrap()).unwrap()
 }
 
-/// Launches in `appearance`, `width` wide, on the kept data dir.
-async fn launch_wide(pilot: &Pilot, appearance: &str, width: f64) {
+/// Launches in `appearance`, `width` wide, on the kept data dir, and gives what the pilot says.
+async fn launch_wide(pilot: &Pilot, appearance: &str, width: f64) -> Value {
     let mut args = launch_args("headless");
     args["width"] = json!(width);
     args["keep_data"] = json!(true);
     args["appearance"] = json!(appearance);
-    pilot.ok("launch", args).await;
+    pilot.ok("launch", args).await
 }
 
 /// Launches in `appearance` on the kept data dir.
-async fn launch(pilot: &Pilot, appearance: &str) {
-    launch_wide(pilot, appearance, common::WINDOW_W).await;
+async fn launch(pilot: &Pilot, appearance: &str) -> Value {
+    launch_wide(pilot, appearance, common::WINDOW_W).await
 }
 
 /// Leaves a copy of the board `text`, that came from `origin`, as an app that was killed does.
@@ -265,14 +265,14 @@ async fn a_restored_board_survives_another_kill_and_goes_with_its_save() {
     leave(&data, &shapes(&["a", "b"]), from_file(&mine));
     // Killed twice: with the offer unanswered, then with the board restored and not saved.
     for restored in [false, true] {
-        launch(&pilot, "light").await;
+        let launched = launch(&pilot, "light").await;
         shows(&pilot, "recovery-offer").await;
         if restored {
             click(&pilot, "recovery-restore").await;
             title_is(&pilot, "*mine.board - Placemat").await;
             assert_eq!(leaves(&pilot.ok("tree", json!({})).await).len(), 2);
         }
-        pilot.ok("close", json!({"keep_data": true})).await;
+        sigterm(&pilot, &launched).await;
         assert_eq!(copies(&data), 1, "restored: {restored}");
     }
     launch(&pilot, "light").await;
@@ -318,4 +318,133 @@ async fn two_copies_of_one_file_never_overwrite_each_other() {
     title_is(&pilot, "*Untitled - Placemat").await;
     shows(&pilot, "recovery-moved").await;
     assert_eq!(std::fs::read_to_string(&mine).unwrap(), saved);
+}
+
+/// The tree once the element `id` is there. Polled, since a session's tree cannot wait.
+async fn polled(pilot: &Pilot, id: &str) -> Value {
+    let mut tree = Value::Null;
+    for _ in 0..40 {
+        tree = pilot.ok("tree", json!({})).await;
+        if find_node(&tree, id).is_some() {
+            return tree;
+        }
+        pilot.ok("wait", json!({"ms": 250})).await;
+    }
+    panic!("{id} never showed: {tree}");
+}
+
+/// Draws a box in the middle of the window's lower half.
+async fn draw_box(pilot: &Pilot) {
+    pilot.ok("key", json!({"keys": "r"})).await;
+    let (from, to) = (
+        json!({"x": 500.0, "y": 500.0}),
+        json!({"x": 640.0, "y": 600.0}),
+    );
+    pilot.ok("drag", json!({"from": from, "to": to})).await;
+}
+
+/// Lets a turn and a write pass, with room for a slow machine, then ends the app `launched` with
+/// SIGTERM as a session manager does. Closing it through the pilot would ask it to quit.
+async fn sigterm(pilot: &Pilot, launched: &Value) {
+    pilot.ok("wait", json!({"ms": 5000})).await;
+    let pid = launched["host_pid"].as_u64().unwrap().to_string();
+    let sent = std::process::Command::new("kill")
+        .args(["-TERM", &pid])
+        .status()
+        .unwrap();
+    assert!(sent.success(), "kill -TERM failed");
+    // Gone, or a zombie until the pilot reaps it.
+    let stat = format!("/proc/{pid}/stat");
+    for _ in 0..200 {
+        if std::fs::read_to_string(&stat).map_or(true, |stat| stat.contains(") Z ")) {
+            pilot.ok("close", json!({"keep_data": true})).await;
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("the app outlived a SIGTERM");
+}
+
+// Nothing here leaves a copy but the app's own timer.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_edit_survives_a_sigterm() {
+    let pilot = Pilot::start().await;
+    let dir = tempfile::TempDir::new().unwrap();
+    let mine = dir.path().join("mine.board");
+    std::fs::write(&mine, shapes(&["a"])).unwrap();
+    let launched = pilot
+        .ok("launch", common::launch_with("headless", &[&mine]))
+        .await;
+    polled(&pilot, "tool-rect").await;
+    draw_box(&pilot).await;
+    title_is(&pilot, "*mine.board - Placemat").await;
+    sigterm(&pilot, &launched).await;
+    assert_eq!(std::fs::read_to_string(&mine).unwrap(), shapes(&["a"]));
+
+    launch(&pilot, "light").await;
+    let tree = polled(&pilot, "recovery-offer").await;
+    let text = name(&tree, "recovery-offer");
+    assert!(
+        text.starts_with("Placemat closed before mine.board was saved."),
+        "{text}"
+    );
+    click(&pilot, "recovery-restore").await;
+    title_is(&pilot, "*mine.board - Placemat").await;
+    pilot.ok("key", json!({"keys": "ctrl-s"})).await;
+    title_is(&pilot, "mine.board - Placemat").await;
+    let saved = load(&std::fs::read(&mine).unwrap()).unwrap().board;
+    assert_eq!(saved.len(), 2, "the edit is missing");
+}
+
+// The installed app's own start, with the folder it takes from the environment. A new board,
+// since the sandbox shows a later launch none of the files of the first.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a session window; runs in the local make pilot-check"]
+async fn an_edit_survives_a_sigterm_in_a_session() {
+    let pilot = Pilot::start().await;
+    let launched = pilot.ok("launch", launch_args("session")).await;
+    polled(&pilot, "open-board").await;
+    pilot.ok("key", json!({"keys": "ctrl-n"})).await;
+    // The tools have no ids in a session.
+    polled(&pilot, "board-canvas").await;
+    draw_box(&pilot).await;
+    sigterm(&pilot, &launched).await;
+
+    let mut args = launch_args("session");
+    args["keep_data"] = json!(true);
+    pilot.ok("launch", args).await;
+    let tree = polled(&pilot, "recovery-offer").await;
+    let text = name(&tree, "recovery-offer");
+    assert!(
+        text.starts_with("Placemat closed before an untitled board was saved."),
+        "{text}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_copy_that_cannot_be_kept_is_said_in_both_appearances() {
+    for appearance in ["light", "dark"] {
+        let pilot = Pilot::start().await;
+        let data = data_dir(&pilot).await;
+        std::fs::write(data.join("recovery"), "in its place").unwrap();
+        launch(&pilot, appearance).await;
+        // What the look says of the same folder comes first, so that it does not move the rows.
+        shows(&pilot, "recovery-unread").await;
+        click(&pilot, "recovery-unread-dismiss").await;
+        pilot.ok("key", json!({"keys": "ctrl-n"})).await;
+        draw_box(&pilot).await;
+        let tree = shows(&pilot, "recovery-error").await;
+        let text = name(&tree, "recovery-error");
+        assert!(
+            text.starts_with("Placemat cannot keep recovery copies: "),
+            "{text}"
+        );
+        let shot = format!("recovery-error-{appearance}");
+        look(&pilot, "recovery-error", &["recovery-error-dismiss"], &shot).await;
+        click(&pilot, "recovery-error-dismiss").await;
+        let tree = pilot.ok("tree", json!({})).await;
+        assert!(find_node(&tree, "recovery-error").is_none(), "{tree}");
+        pilot.ok("close", json!({})).await;
+        pilot.assert_bus_untouched();
+    }
 }

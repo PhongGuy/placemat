@@ -4,7 +4,7 @@ use gpui_kit::TestAppContext;
 use placemat_core::board::{Anchor, Arrow, ArrowEnd, Colour, Dash, Kind, Point as At};
 
 use super::replay::with;
-use super::slot::boxed;
+use super::slot::{CROSS, boxed, cross_box};
 use super::stage::Stage;
 use super::*;
 
@@ -49,6 +49,19 @@ fn colours(frame: &Frame) -> Vec<&'static str> {
     out
 }
 
+/// The bytes GPUI uploads for a frame's paths, and the curve evaluations its shader then does.
+fn uploaded(frame: Frame, scale: f64) -> (u64, f64) {
+    let board = Board::new();
+    let mut view = fitted(&Scene::outline(&board, &MEASURE));
+    (view.viewport, view.scale) = (super::stage::STAGE, scale);
+    let paths = frame.draws.into_iter().filter_map(|d| match d {
+        Draw::Path(path, _) => Some(path),
+        Draw::Dot(..) | Draw::Text(_) => None,
+    });
+    let binned = paths.map(|path| bin(path, view));
+    binned.fold((0, 0.0), |(b, e), (bytes, evals)| (b + bytes, e + evals))
+}
+
 #[gpui_kit::test]
 fn a_resized_box_and_its_arrow_paint_over_the_board(cx: &mut TestAppContext) {
     let board = with(
@@ -77,4 +90,103 @@ fn a_resized_box_and_its_arrow_paint_over_the_board(cx: &mut TestAppContext) {
     stage.release((from.0 + 40.0, from.1 + 25.0));
     let after = stage.frame();
     assert_eq!(colours(&after), ["red", "green", "blue"]);
+}
+
+#[gpui_kit::test]
+fn a_large_box_pulled_far_in_uploads_what_is_on_the_canvas(cx: &mut TestAppContext) {
+    let mut stage = Stage::open(cx, &cross_box(), 2.0, 30.0, (1995.0, 1995.0));
+    stage.click((1990.0, 1992.0));
+    let from = stage.corner_of("c");
+    stage.press(from);
+    stage.drag((from.0 - 3.0, from.1 - 2.0));
+    let frame = stage.frame();
+    assert!(stage.read(|e| e.tools().resizing().is_some()));
+    let (bytes, _) = uploaded(frame, 2.0);
+    assert!((1..1 << 20).contains(&bytes), "{bytes} bytes");
+}
+
+/// Every path of a frame with its colour, in the order they paint.
+fn marks(frame: &Frame) -> Vec<String> {
+    let paths = frame.draws.iter().filter_map(|d| match d {
+        Draw::Path(path, colour) => Some(format!("{path:?} {colour:?}")),
+        Draw::Dot(..) | Draw::Text(_) => None,
+    });
+    paths.collect()
+}
+
+/// A cut box pulled over another one, with an arrow bound to it, through the outlines and cuts the
+/// board's own shapes left behind.
+#[gpui_kit::test]
+fn a_pulled_shape_paints_the_paths_it_paints_once_let_go(cx: &mut TestAppContext) {
+    // Bound near the corner, so the arrow is short.
+    let mut follows = spoke("b", (2100, 2030), Dash::Dashed);
+    if let Kind::Arrow(a) = &mut follows.kind
+        && let ArrowEnd::Bound { anchor, .. } = &mut a.from
+    {
+        *anchor = Anchor::new(9900, 9900);
+    }
+    let board = with(
+        Board::new(),
+        [
+            boxed("A", (1880, 1800), (90, 60), CROSS, 20),
+            boxed("a", (-2100, -2050), (4100, 4000), CROSS, 10),
+            follows,
+            boxed("c", (2040, 1860), (90, 60), None, 10),
+        ],
+    );
+    // Its corner sits near the middle, and it is large enough far in to paint as a cut.
+    let mut stage = Stage::open(cx, &board, 2.0, 3.0, (1990.0, 1940.0));
+    let from = stage.corner_of("a");
+    stage.click((from.0 - 15.0, from.1 - 60.0));
+    stage.press(from);
+    for step in [10.0, 20.0, 30.0] {
+        let to = (from.0 - step, from.1 - step / 2.0);
+        stage.drag(to);
+        // A still pointer keeps the board's outlines and cuts settled under the previews.
+        stage.frame();
+    }
+    let held = marks(&stage.frame());
+    assert!(stage.read(|e| e.tools().resizing().is_some()));
+    stage.release((from.0 - 30.0, from.1 - 15.0));
+    // A preview is stroked in place, as a new board is; a held outline may be cut into other curves.
+    stage.read(|e| e.kept().outlines.replace(OutlineCache::default()));
+    let after = marks(&stage.frame());
+    assert_eq!((held.len(), after.len()), (7, 7), "every shape paints");
+    // Over the other two shapes: the arrow's line and head, then the box's fill and outline.
+    for (n, mark) in held[3..].iter().enumerate() {
+        assert!(
+            after.contains(mark),
+            "path {n} over the board is not the board's"
+        );
+    }
+}
+
+/// Every arrow bound to a moved shape is drawn afresh; together with the board they stay within
+/// what one frame may upload, and the frame says that it cut some.
+#[gpui_kit::test]
+fn thousands_of_following_arrows_fit_the_frame(cx: &mut TestAppContext) {
+    let spokes = (0..3500).map(|i| {
+        let turn = f64::from(i) / 3500.0 * std::f64::consts::TAU;
+        let to = ((turn.cos() * 2000.0) as i32, (turn.sin() * 2000.0) as i32);
+        spoke(&format!("A{i:05}"), to, Dash::Dotted)
+    });
+    let hub = boxed("a", (-150, -150), (300, 300), CROSS, 10);
+    let board = with(with(Board::new(), [hub]), spokes);
+    let mut stage = Stage::open(cx, &board, 2.0, 0.18, (0.0, 0.0));
+    stage.click((60.0, 60.0));
+    stage.press((60.0, 60.0));
+    stage.drag((160.0, 110.0));
+    let frame = stage.frame();
+    let hub = placemat_core::board::ElementId::new("a").unwrap();
+    let held = |e: &BoardEditor| e.document().selection().contains(&hub);
+    let moved = stage.read(|e| e.tools().preview().is_some() && held(e));
+    assert!(moved, "the hub is on the move");
+    let (bytes, evals) = uploaded(frame, 2.0);
+    assert!(bytes <= PATH_BYTES_MAX, "{bytes} bytes");
+    let most = (SHADE_MAX + SHADE_SOLO_MAX) as f64;
+    assert!((1.0..=most).contains(&evals), "{evals} evaluations");
+    assert!(
+        stage.read(|e| e.kept().budget_hit.get()),
+        "a frame that cuts its previews says so"
+    );
 }

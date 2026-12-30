@@ -233,6 +233,7 @@ impl Element for BoardElement {
             Some(Hidden::Label(id)) => Some(id),
             Some(Hidden::Element(_)) | None => None,
         };
+        let mut previews = Previews::of(doc.scene(), board, &self.followers, self.draft.as_ref());
         // The cuts are priced by the plan and painted by the builds, so one borrow spans both.
         let mut cuts = self.view.cuts.borrow_mut();
         // The other two are borrowed for the plan alone; the planned items borrow only the scene.
@@ -245,7 +246,7 @@ impl Element for BoardElement {
                 view,
                 drag,
                 &hidden,
-                &mut Previews::default(),
+                &mut previews,
                 &mut prices,
                 &mut fills,
                 &mut cuts,
@@ -262,32 +263,50 @@ impl Element for BoardElement {
         let mut draws = Vec::new();
         // The outlines start their frame under the key `plan` just priced with.
         let mut held = self.view.outlines.borrow_mut();
-        held.begin(Key::new(doc.scene().generation(), camera.zoom, scale));
+        let key = Key::new(doc.scene().generation(), camera.zoom, scale);
+        held.begin(key);
         // The plan's kept subpaths are read from the cache it left them on.
         let prices = self.view.prices.borrow();
+        let culls = prices.culls();
+        let mut above = Vec::new();
         for p in planned {
+            if p.preview.is_some() {
+                above.push(p);
+                continue;
+            }
             if let Some(e) = board.get(p.item.id) {
                 let label = no_label != Some(&e.id);
-                let culls = prices.culls();
                 build(
                     &mut draws, &mut held, &mut cuts, &p, culls, e, label, view, corner, window,
                 );
             }
             items.push(p.item);
         }
+        // Previews go over the board and under the selection overlay: the arrows following a
+        // gesture, then the shape being drawn. The plan gave them back in board order.
+        above.sort_by_key(|p| p.v.rank);
+        // Their ranks are their own, so the board's outlines would answer with another shape's.
+        let mut drawn = OutlineCache::default();
+        drawn.begin(key);
+        for p in above {
+            if let Some(e) = p.preview {
+                build(
+                    &mut draws,
+                    &mut drawn,
+                    &mut previews.cuts,
+                    &p,
+                    culls,
+                    e,
+                    false,
+                    view,
+                    corner,
+                    window,
+                );
+            }
+        }
         drop(prices);
         drop(held);
         drop(cuts);
-        // Arrows following a gesture paint where it leaves them, in place of their board versions.
-        for (id, d) in &self.followers {
-            if let Some(e) = board.get(id) {
-                draws.extend(draft_draws(e, d, view, corner));
-            }
-        }
-        // The shape being drawn goes over the board and under the selection overlay, never culled.
-        if let Some((e, d)) = &self.draft {
-            draws.extend(draft_draws(e, d, view, corner));
-        }
         // While a resize runs, its draft's bounds stand in for a line's or arrow's outline, and
         // while a move runs, the handles travel by the same offset the moved shapes paint at.
         let draft = tool
@@ -535,7 +554,6 @@ struct Previews<'a> {
 impl<'a> Previews<'a> {
     /// `followers`, then `drawn` above them, each at the rank `scene` gives its original. A shape
     /// the scene does not hold yet ranks above every other.
-    #[cfg_attr(not(test), expect(dead_code, reason = "the canvas passes none yet"))]
     fn of(
         scene: &Scene,
         board: &'a Board,
@@ -1689,20 +1707,6 @@ fn cached_path(
     )
 }
 
-/// The paths a shape being drawn paints: every `rough` set at Full detail, inked as a
-/// committed element of the same stroke and fill would be.
-fn draft_draws(e: &BoardItem, d: &Draft, view: View, corner: (f32, f32)) -> Vec<Draw> {
-    let (stroke, fill, origin) = (e.stroke, fill_of(&e.kind), d.origin);
-    let (camera, scale, spine) = (view.camera, view.scale, d.geometry.spine.as_ref());
-    paint::painted(&d.geometry, Detail::Full)
-        .filter_map(|set| {
-            let colour = ink(set.kind, &stroke, fill, view.appearance)?;
-            let path = path_of(set, spine, &stroke, origin, camera, corner, scale)?;
-            Some(Draw::Path(path, colour))
-        })
-        .collect()
-}
-
 /// The dot `p` shrinks to: a `DOT_PX` square centred on its screen box, offset by `corner`,
 /// in its stroke colour as `view.appearance` shows it.
 fn dot(p: &Planned<'_>, stroke: &Stroke, view: View, corner: (f32, f32)) -> Draw {
@@ -1774,6 +1778,7 @@ fn ink(kind: SetKind, stroke: &Stroke, fill: Fill, appearance: Appearance) -> Op
 /// `spine`) are their placed points stroked by GPUI, dashed as their Paint says; fills build
 /// their outline at the offset. None when a placed point is non-finite or the builder
 /// rejects it.
+#[cfg(test)]
 fn path_of(
     set: &OpSet,
     spine: Option<&OpSet>,
@@ -1793,6 +1798,7 @@ fn path_of(
 /// `path_of` with a kept list and the set's `dash` pattern: only the `kept` subpaths paint, as
 /// they paint in the whole set, and an empty list paints nothing before any trace. With
 /// `starts`, their runs are read from where each opens rather than by walking the set.
+#[cfg(test)]
 #[expect(
     clippy::too_many_arguments,
     reason = "path_of's arguments, the kept list, its starts and the set's dash"
@@ -2038,6 +2044,7 @@ fn counted(ops: impl Iterator<Item = Op>) -> impl Iterator<Item = Op> {
 
 /// The `[on, off]` pattern `set` dashes with, given its `painted_ops`, from a fresh walk of
 /// its whole length; only a dashed stroke walks. The price walk records the same pattern.
+#[cfg(test)]
 fn walked_dash(
     set: &OpSet,
     stroke: &Stroke,
@@ -2047,7 +2054,6 @@ fn walked_dash(
 ) -> Option<[f32; 2]> {
     let zoom = camera.zoom;
     let len = || {
-        #[cfg(test)]
         DASH_WALKS.with(|n| n.set(n.get() + 1));
         let ops = paint::thinned(drawn.ops(), thin_step_of(set, stroke, zoom, scale));
         paint::walk(counted(ops), at, camera, scale).len as f32
@@ -2505,6 +2511,39 @@ mod tests {
             "a full scene leaves no fill to build"
         );
         planned
+    }
+
+    /// The paths `e` paints while it is drawn over an empty board, whose store stays empty.
+    fn preview_draws(e: &BoardItem, draft: &Draft, view: View) -> Vec<Draw> {
+        let board = Board::new();
+        let scene = Scene::outline(&board, &MEASURE);
+        let drawn = (e.clone(), Arc::new(draft.clone()));
+        let mut previews = Previews::of(&scene, &board, &[], Some(&drawn));
+        let (mut prices, mut cuts) = (PriceCache::default(), CutStore::default());
+        let mut fills = FillStore::default();
+        let planned = super::plan(
+            &scene,
+            &board,
+            view,
+            None,
+            &BTreeSet::new(),
+            &mut previews,
+            &mut prices,
+            &mut fills,
+            &mut cuts,
+        );
+        let [p] = planned.as_slice() else {
+            panic!("one preview, not {}", planned.len());
+        };
+        let (fill, mut held) = (fill_of(&e.kind), OutlineCache::default());
+        let cuts = &mut previews.cuts;
+        let paths = p.sets().enumerate().filter_map(|(index, set)| {
+            let colour = ink(set.kind, &e.stroke, fill, view.appearance)?;
+            let at = (0.0, 0.0);
+            let path = set_path(&mut held, cuts, p, prices.culls(), index, set, e, view, at)?;
+            Some(Draw::Path(path, colour))
+        });
+        paths.collect()
     }
 
     const VIEWPORT: (f64, f64) = (1280.0, 800.0);
@@ -3380,7 +3419,7 @@ mod tests {
                 priced, want,
                 "zoom {zoom}: the spine stroke when thin, else the fill"
             );
-            let draws = draft_draws(e, &draft, view, (0.0, 0.0));
+            let draws = preview_draws(e, &draft, view);
             let [Draw::Path(path, _)] = draws.as_slice() else {
                 panic!("zoom {zoom}: one path, not {}", draws.len());
             };
@@ -5796,7 +5835,7 @@ mod tests {
         board.insert(e.clone()).unwrap();
         let view = fitted(&Scene::build(&board, &MEASURE));
         let draft = Scene::draft(&e, &Board::new(), &MEASURE);
-        let draws = draft_draws(&e, &draft, view, (0.0, 0.0));
+        let draws = preview_draws(&e, &draft, view);
         assert!(!draws.is_empty());
         assert!(draws.len() <= draft.geometry.rough.len());
         assert!(draws.iter().all(|d| matches!(d, Draw::Path(..))));

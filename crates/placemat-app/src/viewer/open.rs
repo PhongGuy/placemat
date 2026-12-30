@@ -26,6 +26,9 @@ pub struct OpenedBoard {
     /// Whether the board is a recovery copy opened like any other file, which gets a new copy of
     /// its own as soon as it is shown. Never set for a read-only one.
     pub by_hand: bool,
+    /// The raw name of the file that a recovery copy named but no longer vouches for. It comes from
+    /// a file and is not to be trusted.
+    pub name: Option<String>,
     /// Why a board from a recovery copy opens without a file, when that needs saying.
     pub note: Option<String>,
     /// The scene built from the board, without fill lines.
@@ -46,6 +49,7 @@ impl OpenedBoard {
             loaded,
             unsaved: false,
             by_hand: false,
+            name: None,
             note: None,
             scene,
             fills: FillStore::default(),
@@ -63,7 +67,10 @@ impl OpenedBoard {
         let lost = name.filter(|_| file.is_none());
         OpenedBoard {
             unsaved: true,
-            note: lost.map(|name| moved_text(&shown_name(Some(&name)))),
+            note: lost
+                .as_deref()
+                .map(|name| moved_text(&shown_name(Some(name)))),
+            name: lost,
             ..Self::built(file, loaded, m)
         }
     }
@@ -97,6 +104,7 @@ impl OpenedBoard {
             loaded,
             unsaved: false,
             by_hand: false,
+            name: None,
             note: None,
             scene,
             fills,

@@ -12,11 +12,12 @@ use gpui_kit::{
     Role, SharedString, Styled as _, Task, TestSupportExt as _, Window, div,
 };
 use placemat_core::board::{OpenError, write_target};
+use placemat_core::recovery::Origin;
 
 use super::{MainView, OpenFailure, Pending, Then, banner, measure};
 use crate::recovery::{
-    DISCARD_ANSWERS, Kind, Look, Offers, Recovery, StuckNotes, copy_name, discard_question,
-    gone_text, holds, is_gone, kind_of, look, offer_text, read_failed_text, retry,
+    CopyKey, DISCARD_ANSWERS, Kind, Look, Offers, Recovery, Shown, StuckNotes, adopt, copy_name,
+    discard_question, gone_text, holds, is_gone, kind_of, look, offer_text, read_failed_text, turn,
 };
 use crate::ui::banner_button;
 use crate::viewer::open::OpenedBoard;
@@ -25,7 +26,7 @@ use crate::viewer::open::OpenedBoard;
 /// out of reach only for a moment, as one that Windows is still deleting is.
 const LOOK_AGAIN: Duration = Duration::from_secs(2);
 
-/// How often the removals that failed are tried again.
+/// How often the shown board's copy is brought up to date and failed removals are tried again.
 const TURN: Duration = Duration::from_secs(2);
 
 /// What the window knows of the recovery copies. Each offer keeps its copy locked while it lives.
@@ -35,6 +36,11 @@ pub(super) struct Copies {
     /// Why the shown board, which came from a copy, has no file, until it is saved or this is
     /// dismissed.
     pub(super) moved: Option<SharedString>,
+    /// The raw name the shown board's copy gave it, while the board has no file to name it.
+    pub(super) name: Option<String>,
+    /// Whether the shown board's last save may not have reached the disk, so that the board still
+    /// needs its copy.
+    pub(super) unconfirmed: bool,
     /// What to say about the copies that could not be opened, until dismissed.
     unread: Option<SharedString>,
     /// What to say about the copies that could not be removed.
@@ -44,17 +50,33 @@ pub(super) struct Copies {
 }
 
 impl Copies {
-    /// Starts looking for copies on the background executor, and once more later if some could
-    /// not be opened, and keeps trying the removals that failed. Without a recovery folder there is
-    /// nothing to do.
+    /// Starts the turns that keep the shown board's copy up to date. With a recovery folder, also
+    /// looks for copies there on the background executor, and once more later if some could not be
+    /// opened. Before recovery is set up there is nothing to do.
     pub(super) fn start(window: &mut Window, cx: &mut Context<MainView>) -> Self {
-        let folder = cx
-            .try_global::<Recovery>()
-            .and_then(|recovery| recovery.folder().map(ToOwned::to_owned));
-        let Some(folder) = folder else {
+        let Some(recovery) = cx.try_global::<Recovery>() else {
             return Self::default();
         };
-        let task = cx.spawn_in(window, async move |this, cx| {
+        let folder = recovery.folder().map(ToOwned::to_owned);
+        let look = folder.map(|folder| Self::look_in(folder, window, cx));
+        let turns = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(TURN).await;
+                // The view is gone, and the quit makes the last try.
+                if this.update(cx, MainView::turn_copy).is_err() {
+                    break;
+                }
+            }
+        });
+        Self {
+            _tasks: look.into_iter().chain([turns]).collect(),
+            ..Self::default()
+        }
+    }
+
+    /// Looks for the copies in `folder`, and once more later if some could not be opened.
+    fn look_in(folder: PathBuf, window: &mut Window, cx: &mut Context<MainView>) -> Task<()> {
+        cx.spawn_in(window, async move |this, cx| {
             let first = {
                 let folder = folder.clone();
                 cx.background_executor()
@@ -82,26 +104,7 @@ impl Copies {
                 view.copies.unread = unread.map(SharedString::from);
                 cx.notify();
             });
-        });
-        let turns = cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor().timer(TURN).await;
-                let turned = this.update(cx, |view, cx| {
-                    let stuck = retry(cx);
-                    if view.copies.stuck.keeper(stuck) {
-                        cx.notify();
-                    }
-                });
-                // The view is gone, and the quit makes the last try.
-                if turned.is_err() {
-                    break;
-                }
-            }
-        });
-        Self {
-            _tasks: vec![task, turns],
-            ..Self::default()
-        }
+        })
     }
 }
 
@@ -127,6 +130,51 @@ pub(super) fn writes_into(folder: &Path, path: &Path) -> bool {
 }
 
 impl MainView {
+    /// One turn: brings the shown board's copy up to date, or lets go of it, and says which copy
+    /// could not be removed.
+    fn turn_copy(&mut self, cx: &mut Context<Self>) {
+        let shown = self.shown_for_copy(cx);
+        let editor = self.board.as_ref();
+        let stuck = turn(cx, &shown, |cx| {
+            Some(editor?.read(cx).document().board().clone())
+        });
+        if self.copies.stuck.keeper(stuck) {
+            cx.notify();
+        }
+    }
+
+    /// What the window shows, as far as its copy goes. A clean board whose save was not confirmed
+    /// is unsaved here, and a read-only one can never be written, so it is left alone.
+    fn shown_for_copy(&self, cx: &App) -> Shown<CopyKey> {
+        let Some(editor) = &self.board else {
+            return Shown::Settled;
+        };
+        let document = editor.read(cx).document();
+        if !document.is_dirty() && !self.copies.unconfirmed {
+            Shown::Settled
+        } else if self.readonly.is_some() {
+            Shown::LeaveAlone
+        } else {
+            Shown::Unsaved(CopyKey {
+                editor: editor.entity_id(),
+                state: document.state(),
+                origin: self.origin(),
+            })
+        }
+    }
+
+    /// Where the shown board came from. The file is as the user last accepted it, not as last seen:
+    /// a restored board must not replace a version nobody has looked at.
+    fn origin(&self) -> Origin {
+        if let Some(file) = &self.file {
+            let base = file.stamps.accepted.clone();
+            return Origin::of_file(file.path.clone(), file.target.clone(), base);
+        }
+        let mut origin = Origin::default();
+        origin.name.clone_from(&self.copies.name);
+        origin
+    }
+
     /// Reads the first offer's copy in the background and lands its board through the guard, unless
     /// a later open has started meanwhile. Does nothing while a prompt, dialog or reload is up or
     /// work on an offer runs. The offer stays until the board lands or the copy proves to be gone;
@@ -206,8 +254,8 @@ impl MainView {
             .offers
             .take(&file)
             .and_then(|offer| Arc::into_inner(offer.found));
-        if let (Some(found), Some(recovery)) = (found, cx.try_global::<Recovery>()) {
-            recovery.keeper().adopt(found);
+        if let Some(found) = found {
+            adopt(cx, found);
         }
         cx.notify();
     }

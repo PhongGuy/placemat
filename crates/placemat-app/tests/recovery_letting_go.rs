@@ -215,18 +215,23 @@ pub mod unconfirmed {
     use super::*;
     use crate::recovery_util::mode;
 
-    /// The board restored in `dir` and saved to its file, which the system did not confirm.
-    pub fn saved(cx: &mut TestAppContext, dir: &Path) -> (VisualTestContext, PathBuf) {
-        let (mut window, file, copy) = restored(cx, dir);
+    /// Saves `mine.board` in `dir`, which the system does not confirm.
+    pub fn save(window: &mut VisualTestContext, dir: &Path) {
         mode(dir, 0o300);
         window.simulate_keystrokes("secondary-s");
-        let title = title(&mut window);
+        let title = title(window);
         mode(dir, 0o700);
         assert_eq!(title, "mine.board - Placemat", "not saved");
         assert!(
-            shown(&mut window, "board-save-warning").is_some(),
+            shown(window, "board-save-warning").is_some(),
             "(root defeats this test)"
         );
+    }
+
+    /// The board restored in `dir` and saved to its file, which the system did not confirm.
+    pub fn saved(cx: &mut TestAppContext, dir: &Path) -> (VisualTestContext, PathBuf) {
+        let (mut window, file, copy) = restored(cx, dir);
+        save(&mut window, dir);
         assert_eq!(shapes(&file), 2, "not written");
         stays(&copy);
         (window, copy)
@@ -251,16 +256,24 @@ pub mod unconfirmed {
         gone(&copy);
     }
 
+    /// Presses `keys` after a save that was not confirmed, which lets go of the copy.
+    fn goes_after(cx: &mut TestAppContext, keys: &str) {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut window, copy) = saved(cx, dir.path());
+        window.simulate_keystrokes(keys);
+        window.run_until_parked();
+        assert!(!cx.has_pending_prompt(), "asked about a saved board");
+        gone(&copy);
+    }
+
     #[gpui_kit::test]
-    fn the_copy_goes_when_another_board_or_a_quit_follows(cx: &mut TestAppContext) {
-        for keys in ["secondary-n", "secondary-q"] {
-            let dir = tempfile::tempdir().unwrap();
-            let (mut window, copy) = saved(cx, dir.path());
-            window.simulate_keystrokes(keys);
-            window.run_until_parked();
-            assert!(!cx.has_pending_prompt(), "{keys}");
-            gone(&copy);
-        }
+    fn the_copy_goes_when_another_board_follows(cx: &mut TestAppContext) {
+        goes_after(cx, "secondary-n");
+    }
+
+    #[gpui_kit::test]
+    fn the_copy_goes_when_a_quit_follows(cx: &mut TestAppContext) {
+        goes_after(cx, "secondary-q");
     }
 
     // The system ends the app without asking, and may lose power next.
@@ -290,13 +303,13 @@ impl Windows for OpensLater {
 }
 
 /// Starts nothing, and notes which copies `folder` holds each time it is asked to.
-struct SeesCopies {
+pub struct SeesCopies {
     folder: PathBuf,
-    seen: Mutex<Vec<Vec<PathBuf>>>,
+    pub seen: Mutex<Vec<Vec<PathBuf>>>,
 }
 
 impl SeesCopies {
-    fn of(folder: &Path) -> Self {
+    pub fn of(folder: &Path) -> Self {
         Self {
             folder: folder.to_path_buf(),
             seen: Mutex::default(),
@@ -322,7 +335,12 @@ impl Launcher for SeesCopies {
 
 /// An update in `dir` that waits for a restart, started through `launcher`, with another window
 /// opening before the look numbered `from`. Returns the claim to hold until the quit.
-fn updater(cx: &mut TestAppContext, dir: &Path, from: usize, launcher: Arc<dyn Launcher>) -> Claim {
+pub fn updater(
+    cx: &mut TestAppContext,
+    dir: &Path,
+    from: usize,
+    launcher: Arc<dyn Launcher>,
+) -> Claim {
     let updates = dir.join("updates");
     std::fs::create_dir(&updates).unwrap();
     let looks = AtomicUsize::new(0);
@@ -331,7 +349,7 @@ fn updater(cx: &mut TestAppContext, dir: &Path, from: usize, launcher: Arc<dyn L
 
 /// Presses Restart now on a restored board and then Don't Save, with another window opening
 /// before the look numbered `from`.
-fn restart(cx: &mut TestAppContext, dir: &Path, from: usize) -> (VisualTestContext, PathBuf) {
+pub fn restart(cx: &mut TestAppContext, dir: &Path, from: usize) -> (VisualTestContext, PathBuf) {
     let launcher = SeesCopies::of(&dir.join("recovery"));
     let _claim = updater(cx, dir, from, Arc::new(launcher));
     let (mut window, _, copy) = restored(cx, dir);

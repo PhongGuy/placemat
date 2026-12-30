@@ -9,8 +9,9 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use gpui_kit::{App, Global};
+use gpui_kit::{App, EntityId, Global};
 use placemat_core::board::{Board, LoadError, OpenError};
+use placemat_core::edit::StateId;
 use placemat_core::recovery::{self as core, Found, Keeper, Origin, Stuck, scan};
 use placemat_core::update::Os;
 
@@ -30,6 +31,15 @@ const QUIT_WAIT: Duration = Duration::from_secs(3);
 pub struct Recovery {
     folder: Option<PathBuf>,
     keeper: Keeper,
+    turns: Turns<CopyKey>,
+}
+
+/// What one copy holds: a state of one shown board, and what its last line says of the file.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) struct CopyKey {
+    pub editor: EntityId,
+    pub state: StateId,
+    pub origin: Origin,
 }
 
 impl Global for Recovery {}
@@ -56,23 +66,75 @@ pub fn init(cx: &mut App) {
 /// Sets up recovery in `folder`. Touches no file, so a missing folder stays missing.
 pub fn init_in(cx: &mut App, folder: Option<PathBuf>) {
     let keeper = Keeper::new(folder.clone());
-    cx.set_global(Recovery { folder, keeper });
+    cx.set_global(Recovery {
+        folder,
+        keeper,
+        turns: Turns::default(),
+    });
 }
 
 /// Lets go of the current board's copy, once the board is saved or given up. Does nothing before
 /// recovery is set up.
-pub fn clear(cx: &App) {
-    if let Some(recovery) = cx.try_global::<Recovery>() {
+pub fn clear(cx: &mut App) {
+    if let Some(recovery) = recovery_mut(cx) {
         recovery.keeper.clear();
+        recovery.turns.forget();
     }
 }
 
 /// Has `board`, which no file but a copy holds, copied at once over the current board's copy, and
 /// removes nothing. Does nothing before recovery is set up.
-pub fn replace(cx: &App, board: Board) {
-    if let Some(recovery) = cx.try_global::<Recovery>() {
+pub fn replace(cx: &mut App, board: Board) {
+    if let Some(recovery) = recovery_mut(cx) {
         recovery.keeper.replace(board, Origin::default());
+        recovery.turns.forget();
     }
+}
+
+/// Lets go of the current board's copy and goes on in the one `found` holds, whose board was given
+/// back and is shown now. Before recovery is set up it only lets go of `found`.
+pub fn adopt(cx: &mut App, found: Found) {
+    if let Some(recovery) = recovery_mut(cx) {
+        recovery.keeper.adopt(found);
+        recovery.turns.forget();
+    }
+}
+
+/// One turn of the timer: asks for another try at the removals that failed, then lets go of the
+/// copy or makes a new one, as `shown` needs. `board` clones the shown board and runs only for a
+/// copy. Returns what [`retry`] does.
+pub(crate) fn turn(
+    cx: &mut App,
+    shown: &Shown<CopyKey>,
+    board: impl FnOnce(&App) -> Option<Board>,
+) -> Option<Stuck> {
+    let stuck = retry(cx);
+    let recovery = recovery_mut(cx)?;
+    match recovery.turns.turn(&recovery.keeper.status(), shown) {
+        Act::Nothing => {}
+        Act::Clear => clear(cx),
+        Act::Copy => {
+            let board = board(cx);
+            let recovery = recovery_mut(cx)?;
+            let asked = match (shown, board) {
+                (Shown::Unsaved(key), Some(board)) => {
+                    recovery.keeper.copy(board, key.origin.clone())
+                }
+                _ => false,
+            };
+            // A copy nobody makes must not count as made at the next turn.
+            if !asked {
+                recovery.turns.forget();
+            }
+        }
+    }
+    stuck
+}
+
+/// The app's recovery, to change; `None` before it is set up.
+fn recovery_mut(cx: &mut App) -> Option<&mut Recovery> {
+    cx.has_global::<Recovery>()
+        .then(|| cx.global_mut::<Recovery>())
 }
 
 /// Asks for another try at the removals that failed, and returns the longest waiting one known so

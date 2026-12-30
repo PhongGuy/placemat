@@ -382,6 +382,8 @@ impl MainView {
         self.save_warning = None;
         self.export_note = None;
         self.copies.moved = opened.note.clone().map(Into::into);
+        self.copies.name = opened.name.clone();
+        self.copies.unconfirmed = false;
         self.set_file_note(None, cx);
         self.warnings = warning_list(&opened.loaded.warnings);
         self.readonly = match opened.loaded.access {
@@ -400,7 +402,8 @@ impl MainView {
         // That may be the very file a copy opened by hand was read from, so it is written over and
         // not removed first.
         if by_hand {
-            replace(cx, editor.read(cx).document().board().clone());
+            let board = editor.read(cx).document().board().clone();
+            replace(cx, board);
         } else {
             clear(cx);
         }
@@ -794,12 +797,15 @@ impl MainView {
                 self.save_warning =
                     lifecycle::save_warning_text(&name, saved.bytes, unconfirmed).map(Into::into);
                 // A power cut could still take an unconfirmed save back, so the copy stays then.
+                self.copies.unconfirmed = unconfirmed;
                 if !unconfirmed {
                     clear(cx);
                 }
                 self.file = Some(FileState::new(path, saved.disk));
                 self.save_error = None;
                 self.copies.moved = None;
+                // The board has a file again, which names it from now on.
+                self.copies.name = None;
                 self.set_file_note(None, cx);
                 Wrote::Landed
             }

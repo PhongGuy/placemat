@@ -10,7 +10,7 @@ use placemat_app::recovery::{
 use placemat_core::board::{LoadError, OpenError, write};
 use placemat_core::recovery::{Origin, scan};
 
-use crate::recovery_util::{boxes, free_names, leave, leave_at, named, put};
+use crate::recovery_util::{boxes, free_names, leave, leave_at, named, put, until};
 
 fn kinds(look: &Look) -> Vec<(String, Kind)> {
     let offer = |o: &recovery::Offer| (copy_name(&o.found), o.kind);
@@ -44,7 +44,10 @@ fn each_copy_is_offered_as_what_can_be_done_with_it() {
     let after = [&good, &broken, &newer].map(|copy| std::fs::read(copy).unwrap());
     assert!(before == after, "looking changed a copy");
     drop(found);
-    assert_eq!(free_names(&folder).len(), 3, "still locked");
+    // A child that another test is just starting may hold the locks a moment longer.
+    until("all three are free again", || {
+        free_names(&folder).len() == 3
+    });
 }
 
 #[test]

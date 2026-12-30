@@ -363,7 +363,8 @@ fn a_long_question_fits_the_smallest_window(cx: &mut TestAppContext) {
     }
 }
 
-// The strip around the frame resizes the window, and has to go on doing so.
+// The strip around the frame resizes the window, and has to go on doing so. The kit keeps one on
+// Linux only; elsewhere the backdrop covers the whole window.
 #[gpui_kit::test]
 fn the_backdrop_covers_the_frame_but_not_the_strip_that_resizes(cx: &mut TestAppContext) {
     let mut asked = asked(cx, Question::SaveChanges);
@@ -376,7 +377,8 @@ fn the_backdrop_covers_the_frame_but_not_the_strip_that_resizes(cx: &mut TestApp
             .bounds();
         let (edges, whole) =
             window.update(|window, _| (window_paddings(window), window.viewport_size()));
-        assert_eq!(edges.top > px(0.), !tiling.top, "{tiling:?}");
+        let strip = cfg!(target_os = "linux") && !tiling.top;
+        assert_eq!(edges.top > px(0.), strip, "{tiling:?}");
         assert_eq!(backdrop.origin, point(edges.left, edges.top), "{tiling:?}");
         let end = point(whole.width - edges.right, whole.height - edges.bottom);
         assert_eq!(backdrop.bottom_right(), end, "{tiling:?}");

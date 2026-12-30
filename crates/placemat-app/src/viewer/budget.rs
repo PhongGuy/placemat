@@ -1393,13 +1393,18 @@ pub(crate) mod tests {
         }
     }
 
-    /// gpui 0.3.0's cell pick for a path whose curves span `x0..x1` by `y0..y1` device px:
-    /// `Grid::covering`'s sizing, floor included, then `cell_size`, in f32 as GPUI runs them.
-    pub(crate) fn gpui_pick(curves: u64, l1: f64, x0: f64, y0: f64, x1: f64, y1: f64) -> f64 {
+    /// The sides of the grid box gpui 0.3.0 gives a path whose curves span `x0..x1` by `y0..y1`
+    /// device px: `Grid::covering`'s sizing, floor included, in f32 as GPUI runs it.
+    fn gpui_box(x0: f64, y0: f64, x1: f64, y1: f64) -> (f32, f32) {
         const MARGIN: f32 = 0.5 + 1.0 / 256.0;
         let left = (x0 as f32 - MARGIN).floor();
         let top = (y0 as f32 - MARGIN).floor();
-        let (sx, sy) = (x1 as f32 + MARGIN - left, y1 as f32 + MARGIN - top);
+        (x1 as f32 + MARGIN - left, y1 as f32 + MARGIN - top)
+    }
+
+    /// gpui 0.3.0's cell pick for that path: `cell_size` over the box above, in f32 too.
+    pub(crate) fn gpui_pick(curves: u64, l1: f64, x0: f64, y0: f64, x1: f64, y1: f64) -> f64 {
+        let (sx, sy) = gpui_box(x0, y0, x1, y1);
         let (curves, length) = (curves as f32, l1 as f32);
         let grid_cells = |c: f32| ((sx / c).floor() + 1.0) * ((sy / c).floor() + 1.0);
         let extent = sx.max(sy);
@@ -1496,6 +1501,30 @@ pub(crate) mod tests {
         prop_oneof![0.0_f64..2.0, 0.0_f64..64.0, 0.0_f64..3000.0, 0.0_f64..3.0e4]
     }
 
+    /// Checks GPUI's pick for a path of `real` curves, of which the budget knows only that they lie
+    /// between `fewest` and `most`: it lies in the cut bracket and costs no more than its bound.
+    /// The box and `moves` are as for `pick_in_bracket`.
+    fn pick_in_cut_bracket(
+        (fewest, real, most): (u64, u64, u64),
+        l1: f64,
+        (x0, y0, w, h): (f64, f64, f64, f64),
+        [l, t, r, b]: [f64; 4],
+    ) -> Result<(), TestCaseError> {
+        let (fx0, fy0, fx1, fy1) = (x0 + l, y0 + t, x0 + w + r, y0 + h + b);
+        prop_assume!(fx0 <= fx1 && fy0 <= fy1);
+        let (br, u) = cut_bracket(most, fewest, w, h, l1).unwrap();
+        let pick = gpui_pick(real, l1, fx0, fy0, fx1, fy1);
+        prop_assert!(
+            br.lo_cell() <= pick && pick <= br.hi_cell(),
+            "pick {pick} outside {br:?} for {fewest}..{most}, really {real}, l1 {l1}, {w} x {h}"
+        );
+        let (sx, sy) = gpui_box(fx0, fy0, fx1, fy1);
+        let cost = gpui_cost(real as f64, l1, (f64::from(sx), f64::from(sy)), pick);
+        // The pick is made in f32, so it may cost a rounding error more than the best.
+        prop_assert!(cost <= u * (1.0 + 1e-4), "cost {cost} over {u} at {pick}");
+        Ok(())
+    }
+
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(4096))]
         #[test]
@@ -1528,19 +1557,15 @@ pub(crate) mod tests {
             let fewest = (share * most as f64) as u64;
             let curves = (fewest + (real * (most - fewest) as f64) as u64).max(1);
             let l1 = fill * curves as f64 * (w + h);
-            let (fx0, fy0, fx1, fy1) = (x0 + n0, y0 + n1, x0 + w + n2, y0 + h + n3);
-            prop_assume!(fx0 <= fx1 && fy0 <= fy1);
-            let (br, u) = cut_bracket(most, fewest, w, h, l1).unwrap();
-            let pick = gpui_pick(curves, l1, fx0, fy0, fx1, fy1);
-            prop_assert!(
-                br.lo_cell() <= pick && pick <= br.hi_cell(),
-                "pick {pick} outside {br:?} for {fewest}..{most}, really {curves}, l1 {l1}, {w} x {h}"
-            );
-            let side = |lo: f64, hi: f64| hi + MARGIN_PX - (lo - MARGIN_PX).floor();
-            let cost = gpui_cost(curves as f64, l1, (side(fx0, fx1), side(fy0, fy1)), pick);
-            // The pick is made in f32, so it may cost a rounding error more than the best.
-            prop_assert!(cost <= u * (1.0 + 1e-4), "cost {cost} over {u} at {pick}");
+            pick_in_cut_bracket((fewest, curves, most), l1, (x0, y0, w, h), [n0, n1, n2, n3])?;
         }
+    }
+
+    // The left edge less its margin is 2136.99996, which GPUI's f32 rounds up to a whole pixel.
+    #[test]
+    fn a_cut_bracket_is_held_to_the_box_gpui_sizes_in_f32() {
+        let at = (2136.503867092152, 0.0, 41.49646714796048, 2024.174365774883);
+        pick_in_cut_bracket((31, 35, 41), 35431.832125903624, at, [1.0, -1.0, 1.0, -1.0]).unwrap();
     }
 
     #[test]

@@ -111,7 +111,7 @@ Exit status 1 means the connection failed before the `initialize` reply was sent
 
 ## Recovery copies
 
-While a board has unsaved changes, Placemat keeps a copy of it outside your repository and renews it every two seconds, so a crash, a shutdown or a killed app costs a few seconds of drawing at most. The next start offers what was left. The copy is removed once you save or choose Don't Save; one that is offered stays until you restore and save it or discard it.
+While a board has unsaved changes, Placemat keeps a copy of it outside your repository and renews it every two seconds. A crash, a shutdown or a killed app then costs a few seconds of drawing at most, and any text you were still typing. The next start offers what was left. The copy is removed once your save is on the disk or you choose Don't Save. One that is offered stays until you discard it, or restore it and then save or choose Don't Save. If no copy can be kept, the app says so.
 
 Copies are ordinary `.board` files, not encrypted, in a folder only your user can open on Linux and macOS and with your profile's permissions on Windows:
 

@@ -2371,13 +2371,16 @@ mod tests {
     use crate::viewer::measure::{HAND_FACE, PLAIN_FACE};
     use crate::viewer::prices::{L1_EPS, Record};
 
+    mod bench_drag;
     mod bench_pan;
+    mod canvas;
     mod done;
     mod frames;
     mod hatch_cut;
     mod pan;
     mod replay;
     mod slot;
+    mod stage;
 
     /// `super::plan` for a full scene, which leaves the fill store alone.
     fn plan<'a>(

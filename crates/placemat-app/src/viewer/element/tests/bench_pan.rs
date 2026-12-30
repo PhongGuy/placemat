@@ -28,6 +28,7 @@ fn frame(scene: &Scene, board: &Board, view: View, kept: &mut Kept) -> (usize, [
         view,
         None,
         &hidden,
+        &mut Previews::default(),
         &mut kept.prices,
         &mut kept.fills,
         &mut kept.cuts,

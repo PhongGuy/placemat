@@ -245,6 +245,7 @@ impl Element for BoardElement {
                 view,
                 drag,
                 &hidden,
+                &mut Previews::default(),
                 &mut prices,
                 &mut fills,
                 &mut cuts,
@@ -511,10 +512,60 @@ struct ItemPrices {
     inside: bool,
 }
 
+/// A shape a gesture shows in place of its board version, or ahead of having one.
+#[derive(Clone, Copy)]
+struct Preview<'a> {
+    element: &'a BoardItem,
+    draft: &'a Draft,
+    /// Its paint rank on the board once released, which orders its grant alone.
+    rank: u32,
+}
+
+/// One frame's previews in the order they paint, and the stores that serve them alone.
+///
+/// The board's stores key on rank and scene generation, which no drag changes, so a preview priced
+/// or cut through them would get its original's.
+#[derive(Default)]
+struct Previews<'a> {
+    shown: Vec<Preview<'a>>,
+    prices: PriceCache,
+    cuts: CutStore,
+}
+
+impl<'a> Previews<'a> {
+    /// `followers`, then `drawn` above them, each at the rank `scene` gives its original. A shape
+    /// the scene does not hold yet ranks above every other.
+    #[cfg_attr(not(test), expect(dead_code, reason = "the canvas passes none yet"))]
+    fn of(
+        scene: &Scene,
+        board: &'a Board,
+        followers: &'a [(placemat_core::board::ElementId, Draft)],
+        drawn: Option<&'a (BoardItem, Arc<Draft>)>,
+    ) -> Self {
+        let followers = followers
+            .iter()
+            .filter_map(|(id, draft)| Some((board.get(id)?, draft)));
+        let drawn = drawn.map(|(e, draft)| (e, &**draft));
+        let shown = followers.chain(drawn).map(|(element, draft)| Preview {
+            element,
+            draft,
+            rank: scene.rank(&element.id).unwrap_or(u32::MAX),
+        });
+        Self {
+            shown: shown.collect(),
+            ..Self::default()
+        }
+    }
+}
+
 /// A visible element with the detail and label the frame budget granted it.
 struct Planned<'a> {
+    /// The element as the scene shows it. A preview's `rank` is its index in `Previews::shown`.
     v: Visible<'a>,
     item: Item<'a>,
+    /// The element a preview shows, which the board holds otherwise or not at all; None for an
+    /// element of the board.
+    preview: Option<&'a BoardItem>,
     /// How its fill lines paint at Full.
     route: Route,
     /// The price on `route`. Its Full costs are a lower bound when `fill` was skipped, else exact.
@@ -742,6 +793,8 @@ struct TagColours {
 /// fill was refused, or else one whose fill was skipped. Returns them in paint order. `drag` is a
 /// move preview: the offset in world units and the selection it shifts. `hidden` are elements left
 /// out, as the original of a resize or a following arrow, whose drafts paint in their place.
+/// `previews` are such drafts, returned and granted among the rest at their board ranks and priced
+/// and cut through their own stores.
 /// Each set is priced through `prices`, which walks it only the first time it is seen at this
 /// zoom. Fill lines the scene left out come from `fills`, built there when first looked at. `cuts`
 /// is left holding the fills this frame cut to the canvas.
@@ -755,6 +808,7 @@ fn plan<'a>(
     view: View,
     drag: Option<((f64, f64), &'a Selection)>,
     hidden: &BTreeSet<placemat_core::board::ElementId>,
+    previews: &mut Previews<'a>,
     prices: &mut PriceCache,
     fills: &mut FillStore,
     cuts: &mut CutStore,
@@ -763,6 +817,8 @@ fn plan<'a>(
     prices.begin(key);
     fills.begin();
     cuts.begin(key, clip_of(view));
+    previews.prices.begin(key);
+    previews.cuts.begin(key, clip_of(view));
     // One cull for both cases: a zero offset culls exactly as `visible` does.
     let offset = drag.map_or((0.0, 0.0), |(offset, _)| offset);
     let moved =
@@ -770,16 +826,34 @@ fn plan<'a>(
     let culled = frame::cull_moved(scene, view.camera, view.viewport, offset, moved);
     // One table serves every item's culled sets; its buffers survive from frame to frame.
     let mut culls = prices.take_culls();
-    let shown: Vec<_> = culled.filter(|(v, _)| !hidden.contains(v.id)).collect();
+    let mut shown: Vec<_> = culled
+        .filter(|(v, _)| !hidden.contains(v.id))
+        .map(|(v, item)| (v.rank, v, item, None))
+        .collect();
+    // A preview takes its turn where its element will once released, so letting go changes no
+    // grant.
+    if !previews.shown.is_empty() {
+        let canvas = view.camera.view(view.viewport);
+        let placed = (0_u32..).zip(&previews.shown).map(|(index, p)| {
+            let v = p.draft.visible(&p.element.id, index);
+            (p.rank, v, frame::item(&v, view.camera), Some(p.element))
+        });
+        shown.extend(placed.filter(|(_, v, ..)| v.bounds.intersects(&canvas)));
+        shown.sort_by_key(|(rank, ..)| *rank);
+    }
     // Granting as it prices tells each item what the ones above it left, so the pass never walks
     // a fill it could not grant anyway.
     let mut pools = Pools::default();
     let mut seen: Vec<Planned<'a>> = shown
         .into_iter()
         .rev()
-        .map(|(v, item)| {
+        .map(|(_, v, item, preview)| {
             let natural = item.detail;
-            let lookup = || board.get(v.id);
+            let lookup = || preview.or_else(|| board.get(v.id));
+            let (prices, cuts) = match preview {
+                Some(_) => (&mut previews.prices, &mut previews.cuts),
+                None => (&mut *prices, &mut *cuts),
+            };
             let mut priced = price_sets(
                 &v, natural, lookup, view, prices, fills, &mut culls, &mut pools,
             );
@@ -814,6 +888,7 @@ fn plan<'a>(
             let mut planned = Planned {
                 v,
                 item,
+                preview,
                 route,
                 cost,
                 grant: Grant::new(Detail::Dot, false),
@@ -843,7 +918,7 @@ fn plan<'a>(
         .collect();
     upgrade(&mut seen, &mut pools);
     second_chance(
-        &mut seen, board, view, prices, fills, cuts, &mut culls, &mut pools,
+        &mut seen, board, view, previews, prices, fills, cuts, &mut culls, &mut pools,
     );
     seen.reverse();
     prices.hold_culls(culls);
@@ -898,7 +973,8 @@ fn upgrade(seen: &mut [Planned<'_>], pools: &mut Pools) {
 
 /// Looks at one fill the pass skipped, that of the topmost item in `seen` whose outline charges
 /// over [`SHADE_CUT_MAX`] and fits the free slot and the bytes left, and raises the item if they
-/// can pay for its hatching. No second one is tried, and no other item's grant changes.
+/// can pay for its hatching. No second one is tried, and no other item's grant changes. A preview
+/// is looked at through the stores of `previews`.
 #[expect(
     clippy::too_many_arguments,
     reason = "one call site threading the frame's state"
@@ -907,6 +983,7 @@ fn second_chance(
     seen: &mut [Planned<'_>],
     board: &Board,
     view: View,
+    previews: &mut Previews<'_>,
     prices: &mut PriceCache,
     fills: &mut FillStore,
     cuts: &mut CutStore,
@@ -928,6 +1005,10 @@ fn second_chance(
     let Some(p) = seen.iter_mut().find(candidate) else {
         return;
     };
+    let (prices, cuts) = match p.preview {
+        Some(_) => (&mut previews.prices, &mut previews.cuts),
+        None => (prices, cuts),
+    };
     // Looked at as `price_sets` does: built if the scene left it out, and always counted.
     if let Some(key) = &p.v.fill {
         p.lines = fills.look(key);
@@ -945,8 +1026,8 @@ fn second_chance(
     pools.look(subpaths);
     p.fill = FillLook::Looked { subpaths };
     // The pass dropped the rough sets' prices with the skipped fill, but the cache holds them.
-    let id = p.v.id;
-    let lookup = || board.get(id);
+    let (id, preview) = (p.v.id, p.preview);
+    let lookup = || preview.or_else(|| board.get(id));
     let inside = within(item_reach(&p.v, view), clip_of(view));
     let mut priced =
         |list, sets| cached_list(prices, (list, sets), &p.v, lookup, view, inside, culls);
@@ -2378,6 +2459,7 @@ mod tests {
     mod frames;
     mod hatch_cut;
     mod pan;
+    mod preview;
     mod replay;
     mod slot;
     mod stage;
@@ -2406,7 +2488,17 @@ mod tests {
         cuts: &mut CutStore,
     ) -> Vec<Planned<'a>> {
         let mut fills = FillStore::default();
-        let planned = super::plan(scene, board, view, drag, hidden, prices, &mut fills, cuts);
+        let planned = super::plan(
+            scene,
+            board,
+            view,
+            drag,
+            hidden,
+            &mut Previews::default(),
+            prices,
+            &mut fills,
+            cuts,
+        );
         assert_eq!(
             fills.built(),
             (0, 0),
@@ -4771,7 +4863,15 @@ mod tests {
                         last = Some(bits);
                         let start = Instant::now();
                         let planned = super::plan(
-                            &scene, board, missed, None, &hidden, &mut cold, &mut fills, &mut cuts,
+                            &scene,
+                            board,
+                            missed,
+                            None,
+                            &hidden,
+                            &mut Previews::default(),
+                            &mut cold,
+                            &mut fills,
+                            &mut cuts,
                         );
                         t[0].push(ms(start));
                         let culls = cold.culls();
@@ -7979,7 +8079,17 @@ mod tests {
     ) -> (Vec<Planned<'a>>, (usize, u64)) {
         let before = fills.built();
         let (hidden, mut cuts) = (BTreeSet::new(), CutStore::default());
-        let planned = super::plan(scene, board, view, None, &hidden, prices, fills, &mut cuts);
+        let planned = super::plan(
+            scene,
+            board,
+            view,
+            None,
+            &hidden,
+            &mut Previews::default(),
+            prices,
+            fills,
+            &mut cuts,
+        );
         let after = fills.built();
         (planned, (after.0 - before.0, after.1 - before.1))
     }

@@ -83,7 +83,7 @@ pub(super) fn shaped(mut e: BoardItem, shape: fn(Boxed) -> Kind) -> BoardItem {
 
 /// One to three large hatched shapes among small ones of every fill, dash and width, some of them
 /// labelled, in random paint order.
-fn random_board(r: &mut Random, crowded: bool) -> Board {
+pub(super) fn random_board(r: &mut Random, crowded: bool) -> Board {
     let styles = [None, SOLID, HACHURE, CROSS, Some(FillStyle::Zigzag)];
     let dashes = [Dash::Solid, Dash::Solid, Dash::Dashed, Dash::Dotted];
     let large = r.within(1, 4);
@@ -589,6 +589,7 @@ fn a_late_look_at_a_fill_that_fails_leaves_the_outline() {
             corner(2.0, 8.0),
             None,
             &BTreeSet::new(),
+            &mut Previews::default(),
             &mut prices,
             &mut fills,
             &mut cuts,
@@ -618,6 +619,7 @@ fn a_raised_box_paints_the_curves_it_paints_alone() {
             view,
             None,
             &hidden,
+            &mut Previews::default(),
             &mut prices,
             &mut fills,
             &mut cuts,

@@ -933,6 +933,7 @@ fn a_fill_built_on_demand_is_cut_as_one_the_scene_holds() {
         view,
         None,
         &hidden,
+        &mut Previews::default(),
         &mut prices,
         &mut fills,
         &mut cuts,

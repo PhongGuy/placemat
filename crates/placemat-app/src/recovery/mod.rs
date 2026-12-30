@@ -12,13 +12,14 @@ use std::time::Duration;
 use gpui_kit::{App, EntityId, Global};
 use placemat_core::board::{Board, LoadError, OpenError};
 use placemat_core::edit::StateId;
-use placemat_core::recovery::{self as core, Found, Keeper, Origin, Stuck, scan};
+use placemat_core::recovery::{self as core, Found, Keeper, Origin, Status, Stuck, scan};
 use placemat_core::update::Os;
 
 pub use offers::{Kind, Offer, Offers, StuckNotes};
 pub use text::{
-    AMONG_COPIES, BY_HAND, DISCARD_ANSWERS, age_text, copy_name, discard_question, gone_text,
-    look_failed_text, moved_text, offer_text, read_failed_text, stuck_text,
+    AMONG_COPIES, BY_HAND, DISCARD_ANSWERS, age_text, cannot_keep_text, copy_name,
+    discard_question, gone_text, look_failed_text, moved_text, offer_text, read_failed_text,
+    stuck_text,
 };
 pub(crate) use text::{shown_name, unread_text};
 pub use turns::{Act, Shown, Turns};
@@ -40,6 +41,17 @@ pub(crate) struct CopyKey {
     pub editor: EntityId,
     pub state: StateId,
     pub origin: Origin,
+}
+
+/// What one turn found, for the window to say.
+#[derive(Debug)]
+pub(crate) struct Turned {
+    /// The copy that has waited longest to be removed.
+    pub stuck: Option<Stuck>,
+    /// How copying went up to this turn, before what the turn itself asked for.
+    pub status: Status,
+    /// Whether a copy of the shown board is known to be made. An idle keeper alone does not say so.
+    pub has_copy: bool,
 }
 
 impl Global for Recovery {}
@@ -102,15 +114,16 @@ pub fn adopt(cx: &mut App, found: Found) {
 
 /// One turn of the timer: asks for another try at the removals that failed, then lets go of the
 /// copy or makes a new one, as `shown` needs. `board` clones the shown board and runs only for a
-/// copy. Returns what [`retry`] does.
+/// copy. `None` before recovery is set up.
 pub(crate) fn turn(
     cx: &mut App,
     shown: &Shown<CopyKey>,
     board: impl FnOnce(&App) -> Option<Board>,
-) -> Option<Stuck> {
+) -> Option<Turned> {
     let stuck = retry(cx);
     let recovery = recovery_mut(cx)?;
-    match recovery.turns.turn(&recovery.keeper.status(), shown) {
+    let status = recovery.keeper.status();
+    match recovery.turns.turn(&status, shown) {
         Act::Nothing => {}
         Act::Clear => clear(cx),
         Act::Copy => {
@@ -128,7 +141,12 @@ pub(crate) fn turn(
             }
         }
     }
-    stuck
+    let has_copy = recovery_mut(cx)?.turns.has_copy();
+    Some(Turned {
+        stuck,
+        status,
+        has_copy,
+    })
 }
 
 /// The app's recovery, to change; `None` before it is set up.

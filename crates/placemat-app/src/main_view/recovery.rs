@@ -12,12 +12,13 @@ use gpui_kit::{
     Role, SharedString, Styled as _, Task, TestSupportExt as _, Window, div,
 };
 use placemat_core::board::{OpenError, write_target};
-use placemat_core::recovery::Origin;
+use placemat_core::recovery::{Origin, Status};
 
 use super::{MainView, OpenFailure, Pending, Then, banner, measure};
 use crate::recovery::{
-    CopyKey, DISCARD_ANSWERS, Kind, Look, Offers, Recovery, Shown, StuckNotes, adopt, copy_name,
-    discard_question, gone_text, holds, is_gone, kind_of, look, offer_text, read_failed_text, turn,
+    CopyKey, DISCARD_ANSWERS, Kind, Look, Offers, Recovery, Shown, StuckNotes, Turned, adopt,
+    cannot_keep_text, copy_name, discard_question, gone_text, holds, is_gone, kind_of, look,
+    offer_text, read_failed_text, turn,
 };
 use crate::ui::banner_button;
 use crate::viewer::open::OpenedBoard;
@@ -43,6 +44,10 @@ pub(super) struct Copies {
     pub(super) unconfirmed: bool,
     /// What to say about the copies that could not be opened, until dismissed.
     unread: Option<SharedString>,
+    /// Why no copy of the shown board could be kept, until dismissed or a copy is made.
+    failed: Option<SharedString>,
+    /// Whether that was dismissed since the last copy that was made.
+    dismissed: bool,
     /// What to say about the copies that could not be removed.
     stuck: StuckNotes,
     /// The work under way, which ends with the view.
@@ -72,6 +77,25 @@ impl Copies {
             _tasks: look.into_iter().chain([turns]).collect(),
             ..Self::default()
         }
+    }
+
+    /// Says why the last copy of an `unsaved` board failed, once until a copy is made. The text
+    /// stays while it is up, so that it never changes under the reader. Returns whether the row
+    /// came or went.
+    fn say_failure(&mut self, status: &Status, unsaved: bool, has_copy: bool) -> bool {
+        if has_copy {
+            self.dismissed = false;
+            return self.failed.take().is_some();
+        }
+        if let Status::Failed(why) = status
+            && unsaved
+            && !self.dismissed
+            && self.failed.is_none()
+        {
+            self.failed = Some(cannot_keep_text(why).into());
+            return true;
+        }
+        false
     }
 
     /// Looks for the copies in `folder`, and once more later if some could not be opened.
@@ -130,15 +154,25 @@ pub(super) fn writes_into(folder: &Path, path: &Path) -> bool {
 }
 
 impl MainView {
-    /// One turn: brings the shown board's copy up to date, or lets go of it, and says which copy
-    /// could not be removed.
+    /// One turn: brings the shown board's copy up to date, or lets go of it, and says when no copy
+    /// can be kept and which one could not be removed.
     fn turn_copy(&mut self, cx: &mut Context<Self>) {
         let shown = self.shown_for_copy(cx);
         let editor = self.board.as_ref();
-        let stuck = turn(cx, &shown, |cx| {
+        let turned = turn(cx, &shown, |cx| {
             Some(editor?.read(cx).document().board().clone())
         });
-        if self.copies.stuck.keeper(stuck) {
+        let Some(Turned {
+            stuck,
+            status,
+            has_copy,
+        }) = turned
+        else {
+            return;
+        };
+        let unsaved = matches!(shown, Shown::Unsaved(_));
+        let said = self.copies.say_failure(&status, unsaved, has_copy);
+        if self.copies.stuck.keeper(stuck) || said {
             cx.notify();
         }
     }
@@ -346,12 +380,13 @@ impl MainView {
     }
 
     /// The rows about recovery copies: the first offer, then why the shown board has no file, then
-    /// what could not be opened, then what could not be removed.
+    /// what could not be opened, then why no copy can be kept, then what could not be removed.
     pub(super) fn copies_banners(&self, cx: &Context<Self>) -> Vec<AnyElement> {
         self.offer_banner(cx)
             .into_iter()
             .chain(self.moved_banner(cx))
             .chain(self.unread_banner(cx))
+            .chain(self.failed_banner(cx))
             .chain(self.stuck_banner(cx))
             .collect()
     }
@@ -410,6 +445,22 @@ impl MainView {
             }),
         );
         Some(row("recovery-unread", Role::Alert, text, bg, fg, [dismiss]))
+    }
+
+    /// Why no copy of the shown board can be kept, until dismissed or a copy is made. Every turn
+    /// goes on trying either way.
+    fn failed_banner(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let text = self.copies.failed.clone()?;
+        let theme = cx.theme();
+        let (bg, fg) = (theme.danger, theme.danger_foreground);
+        let dismiss = banner_button("recovery-error-dismiss", "Dismiss", bg, fg, cx).on_click(
+            first_click(cx, |view, _, cx| {
+                view.copies.failed = None;
+                view.copies.dismissed = true;
+                cx.notify();
+            }),
+        );
+        Some(row("recovery-error", Role::Alert, text, bg, fg, [dismiss]))
     }
 
     /// The copy that could not be removed, until dismissed. Dismiss leaves the copy as it is.

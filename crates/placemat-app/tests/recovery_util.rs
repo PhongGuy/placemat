@@ -116,11 +116,20 @@ pub fn free_names(folder: &Path) -> Vec<String> {
 /// The app's window looking for copies in `folder`, with the board at `path` open when one is
 /// named, once it has settled.
 pub fn window(cx: &mut TestAppContext, folder: &Path, path: Option<PathBuf>) -> VisualTestContext {
+    window_in(cx, Some(folder.to_path_buf()), path)
+}
+
+/// [`window`] on a system that may name no folder.
+pub fn window_in(
+    cx: &mut TestAppContext,
+    folder: Option<PathBuf>,
+    path: Option<PathBuf>,
+) -> VisualTestContext {
     let opening = cx.update(|cx| {
         placemat_app::theme::init_kit(cx);
         placemat_app::theme::install(cx);
         placemat_app::viewer::init(cx);
-        placemat_app::recovery::init_in(cx, Some(folder.to_path_buf()));
+        placemat_app::recovery::init_in(cx, folder);
         placemat_app::app::on_quit(cx);
         placemat_app::app::start(cx, path)
     });

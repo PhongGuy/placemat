@@ -297,7 +297,8 @@ fn a_newer_board_whose_file_vanished_is_skipped_without_an_error(cx: &mut TestAp
 }
 
 /// Edits `mine.board`, saves it without confirmation before any turn, and restores the copy the
-/// next turn makes in an app of its own, with the save on disk or, when not `held`, the file before, as a power cut can leave either.
+/// next turn makes in an app of its own, with the save on disk or, when not `held`, the file
+/// before, as a power cut can leave either.
 #[cfg(unix)]
 fn restored_after_an_unconfirmed_save(cx: &mut TestAppContext, held: bool) {
     let dir = tempfile::tempdir().unwrap();
@@ -389,4 +390,99 @@ fn a_confirmed_save_lets_go_and_the_next_edit_is_copied(cx: &mut TestAppContext)
     turn(&window, cx);
     assert_eq!(shapes(&only(copy.parent().unwrap())), 3);
     assert_eq!(shapes(&file), 2);
+}
+
+// Naming the file a moved link leads to would let a restored board save over it unasked.
+#[cfg(unix)]
+#[gpui_kit::test]
+fn a_moved_link_does_not_change_the_target_the_copy_names(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let (a, b, link) = (
+        root.join("a.board"),
+        root.join("b.board"),
+        root.join("mine.board"),
+    );
+    put(&a, &write(&boxes(1)).unwrap());
+    put(&b, &write(&boxes(3)).unwrap());
+    std::os::unix::fs::symlink(&a, &link).unwrap();
+    let folder = root.join("recovery");
+    let mut window = window(cx, &folder, Some(link.clone()));
+    draw_box(&mut window);
+    turn(&window, cx);
+    std::fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink(&b, &link).unwrap();
+    turn(&window, cx);
+    assert!(cx.has_pending_prompt(), "the change was not seen");
+    cx.simulate_prompt_answer("Keep my changes");
+    turn(&window, cx);
+    let line = origin(&only(&folder));
+    assert!(line.contains(&base(&b)), "not accepted: {line}");
+    assert!(
+        line.contains(&format!("\"target\":\"{}\"", a.display())),
+        "{line}"
+    );
+}
+
+// A confirmed save ends what an unconfirmed one began.
+#[cfg(unix)]
+#[gpui_kit::test]
+fn a_confirmed_save_after_an_unconfirmed_one_is_not_copied(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut window, copy) = crate::recovery_letting_go::unconfirmed::saved(cx, dir.path());
+    draw_box(&mut window);
+    window.simulate_keystrokes("secondary-s");
+    assert_eq!(title(&mut window), "mine.board - Placemat");
+    turn(&window, cx);
+    assert_eq!(copies(copy.parent().unwrap()), [] as [PathBuf; 0]);
+}
+
+// The quit's copy still names the file, so Restore opens the board with it.
+#[gpui_kit::test]
+fn the_last_copy_names_its_file_and_base(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut window, file, folder) = opened(cx, dir.path());
+    draw_box(&mut window);
+    cx.quit();
+    let line = origin(&only(&folder));
+    assert!(
+        line.contains("\"name\":\"mine.board\",\"path\":\""),
+        "{line}"
+    );
+    assert!(line.contains(&base(&file)), "{line}");
+}
+
+// Each life starts from the copy that the one before it left.
+#[gpui_kit::test]
+fn work_restored_and_edited_survives_another_crash_until_its_save(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut window, file, folder) = opened(cx, dir.path());
+    draw_box(&mut window);
+    turn(&window, cx);
+    let mut from = only(&folder);
+    let mut n = 2;
+    for life in 0..2 {
+        let next_folder = dir.path().join(format!("life{life}"));
+        std::fs::create_dir(&next_folder).unwrap();
+        let copy = next_folder.join("0123456789abcdef.board");
+        std::fs::copy(&from, &copy).unwrap();
+        let mut next = cx.new_app();
+        let mut window = crate::recovery_util::window(&mut next, &next_folder, None);
+        click(&mut window, "recovery-restore");
+        assert_eq!(title(&mut window), "*mine.board - Placemat", "life {life}");
+        draw_box(&mut window);
+        n += 1;
+        turn(&window, &next);
+        assert_eq!(only(&next_folder), copy, "not the one entry");
+        assert_eq!(shapes(&copy), n);
+        if life == 1 {
+            window.simulate_keystrokes("secondary-s");
+            assert_eq!(title(&mut window), "mine.board - Placemat");
+            turn(&window, &next);
+            gone(&copy);
+            assert_eq!(shapes(&file), n);
+        }
+        from = copy;
+        next.quit();
+    }
 }

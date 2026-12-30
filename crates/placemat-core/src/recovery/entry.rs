@@ -215,8 +215,7 @@ pub(super) enum Hold {
 
 impl Entry {
     /// Makes and locks the lock file of a new entry in `folder`; the copy itself is not made. A
-    /// failure can leave lock files, its last one or ones that a scan held at that moment; a later
-    /// scan clears them.
+    /// failure can leave a lock file, which a later scan clears.
     pub(super) fn create(folder: &Path) -> io::Result<Self> {
         for _ in 0..4 {
             let nonce = format!("{:016x}", fastrand::u64(..));
@@ -230,21 +229,35 @@ impl Entry {
                 nonce,
                 lock,
             };
-            match taken(entry.lock.try_lock()) {
-                // A scan may have locked the file first, or removed it before the lock was ours.
-                Ok(true) if entry.hold()? == Hold::Ours => return Ok(entry),
-                Ok(_) => {}
-                // No scan can clear such a file where nothing locks, and every try would add one.
-                Err(e) => {
-                    let _ = fs::remove_file(entry.lock_file());
-                    return Err(e);
-                }
+            if let Some(entry) = entry.take()? {
+                return Ok(entry);
             }
         }
         Err(io::Error::new(
             ErrorKind::AlreadyExists,
             "no free name for a recovery copy",
         ))
+    }
+
+    /// The rest of [`create`](Self::create), once the lock file is made; `None` if a scan got to it
+    /// first.
+    fn take(self) -> io::Result<Option<Self>> {
+        match taken(self.lock.try_lock()) {
+            // A scan may have removed the file before the lock was ours.
+            Ok(true) => Ok((self.hold()? == Hold::Ours).then_some(self)),
+            // The scan leaves so young a file, and nothing was ever written under its name.
+            Ok(false) => {
+                if self.hold().is_ok_and(|hold| hold == Hold::Ours) {
+                    let _ = fs::remove_file(self.lock_file());
+                }
+                Ok(None)
+            }
+            // No scan can clear such a file where nothing locks, and every try would add one.
+            Err(e) => {
+                let _ = fs::remove_file(self.lock_file());
+                Err(e)
+            }
+        }
     }
 
     /// Takes the entry `nonce` of `folder` if no process owns it and it holds a copy or a temp
@@ -517,6 +530,27 @@ mod tests {
         assert!(Entry::claim(dir.path(), NONCE).unwrap().is_none());
         assert!(taken(owner.lock.try_lock()).unwrap(), "the claim kept it");
         assert_eq!(owner.hold().unwrap(), super::Hold::Ours);
+    }
+
+    // The scan leaves so young a file to its maker, which goes on to another name.
+    #[test]
+    fn a_lock_file_a_scan_locked_first_is_removed_by_its_maker_unless_replaced() {
+        for replaced in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let (entry, made) = opened(dir.path());
+            assert!(made, "it was not there");
+            let lock = entry.lock_file();
+            let scan = File::open(&lock).unwrap();
+            assert!(taken(scan.try_lock()).unwrap(), "the scan is not first");
+            if replaced {
+                // The wait gives the new lock file another time.
+                std::thread::sleep(Duration::from_millis(50));
+                fs::remove_file(&lock).unwrap();
+                fs::write(&lock, "").unwrap();
+            }
+            assert!(entry.take().unwrap().is_none(), "replaced {replaced}");
+            assert_eq!(lock.exists(), replaced, "replaced {replaced}");
+        }
     }
 
     // Another window may own the entry by now, so its files are no longer ours to settle.

@@ -87,19 +87,18 @@ impl Asked {
 
     /// Brings `question` up.
     pub fn ask(&mut self, cx: &mut TestAppContext, question: Question) {
-        let window = &mut self.window;
         match question {
-            Question::SaveChanges => window.simulate_keystrokes("secondary-n"),
+            Question::SaveChanges => self.window.simulate_keystrokes("secondary-n"),
             Question::Overwrite => {
-                put(&self.file, &write(&boxes(4)).unwrap());
-                window.simulate_keystrokes("secondary-s");
+                self.change_the_file();
+                self.window.simulate_keystrokes("secondary-s");
             }
             Question::Replace => self.pick(cx, |_| {}),
             Question::Changed => {
-                put(&self.file, &write(&boxes(4)).unwrap());
-                turn(window, cx);
+                self.change_the_file();
+                turn(&self.window, cx);
             }
-            Question::Discard => click(window, "recovery-discard"),
+            Question::Discard => click(&mut self.window, "recovery-discard"),
         }
         self.window.run_until_parked();
     }
@@ -116,10 +115,26 @@ impl Asked {
 
     /// The recovery copy of the shown board, which is not the one on offer.
     pub fn own_copy(&self) -> PathBuf {
-        let mut own = copies(&self.dir.path().join("recovery"));
+        let mut own = copies(&self.own_folder());
         own.retain(|copy| *copy != self.copy);
         let [own] = own.try_into().expect("not one copy");
         own
+    }
+
+    /// The recovery folder.
+    pub fn own_folder(&self) -> PathBuf {
+        self.dir.path().join("recovery")
+    }
+
+    /// Changes the board's file outside the window.
+    pub fn change_the_file(&self) {
+        put(&self.file, &write(&boxes(4)).unwrap());
+    }
+
+    /// Closes the window, so that the test can go on with another.
+    pub fn close(mut self) {
+        self.window.update(|window, _| window.remove_window());
+        self.window.run_until_parked();
     }
 
     pub fn state(&mut self) -> State {

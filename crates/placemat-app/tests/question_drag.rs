@@ -8,26 +8,26 @@ use crate::question_util::{Asked, Question};
 use crate::recovery_timer::turn;
 
 /// On the edge of the box that is drawn, away from its handles.
-const ON_THE_BOX: Point<Pixels> = point(px(330.), px(300.));
+pub const ON_THE_BOX: Point<Pixels> = point(px(330.), px(300.));
 
 fn drag_to(window: &mut VisualTestContext, x: f32) {
     let to = point(px(x), px(500.));
     window.simulate_mouse_move(to, MouseButton::Left, Modifiers::default());
 }
 
-fn release(window: &mut VisualTestContext, x: f32) {
+pub fn release(window: &mut VisualTestContext, x: f32) {
     let at = point(px(x), px(500.));
     window.simulate_mouse_up(at, MouseButton::Left, Modifiers::default());
     window.run_until_parked();
 }
 
-fn start_drag(window: &mut VisualTestContext) {
+pub fn start_drag(window: &mut VisualTestContext) {
     window.simulate_mouse_down(ON_THE_BOX, MouseButton::Left, Modifiers::default());
     drag_to(window, 500.);
 }
 
 /// The board as its next recovery copy holds it.
-fn board(asked: &Asked, cx: &TestAppContext) -> String {
+pub fn board(asked: &Asked, cx: &TestAppContext) -> String {
     turn(&asked.window, cx);
     let text = std::fs::read_to_string(asked.own_copy()).unwrap();
     let (board, _) = text.split_once("// placemat-recovery").unwrap();

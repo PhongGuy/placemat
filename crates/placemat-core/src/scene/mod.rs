@@ -453,6 +453,22 @@ pub struct Draft {
     pub geometry: Geometry,
 }
 
+impl Draft {
+    /// The draft as the scene shows a committed element: `id` at paint rank `rank`. Its `fill` is
+    /// None, since a draft holds its own fill lines.
+    #[must_use]
+    pub fn visible<'a>(&'a self, id: &'a ElementId, rank: u32) -> Visible<'a> {
+        Visible {
+            id,
+            rank,
+            bounds: self.bounds,
+            origin: self.origin,
+            geometry: &self.geometry,
+            fill: None,
+        }
+    }
+}
+
 impl From<rough::Built> for Draft {
     fn from(b: rough::Built) -> Self {
         Draft {
@@ -772,6 +788,12 @@ impl Scene {
     pub fn bounds_of(&self, id: &ElementId) -> Option<Rect> {
         let &i = self.index.get(id)?;
         self.entries.get(i).map(|e| e.built.bounds)
+    }
+
+    /// One element's place in the whole board's paint order, as [`Visible::rank`] gives it.
+    #[must_use]
+    pub fn rank(&self, id: &ElementId) -> Option<u32> {
+        u32::try_from(*self.index.get(id)?).ok()
     }
 
     fn reindex(&mut self) {

@@ -12,9 +12,9 @@ use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::{ActiveTheme as _, TitleBar};
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Div, Entity, FocusHandle, Hsla,
-    InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, PromptLevel,
-    Render, Role, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Task, TestSupportExt as _, Window, div,
+    InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, PromptButton,
+    PromptLevel, Render, Role, SharedString, Stateful, StatefulInteractiveElement as _,
+    Styled as _, Subscription, Task, TestSupportExt as _, Window, div,
 };
 use placemat_core::board::{Access, DiskCheck, DiskStamp, check};
 use placemat_core::edit::StateId;
@@ -439,11 +439,11 @@ impl MainView {
             return;
         }
         let message = format!("Save changes to {}?", self.name());
-        let answer = window.prompt(
-            PromptLevel::Warning,
+        let answer = self.ask(
             &message,
-            Some("Your changes are lost if you don't save them."),
+            "Your changes are lost if you don't save them.",
             &["Save", "Don't Save", "Cancel"],
+            window,
             cx,
         );
         self.pending = Some(Pending::Guard);
@@ -452,14 +452,34 @@ impl MainView {
             let _ = this.update_in(cx, |view, window, cx| {
                 view.pending = None;
                 match answer {
-                    Ok(0) => view.save(then, window, cx),
-                    Ok(1) => view.run_then(then, window, cx),
+                    Some(0) => view.save(then, window, cx),
+                    Some(1) => view.run_then(then, window, cx),
                     _ => {}
                 }
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    /// Asks a question about the shown board or its files. A drag that is under way is given up,
+    /// and a pen stroke ends where it is. The index of the answer, or None when the question went
+    /// away without one.
+    fn ask<T: Clone + Into<PromptButton>>(
+        &mut self,
+        message: &str,
+        detail: &str,
+        answers: &[T],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl Future<Output = Option<usize>> + use<T> {
+        // A running drag follows the pointer wherever it goes, so covering the board with a
+        // question would not stop it.
+        if let Some(board) = &self.board {
+            board.update(cx, |editor, cx| editor.abandon_gesture(cx));
+        }
+        let answer = window.prompt(PromptLevel::Warning, message, Some(detail), answers, cx);
+        async move { answer.await.ok() }
     }
 
     /// Carries out a continuation the guard or a save let through.
@@ -584,11 +604,11 @@ impl MainView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let answer = window.prompt(
-            PromptLevel::Warning,
+        let answer = self.ask(
             &question.message,
-            Some(&question.detail),
-            &[question.confirm, "Cancel"],
+            &question.detail,
+            &["Cancel", question.confirm],
+            window,
             cx,
         );
         self.pending = Some(Pending::Confirm);
@@ -596,7 +616,7 @@ impl MainView {
             let answer = answer.await;
             let _ = this.update_in(cx, |view, window, cx| {
                 view.pending = None;
-                if matches!(answer, Ok(0)) {
+                if matches!(answer, Some(1)) {
                     view.try_save(path, &question.retry, then, window, cx);
                 }
                 cx.notify();
@@ -647,17 +667,17 @@ impl MainView {
                         .unwrap_or_default();
                     let message = format!("Replace {}?", notice::clean(&name));
                     let answer = this
-                        .update_in(cx, |_, window, cx| {
-                            window.prompt(
-                                PromptLevel::Warning,
+                        .update_in(cx, |view, window, cx| {
+                            view.ask(
                                 &message,
-                                Some("A file with that name already exists."),
-                                &["Replace", "Cancel"],
+                                "A file with that name already exists.",
+                                &["Cancel", "Replace"],
+                                window,
                                 cx,
                             )
                         })
                         .ok()?;
-                    if !matches!(answer.await, Ok(0)) {
+                    if !matches!(answer.await, Some(1)) {
                         return None;
                     }
                 }
@@ -970,11 +990,14 @@ impl MainView {
     /// Keep my changes lets a save replace the file without a question.
     fn ask_reload(&mut self, stamp: DiskStamp, window: &mut Window, cx: &mut Context<Self>) {
         let message = format!("{} changed on disk.", self.name());
-        let answer = window.prompt(
-            PromptLevel::Warning,
+        let [not_now, reload, keep] = lifecycle::RELOAD_ANSWERS;
+        // Only a cancelling answer is Escape's, and GPUI makes one by itself for "Cancel" alone.
+        let answers = [PromptButton::cancel(not_now), reload.into(), keep.into()];
+        let answer = self.ask(
             &message,
-            Some("Reloading discards your unsaved changes."),
-            &["Reload", "Keep my changes"],
+            "Reloading discards your unsaved changes.",
+            &answers,
+            window,
             cx,
         );
         self.pending = Some(Pending::Reload);
@@ -982,7 +1005,7 @@ impl MainView {
             let answer = answer.await;
             let _ = this.update_in(cx, |view, window, cx| {
                 view.pending = None;
-                match lifecycle::reload_answer(answer.ok()) {
+                match lifecycle::reload_answer(answer) {
                     ReloadAnswer::Reload => view.reload(stamp, window, cx),
                     ReloadAnswer::Keep => {
                         view.accept(stamp);

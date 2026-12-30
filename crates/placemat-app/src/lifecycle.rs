@@ -118,16 +118,19 @@ pub enum ReloadAnswer {
     Reload,
     /// Keep the shown board; a save may replace the file.
     Keep,
-    /// Nothing was chosen: keep the shown board, and let a save ask before replacing the file.
+    /// "Not now", or no answer: keep the shown board, and let a save ask before replacing the file.
     Unanswered,
 }
 
-/// Reads the index of the pressed button, "Reload" or "Keep my changes" in that order; None when
-/// the prompt went away without a reply.
+/// The answers to "changed on disk", in the order they are shown. The first changes nothing.
+pub const RELOAD_ANSWERS: [&str; 3] = ["Not now", "Reload", "Keep my changes"];
+
+/// Reads the index of the pressed button in [`RELOAD_ANSWERS`]; None when the prompt went away
+/// without a reply.
 pub fn reload_answer(pressed: Option<usize>) -> ReloadAnswer {
     match pressed {
-        Some(0) => ReloadAnswer::Reload,
-        Some(1) => ReloadAnswer::Keep,
+        Some(1) => ReloadAnswer::Reload,
+        Some(2) => ReloadAnswer::Keep,
         _ => ReloadAnswer::Unanswered,
     }
 }

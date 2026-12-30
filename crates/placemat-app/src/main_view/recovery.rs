@@ -8,8 +8,8 @@ use std::time::{Duration, SystemTime};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::button::Button;
 use gpui_kit::{
-    AnyElement, App, ClickEvent, Context, Hsla, IntoElement as _, ParentElement as _, PromptLevel,
-    Role, SharedString, Styled as _, Task, TestSupportExt as _, Window, div,
+    AnyElement, App, ClickEvent, Context, Hsla, IntoElement as _, ParentElement as _, Role,
+    SharedString, Styled as _, Task, TestSupportExt as _, Window, div,
 };
 use placemat_core::board::{Board, OpenError, write_target};
 use placemat_core::recovery::{Origin, Status};
@@ -336,11 +336,11 @@ impl MainView {
         };
         let found = offer.found;
         let name = copy_name(&found);
-        let answer = window.prompt(
-            PromptLevel::Warning,
+        let answer = self.ask(
             &discard_question(&name),
-            Some("It cannot be brought back."),
+            "It cannot be brought back.",
             &DISCARD_ANSWERS,
+            window,
             cx,
         );
         self.pending = Some(Pending::Confirm);
@@ -349,8 +349,8 @@ impl MainView {
             // Fails when the window went away meanwhile, and then nothing may be removed.
             let confirmed = this.update_in(cx, |view, _, cx| {
                 view.pending = None;
-                // A prompt that closed without an answer is an error here, and keeps the copy.
-                let confirmed = matches!(answer, Ok(1));
+                // A question that closed without an answer keeps the copy.
+                let confirmed = matches!(answer, Some(1));
                 if !confirmed {
                     view.copies.offers.end();
                 }

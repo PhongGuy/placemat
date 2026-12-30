@@ -16,6 +16,10 @@ use placemat_core::update::InstallKind;
 /// with another window open until a file named `others-closed` is in the launch's data dir.
 pub const INSTALL_VAR: &str = "PLACEMAT_PILOT_INSTALL";
 
+/// Names who draws the launch's questions: unset or empty leaves them to the host, whose `dialog`
+/// tool answers them, and `own` draws the app's own question view, as the app does on Linux.
+pub const QUESTION_VAR: &str = "PLACEMAT_PILOT_QUESTION";
+
 /// The stand-in's placeholder bytes; never executed.
 pub const STAND_IN: &[u8] = b"placemat pilot stand-in, never run\n";
 
@@ -51,13 +55,18 @@ impl PilotApp for Placemat {
     }
 }
 
-/// Parses the launch's args, sets up recovery in the launch's data dir and starts the updater as
-/// [`INSTALL_VAR`] names; the board path to open, or Err naming what was refused.
+/// Parses the launch's args, installs the question view if [`QUESTION_VAR`] asks for it, sets up
+/// recovery in the launch's data dir and starts the updater as [`INSTALL_VAR`] names; the board path
+/// to open, or Err naming what was refused.
 fn prepare(launch: &PilotLaunch, cx: &mut App) -> anyhow::Result<Option<PathBuf>> {
     let path = match launch::parse(launch.args.iter().map(Into::into))? {
         Launch::Open { path } => path,
         other => bail!("the pilot host only opens the window, not {other:?}"),
     };
+    match parse_question(std::env::var_os(QUESTION_VAR).as_deref())? {
+        PilotQuestion::Host => {}
+        PilotQuestion::Own => placemat_app::question::install(cx),
+    }
     // Each launch has its own recovery folder, so none ever sees the user's copies.
     placemat_app::recovery::init_in(cx, Some(launch.data_dir.join("recovery")));
     // The updater starts before the window, so its sweep of leftovers runs before `Hello`.
@@ -99,6 +108,27 @@ fn parse_install(value: Option<&OsStr>) -> anyhow::Result<PilotInstall> {
             "{INSTALL_VAR}={other:?} is neither empty, \"appimage\" nor \"appimage-beside-a-window\""
         ),
         None => bail!("{INSTALL_VAR}={value:?} is not UTF-8"),
+    }
+}
+
+/// Who draws the launch's questions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PilotQuestion {
+    Host,
+    Own,
+}
+
+/// Reads [`QUESTION_VAR`]: unset or empty is `Host` and `own` is `Own`; any other value, or one
+/// that is not UTF-8, errs naming the variable.
+fn parse_question(value: Option<&OsStr>) -> anyhow::Result<PilotQuestion> {
+    let Some(value) = value else {
+        return Ok(PilotQuestion::Host);
+    };
+    match value.to_str() {
+        Some("") => Ok(PilotQuestion::Host),
+        Some("own") => Ok(PilotQuestion::Own),
+        Some(other) => bail!("{QUESTION_VAR}={other:?} is neither empty nor \"own\""),
+        None => bail!("{QUESTION_VAR}={value:?} is not UTF-8"),
     }
 }
 

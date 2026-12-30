@@ -132,6 +132,25 @@ impl Pilot {
             .expect("structured content")
     }
 
+    /// Calls `tool`, requires a refusal, and returns what it says.
+    pub async fn refused(&self, tool: &str, args: Value) -> String {
+        let Value::Object(args) = args else {
+            panic!("arguments must be an object")
+        };
+        let params = CallToolRequestParams::new(tool.to_owned()).with_arguments(args);
+        match self.client.call_tool(params).await {
+            Ok(result) => {
+                assert_eq!(
+                    result.is_error,
+                    Some(true),
+                    "{tool} went through: {result:?}"
+                );
+                format!("{:?} {:?}", result.structured_content, result.content)
+            }
+            Err(e) => e.to_string(),
+        }
+    }
+
     pub fn assert_bus_untouched(&self) {
         match self.bus.accept() {
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}

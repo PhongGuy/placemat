@@ -1,9 +1,12 @@
 //! A draft is drawn exactly as the same element will be once committed.
 
 use placemat_core::board::{
-    Arrow, ArrowEnd, Board, Boxed, Element, ElementId, Kind, Path, Point, Seed, Size, ZKey,
+    Arrow, ArrowEnd, Board, Boxed, Element, ElementId, Kind, Loaded, Path, Point, Seed, Size, ZKey,
 };
+use placemat_core::edit::{Document, Edit};
 use placemat_core::scene::{FixedAdvance, Op, Rect, Scene};
+
+use crate::util::{everything, id, small_board};
 
 const STUB: FixedAdvance = FixedAdvance::new(0.5, 1.25);
 
@@ -83,4 +86,54 @@ fn a_zero_length_line_or_arrow_draft_stays_finite() {
             assert!(v.is_finite());
         }
     }
+}
+
+/// Every kind of element, its arrows bound: a draft given an element's rank shows as that element
+/// does in the whole board.
+#[test]
+fn a_draft_shows_as_its_committed_element() {
+    let mut r = fastrand::Rng::with_seed(472);
+    for n in 0..20 {
+        let board = small_board(&mut r);
+        let scene = Scene::build(&board, &STUB);
+        for v in scene.visible(everything()) {
+            let draft = Scene::draft(board.get(v.id).unwrap(), &board, &STUB);
+            let shown = draft.visible(v.id, v.rank);
+            assert_eq!((shown.id, shown.rank), (v.id, v.rank), "board {n}");
+            assert_eq!(shown.bounds, v.bounds, "board {n} {}", v.id);
+            assert_eq!(shown.origin, v.origin, "board {n} {}", v.id);
+            assert_eq!(shown.geometry, v.geometry, "board {n} {}", v.id);
+            assert!(shown.fill.is_none(), "a draft holds its own fill lines");
+        }
+    }
+}
+
+#[test]
+fn an_elements_rank_is_its_place_in_paint_order_through_edits() {
+    let mut r = fastrand::Rng::with_seed(473);
+    let mut loaded = Loaded::empty();
+    loaded.board = small_board(&mut r);
+    let scene = Scene::outline(&loaded.board, &STUB);
+    let mut doc = Document::new(loaded, scene);
+    let check = |doc: &Document| {
+        let order: Vec<_> = doc.board().paint_order().map(|e| e.id.clone()).collect();
+        for (n, id) in order.iter().enumerate() {
+            assert_eq!(doc.scene().rank(id), u32::try_from(n).ok(), "{id}");
+        }
+        order
+    };
+    let order = check(&doc);
+    assert!(order.len() > 2, "{} elements", order.len());
+    let gone = order[order.len() / 2].clone();
+    let ids = vec![gone.clone()];
+    assert!(doc.apply(Edit::Delete { ids }, &STUB).unwrap());
+    check(&doc);
+    assert_eq!(doc.scene().rank(&gone), None);
+    let mut e = element(Kind::Rect(Boxed::new(Point::new(0, 0), Size::new(9, 9))));
+    e.id = id("under");
+    e.z = ZKey::new("Zz").unwrap();
+    let elements = vec![e];
+    assert!(doc.apply(Edit::Insert { elements }, &STUB).unwrap());
+    let order = check(&doc);
+    assert_eq!(doc.scene().rank(&id("under")), Some(0), "{order:?}");
 }

@@ -330,6 +330,12 @@ impl BoardEditor {
         cx.notify();
     }
 
+    /// What the canvas keeps from frame to frame.
+    #[cfg(test)]
+    pub(crate) fn kept(&self) -> &Rc<ViewState> {
+        &self.view
+    }
+
     /// The stored camera, or the default camera before the first frame fits one.
     pub fn camera(&self) -> Camera {
         self.view.framing.get().camera().unwrap_or_default()

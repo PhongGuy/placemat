@@ -233,6 +233,7 @@ impl Element for BoardElement {
             Some(Hidden::Label(id)) => Some(id),
             Some(Hidden::Element(_)) | None => None,
         };
+        let mut previews = Previews::of(doc.scene(), board, &self.followers, self.draft.as_ref());
         // The cuts are priced by the plan and painted by the builds, so one borrow spans both.
         let mut cuts = self.view.cuts.borrow_mut();
         // The other two are borrowed for the plan alone; the planned items borrow only the scene.
@@ -245,6 +246,7 @@ impl Element for BoardElement {
                 view,
                 drag,
                 &hidden,
+                &mut previews,
                 &mut prices,
                 &mut fills,
                 &mut cuts,
@@ -261,32 +263,51 @@ impl Element for BoardElement {
         let mut draws = Vec::new();
         // The outlines start their frame under the key `plan` just priced with.
         let mut held = self.view.outlines.borrow_mut();
-        held.begin(Key::new(doc.scene().generation(), camera.zoom, scale));
+        let key = Key::new(doc.scene().generation(), camera.zoom, scale);
+        held.begin(key);
         // The plan's kept subpaths are read from the cache it left them on.
         let prices = self.view.prices.borrow();
+        let culls = prices.culls();
+        let mut above = Vec::new();
         for p in planned {
+            if p.preview.is_some() {
+                above.push(p);
+                continue;
+            }
             if let Some(e) = board.get(p.item.id) {
                 let label = no_label != Some(&e.id);
-                let culls = prices.culls();
                 build(
                     &mut draws, &mut held, &mut cuts, &p, culls, e, label, view, corner, window,
                 );
             }
             items.push(p.item);
         }
+        // Previews go over the board and under the selection overlay: the arrows following a
+        // gesture, then the shape being drawn. The plan gave them back in board order.
+        above.sort_by_key(|p| p.v.rank);
+        // Their ranks are their own, so the board's outlines would answer with another shape's.
+        let mut drawn = OutlineCache::default();
+        drawn.begin(key);
+        for p in above {
+            if let Some(e) = p.preview {
+                let label = no_label != Some(&e.id);
+                build(
+                    &mut draws,
+                    &mut drawn,
+                    &mut previews.cuts,
+                    &p,
+                    culls,
+                    e,
+                    label,
+                    view,
+                    corner,
+                    window,
+                );
+            }
+        }
         drop(prices);
         drop(held);
         drop(cuts);
-        // Arrows following a gesture paint where it leaves them, in place of their board versions.
-        for (id, d) in &self.followers {
-            if let Some(e) = board.get(id) {
-                draws.extend(draft_draws(e, d, view, corner));
-            }
-        }
-        // The shape being drawn goes over the board and under the selection overlay, never culled.
-        if let Some((e, d)) = &self.draft {
-            draws.extend(draft_draws(e, d, view, corner));
-        }
         // While a resize runs, its draft's bounds stand in for a line's or arrow's outline, and
         // while a move runs, the handles travel by the same offset the moved shapes paint at.
         let draft = tool
@@ -511,10 +532,59 @@ struct ItemPrices {
     inside: bool,
 }
 
+/// A shape a gesture shows in place of its board version, or ahead of having one.
+#[derive(Clone, Copy)]
+struct Preview<'a> {
+    element: &'a BoardItem,
+    draft: &'a Draft,
+    /// Its paint rank on the board once released, which orders its grant alone.
+    rank: u32,
+}
+
+/// One frame's previews in the order they paint, and the stores that serve them alone.
+///
+/// The board's stores key on rank and scene generation, which no drag changes, so a preview priced
+/// or cut through them would get its original's.
+#[derive(Default)]
+struct Previews<'a> {
+    shown: Vec<Preview<'a>>,
+    prices: PriceCache,
+    cuts: CutStore,
+}
+
+impl<'a> Previews<'a> {
+    /// `followers`, then `drawn` above them, each at the rank `scene` gives its original. A shape
+    /// the scene does not hold yet ranks above every other.
+    fn of(
+        scene: &Scene,
+        board: &'a Board,
+        followers: &'a [(placemat_core::board::ElementId, Draft)],
+        drawn: Option<&'a (BoardItem, Arc<Draft>)>,
+    ) -> Self {
+        let followers = followers
+            .iter()
+            .filter_map(|(id, draft)| Some((board.get(id)?, draft)));
+        let drawn = drawn.map(|(e, draft)| (e, &**draft));
+        let shown = followers.chain(drawn).map(|(element, draft)| Preview {
+            element,
+            draft,
+            rank: scene.rank(&element.id).unwrap_or(u32::MAX),
+        });
+        Self {
+            shown: shown.collect(),
+            ..Self::default()
+        }
+    }
+}
+
 /// A visible element with the detail and label the frame budget granted it.
 struct Planned<'a> {
+    /// The element as the scene shows it. A preview's `rank` is its index in `Previews::shown`.
     v: Visible<'a>,
     item: Item<'a>,
+    /// The element a preview shows, which the board holds otherwise or not at all; None for an
+    /// element of the board.
+    preview: Option<&'a BoardItem>,
     /// How its fill lines paint at Full.
     route: Route,
     /// The price on `route`. Its Full costs are a lower bound when `fill` was skipped, else exact.
@@ -742,6 +812,8 @@ struct TagColours {
 /// fill was refused, or else one whose fill was skipped. Returns them in paint order. `drag` is a
 /// move preview: the offset in world units and the selection it shifts. `hidden` are elements left
 /// out, as the original of a resize or a following arrow, whose drafts paint in their place.
+/// `previews` are such drafts, returned and granted among the rest at their board ranks and priced
+/// and cut through their own stores.
 /// Each set is priced through `prices`, which walks it only the first time it is seen at this
 /// zoom. Fill lines the scene left out come from `fills`, built there when first looked at. `cuts`
 /// is left holding the fills this frame cut to the canvas.
@@ -755,6 +827,7 @@ fn plan<'a>(
     view: View,
     drag: Option<((f64, f64), &'a Selection)>,
     hidden: &BTreeSet<placemat_core::board::ElementId>,
+    previews: &mut Previews<'a>,
     prices: &mut PriceCache,
     fills: &mut FillStore,
     cuts: &mut CutStore,
@@ -763,6 +836,8 @@ fn plan<'a>(
     prices.begin(key);
     fills.begin();
     cuts.begin(key, clip_of(view));
+    previews.prices.begin(key);
+    previews.cuts.begin(key, clip_of(view));
     // One cull for both cases: a zero offset culls exactly as `visible` does.
     let offset = drag.map_or((0.0, 0.0), |(offset, _)| offset);
     let moved =
@@ -770,16 +845,34 @@ fn plan<'a>(
     let culled = frame::cull_moved(scene, view.camera, view.viewport, offset, moved);
     // One table serves every item's culled sets; its buffers survive from frame to frame.
     let mut culls = prices.take_culls();
-    let shown: Vec<_> = culled.filter(|(v, _)| !hidden.contains(v.id)).collect();
+    let mut shown: Vec<_> = culled
+        .filter(|(v, _)| !hidden.contains(v.id))
+        .map(|(v, item)| (v.rank, v, item, None))
+        .collect();
+    // A preview takes its turn where its element will once released, so letting go changes no
+    // grant.
+    if !previews.shown.is_empty() {
+        let canvas = view.camera.view(view.viewport);
+        let placed = (0_u32..).zip(&previews.shown).map(|(index, p)| {
+            let v = p.draft.visible(&p.element.id, index);
+            (p.rank, v, frame::item(&v, view.camera), Some(p.element))
+        });
+        shown.extend(placed.filter(|(_, v, ..)| v.bounds.intersects(&canvas)));
+        shown.sort_by_key(|(rank, ..)| *rank);
+    }
     // Granting as it prices tells each item what the ones above it left, so the pass never walks
     // a fill it could not grant anyway.
     let mut pools = Pools::default();
     let mut seen: Vec<Planned<'a>> = shown
         .into_iter()
         .rev()
-        .map(|(v, item)| {
+        .map(|(_, v, item, preview)| {
             let natural = item.detail;
-            let lookup = || board.get(v.id);
+            let lookup = || preview.or_else(|| board.get(v.id));
+            let (prices, cuts) = match preview {
+                Some(_) => (&mut previews.prices, &mut previews.cuts),
+                None => (&mut *prices, &mut *cuts),
+            };
             let mut priced = price_sets(
                 &v, natural, lookup, view, prices, fills, &mut culls, &mut pools,
             );
@@ -814,6 +907,7 @@ fn plan<'a>(
             let mut planned = Planned {
                 v,
                 item,
+                preview,
                 route,
                 cost,
                 grant: Grant::new(Detail::Dot, false),
@@ -843,7 +937,7 @@ fn plan<'a>(
         .collect();
     upgrade(&mut seen, &mut pools);
     second_chance(
-        &mut seen, board, view, prices, fills, cuts, &mut culls, &mut pools,
+        &mut seen, board, view, previews, prices, fills, cuts, &mut culls, &mut pools,
     );
     seen.reverse();
     prices.hold_culls(culls);
@@ -898,7 +992,8 @@ fn upgrade(seen: &mut [Planned<'_>], pools: &mut Pools) {
 
 /// Looks at one fill the pass skipped, that of the topmost item in `seen` whose outline charges
 /// over [`SHADE_CUT_MAX`] and fits the free slot and the bytes left, and raises the item if they
-/// can pay for its hatching. No second one is tried, and no other item's grant changes.
+/// can pay for its hatching. No second one is tried, and no other item's grant changes. A preview
+/// is looked at through the stores of `previews`.
 #[expect(
     clippy::too_many_arguments,
     reason = "one call site threading the frame's state"
@@ -907,6 +1002,7 @@ fn second_chance(
     seen: &mut [Planned<'_>],
     board: &Board,
     view: View,
+    previews: &mut Previews<'_>,
     prices: &mut PriceCache,
     fills: &mut FillStore,
     cuts: &mut CutStore,
@@ -928,6 +1024,10 @@ fn second_chance(
     let Some(p) = seen.iter_mut().find(candidate) else {
         return;
     };
+    let (prices, cuts) = match p.preview {
+        Some(_) => (&mut previews.prices, &mut previews.cuts),
+        None => (prices, cuts),
+    };
     // Looked at as `price_sets` does: built if the scene left it out, and always counted.
     if let Some(key) = &p.v.fill {
         p.lines = fills.look(key);
@@ -945,8 +1045,8 @@ fn second_chance(
     pools.look(subpaths);
     p.fill = FillLook::Looked { subpaths };
     // The pass dropped the rough sets' prices with the skipped fill, but the cache holds them.
-    let id = p.v.id;
-    let lookup = || board.get(id);
+    let (id, preview) = (p.v.id, p.preview);
+    let lookup = || preview.or_else(|| board.get(id));
     let inside = within(item_reach(&p.v, view), clip_of(view));
     let mut priced =
         |list, sets| cached_list(prices, (list, sets), &p.v, lookup, view, inside, culls);
@@ -1608,20 +1708,6 @@ fn cached_path(
     )
 }
 
-/// The paths a shape being drawn paints: every `rough` set at Full detail, inked as a
-/// committed element of the same stroke and fill would be.
-fn draft_draws(e: &BoardItem, d: &Draft, view: View, corner: (f32, f32)) -> Vec<Draw> {
-    let (stroke, fill, origin) = (e.stroke, fill_of(&e.kind), d.origin);
-    let (camera, scale, spine) = (view.camera, view.scale, d.geometry.spine.as_ref());
-    paint::painted(&d.geometry, Detail::Full)
-        .filter_map(|set| {
-            let colour = ink(set.kind, &stroke, fill, view.appearance)?;
-            let path = path_of(set, spine, &stroke, origin, camera, corner, scale)?;
-            Some(Draw::Path(path, colour))
-        })
-        .collect()
-}
-
 /// The dot `p` shrinks to: a `DOT_PX` square centred on its screen box, offset by `corner`,
 /// in its stroke colour as `view.appearance` shows it.
 fn dot(p: &Planned<'_>, stroke: &Stroke, view: View, corner: (f32, f32)) -> Draw {
@@ -1693,6 +1779,7 @@ fn ink(kind: SetKind, stroke: &Stroke, fill: Fill, appearance: Appearance) -> Op
 /// `spine`) are their placed points stroked by GPUI, dashed as their Paint says; fills build
 /// their outline at the offset. None when a placed point is non-finite or the builder
 /// rejects it.
+#[cfg(test)]
 fn path_of(
     set: &OpSet,
     spine: Option<&OpSet>,
@@ -1712,6 +1799,7 @@ fn path_of(
 /// `path_of` with a kept list and the set's `dash` pattern: only the `kept` subpaths paint, as
 /// they paint in the whole set, and an empty list paints nothing before any trace. With
 /// `starts`, their runs are read from where each opens rather than by walking the set.
+#[cfg(test)]
 #[expect(
     clippy::too_many_arguments,
     reason = "path_of's arguments, the kept list, its starts and the set's dash"
@@ -1957,6 +2045,7 @@ fn counted(ops: impl Iterator<Item = Op>) -> impl Iterator<Item = Op> {
 
 /// The `[on, off]` pattern `set` dashes with, given its `painted_ops`, from a fresh walk of
 /// its whole length; only a dashed stroke walks. The price walk records the same pattern.
+#[cfg(test)]
 fn walked_dash(
     set: &OpSet,
     stroke: &Stroke,
@@ -1966,7 +2055,6 @@ fn walked_dash(
 ) -> Option<[f32; 2]> {
     let zoom = camera.zoom;
     let len = || {
-        #[cfg(test)]
         DASH_WALKS.with(|n| n.set(n.get() + 1));
         let ops = paint::thinned(drawn.ops(), thin_step_of(set, stroke, zoom, scale));
         paint::walk(counted(ops), at, camera, scale).len as f32
@@ -2371,13 +2459,17 @@ mod tests {
     use crate::viewer::measure::{HAND_FACE, PLAIN_FACE};
     use crate::viewer::prices::{L1_EPS, Record};
 
+    mod bench_drag;
     mod bench_pan;
+    mod canvas;
     mod done;
     mod frames;
     mod hatch_cut;
     mod pan;
+    mod preview;
     mod replay;
     mod slot;
+    mod stage;
 
     /// `super::plan` for a full scene, which leaves the fill store alone.
     fn plan<'a>(
@@ -2403,13 +2495,56 @@ mod tests {
         cuts: &mut CutStore,
     ) -> Vec<Planned<'a>> {
         let mut fills = FillStore::default();
-        let planned = super::plan(scene, board, view, drag, hidden, prices, &mut fills, cuts);
+        let planned = super::plan(
+            scene,
+            board,
+            view,
+            drag,
+            hidden,
+            &mut Previews::default(),
+            prices,
+            &mut fills,
+            cuts,
+        );
         assert_eq!(
             fills.built(),
             (0, 0),
             "a full scene leaves no fill to build"
         );
         planned
+    }
+
+    /// The paths `e` paints while it is drawn over an empty board, whose store stays empty.
+    fn preview_draws(e: &BoardItem, draft: &Draft, view: View) -> Vec<Draw> {
+        let board = Board::new();
+        let scene = Scene::outline(&board, &MEASURE);
+        let drawn = (e.clone(), Arc::new(draft.clone()));
+        let mut previews = Previews::of(&scene, &board, &[], Some(&drawn));
+        let (mut prices, mut cuts) = (PriceCache::default(), CutStore::default());
+        let mut fills = FillStore::default();
+        let planned = super::plan(
+            &scene,
+            &board,
+            view,
+            None,
+            &BTreeSet::new(),
+            &mut previews,
+            &mut prices,
+            &mut fills,
+            &mut cuts,
+        );
+        let [p] = planned.as_slice() else {
+            panic!("one preview, not {}", planned.len());
+        };
+        let (fill, mut held) = (fill_of(&e.kind), OutlineCache::default());
+        let cuts = &mut previews.cuts;
+        let paths = p.sets().enumerate().filter_map(|(index, set)| {
+            let colour = ink(set.kind, &e.stroke, fill, view.appearance)?;
+            let at = (0.0, 0.0);
+            let path = set_path(&mut held, cuts, p, prices.culls(), index, set, e, view, at)?;
+            Some(Draw::Path(path, colour))
+        });
+        paths.collect()
     }
 
     const VIEWPORT: (f64, f64) = (1280.0, 800.0);
@@ -3285,7 +3420,7 @@ mod tests {
                 priced, want,
                 "zoom {zoom}: the spine stroke when thin, else the fill"
             );
-            let draws = draft_draws(e, &draft, view, (0.0, 0.0));
+            let draws = preview_draws(e, &draft, view);
             let [Draw::Path(path, _)] = draws.as_slice() else {
                 panic!("zoom {zoom}: one path, not {}", draws.len());
             };
@@ -4768,7 +4903,15 @@ mod tests {
                         last = Some(bits);
                         let start = Instant::now();
                         let planned = super::plan(
-                            &scene, board, missed, None, &hidden, &mut cold, &mut fills, &mut cuts,
+                            &scene,
+                            board,
+                            missed,
+                            None,
+                            &hidden,
+                            &mut Previews::default(),
+                            &mut cold,
+                            &mut fills,
+                            &mut cuts,
                         );
                         t[0].push(ms(start));
                         let culls = cold.culls();
@@ -5693,7 +5836,7 @@ mod tests {
         board.insert(e.clone()).unwrap();
         let view = fitted(&Scene::build(&board, &MEASURE));
         let draft = Scene::draft(&e, &Board::new(), &MEASURE);
-        let draws = draft_draws(&e, &draft, view, (0.0, 0.0));
+        let draws = preview_draws(&e, &draft, view);
         assert!(!draws.is_empty());
         assert!(draws.len() <= draft.geometry.rough.len());
         assert!(draws.iter().all(|d| matches!(d, Draw::Path(..))));
@@ -7976,7 +8119,17 @@ mod tests {
     ) -> (Vec<Planned<'a>>, (usize, u64)) {
         let before = fills.built();
         let (hidden, mut cuts) = (BTreeSet::new(), CutStore::default());
-        let planned = super::plan(scene, board, view, None, &hidden, prices, fills, &mut cuts);
+        let planned = super::plan(
+            scene,
+            board,
+            view,
+            None,
+            &hidden,
+            &mut Previews::default(),
+            prices,
+            fills,
+            &mut cuts,
+        );
         let after = fills.built();
         (planned, (after.0 - before.0, after.1 - before.1))
     }

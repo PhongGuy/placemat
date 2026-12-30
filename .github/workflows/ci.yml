@@ -166,6 +166,13 @@ jobs:
       # The app hands the board to its next version through `open`, which only macOS has.
       - name: Relaunch through open
         run: cargo test --locked -p placemat-app --test integration --no-fail-fast -- update_quit::open_delivery
+      # Folder modes, resolved temp paths and the drive flush differ from Linux for the app too.
+      # cargo passes when a filter matches nothing, so the count is checked.
+      - name: App recovery tests
+        run: |
+          set -o pipefail
+          cargo test --locked -p placemat-app --test integration --no-fail-fast -- recovery_ | tee "$RUNNER_TEMP/app-recovery.txt"
+          grep -qE '^test result: ok\. [1-9]' "$RUNNER_TEMP/app-recovery.txt"
 
   windows:
     runs-on: windows-latest

@@ -3,6 +3,7 @@
 
 mod offers;
 mod text;
+mod turns;
 
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -19,6 +20,7 @@ pub use text::{
     look_failed_text, moved_text, offer_text, read_failed_text, stuck_text,
 };
 pub(crate) use text::{shown_name, unread_text};
+pub use turns::{Act, Shown, Turns};
 
 /// How long a quit waits for the keeper's work.
 const QUIT_WAIT: Duration = Duration::from_secs(3);

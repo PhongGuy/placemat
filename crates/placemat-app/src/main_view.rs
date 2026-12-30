@@ -23,7 +23,7 @@ use placemat_core::scene::TextMeasure;
 
 use crate::export::{self, Failure, Format, default_name};
 use crate::lifecycle::{self, Expected, Landing, Reaction, ReloadAnswer, SaveQuestion, Stamps};
-use crate::recovery::{AMONG_COPIES, Recovery, clear, holds, replace};
+use crate::recovery::{AMONG_COPIES, Recovery, clear, holds, replace, take_back, watch};
 use crate::theme;
 use crate::ui::{banner_button, named_button};
 use crate::updates::{self, NoticeButton, Updater, notice_buttons, notice_text};
@@ -250,6 +250,7 @@ impl MainView {
         };
         // The OS close request asks the view first; a view already dropped lets the window go.
         let weak = cx.entity().downgrade();
+        watch(cx, window.window_handle(), weak.clone());
         window.on_window_should_close(cx, move |window, cx| {
             weak.update(cx, |view, cx| view.should_close(window, cx))
                 .unwrap_or(true)
@@ -269,6 +270,7 @@ impl MainView {
         }
         if !self.is_dirty(cx) {
             // A clean board may still have a copy, when its save was not confirmed on disk.
+            self.give_up_shown(window, cx);
             clear(cx);
             return true;
         }
@@ -382,6 +384,8 @@ impl MainView {
         self.save_warning = None;
         self.export_note = None;
         self.copies.moved = opened.note.clone().map(Into::into);
+        self.copies.name = opened.name.clone();
+        self.copies.unconfirmed = false;
         self.set_file_note(None, cx);
         self.warnings = warning_list(&opened.loaded.warnings);
         self.readonly = match opened.loaded.access {
@@ -400,7 +404,8 @@ impl MainView {
         // That may be the very file a copy opened by hand was read from, so it is written over and
         // not removed first.
         if by_hand {
-            replace(cx, editor.read(cx).document().board().clone());
+            let board = editor.read(cx).document().board().clone();
+            replace(cx, board);
         } else {
             clear(cx);
         }
@@ -468,21 +473,26 @@ impl MainView {
             }
             Then::Restore(restoring) => self.land_restored(*restoring, window, cx),
             Then::Close => {
+                self.give_up_shown(window, cx);
                 clear(cx);
                 window.remove_window();
             }
             // Quitting skips every window's close check, so it only ever runs past the guard.
             Then::Quit => {
+                self.give_up_shown(window, cx);
                 clear(cx);
                 updates::quit_app(cx);
             }
             Then::Restart => {
+                self.give_up_shown(window, cx);
                 // Read only now, so a board saved on the way out reopens from its new file.
                 let board = self.file.as_ref().map(|f| f.path.as_path());
                 let reopen = board.and_then(|path| std::path::absolute(path).ok());
-                // A refused restart leaves the board in the window, still unsaved.
                 if updates::restart_now(cx, reopen) {
                     clear(cx);
+                } else {
+                    // The board stays in the window and still needs its copy.
+                    take_back(cx);
                 }
             }
         }
@@ -794,12 +804,15 @@ impl MainView {
                 self.save_warning =
                     lifecycle::save_warning_text(&name, saved.bytes, unconfirmed).map(Into::into);
                 // A power cut could still take an unconfirmed save back, so the copy stays then.
+                self.copies.unconfirmed = unconfirmed;
                 if !unconfirmed {
                     clear(cx);
                 }
                 self.file = Some(FileState::new(path, saved.disk));
                 self.save_error = None;
                 self.copies.moved = None;
+                // The board has a file again, which names it from now on.
+                self.copies.name = None;
                 self.set_file_note(None, cx);
                 Wrote::Landed
             }

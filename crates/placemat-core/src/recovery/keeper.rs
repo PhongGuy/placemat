@@ -460,6 +460,7 @@ mod tests {
     use std::cell::Cell;
     use std::fs::{self, File, TryLockError};
     use std::path::Path;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, mpsc};
     use std::time::{Duration, Instant};
 
@@ -641,6 +642,42 @@ mod tests {
         keeper.shared.ended(new.turn, Ok(()));
         keeper.shared.ended(running.turn, Err("late".to_owned()));
         assert_eq!(keeper.status(), Status::Idle);
+    }
+
+    // A clear that withdrew nothing and yet came after the copy in the queue would remove it, though
+    // its board is still unsaved.
+    #[test]
+    fn a_clear_on_another_thread_is_queued_after_only_what_it_withdrew() {
+        for round in 0..5_000 {
+            let keeper = Keeper::new(None);
+            let (sender, jobs) = mpsc::channel();
+            *keeper.jobs() = Some(sender);
+            let done = AtomicBool::new(false);
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    while !done.load(Ordering::Relaxed) {
+                        keeper.clear();
+                    }
+                });
+                for _ in 0..20 {
+                    let Work { board, origin, .. } = work("new");
+                    assert!(keeper.copy(board, origin), "refused");
+                    // As the thread does once it has copied.
+                    keeper.shared.state().copies = 0;
+                }
+                done.store(true, Ordering::Relaxed);
+            });
+            let mut clears = 0;
+            for job in jobs.try_iter() {
+                match job {
+                    Job::Clear => clears += 1,
+                    Job::Copy(work) => assert_eq!(work.turn, clears, "round {round}"),
+                    Job::Adopt(_) | Job::Retry | Job::Answer(_) => {
+                        panic!("a job nobody asked for");
+                    }
+                }
+            }
+        }
     }
 
     // The board shown now was not copied, and a retry queued behind the withdrawn copy would remove

@@ -157,6 +157,12 @@ name = "platform_text"
 path = "tests/platform_text.rs"
 harness = false
 
+# A child app that quits through the platform, which needs the main thread; does nothing off macOS.
+[[test]]
+name = "quit_copy"
+path = "tests/quit_copy.rs"
+harness = false
+
 [[test]]
 name = "windows_resources"
 path = "tests/windows_resources.rs"

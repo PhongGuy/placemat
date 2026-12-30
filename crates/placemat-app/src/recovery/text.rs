@@ -103,6 +103,12 @@ pub fn look_failed_text(e: &io::Error) -> String {
     format!("Placemat could not look for recovery copies: {why}.")
 }
 
+/// Says that no copy of the shown board can be kept, because of `why`.
+pub fn cannot_keep_text(why: &str) -> String {
+    let why = reason(why);
+    format!("Placemat cannot keep recovery copies: {why}. Save often until this is fixed.")
+}
+
 /// Says why the restored board `name` has no file.
 pub fn moved_text(name: &str) -> String {
     format!(

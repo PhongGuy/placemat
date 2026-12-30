@@ -116,11 +116,36 @@ pub fn free_names(folder: &Path) -> Vec<String> {
 /// The app's window looking for copies in `folder`, with the board at `path` open when one is
 /// named, once it has settled.
 pub fn window(cx: &mut TestAppContext, folder: &Path, path: Option<PathBuf>) -> VisualTestContext {
+    window_in(cx, Some(folder.to_path_buf()), path)
+}
+
+/// Keeps the quit that ends every test from making `folder` again when the test has removed the
+/// folder it was in.
+fn no_copy_in_a_removed(folder: Option<&Path>, cx: &mut TestAppContext) {
+    let there = |path: &&Path| path.exists();
+    let Some(root) = folder.and_then(|folder| folder.ancestors().find(there)) else {
+        return;
+    };
+    let (root, own) = (root.to_path_buf(), cx.clone());
+    cx.on_quit(move || {
+        if !root.exists() {
+            own.update(|cx| placemat_app::recovery::init_in(cx, None));
+        }
+    });
+}
+
+/// [`window`] on a system that may name no folder.
+pub fn window_in(
+    cx: &mut TestAppContext,
+    folder: Option<PathBuf>,
+    path: Option<PathBuf>,
+) -> VisualTestContext {
+    no_copy_in_a_removed(folder.as_deref(), cx);
     let opening = cx.update(|cx| {
         placemat_app::theme::init_kit(cx);
         placemat_app::theme::install(cx);
         placemat_app::viewer::init(cx);
-        placemat_app::recovery::init_in(cx, Some(folder.to_path_buf()));
+        placemat_app::recovery::init_in(cx, folder);
         placemat_app::app::on_quit(cx);
         placemat_app::app::start(cx, path)
     });

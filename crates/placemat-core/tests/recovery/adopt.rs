@@ -507,6 +507,63 @@ fn no_order_of_calls_removes_the_current_copy() {
     }
 }
 
+// The same calls without a wait between them, so that a clear, an adoption or a replacement often
+// meets a copy that is still being made. Whatever was asked for last is what is left.
+#[test]
+fn calls_made_during_a_copy_leave_what_was_asked_for_last() {
+    let mut met = 0;
+    for seed in 0..60 {
+        let mut rng = fastrand::Rng::with_seed(seed);
+        let dir = tempfile::tempdir().unwrap();
+        let keeper = Keeper::new(Some(dir.path().to_path_buf()));
+        let mut unsaved: Option<String> = None;
+        for round in 0..10 {
+            for step in 0..4 {
+                let label = format!("{seed}.{round}.{step}");
+                let running = keeper.status() == Status::Working;
+                let what = rng.u8(..6);
+                match what {
+                    // Refused while another copy runs, and then nothing changes.
+                    0 | 1 => {
+                        if keeper.copy(board(&label), named(&label)) {
+                            unsaved = Some(label);
+                        }
+                    }
+                    2 => {
+                        keeper.replace(board(&label), named(&label));
+                        unsaved = Some(label);
+                    }
+                    3 => {
+                        keeper.clear();
+                        unsaved = None;
+                    }
+                    4 => {
+                        let nonce = format!("{:016x}", rng.u64(..));
+                        let copy = dir.path().join(format!("{nonce}.board"));
+                        let text = copy_text(&write(&board(&label)).unwrap(), &label, 1);
+                        fs::write(&copy, text).unwrap();
+                        let offer = offered(dir.path(), &copy);
+                        offer.restore().unwrap();
+                        keeper.adopt(offer);
+                        unsaved = Some(label);
+                    }
+                    _ => keeper.retry(),
+                }
+                met += usize::from(running && matches!(what, 2..=4));
+            }
+            assert_eq!(keeper.finish(None, LONG), Status::Idle);
+            let left = names(dir.path());
+            let at = format!("seed {seed} round {round}: {left:?}");
+            assert_eq!(left.len(), if unsaved.is_some() { 2 } else { 0 }, "{at}");
+            if let Some(label) = &unsaved {
+                assert!(holding(dir.path(), label).is_some(), "{at}: not {label}");
+            }
+            assert!(free(dir.path()).is_empty(), "{at}: a free entry");
+        }
+    }
+    assert!(met > 0, "no call met a running copy");
+}
+
 #[cfg(unix)]
 fn set_mode(path: &Path, mode: u32) {
     use std::os::unix::fs::PermissionsExt as _;

@@ -140,7 +140,8 @@ impl Stage {
     }
 
     /// `drawn`, or what the gesture under way draws, as this frame shows it: the frame, and how
-    /// long it took from the drafts to the last path, painting included when `paints`.
+    /// long it took from the drafts to the last path, painting included when `paints`. Building the
+    /// draft of `drawn` counts too, though a pen builds its ink as points come in.
     fn shown(&mut self, drawn: Option<&BoardItem>, paints: bool) -> (Frame, Duration) {
         let took = Rc::new(Cell::new(Duration::ZERO));
         let (editor, timer) = (self.editor.clone(), Rc::clone(&took));
@@ -154,10 +155,8 @@ impl Stage {
             let e = editor.read(cx);
             let (tools, doc) = (e.tools(), e.document());
             let draft = match drawn {
-                // A pen builds its ink when a point comes in, not in the frame.
                 Some(e) => {
                     let draft = Arc::new(Scene::draft(&e, doc.board(), &MEASURE));
-                    timer.set(Duration::ZERO);
                     Some((e, draft))
                 }
                 None => drafted(tools, doc, &MEASURE),
@@ -166,7 +165,7 @@ impl Stage {
             let canvas = BoardElement::new(editor.clone(), Rc::clone(e.kept()))
                 .with_draft(draft)
                 .with_followers(followers);
-            timer.set(timer.get() + start.elapsed());
+            timer.set(start.elapsed());
             Alone {
                 canvas,
                 paints,

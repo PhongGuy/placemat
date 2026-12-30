@@ -28,7 +28,7 @@ fn ms(took: Duration) -> f64 {
     took.as_secs_f64() * 1e3
 }
 
-/// Times a drag of the south-east handle of box "c", `px` further each step.
+/// Times a drag of the south-east handle of box "c", 3 screen pixels further in each step.
 fn resize_row(cx: &mut TestAppContext, name: &str, board: &Board, zoom: f64, centre: (f64, f64)) {
     let mut stage = Stage::open(cx, board, 2.0, zoom, centre);
     let from = stage.corner_of("c");

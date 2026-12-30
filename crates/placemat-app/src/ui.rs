@@ -36,8 +36,9 @@ impl AssetSource for AppAssets {
 /// A kit button whose session (accessibility) id equals its element id `id`, so session and
 /// headless trees name it alike.
 #[allow(clippy::disallowed_methods)]
-pub fn named_button(id: &'static str) -> Button {
-    Button::new(id).accessibility_id(id)
+pub fn named_button(id: impl Into<SharedString>) -> Button {
+    let id = id.into();
+    Button::new(id.clone()).accessibility_id(id)
 }
 
 /// A banner button's background while hovered and while pressed, for a banner in `bg` with

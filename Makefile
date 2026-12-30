@@ -49,9 +49,9 @@ test:
 # The pilot package sits outside the workspace, with its own lock, so the gate never builds it.
 PILOT := --manifest-path tools/placemat-pilot/Cargo.toml
 # CI runs the scenarios lavapipe can bound; the local gate adds the ignored board scenarios,
-# which need a real GPU, and the ignored recovery scenario, which needs a session window. The
-# ignored perf scenario stays with pilot-perf. Neither may build the gpu-stats feature, so clippy
-# names no features.
+# which need a real GPU, and the ignored recovery and question scenarios, which need a session
+# window. The ignored perf scenario stays with pilot-perf. Neither may build the gpu-stats feature,
+# so clippy names no features.
 pilot-check-ci:
 	$(CARGO) fmt --check $(PILOT)
 	$(CARGO) clippy $(LOCKED) $(PILOT) --all-targets -- -Dwarnings
@@ -60,7 +60,7 @@ pilot-check-ci:
 	env -u WAYLAND_DISPLAY -u DISPLAY $(CARGO) test $(LOCKED) $(PILOT) -- --show-output
 
 pilot-check: pilot-check-ci
-	env -u WAYLAND_DISPLAY -u DISPLAY $(CARGO) test $(LOCKED) $(PILOT) --test board --test recovery -- --ignored --show-output
+	env -u WAYLAND_DISPLAY -u DISPLAY $(CARGO) test $(LOCKED) $(PILOT) --test board --test recovery --test question -- --ignored --show-output
 
 # Frame cost and GPU memory of the board canvas on this machine's GPU, never in CI: the timing
 # app for the session step, then both ignored perf scenarios; only the frame one has a gate.

@@ -9,7 +9,7 @@ use placemat_app::updates;
 use crate::recovery_given_up::ask_and_type;
 use crate::recovery_letting_go::{SeesCopies, restart, restored, updater};
 use crate::recovery_timer::{only, opened, turn};
-use crate::recovery_util::{copies, draw, draw_box, shapes, title, window};
+use crate::recovery_util::{copies, draw, draw_box, put, shapes, title, window};
 
 const NONE: [PathBuf; 0] = [];
 
@@ -107,6 +107,46 @@ fn a_question_nobody_answered_does_not_give_the_board_up(cx: &mut TestAppContext
     assert!(cx.has_pending_prompt());
     cx.quit();
     assert_eq!(shapes(&only(&folder)), 1);
+}
+
+/// Asks with `ask`, cancels the question, and expects the session's end to leave a copy.
+fn cancelled(cx: &mut TestAppContext, ask: impl FnOnce(&mut VisualTestContext)) {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut window, folder) = drawn(cx, &dir);
+    ask(&mut window);
+    window.run_until_parked();
+    cx.simulate_prompt_answer("Cancel");
+    window.run_until_parked();
+    cx.quit();
+    assert_eq!(shapes(&only(&folder)), 1, "not the drawn board");
+}
+
+#[gpui_kit::test]
+fn a_cancelled_quit_does_not_give_the_board_up(cx: &mut TestAppContext) {
+    cancelled(cx, |window| window.simulate_keystrokes("secondary-q"));
+}
+
+#[gpui_kit::test]
+fn a_cancelled_close_does_not_give_the_board_up(cx: &mut TestAppContext) {
+    cancelled(cx, |window| assert!(!window.simulate_close()));
+}
+
+// Save was chosen, but nothing was written, so the quit it was for does not go on.
+#[gpui_kit::test]
+fn a_quit_cancelled_at_the_changed_file_does_not_give_the_board_up(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut window, file, folder) = opened(cx, dir.path());
+    draw_box(&mut window);
+    put(&file, "changed outside");
+    window.simulate_keystrokes("secondary-q");
+    window.run_until_parked();
+    cx.simulate_prompt_answer("Save");
+    window.run_until_parked();
+    assert!(cx.has_pending_prompt(), "not asked about the changed file");
+    cx.simulate_prompt_answer("Cancel");
+    window.run_until_parked();
+    cx.quit();
+    assert_eq!(shapes(&only(&folder)), 2);
 }
 
 // The copy is deleted by hand first, so only one made anew can be there.

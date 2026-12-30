@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use gpui_kit::{TestAppContext, VisualTestContext};
 use placemat_app::updates;
 
+use crate::recovery_by_hand::settle;
 use crate::recovery_given_up::ask_and_type;
 use crate::recovery_letting_go::{SeesCopies, restart, restored, updater};
 use crate::recovery_timer::{only, opened, turn};
@@ -170,6 +171,8 @@ fn the_copy_is_made_before_the_update_installs(cx: &mut TestAppContext) {
     let setup = std::sync::Arc::<SeesCopies>::clone(&launcher);
     let _claim = updater(cx, dir.path(), usize::MAX, setup);
     let (mut window, _, copy) = restored(cx, dir.path());
+    // Deleted before the keeper has taken it over, the next copy would be another entry.
+    settle(cx);
     std::fs::remove_file(&copy).unwrap();
     draw_box(&mut window);
     cx.update(updates::quit_app);

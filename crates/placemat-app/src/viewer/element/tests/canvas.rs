@@ -190,3 +190,34 @@ fn thousands_of_following_arrows_fit_the_frame(cx: &mut TestAppContext) {
         "a frame that cuts its previews says so"
     );
 }
+
+/// How many label lines a frame paints.
+fn lines(frame: &Frame) -> usize {
+    let text = |d: &&Draw| matches!(d, Draw::Text(_));
+    frame.draws.iter().filter(text).count()
+}
+
+#[gpui_kit::test]
+fn labels_stay_on_what_a_gesture_pulls_about(cx: &mut TestAppContext) {
+    let mut hub = boxed("a", (0, 0), (300, 200), CROSS, 10);
+    if let Kind::Rect(b) = &mut hub.kind {
+        b.label = Some("Orders".to_owned());
+    }
+    let mut follows = spoke("b", (800, 100), Dash::Solid);
+    if let Kind::Arrow(a) = &mut follows.kind {
+        a.label = Some("places".to_owned());
+    }
+    let board = with(Board::new(), [hub, follows]);
+    let mut stage = Stage::open(cx, &board, 2.0, 1.0, (400.0, 100.0));
+    assert_eq!(lines(&stage.frame()), 2, "both at rest");
+    stage.click((40.0, 40.0));
+    let from = stage.corner_of("a");
+    stage.press(from);
+    stage.drag((from.0 + 50.0, from.1 + 30.0));
+    assert_eq!(lines(&stage.frame()), 2, "both during a resize");
+    stage.release((from.0 + 50.0, from.1 + 30.0));
+    stage.press((40.0, 40.0));
+    stage.drag((90.0, 90.0));
+    assert!(stage.read(|e| e.tools().preview().is_some()));
+    assert_eq!(lines(&stage.frame()), 2, "both during a move");
+}

@@ -290,6 +290,7 @@ impl Element for BoardElement {
         drawn.begin(key);
         for p in above {
             if let Some(e) = p.preview {
+                let label = no_label != Some(&e.id);
                 build(
                     &mut draws,
                     &mut drawn,
@@ -297,7 +298,7 @@ impl Element for BoardElement {
                     &p,
                     culls,
                     e,
-                    false,
+                    label,
                     view,
                     corner,
                     window,

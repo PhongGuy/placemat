@@ -109,6 +109,18 @@ Closing standard input ends the session; calls not yet answered are dropped.
 
 Exit status 1 means the connection failed before the `initialize` reply was sent: standard input closed before `initialize`, or standard output closed before the reply. 0 means the client closed standard input at any point after the reply, including before `initialized`, even if it had stopped reading the answers. 2 means the folder or the command line was refused, or the server could not start. On Linux and macOS, 129, 130 and 143 mean that SIGHUP, SIGINT or SIGTERM stopped it.
 
+## Recovery copies
+
+While a board has unsaved changes, Placemat keeps a copy of it outside your repository and renews it every two seconds, so a crash, a shutdown or a killed app costs a few seconds of drawing at most. The next start offers what was left. The copy is removed once you save or choose Don't Save; one that is offered stays until you restore and save it or discard it.
+
+Copies are ordinary `.board` files, not encrypted, in a folder only your user can open on Linux and macOS and with your profile's permissions on Windows:
+
+- Linux: `~/.local/state/dev.placemat.app/recovery`, or under `$XDG_STATE_HOME` when that is set
+- macOS: `~/Library/Application Support/dev.placemat.app/recovery`
+- Windows: `%LOCALAPPDATA%\dev.placemat.app\recovery`
+
+Uninstalling leaves them there. To remove them all, quit Placemat and delete that folder.
+
 ## Updates
 
 A release build checks GitHub for a newer release at launch and then every 24 hours while it runs. Each check fetches `latest.json` and its signature from the project's GitHub releases. The request sends your IP address and the User-Agent `placemat/<version>`, with only the `accept`, `accept-encoding` and `host` headers besides and no query string. Nothing else is sent. When a newer release exists, the app shows a notice. Its What's new button lists what changed since your version: only when you click it, the app fetches the release's `notes.json`, which must match the SHA-256 digest the signed manifest lists. The release itself is downloaded only when you click Install. Before anything is installed, the manifest's signature is checked and the download must match the SHA-256 digest the manifest lists. When you quit, the AppImage or the macOS app is replaced in place and the Windows installer runs; a `.deb` install is left to your package manager, so its notice links to the release page instead. Restart now installs the update in the same way, then starts the new version with the board you had open; a new board you chose not to save is gone, so the start screen shows. If another window has already updated the AppImage or the macOS app, that version stays and this window's download is dropped.

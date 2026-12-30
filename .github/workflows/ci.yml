@@ -173,6 +173,9 @@ jobs:
           set -o pipefail
           cargo test --locked -p placemat-app --test integration --no-fail-fast -- recovery_ | tee "$RUNNER_TEMP/app-recovery.txt"
           grep -qE '^test result: ok\. [1-9]' "$RUNNER_TEMP/app-recovery.txt"
+      # A quit through the system reaches the app's hook only here, on the main thread.
+      - name: Copy at the system's quit
+        run: cargo test --locked -p placemat-app --test quit_copy
 
   windows:
     runs-on: windows-latest

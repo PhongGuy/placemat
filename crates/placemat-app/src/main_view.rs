@@ -462,8 +462,9 @@ impl MainView {
         .detach();
     }
 
-    /// Asks a question about the shown board or its files and gives up a drag that is under way.
-    /// The index of the answer, or None when the question went away without one.
+    /// Asks a question about the shown board or its files. A drag that is under way is given up,
+    /// and a pen stroke ends where it is. The index of the answer, or None when the question went
+    /// away without one.
     fn ask<T: Clone + Into<PromptButton>>(
         &mut self,
         message: &str,

@@ -17,8 +17,8 @@ use placemat_core::recovery::{Origin, Status};
 use super::{MainView, OpenFailure, Pending, Then, banner, measure};
 use crate::recovery::{
     CopyKey, DISCARD_ANSWERS, Kind, Look, Offers, Recovery, Shown, StuckNotes, Turned, adopt,
-    cannot_keep_text, copy_name, discard_question, gone_text, holds, is_gone, kind_of, look,
-    offer_text, read_failed_text, turn,
+    cannot_keep_text, copy_name, discard_question, give_up, gone_text, holds, is_gone, kind_of,
+    look, offer_text, read_failed_text, turn,
 };
 use crate::ui::banner_button;
 use crate::viewer::open::OpenedBoard;
@@ -174,6 +174,17 @@ impl MainView {
         let said = self.copies.say_failure(&status, unsaved, has_copy);
         if self.copies.stuck.keeper(stuck) || said {
             cx.notify();
+        }
+    }
+
+    /// Gives up the shown board, unless it needs no copy, so that nothing copies it again. Only for
+    /// a Close, Quit or Restart the user chose, and before its copy is let go of.
+    pub(super) fn give_up_shown(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Text typed behind the question would later make a state nobody gave up. Refused text
+        // stays off the board, whose state then is the one to give up.
+        self.end_text(window, cx);
+        if let Shown::Unsaved(key) = self.shown_for_copy(cx) {
+            give_up(cx, key);
         }
     }
 

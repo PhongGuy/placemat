@@ -149,6 +149,22 @@ pub(crate) fn turn(
     })
 }
 
+/// Has the state `key`, which the user chose to let go of, not copied again. Does nothing before
+/// recovery is set up.
+pub(crate) fn give_up(cx: &mut App, key: CopyKey) {
+    if let Some(recovery) = recovery_mut(cx) {
+        recovery.turns.give_up(key);
+    }
+}
+
+/// Has the state that was given up copied again, since the app stays after all. Does nothing before
+/// recovery is set up.
+pub(crate) fn take_back(cx: &mut App) {
+    if let Some(recovery) = recovery_mut(cx) {
+        recovery.turns.take_back();
+    }
+}
+
 /// The app's recovery, to change; `None` before it is set up.
 fn recovery_mut(cx: &mut App) -> Option<&mut Recovery> {
     cx.has_global::<Recovery>()

@@ -23,7 +23,7 @@ use placemat_core::scene::TextMeasure;
 
 use crate::export::{self, Failure, Format, default_name};
 use crate::lifecycle::{self, Expected, Landing, Reaction, ReloadAnswer, SaveQuestion, Stamps};
-use crate::recovery::{AMONG_COPIES, Recovery, clear, holds, replace};
+use crate::recovery::{AMONG_COPIES, Recovery, clear, holds, replace, take_back};
 use crate::theme;
 use crate::ui::{banner_button, named_button};
 use crate::updates::{self, NoticeButton, Updater, notice_buttons, notice_text};
@@ -269,6 +269,7 @@ impl MainView {
         }
         if !self.is_dirty(cx) {
             // A clean board may still have a copy, when its save was not confirmed on disk.
+            self.give_up_shown(window, cx);
             clear(cx);
             return true;
         }
@@ -471,21 +472,26 @@ impl MainView {
             }
             Then::Restore(restoring) => self.land_restored(*restoring, window, cx),
             Then::Close => {
+                self.give_up_shown(window, cx);
                 clear(cx);
                 window.remove_window();
             }
             // Quitting skips every window's close check, so it only ever runs past the guard.
             Then::Quit => {
+                self.give_up_shown(window, cx);
                 clear(cx);
                 updates::quit_app(cx);
             }
             Then::Restart => {
+                self.give_up_shown(window, cx);
                 // Read only now, so a board saved on the way out reopens from its new file.
                 let board = self.file.as_ref().map(|f| f.path.as_path());
                 let reopen = board.and_then(|path| std::path::absolute(path).ok());
-                // A refused restart leaves the board in the window, still unsaved.
                 if updates::restart_now(cx, reopen) {
                     clear(cx);
+                } else {
+                    // The board stays in the window and still needs its copy.
+                    take_back(cx);
                 }
             }
         }

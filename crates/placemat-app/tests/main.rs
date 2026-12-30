@@ -25,6 +25,7 @@ mod recovery_banners;
 mod recovery_by_hand;
 mod recovery_discard;
 mod recovery_error;
+mod recovery_given_up;
 mod recovery_keep_out;
 mod recovery_later;
 mod recovery_letting_go;

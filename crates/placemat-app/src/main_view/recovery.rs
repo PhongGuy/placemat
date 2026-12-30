@@ -11,7 +11,7 @@ use gpui_kit::{
     AnyElement, App, ClickEvent, Context, Hsla, IntoElement as _, ParentElement as _, PromptLevel,
     Role, SharedString, Styled as _, Task, TestSupportExt as _, Window, div,
 };
-use placemat_core::board::{OpenError, write_target};
+use placemat_core::board::{Board, OpenError, write_target};
 use placemat_core::recovery::{Origin, Status};
 
 use super::{MainView, OpenFailure, Pending, Then, banner, measure};
@@ -186,6 +186,25 @@ impl MainView {
         if let Shown::Unsaved(key) = self.shown_for_copy(cx) {
             give_up(cx, key);
         }
+    }
+
+    /// Ends open text, then says what the window shows, with the board and where it came from when
+    /// it is unsaved. For the quit, which nothing can stop: refused text is left out of the board.
+    pub(crate) fn last_copy(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (Shown<CopyKey>, Option<(Board, Origin)>) {
+        self.end_text(window, cx);
+        let shown = self.shown_for_copy(cx);
+        let last = match (&shown, &self.board) {
+            (Shown::Unsaved(key), Some(editor)) => {
+                let board = editor.read(cx).document().board().clone();
+                Some((board, key.origin.clone()))
+            }
+            _ => None,
+        };
+        (shown, last)
     }
 
     /// What the window shows, as far as its copy goes. A clean board whose save was not confirmed

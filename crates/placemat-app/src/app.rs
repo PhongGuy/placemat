@@ -122,7 +122,8 @@ pub fn init(cx: &mut App) {
 pub fn on_quit(cx: &mut App) {
     cx.on_app_quit(|cx| {
         // GPUI waits 200 ms at most for a quit future, so the work runs in this body.
-        // Copies let go of are removed before the install, which may start the next process.
+        // The unsaved board is copied, and copies let go of are removed, before the install: that
+        // can be cut short, and may start the next process.
         crate::recovery::quit(cx);
         crate::updates::quit(cx);
         async {}

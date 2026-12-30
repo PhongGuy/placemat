@@ -9,11 +9,13 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use gpui_kit::{App, EntityId, Global};
+use gpui_kit::{AnyWindowHandle, App, EntityId, Global, WeakEntity};
 use placemat_core::board::{Board, LoadError, OpenError};
 use placemat_core::edit::StateId;
 use placemat_core::recovery::{self as core, Found, Keeper, Origin, Status, Stuck, scan};
 use placemat_core::update::Os;
+
+use crate::main_view::MainView;
 
 pub use offers::{Kind, Offer, Offers, StuckNotes};
 pub use text::{
@@ -33,6 +35,8 @@ pub struct Recovery {
     folder: Option<PathBuf>,
     keeper: Keeper,
     turns: Turns<CopyKey>,
+    /// The view whose board the quit copies, and its window.
+    view: Option<(AnyWindowHandle, WeakEntity<MainView>)>,
 }
 
 /// What one copy holds: a state of one shown board, and what its last line says of the file.
@@ -82,7 +86,16 @@ pub fn init_in(cx: &mut App, folder: Option<PathBuf>) {
         folder,
         keeper,
         turns: Turns::default(),
+        view: None,
     });
+}
+
+/// Has the quit copy the board that `view` shows in `window`. A process has one such view, and the
+/// keeper holds one board. Does nothing before recovery is set up.
+pub(crate) fn watch(cx: &mut App, window: AnyWindowHandle, view: WeakEntity<MainView>) {
+    if let Some(recovery) = recovery_mut(cx) {
+        recovery.view = Some((window, view));
+    }
 }
 
 /// Lets go of the current board's copy, once the board is saved or given up. Does nothing before
@@ -179,12 +192,34 @@ pub fn retry(cx: &App) -> Option<Stuck> {
     keeper.stuck()
 }
 
-/// Gives the keeper up to 3 s to finish what it was asked for. Does nothing before recovery is set
-/// up.
-pub fn quit(cx: &App) {
+/// Copies the shown board one last time if it is unsaved and was not given up, or lets go of its
+/// copy if nothing is unsaved, and gives the keeper up to 3 s to finish. Text still open goes into
+/// the board first. Does nothing before recovery is set up.
+pub fn quit(cx: &mut App) {
+    let last = last_copy(cx);
     if let Some(recovery) = cx.try_global::<Recovery>() {
         // Nothing can be shown any more, and a copy that is still there is offered next time.
-        let _ = recovery.keeper.finish(None, QUIT_WAIT);
+        let _ = recovery.keeper.finish(last, QUIT_WAIT);
+    }
+}
+
+/// The board to copy at the quit, after letting go of a copy that is not needed any more. `None`,
+/// and nothing let go of, when the view is gone: then nothing says that its board was settled.
+fn last_copy(cx: &mut App) -> Option<(Board, Origin)> {
+    let (window, view) = cx.try_global::<Recovery>()?.view.clone()?;
+    let (shown, board) = window
+        .update(cx, |_, window, cx| {
+            view.update(cx, |view, cx| view.last_copy(window, cx))
+        })
+        .ok()?
+        .ok()?;
+    match cx.try_global::<Recovery>()?.turns.at_quit(&shown) {
+        Act::Nothing => None,
+        Act::Clear => {
+            clear(cx);
+            None
+        }
+        Act::Copy => board,
     }
 }
 

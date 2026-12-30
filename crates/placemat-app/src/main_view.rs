@@ -23,7 +23,7 @@ use placemat_core::scene::TextMeasure;
 
 use crate::export::{self, Failure, Format, default_name};
 use crate::lifecycle::{self, Expected, Landing, Reaction, ReloadAnswer, SaveQuestion, Stamps};
-use crate::recovery::{AMONG_COPIES, Recovery, clear, holds, replace, take_back};
+use crate::recovery::{AMONG_COPIES, Recovery, clear, holds, replace, take_back, watch};
 use crate::theme;
 use crate::ui::{banner_button, named_button};
 use crate::updates::{self, NoticeButton, Updater, notice_buttons, notice_text};
@@ -250,6 +250,7 @@ impl MainView {
         };
         // The OS close request asks the view first; a view already dropped lets the window go.
         let weak = cx.entity().downgrade();
+        watch(cx, window.window_handle(), weak.clone());
         window.on_window_should_close(cx, move |window, cx| {
             weak.update(cx, |view, cx| view.should_close(window, cx))
                 .unwrap_or(true)

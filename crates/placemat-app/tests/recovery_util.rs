@@ -119,12 +119,28 @@ pub fn window(cx: &mut TestAppContext, folder: &Path, path: Option<PathBuf>) -> 
     window_in(cx, Some(folder.to_path_buf()), path)
 }
 
+/// Keeps the quit that ends every test from making `folder` again when the test has removed the
+/// folder it was in.
+fn no_copy_in_a_removed(folder: Option<&Path>, cx: &mut TestAppContext) {
+    let there = |path: &&Path| path.exists();
+    let Some(root) = folder.and_then(|folder| folder.ancestors().find(there)) else {
+        return;
+    };
+    let (root, own) = (root.to_path_buf(), cx.clone());
+    cx.on_quit(move || {
+        if !root.exists() {
+            own.update(|cx| placemat_app::recovery::init_in(cx, None));
+        }
+    });
+}
+
 /// [`window`] on a system that may name no folder.
 pub fn window_in(
     cx: &mut TestAppContext,
     folder: Option<PathBuf>,
     path: Option<PathBuf>,
 ) -> VisualTestContext {
+    no_copy_in_a_removed(folder.as_deref(), cx);
     let opening = cx.update(|cx| {
         placemat_app::theme::init_kit(cx);
         placemat_app::theme::install(cx);

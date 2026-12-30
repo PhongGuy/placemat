@@ -30,6 +30,7 @@ mod recovery_keep_out;
 mod recovery_later;
 mod recovery_letting_go;
 mod recovery_look;
+mod recovery_quit;
 mod recovery_restore;
 mod recovery_text;
 mod recovery_timer;

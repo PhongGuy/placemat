@@ -21,6 +21,7 @@ mod lifecycle;
 mod notice;
 mod open;
 mod paint;
+mod question_drag;
 mod question_order;
 mod question_util;
 mod recovery_banners;

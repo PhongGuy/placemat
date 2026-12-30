@@ -7,7 +7,7 @@ use placemat_core::board::write;
 use tempfile::TempDir;
 
 use crate::recovery_timer::{opened, turn};
-use crate::recovery_util::{boxes, click, draw_box, leave_at, put, shapes, title};
+use crate::recovery_util::{boxes, click, copies, draw_box, leave_at, put, shapes, title};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Question {
@@ -94,12 +94,7 @@ impl Asked {
                 put(&self.file, &write(&boxes(4)).unwrap());
                 window.simulate_keystrokes("secondary-s");
             }
-            Question::Replace => {
-                window.simulate_keystrokes("secondary-shift-s");
-                // The dialog never sees the name with its extension.
-                let picked = self.dir.path().join("other");
-                cx.simulate_new_path_selection(|_| Some(picked));
-            }
+            Question::Replace => self.pick(cx, |_| {}),
             Question::Changed => {
                 put(&self.file, &write(&boxes(4)).unwrap());
                 turn(window, cx);
@@ -107,6 +102,24 @@ impl Asked {
             Question::Discard => click(window, "recovery-discard"),
         }
         self.window.run_until_parked();
+    }
+
+    /// Brings up [`Question::Replace`], running `behind` while the file dialog is open.
+    pub fn pick(&mut self, cx: &mut TestAppContext, behind: impl FnOnce(&mut Self)) {
+        self.window.simulate_keystrokes("secondary-shift-s");
+        behind(self);
+        // The dialog never sees the name with its extension.
+        let picked = self.dir.path().join("other");
+        cx.simulate_new_path_selection(|_| Some(picked));
+        self.window.run_until_parked();
+    }
+
+    /// The recovery copy of the shown board, which is not the one on offer.
+    pub fn own_copy(&self) -> PathBuf {
+        let mut own = copies(&self.dir.path().join("recovery"));
+        own.retain(|copy| *copy != self.copy);
+        let [own] = own.try_into().expect("not one copy");
+        own
     }
 
     pub fn state(&mut self) -> State {

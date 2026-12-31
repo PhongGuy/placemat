@@ -269,8 +269,15 @@ fn every_timed_frame_has_its_own_name_and_a_board_that_reopens() {
         assert!(names.insert(f.name), "{} twice", f.name);
         let again = load(write(&f.board).unwrap().as_bytes()).unwrap();
         assert_eq!(again.board, f.board, "{}", f.name);
-        assert!(f.canvas >= 766 && f.notches > 0, "{}", f.name);
-        assert!(!(f.far && f.rim), "{} goes one way", f.name);
+        assert!(f.canvas >= 766 && f.width >= 1280, "{}", f.name);
+        // A frame gets to its view by notches and one drag, or names the view itself.
+        assert_eq!(f.notches > 0, f.view.is_none(), "{}", f.name);
+        let ways = [f.far, f.rim, f.view.is_some()];
+        assert!(
+            ways.iter().filter(|w| **w).count() < 2,
+            "{} goes one way",
+            f.name
+        );
         assert!(
             !f.far || f.board.len() > 1,
             "{} is reached by its mark",

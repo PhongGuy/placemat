@@ -12,7 +12,11 @@ use placemat_core::edit::{
 
 use super::hatch_cut::{CANVAS, centred};
 use super::replay::with;
-use super::slot::{CROSS, HACHURE, Random, SEED, boxed, cross_box, random_board, six};
+use super::slot::{
+    CROSS, HACHURE, Random, SEED, boxed, cross_box, late_on_the_closer_price, random_board, six,
+    under_a_failed_late_look,
+};
+use super::slot_price::{lost_views, on_the_closer_price, too_much_line};
 use super::*;
 use crate::viewer::budget::Left;
 use crate::viewer::editor::{drafted, following, move_overrides};
@@ -137,6 +141,8 @@ struct Met {
     cut: usize,
     raised: usize,
     late: usize,
+    /// Previews raised on the closer price of their cut, and shapes of the board that were.
+    closer: [usize; 2],
     /// Previews with something of the board painted over them.
     beneath: usize,
 }
@@ -195,6 +201,9 @@ fn frame_of(
         &mut kept.cuts,
     );
     for (at, p) in planned.iter().enumerate() {
+        let e = p.preview.or_else(|| board.get(p.v.id)).unwrap();
+        met.closer[usize::from(p.preview.is_none())] +=
+            usize::from(on_the_closer_price(p, e, view));
         if p.preview.is_none() {
             continue;
         }
@@ -506,6 +515,85 @@ fn a_new_shape_is_granted_on_top_as_it_is_let_go() {
         met.everywhere(name, &board, &line, (0.0, 0.0));
     }
     assert!(met.cut > 0 && met.details.iter().all(|n| *n > 0), "{met:?}");
+}
+
+/// Where a box alone is hatched only on its cut's closer price, looked at in the pass or after it,
+/// it is through a drag as well, pulled or moved.
+#[test]
+fn a_box_hatched_on_the_closer_price_is_dragged_as_it_is_let_go() {
+    let (mut pass, mut late) = (Met::default(), Met::default());
+    let alone = cross_box();
+    let c = alone.get(&id("c")).unwrap();
+    let mut steps = resize(c);
+    let moves = [(30, 40), (-250, 90)].map(|by| Gesture::Move(vec![id("c")], by));
+    steps.extend(moves.clone());
+    for view in lost_views() {
+        pass.check("alone", &alone, &steps, view);
+    }
+    let (under, view) = late_on_the_closer_price();
+    let mut steps = resize(under.get(&id("c")).unwrap());
+    steps.extend(moves);
+    late.check("under squares", &under, &steps, view);
+    for met in [&pass, &late] {
+        assert!(met.closer.iter().all(|n| *n > 0), "{met:?}");
+    }
+    assert!(pass.late == 0 && late.late > 0, "{pass:?} {late:?}");
+}
+
+/// The same for a box beneath one that the late look finds and the slot cannot pay for.
+#[test]
+fn a_box_hatched_last_under_another_is_dragged_as_it_is_let_go() {
+    let mut met = Met::default();
+    let (board, view) = under_a_failed_late_look();
+    let mut steps = resize(board.get(&id("b")).unwrap());
+    steps.extend([(30, 40), (-250, 90)].map(|by| Gesture::Move(vec![id("b")], by)));
+    met.check("under another", &board, &steps, view);
+    assert!(met.closer.iter().all(|n| *n > 0), "{met:?}");
+    assert!(met.late == 0 && met.beneath > 0, "{met:?}");
+}
+
+#[test]
+fn a_box_with_too_much_line_for_the_slot_is_dragged_as_it_is_let_go() {
+    let mut met = Met::default();
+    let (board, view) = too_much_line();
+    let c = board.elements().next().unwrap();
+    let mut steps = resize(c);
+    steps.extend([(30, 40), (-250, 90)].map(|by| Gesture::Move(vec![c.id.clone()], by)));
+    met.check("too much line", &board, &steps, view);
+    assert!(met.previews > 0 && met.closer == [0, 0], "{met:?}");
+    assert!(
+        met.details[1] > 0,
+        "an outline while it is dragged: {met:?}"
+    );
+}
+
+/// What is granted on the closer price hangs on the view alone, not on the frames before it.
+#[test]
+fn a_frame_on_the_closer_price_is_the_same_whatever_came_before() {
+    let (under, rim) = late_on_the_closer_price();
+    let still = Gesture::Move(Vec::new(), (0, 0));
+    for (name, board, views) in [
+        ("alone", cross_box(), lost_views()),
+        ("under squares", under, vec![rim; 2]),
+    ] {
+        let (mut doc, mut kept) = (opened(&board), Kept::default());
+        let mut met = Met::default();
+        for view in views {
+            let mut near = [view; 6];
+            // Panned there and back, repainted, zoomed out to where the first price does, and back.
+            near[1].camera.pan(1.0, 0.0);
+            let out = view.camera.zoom * 0.5;
+            let middle = (view.viewport.0 / 2.0, view.viewport.1 / 2.0);
+            near[4].camera.zoom_about(middle, out / view.camera.zoom);
+            for (n, view) in near.into_iter().enumerate() {
+                let now = dragged(&mut doc, &still, view, &mut kept, &mut met);
+                let at = format!("{name}, frame {n}, zoom {}", view.camera.zoom);
+                same(&at, &now, &fresh(&board, view));
+            }
+        }
+        let [_, closer] = met.closer;
+        assert!(closer >= 10, "{name}: {closer}");
+    }
 }
 
 /// The case that froze: a 4000 box pulled by its corner, far in.

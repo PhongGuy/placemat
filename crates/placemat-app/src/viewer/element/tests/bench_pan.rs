@@ -2,6 +2,7 @@
 
 use std::time::{Duration, Instant};
 
+use super::frames::view_of;
 use super::hatch_cut::{CANVAS, centred};
 use super::replay::with;
 use super::slot::boxed;
@@ -202,6 +203,39 @@ fn bench_rim_stacks() {
                     spread(worst).0
                 );
             }
+        }
+    }
+}
+
+/// The CPU part of the GPU burst's `back` frames, over ten of its thirty-step pans, each with fresh
+/// caches as after a launch: plan (cuts included), path building and GPUI's binning.
+#[test]
+#[ignore = "a timing table, not a check; run in release"]
+fn bench_back_pans() {
+    let frames = board_util::timed_frames();
+    for f in frames.iter().filter(|f| f.view.is_some()) {
+        let scene = Scene::outline(&f.board, &MEASURE);
+        for run in 0..10 {
+            let (mut view, mut kept) = (view_of(f, &scene), Kept::default());
+            // The still frames a launch and the zoom leave behind.
+            for _ in 0..2 {
+                frame(&scene, &f.board, view, &mut kept);
+            }
+            let mut rows = [const { Vec::new() }; 4];
+            for _ in 0..30 {
+                view.camera.pan(0.0, 1.0);
+                let (full, took) = frame(&scene, &f.board, view, &mut kept);
+                assert_eq!(full, 1, "{}: hatched", f.name);
+                let ms = took.map(|t| t.as_secs_f64() * 1e3);
+                rows[0].push(ms.iter().sum::<f64>());
+                (0..3).for_each(|i| rows[i + 1].push(ms[i]));
+            }
+            let [total, plan, build, bin] = rows.map(|row| spread(row).0);
+            println!(
+                "BACK {} run={run} zoom={:.4} | median {total:.2} ms | plan {plan:.2}, build \
+                 {build:.2}, bin {bin:.2}",
+                f.name, view.camera.zoom
+            );
         }
     }
 }

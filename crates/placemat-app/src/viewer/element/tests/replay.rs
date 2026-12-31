@@ -4,7 +4,9 @@
 use super::hatch_cut::{
     CANVAS, Shaped, anchor, at_notch, centred, cut_items, fresh_cut, panned, plan_with,
 };
+use super::slot_price::{slot_line_of, slot_shade_of, without_the_closer_price};
 use super::*;
+use crate::viewer::budget::{SHADE_SLOT_CUT_MAX, SHADE_SLOT_LINE_MAX};
 
 /// Path bytes and shade.
 pub(super) type Price = (u64, u64);
@@ -15,8 +17,11 @@ enum Rule {
     NoSlot,
     /// The slot beside the pool, which may raise one item whose fill the pass looked at.
     Slot,
-    /// And if it is still free, one item whose fill the pass skipped: the planner's rule.
+    /// And if it is still free, one item whose fill the pass skipped.
     Late,
+    /// And if it is still free, the one item whose cut was refused, at that cut's closer price: the
+    /// planner's rule.
+    Closer,
 }
 
 /// Every price the rule may ask of one item.
@@ -29,6 +34,10 @@ pub(super) struct Asked {
     pub(super) simple: Price,
     /// None without a fill, or inside the canvas.
     pub(super) cut: Option<Price>,
+    /// That cut at what it charges the free slot; None when `cut` is.
+    pub(super) closer: Option<Price>,
+    /// The line that cut draws; 0 when there is none.
+    pub(super) line: u64,
     /// The size of its fill, if it has one to paint.
     subpaths: Option<u64>,
     glyphs: usize,
@@ -53,9 +62,15 @@ pub(super) struct Replay {
     /// `pass`, with the later item the slot raised.
     pub(super) steps: Vec<Step>,
     /// The item the slot paid, and whether it was the first one shaded.
-    slot: Option<(usize, bool)>,
+    pub(super) slot: Option<(usize, bool)>,
     /// The item whose fill was looked at after the pass, raised or not.
     pub(super) late: Option<usize>,
+    /// What was left once it had been.
+    late_left: Option<Left>,
+    /// The item whose cut was refused, if it ends the frame without its hatching.
+    pub(super) refused: Option<usize>,
+    /// The item the slot paid on its cut's closer price.
+    pub(super) closer: Option<usize>,
     pub(super) end: Left,
     /// Cuts priced and not painted.
     unpainted: usize,
@@ -63,10 +78,10 @@ pub(super) struct Replay {
 
 /// Raises an item granted `s` to the first of `forms`, each a price and whether it is cut, that the
 /// slot and what `end` has left can pay. Whether one could.
-fn raise(i: &Asked, s: &mut Step, end: &mut Left, forms: [Option<(Price, bool)>; 3]) -> bool {
+fn raise(i: &Asked, s: &mut Step, end: &mut Left, forms: &[Option<(Price, bool)>]) -> bool {
     let room = end.bytes + s.paid.0;
     let ok = |c: &Price| c.0 <= room && c.1 <= SHADE_SOLO_MAX;
-    let Some((price, cut)) = forms.into_iter().flatten().find(|(c, _)| ok(c)) else {
+    let Some(&(price, cut)) = forms.iter().flatten().find(|(c, _)| ok(c)) else {
         return false;
     };
     (end.slot, end.bytes) = (false, room - price.0);
@@ -76,6 +91,12 @@ fn raise(i: &Asked, s: &mut Step, end: &mut Left, forms: [Option<(Price, bool)>;
     }
     (s.detail, s.cut, s.paid) = (Detail::Full, cut, price);
     true
+}
+
+/// `i`'s cut at its closer price, when that is within its own two limits.
+fn closer_of(i: &Asked) -> Option<(Price, bool)> {
+    let within = |c: &Price| c.1 <= SHADE_SLOT_CUT_MAX && i.line <= SHADE_SLOT_LINE_MAX;
+    i.closer.filter(within).map(|c| (c, true))
 }
 
 /// Runs `rule` over `items`, topmost first, from `bytes`.
@@ -149,14 +170,15 @@ fn replay(items: &[Asked], bytes: u64, rule: Rule) -> Replay {
         let own_cut = refused.filter(|r| r.0 == at).map(|r| (r.1, true));
         let cheap = (i.whole.1 <= SHADE_WHOLE_MAX).then_some((i.whole, false));
         let forms = [cheap, own_cut, Some((i.whole, false))];
-        if raise(i, s, &mut end, forms) {
+        if raise(i, s, &mut end, &forms) {
             slot = Some((at, false));
             unpainted -= usize::from(s.cut);
         }
     }
     // Then, for the slot still free, the topmost item whose outline alone kept its fill from being
     // looked at: one look, and no other item if it cannot be paid for.
-    let may_look = rule == Rule::Late && end.slot && end.looked < FILL_SUBPATHS_MAX;
+    let may_look =
+        matches!(rule, Rule::Late | Rule::Closer) && end.slot && end.looked < FILL_SUBPATHS_MAX;
     let skipped = |(i, s): (&Asked, &Step)| {
         let unseen = i.natural == Detail::Full && i.subpaths.is_some() && !s.looked;
         let shade = SHADE_CUT_MAX + 1..=SHADE_SOLO_MAX;
@@ -171,15 +193,29 @@ fn replay(items: &[Asked], bytes: u64, rule: Rule) -> Replay {
         let cheap = (i.whole.1 <= SHADE_WHOLE_MAX).then_some((i.whole, false));
         let cut = i.cut.filter(|_| end.cutting).map(|c| (c, true));
         // The cheap whole form comes first, so a cut is priced only if that does not fit.
-        if raise(i, s, &mut end, [cheap, None, None]) {
+        if raise(i, s, &mut end, &[cheap]) {
             slot = Some((at, false));
         } else {
-            let raised = raise(i, s, &mut end, [cut, Some((i.whole, false)), None]);
-            slot = raised.then_some((at, false));
-            if cut.is_some() && !s.cut {
+            if raise(i, s, &mut end, &[cut, Some((i.whole, false))]) {
+                slot = Some((at, false));
+            }
+            if let Some((c, _)) = cut.filter(|_| !s.cut) {
                 end.cutting = false;
                 unpainted += 1;
+                refused = Some((at, c));
             }
+        }
+    }
+    let late_left = late.map(|_| end);
+    // Last of all, the refused cut at its closer price, which has two limits of its own.
+    let mut closer = None;
+    let mut refused = refused.map(|r| r.0);
+    refused = refused.filter(|at| steps[*at].detail != Detail::Full);
+    if let Some(at) = refused.filter(|_| rule == Rule::Closer && end.slot) {
+        let (i, s) = (&items[at], &mut steps[at]);
+        if i.whole.1 > SHADE_CUT_MAX && raise(i, s, &mut end, &[closer_of(i)]) {
+            (slot, closer, refused) = (Some((at, false)), Some(at), None);
+            unpainted -= 1;
         }
     }
     Replay {
@@ -187,6 +223,9 @@ fn replay(items: &[Asked], bytes: u64, rule: Rule) -> Replay {
         steps,
         slot,
         late,
+        late_left,
+        refused,
+        closer,
         end,
         unpainted,
     }
@@ -200,6 +239,8 @@ fn hatched(whole: Price, outline: Price) -> Asked {
         rest: outline,
         simple: outline,
         cut: None,
+        closer: None,
+        line: 0,
         subpaths: Some(10),
         glyphs: 0,
     }
@@ -364,6 +405,148 @@ fn the_replay_tries_no_second_item_after_a_late_look_fails() {
     }
 }
 
+/// A box whose cut is dear on the first price and `closer` on the second, too dear whole.
+fn large(closer: u64) -> Asked {
+    let mut item = hatched((60, SHADE_SOLO_MAX + 1), (5, 50));
+    (item.cut, item.closer) = (Some((20, SHADE_SOLO_MAX + 1)), Some((20, closer)));
+    item
+}
+
+#[test]
+fn the_replay_tries_a_refused_cut_last_on_its_closer_price() {
+    let (top, low) = (hatched((10, 100), (1, 10)), hatched((10, 90), (1, 9)));
+    // Up to the closer price's own limit, and with every byte it needs: 100 less 10 and 10 leaves
+    // the box 80, its outline's 5 among them.
+    for (shade, bytes, want) in [
+        (SHADE_SLOT_CUT_MAX, 100, true),
+        (SHADE_SLOT_CUT_MAX + 1, 100, false),
+        (SHADE_SLOT_CUT_MAX, 40, true),
+        (SHADE_SLOT_CUT_MAX, 39, false),
+    ] {
+        let items = [top, large(shade), low];
+        let old = replay(&items, bytes, Rule::Late);
+        assert_eq!((old.slot, old.steps[1].detail), (None, Detail::Simple));
+        let r = replay(&items, bytes, Rule::Closer);
+        assert_eq!(r.closer, want.then_some(1), "{shade} in {bytes} bytes");
+        assert_eq!((r.steps[0], r.steps[2]), (old.steps[0], old.steps[2]));
+        assert_eq!(r.unpainted, usize::from(!want));
+        if want {
+            assert_eq!(r.steps[1].paid, (20, shade));
+            assert_eq!(r.end.shade, old.end.shade, "the slot pays");
+        }
+    }
+    // Nor may it draw more line than its limit, however low its price.
+    for (line, want) in [
+        (SHADE_SLOT_LINE_MAX, true),
+        (SHADE_SLOT_LINE_MAX + 1, false),
+    ] {
+        let item = Asked { line, ..large(BIG) };
+        let r = replay(&[top, item, low], 100, Rule::Closer);
+        assert_eq!(
+            (r.closer, r.unpainted),
+            (want.then_some(1), usize::from(!want))
+        );
+    }
+    // Every form there was before comes first.
+    for (whole, cut, cuts) in [
+        (SHADE_WHOLE_MAX, SHADE_SOLO_MAX + 1, false),
+        (SHADE_SOLO_MAX, SHADE_SOLO_MAX + 1, false),
+        (SHADE_SOLO_MAX, SHADE_SOLO_MAX, true),
+    ] {
+        let mut item = large(BIG);
+        (item.whole.1, item.cut) = (whole, Some((20, cut)));
+        let r = replay(&[top, item], 100, Rule::Closer);
+        assert_eq!((r.slot, r.closer), (Some((1, false)), None));
+        assert_eq!(r.steps[1].cut, cuts, "{whole} and {cut}");
+    }
+}
+
+#[test]
+fn the_replay_gives_the_closer_price_to_the_one_item_whose_cut_was_refused() {
+    let (top, box_) = (hatched((10, 100), (1, 10)), large(BIG));
+    let r = replay(&[top, box_, box_], 200, Rule::Closer);
+    assert_eq!(r.closer, Some(1), "one slot, and the upper box has it");
+    assert_eq!(r.steps[2].detail, Detail::Simple);
+    // The upper one's cut is past every limit. That ended cutting, so the lower one has no cut.
+    let r = replay(&[top, large(u64::MAX), box_], 200, Rule::Closer);
+    assert_eq!((r.slot, r.closer), (None, None));
+    // The lower one has the slot, raised whole, and keeps it.
+    let lower = hatched((60, BIG), (5, 50));
+    let items = [top, box_, lower];
+    let old = replay(&items, 200, Rule::Late);
+    assert_eq!((old.slot, old.closer), (Some((2, false)), None));
+    let new = replay(&items, 200, Rule::Closer);
+    assert_eq!((new.slot, new.closer), (old.slot, None));
+    assert_eq!((new.steps, new.end), (old.steps, old.end));
+}
+
+#[test]
+fn the_replay_tries_the_closer_price_on_a_late_look_too() {
+    let (top, mut rim) = (hatched((10, 100), (1, 10)), at_the_rim());
+    rim.cut = Some((20, SHADE_SOLO_MAX + 1));
+    for (shade, want) in [(SHADE_SLOT_CUT_MAX, true), (SHADE_SLOT_CUT_MAX + 1, false)] {
+        rim.closer = Some((20, shade));
+        let r = replay(&[top, rim], 100, Rule::Closer);
+        assert_eq!((r.late, r.closer), (Some(1), want.then_some(1)), "{shade}");
+        // Refused at its first price it ends cutting, though it may be painted in the end.
+        assert_eq!((r.end.cutting, r.unpainted), (false, usize::from(!want)));
+        assert_eq!(replay(&[top, rim], 100, Rule::Late).slot, None);
+    }
+    (rim.closer, rim.line) = (Some((20, BIG)), SHADE_SLOT_LINE_MAX + 1);
+    let r = replay(&[top, rim], 100, Rule::Closer);
+    assert_eq!((r.slot, r.closer, r.end.cutting), (None, None, false));
+    rim.line = 0;
+    // A whole fill the slot can pay comes first here as well, and the refused cut ends cutting.
+    (rim.whole.1, rim.closer) = (SHADE_SOLO_MAX, Some((20, BIG)));
+    let r = replay(&[top, rim], 100, Rule::Closer);
+    assert_eq!((r.slot, r.closer), (Some((1, false)), None));
+    assert!(!r.steps[1].cut && !r.end.cutting);
+}
+
+#[test]
+fn rule_taken_from_above() {
+    let top = hatched((10, 100), (1, 10));
+    // Skipped by the pass: its outline is over the pool. The slot can pay it whole.
+    let mut upper = hatched((60, BIG + 1), (5, 50));
+    upper.rest = (6, BIG);
+    let items = [top, upper, large(BIG)];
+    let old = replay(&items, 200, Rule::Late);
+    assert_eq!(old.slot, Some((1, false)));
+    let new = replay(&items, 200, Rule::Closer);
+    assert_eq!(
+        new.slot, old.slot,
+        "the lower box took the upper one's slot"
+    );
+}
+
+#[test]
+fn the_replay_keeps_the_slot_for_a_late_item_beneath_the_refused_cut() {
+    let (top, mut lower) = (hatched((10, 100), (1, 10)), hatched((60, BIG + 1), (5, 50)));
+    lower.rest = (6, BIG);
+    let items = [top, large(BIG), lower];
+    let old = replay(&items, 200, Rule::Late);
+    assert_eq!((old.slot, old.refused), (Some((2, false)), Some(1)));
+    let new = replay(&items, 200, Rule::Closer);
+    assert_eq!((new.slot, new.closer), (old.slot, None));
+    assert_eq!((new.steps, new.end), (old.steps, old.end));
+}
+
+#[test]
+fn the_replay_raises_the_refused_cut_once_a_late_look_fails_or_may_not_be_made() {
+    // The upper box is skipped by the pass, and too dear for the slot once it is looked at.
+    let (top, mut upper) = (hatched((10, 100), (1, 10)), at_the_rim());
+    upper.cut = None;
+    let r = replay(&[top, upper, large(BIG)], 200, Rule::Closer);
+    assert_eq!((r.late, r.closer), (Some(1), Some(2)));
+    assert_eq!((r.steps[1].detail, r.unpainted), (Detail::Simple, 0));
+    // The large box is the last fill the frame may look at.
+    let mut many = top;
+    many.subpaths = Some(FILL_SUBPATHS_MAX - 1);
+    let r = replay(&[many, large(BIG), at_the_rim()], 200, Rule::Closer);
+    assert_eq!((r.late, r.closer), (None, Some(1)));
+    assert!(r.end.looked >= FILL_SUBPATHS_MAX);
+}
+
 /// A price cache holding at most `cap` records, or the app's own.
 fn cache(cap: Option<usize>) -> PriceCache {
     cap.map_or_else(PriceCache::default, PriceCache::with_cap)
@@ -391,22 +574,31 @@ fn prices_of(
         let filled = p.item.detail == Detail::Full && !fills.is_empty();
         let rest = sum(&rough[if filled { fills.len() } else { 0 }..]);
         let crosses = filled && !within(item_reach(&p.v, view), clip);
-        let cut = crosses.then(|| {
-            let e = board.get(p.item.id).unwrap();
-            fills.iter().fold(rest, |(bytes, shade), set| {
-                let cut = fresh_cut(set, e, p.v.origin, view).cost(anchor(p.v.origin, view), clip);
-                (
-                    bytes.saturating_add(cut.bytes),
-                    shade.saturating_add(cut.shade),
-                )
-            })
+        let made = crosses.then(|| {
+            let (e, at) = (board.get(p.item.id).unwrap(), anchor(p.v.origin, view));
+            fills
+                .iter()
+                .fold((rest, rest, 0), |(cut, closer, line), set| {
+                    let made = fresh_cut(set, e, p.v.origin, view);
+                    let (cost, shade) = (made.cost(at, clip), slot_shade_of(&made, at, clip));
+                    let and = |a: Price, shade| {
+                        let bytes = a.0.saturating_add(cost.bytes);
+                        (bytes, a.1.saturating_add(shade))
+                    };
+                    let line = slot_line_of(&made, at).saturating_add(line);
+                    (and(cut, cost.shade), and(closer, shade), line)
+                })
         });
+        let line = made.map_or(0, |m| m.2);
+        let (cut, closer) = made.map(|m| (m.0, m.1)).unzip();
         Asked {
             natural: p.item.detail,
             whole: sum(&rough),
             rest,
             simple: sum(&simple),
             cut,
+            closer,
+            line,
             subpaths: filled.then(|| u64::from(subpaths_of(fills))),
             glyphs: p.cost.glyphs,
         }
@@ -428,6 +620,10 @@ pub(super) fn rank(detail: Detail) -> u8 {
 pub(super) struct Seen {
     /// The records its price caches may hold; None for the app's own cap.
     cap: Option<usize>,
+    /// Whether it plans with the closer price switched off.
+    off: bool,
+    /// Views in which the closer price would have raised an item, had it been on.
+    pub(super) turned_off: usize,
     /// Views whose first shaded item the slot paid.
     pub(super) first: usize,
     /// Those among them that it paid to keep the pool's reserve.
@@ -440,6 +636,11 @@ pub(super) struct Seen {
     dots: usize,
     /// Those among `later` whose item's fill was looked at only after the pass.
     pub(super) late: usize,
+    /// Those among `later` whose item was raised on its cut's closer price.
+    pub(super) closer: usize,
+    /// Views in which the closer price could have paid for a refused cut, had another item not had
+    /// the slot.
+    pub(super) gave_way: usize,
 }
 
 /// One checked frame, topmost item first: the planner's grants, and the replays it was held to.
@@ -448,6 +649,8 @@ pub(super) struct Checked {
     pub(super) items: Vec<Asked>,
     pub(super) grants: Vec<Grant>,
     pub(super) no_slot: Replay,
+    /// The frame as it was without the closer price.
+    pub(super) old: Replay,
     pub(super) want: Replay,
     /// The same frame without a memory limit.
     pub(super) unlimited: Replay,
@@ -471,6 +674,14 @@ impl Seen {
         }
     }
 
+    /// Checks plans made with the closer price switched off, against the rule without it.
+    pub(super) fn switched_off() -> Self {
+        Self {
+            off: true,
+            ..Self::default()
+        }
+    }
+
     /// Plans one view and asserts what every frame must keep to.
     pub(super) fn check(
         &mut self,
@@ -479,14 +690,24 @@ impl Seen {
         board: &Board,
         view: View,
     ) -> Checked {
-        let (planned, prices, cuts) = plan_with(cache(self.cap), scene, board, view);
+        let made = || plan_with(cache(self.cap), scene, board, view);
+        let (planned, prices, cuts) = if self.off {
+            without_the_closer_price(made)
+        } else {
+            made()
+        };
         if self.cap == Some(0) {
             assert_eq!(prices.records(), 0, "{name}");
         }
         let items = prices_of(&planned, scene, board, view, self.cap);
         let no_slot = replay(&items, PATH_BYTES_MAX, Rule::NoSlot);
-        let master = replay(&items, PATH_BYTES_MAX, Rule::Slot);
-        let want = replay(&items, PATH_BYTES_MAX, Rule::Late);
+        let no_late = replay(&items, PATH_BYTES_MAX, Rule::Slot);
+        let old = replay(&items, PATH_BYTES_MAX, Rule::Late);
+        let mut want = replay(&items, PATH_BYTES_MAX, Rule::Closer);
+        if self.off {
+            self.turned_off += usize::from(want.closer.is_some());
+            want = replay(&items, PATH_BYTES_MAX, Rule::Late);
+        }
         let top: Vec<&Planned<'_>> = planned.iter().rev().collect();
         for (at, p) in top.iter().enumerate() {
             let (s, left) = (want.steps[at], want.pass[at].left);
@@ -498,8 +719,11 @@ impl Seen {
         // The slot's turn comes last, so only the end of the frame can show a wrong refund.
         let late = top.iter().position(|p| p.late.is_some());
         assert_eq!(late, want.late, "{name}: the item looked at late");
+        let late_left = late.and_then(|at| top[at].late);
+        assert_eq!(late_left, want.late_left, "{name}: after the late look");
+        // Whatever raised an item came after every other step, a late look that failed included.
         let raised = top.iter().find_map(|p| p.raised).map(|r| r.left);
-        let end = late.and_then(|at| top[at].late).or(raised);
+        let end = raised.or(late_left);
         let end = end.or(top.last().map(|p| p.left)).unwrap_or(want.end);
         assert_eq!(end, want.end, "{name}: the end of the frame");
         let sets = |p: &Planned<'_>| match p.grant.detail {
@@ -516,7 +740,8 @@ impl Seen {
         );
         assert_eq!(left, (Some(end.bytes), Some(end.glyphs)), "{name}");
 
-        self.all_but_the_late_item(name, &top, &master, &want);
+        self.all_but_the_closer_item(name, &top, &items, &old, &want);
+        self.all_but_the_late_item(name, &top, &no_late, &want);
 
         // Down to a first item the slot paid, the frame is the one without a slot. When it raised
         // a later one, that holds for every other item, memory included.
@@ -562,9 +787,55 @@ impl Seen {
             slot: want.slot,
             items,
             no_slot,
+            old,
             want,
             unlimited,
         }
+    }
+
+    /// Asserts that the closer price takes nothing from the frame there was without it. If that frame
+    /// spent the slot, it is the same to the last pool; if not, only the item whose cut was refused
+    /// may differ, from below Full to that cut.
+    fn all_but_the_closer_item(
+        &mut self,
+        name: &str,
+        top: &[&Planned<'_>],
+        items: &[Asked],
+        old: &Replay,
+        want: &Replay,
+    ) {
+        assert_eq!(want.late, old.late, "{name}: another late look");
+        let mut end = old.end;
+        for (at, (p, was)) in top.iter().zip(&old.steps).enumerate() {
+            let paid = (granted_bytes(p), granted_shade(p));
+            if want.closer == Some(at) {
+                assert_eq!(old.slot, None, "{name} #{at}: took a slot that was spent");
+                assert_eq!(old.refused, Some(at), "{name} #{at}");
+                assert_ne!(was.detail, Detail::Full, "{name} #{at}");
+                let now = (p.grant.detail, p.route, Some(paid));
+                assert_eq!(now, (Detail::Full, Route::Cut, items[at].closer), "{name}");
+                assert!(p.grant.label || !was.label, "{name} #{at}: lost its label");
+                let gained = p.grant.label && !was.label;
+                end.glyphs -= if gained { p.cost.glyphs } else { 0 };
+                (end.bytes, end.slot) = (end.bytes + was.paid.0 - paid.0, false);
+                continue;
+            }
+            let got = (p.grant, p.route == Route::Cut, paid);
+            let was = (Grant::new(was.detail, was.label), was.cut, was.paid);
+            assert_eq!(got, was, "{name} #{at} {}", p.item.id);
+        }
+        assert_eq!(want.end, end, "{name}: the end of the frame");
+        if want.closer.is_none() {
+            assert_eq!(want.slot, old.slot, "{name}: who has the slot");
+        }
+        self.closer += usize::from(want.closer.is_some());
+        let left = old.pass.last().map_or(0, |s| s.left.bytes);
+        let could = |at: &usize| {
+            let room = left + old.pass[*at].paid.0;
+            closer_of(&items[*at]).is_some_and(|(price, _)| price.0 <= room)
+        };
+        let waits = old.refused.filter(|_| old.slot.is_some()).filter(could);
+        self.gave_way += usize::from(waits.is_some());
     }
 
     /// Asserts that the late look changes no item but the one it raises: every other one paints and
@@ -576,7 +847,9 @@ impl Seen {
         master: &Replay,
         want: &Replay,
     ) {
-        let raised = want.late.filter(|at| want.slot == Some((*at, false)));
+        let late = want.late.filter(|at| want.slot == Some((*at, false)));
+        // Or the closer price raised another item after that look, held to its own check.
+        let raised = want.closer.or(late);
         let mut end = master.end;
         for (at, (p, old)) in top.iter().zip(&master.steps).enumerate() {
             let paid = (granted_bytes(p), granted_shade(p));
@@ -602,13 +875,13 @@ impl Seen {
             end.cutting &= want.end.cutting;
         }
         assert_eq!(want.end, end, "{name}: the end of the frame");
-        self.late += usize::from(raised.is_some());
+        self.late += usize::from(late.is_some());
     }
 
     /// Asserts that a first item paid by the slot costs nothing beneath it any detail. Returns the
     /// frame without a memory limit.
     fn beneath_a_first_item(&mut self, name: &str, items: &[Asked]) -> Replay {
-        let new = replay(items, u64::MAX, Rule::Late);
+        let new = replay(items, u64::MAX, Rule::Closer);
         let old = replay(items, u64::MAX, Rule::NoSlot);
         let Some((at, true)) = new.slot else {
             return new;

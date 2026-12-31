@@ -32,6 +32,12 @@ pub const SHADE_WHOLE_MAX: u64 = 1 << 32;
 /// may take more, and then it leaves the pool this much or the slot pays. Also the floor for a
 /// raise after the pass: an item whose whole charge is at most this is never raised.
 pub const SHADE_CUT_MAX: u64 = 1 << 26;
+/// The most a cut item may charge the free slot when its cut is priced by [`cut_slot_shade`]. In
+/// units of that price, so never compared with [`SHADE_SOLO_MAX`] or charged to the pool.
+pub const SHADE_SLOT_CUT_MAX: u64 = 6_400_000_000;
+/// The most [`cut_line_shade`] the cut sets of one item may add up to on that price. GPU time
+/// follows the length of line drawn, which the evaluations alone do not bound.
+pub const SHADE_SLOT_LINE_MAX: u64 = 1 << 31;
 
 /// The fill subpaths one frame looks at before it looks at no further fill.
 // Keeps the worst stacked boards interactive and cost no ordinary view a fill; see docs/research/2026-12-24-fill-limit-probe.md.
@@ -495,6 +501,70 @@ pub fn cut_cost(most: u64, fewest: u64, bounds: Rect, l1: f64, clip: Rect) -> Pa
     PathCost::new(bytes, charge.ceil() as u64)
 }
 
+/// The cells GPUI can really pick for the cut [`cut_bracket`] describes, within that bracket.
+/// None when an input is not finite.
+pub fn cut_cells(most: u64, fewest: u64, w: f64, h: f64, l1: f64) -> Option<Bracket> {
+    let (mut br, _) = cut_bracket(most, fewest, w, h, l1)?;
+    // The narrowest and the widest margined box in reach, as `cut_bracket` sizes them.
+    let (wn, hn) = (
+        (w + 2.0 * MARGIN_PX - 2.0 * NEAR_PX).max(0.0),
+        (h + 2.0 * MARGIN_PX - 2.0 * NEAR_PX).max(0.0),
+    );
+    let (wg, hg) = (
+        w + 2.0 * MARGIN_PX + 2.0 * NEAR_PX + 1.0,
+        h + 2.0 * MARGIN_PX + 2.0 * NEAR_PX + 1.0,
+    );
+    let n = fewest as f64;
+    // Whether GPUI pays less for cells of `b` than of a coarser `c`, whatever the cut's real count,
+    // length and box: the least `c` can cost over the most `b` can.
+    let beats = |b: f64, c: f64| {
+        let area_b = 320.0 + b.min(wg) * b.min(hg) / 2.0;
+        let area_c = 320.0 + c.min(wn) * c.min(hn) / 2.0;
+        let grid = ((wg / b).floor() + 1.0) * ((hg / b).floor() + 1.0);
+        // GPUI counts no crossings for a cell that spans the whole path.
+        let per_px = if c >= wn.max(hn) { 0.0 } else { area_c / c };
+        let gap = n * (area_c - area_b) + ((per_px - area_b / b) * l1).min(0.0) - 95.0 * grid;
+        // GPUI compares in f32, so a near tie may go either way.
+        area_c > area_b && gap > 0.01 * (n * area_b + l1 * area_b / b)
+    };
+    // Every box in reach considers the sizes from here on, so only these can beat another, and the
+    // first of them always stays.
+    let first = br.lo.max(cell_exponent(cell_min(wg, hg))?);
+    let cell = |e: u16| 2.0_f64.powi(i32::from(e));
+    while br.hi > first && (first..br.hi).any(|b| beats(cell(b), cell(br.hi))) {
+        br.hi -= 1;
+    }
+    Some(br)
+}
+
+/// The shade of the cut [`cut_cost`] prices, closer: every listing at a whole cell of the dearest
+/// size in [`cut_cells`], plus the canvas once. Only the free slot reads it. u64::MAX when any
+/// input is not finite, the clip included.
+pub fn cut_slot_shade(most: u64, fewest: u64, bounds: Rect, l1: f64, clip: Rect) -> u64 {
+    let edges = [
+        bounds.x0, bounds.y0, bounds.x1, bounds.y1, clip.x0, clip.y0, clip.x1, clip.y1,
+    ];
+    let cells = cut_cells(most, fewest, bounds.width(), bounds.height(), l1);
+    let Some(br) = cells.filter(|_| edges.iter().all(|v| v.is_finite())) else {
+        return u64::MAX;
+    };
+    let worst = (br.lo..=br.hi)
+        .map(|e| {
+            let c = 2.0_f64.powi(i32::from(e));
+            (3.0 * most as f64 + (l1 / c).ceil()) * c * c
+        })
+        .fold(0.0_f64, f64::max);
+    let canvas = clip.width().max(0.0) * clip.height().max(0.0);
+    // `as` saturates, and every term is finite or +infinity here.
+    (worst + canvas).ceil() as u64
+}
+
+/// The length of line a cut draws, weighed by the cell it is drawn in: `l1` times the coarsest
+/// size in [`cut_cells`], rounded up. u64::MAX when any input is not finite.
+pub fn cut_line_shade(most: u64, fewest: u64, w: f64, h: f64, l1: f64) -> u64 {
+    cut_cells(most, fewest, w, h, l1).map_or(u64::MAX, |br| (l1 * br.hi_cell()).ceil() as u64)
+}
+
 /// What one visible item would cost to paint.
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -706,6 +776,15 @@ impl Pools {
             return Some(Grant::new(Detail::Full, true));
         }
         Some(self.grant_label(Detail::Full, cost.glyphs))
+    }
+
+    /// [`Pools::upgrade`] for a cut whose shade is its slot price, [`cut_slot_shade`]; None, with
+    /// nothing changed, past [`SHADE_SLOT_CUT_MAX`] too.
+    pub fn upgrade_cut(&mut self, was: Grant, cost: &Cost) -> Option<Grant> {
+        if cost.full_shade > SHADE_SLOT_CUT_MAX {
+            return None;
+        }
+        self.upgrade(was, cost)
     }
 
     /// Whether the slot is free and holds `cost`'s Full charges for an item granted `was`, whose
@@ -1561,6 +1640,54 @@ pub(crate) mod tests {
         }
     }
 
+    /// Checks GPUI's pick for a path of `real` curves and length `real_l1`, of which the budget
+    /// knows only `fewest..=most` and the bound `l1`: it is among the cells a cut is priced at for
+    /// the slot. The box and `moves` are as for `pick_in_bracket`.
+    fn pick_in_cut_cells(
+        (fewest, real, most): (u64, u64, u64),
+        (real_l1, l1): (f64, f64),
+        (x0, y0, w, h): (f64, f64, f64, f64),
+        [l, t, r, b]: [f64; 4],
+    ) -> Result<(), TestCaseError> {
+        let (fx0, fy0, fx1, fy1) = (x0 + l, y0 + t, x0 + w + r, y0 + h + b);
+        // An inverted box is skipped.
+        if fx0 > fx1 || fy0 > fy1 {
+            return Ok(());
+        }
+        let (loose, _) = cut_bracket(most, fewest, w, h, l1).unwrap();
+        let cells = cut_cells(most, fewest, w, h, l1).unwrap();
+        prop_assert!(
+            cells.lo == loose.lo && cells.hi <= loose.hi,
+            "{cells:?} in {loose:?}"
+        );
+        let pick = gpui_pick(real, real_l1, fx0, fy0, fx1, fy1);
+        prop_assert!(
+            cells.lo_cell() <= pick && pick <= cells.hi_cell(),
+            "pick {pick} outside {cells:?} for {fewest}..{most}, really {real}, l1 {real_l1} of \
+             {l1}, {w} x {h}"
+        );
+        Ok(())
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(16_384))]
+        #[test]
+        fn the_slots_cells_hold_gpuis_pick_for_any_real_count_and_length(
+            most in prop_oneof![1_u64..200, 1_u64..20_000, 1_u64..400_000],
+            share in 0.0_f64..=1.0, real in 0.0_f64..=1.0, length in 0.0_f64..=1.0,
+            w in extent(), h in extent(),
+            fill in prop_oneof![0.0_f64..=0.01, 0.0_f64..=1.0],
+            x0 in -4096.0_f64..4096.0, y0 in -4096.0_f64..4096.0,
+            n0 in reach(), n1 in reach(), n2 in reach(), n3 in reach(),
+        ) {
+            let fewest = (share * most as f64) as u64;
+            let curves = (fewest + (real * (most - fewest) as f64) as u64).max(1);
+            let l1 = fill * curves as f64 * (w + h);
+            let counts = (fewest, curves, most);
+            pick_in_cut_cells(counts, (length * l1, l1), (x0, y0, w, h), [n0, n1, n2, n3])?;
+        }
+    }
+
     // The left edge less its margin is 2136.99996, which GPUI's f32 rounds up to a whole pixel.
     #[test]
     fn a_cut_bracket_is_held_to_the_box_gpui_sizes_in_f32() {
@@ -1801,6 +1928,47 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_cut_is_raised_on_its_slot_price_up_to_that_prices_own_limit() {
+        let was = Grant::new(Detail::Simple, false);
+        let cut = |bytes, shade| Cost::new(Detail::Full, bytes, 7, 0, shade, 40);
+        let start = || {
+            let mut left = Pools::default();
+            assert_eq!(left.grant(&cut(PATH_BYTES_MAX + 1, 1)), was);
+            left
+        };
+        let mut left = start();
+        let before = left.left();
+        let over = cut(60, SHADE_SLOT_CUT_MAX + 1);
+        assert_eq!(left.upgrade_cut(was, &over), None, "one over the limit");
+        assert!(
+            left.slot_holds(was, &over),
+            "though the slot itself holds more"
+        );
+        let large = cut(PATH_BYTES_MAX + 1, SHADE_SLOT_CUT_MAX);
+        assert_eq!(left.upgrade_cut(was, &large), None, "a byte short");
+        assert_eq!(left.left(), before, "a refusal changes nothing");
+        // Its own outline's seven bytes count towards the cut's.
+        let most = cut(PATH_BYTES_MAX, SHADE_SLOT_CUT_MAX);
+        let full = Some(Grant::new(Detail::Full, false));
+        assert_eq!(
+            left.upgrade_cut(was, &most),
+            full,
+            "the limit itself is granted"
+        );
+        let after = Left {
+            bytes: 0,
+            slot: false,
+            ..before
+        };
+        assert_eq!(
+            left.left(),
+            after,
+            "the slot pays, and the pool nothing more"
+        );
+        assert_eq!(left.upgrade_cut(was, &cut(0, 1)), None, "one slot");
+    }
+
+    #[test]
     fn the_frame_pools_are_the_ones_allocate_hands_out() {
         let left = Pools::default();
         assert!(left.fits(PATH_BYTES_MAX, SHADE_SOLO_MAX));
@@ -1850,6 +2018,102 @@ pub(crate) mod tests {
             2 * (300 * 448 + 49 * 95) + 600 * 32 * 32 + 104 * 104,
             "GPUI's own cost"
         );
+    }
+
+    #[test]
+    fn the_slots_cells_drop_a_size_only_when_a_finer_one_always_costs_less() {
+        let cells = |most, fewest, w, h, l1| {
+            let (loose, _) = cut_bracket(most, fewest, w, h, l1).unwrap();
+            (loose, cut_cells(most, fewest, w, h, l1).unwrap())
+        };
+        // A full screen of hatching: too many cells at 32 px, and 128 px quadruples each listing's
+        // area while it halves their number at best.
+        let screen = cells(40_000, 20_000, 5120.0, 2812.0, 8.0e6);
+        assert_eq!(screen, (Bracket::new(6, 7), Bracket::new(6, 6)));
+        // 200 to 2,000 curves of up to 200,000 px: few long ones go to 32 px and many short ones to
+        // 16, so both stay, and the sizes above do not.
+        let tie = cells(2000, 200, 1000.0, 1000.0, 2.0e5);
+        assert_eq!(tie, (Bracket::new(4, 8), Bracket::new(4, 5)));
+        let pick = |curves, l1| gpui_pick(curves, l1, 10.0, 10.0, 1010.0, 1010.0);
+        assert_eq!((pick(2000, 0.0), pick(200, 2.0e5)), (16.0, 32.0));
+        // Boxes that hold 4,096 cells or a few more, by where their edges fall: the first size GPUI
+        // considers differs, so it stays although it loses to the finer one.
+        for (side, l1, lo) in [(1021.0, 1.0e5, 4), (2045.0, 1.0e6, 5)] {
+            let edge = cells(5000, 2000, side, side, l1);
+            assert_eq!(edge, (Bracket::new(lo, lo + 2), Bracket::new(lo, lo + 1)));
+        }
+        // Along a box 20 px high a size twice as large has twice the area, not four times.
+        let (_, thin) = cells(300, 200, 4000.0, 20.0, 2.0e5);
+        assert_eq!(thin, Bracket::new(4, 9));
+        assert_eq!(gpui_pick(200, 2.0e5, 0.0, 10.0, 4000.0, 30.0), 128.0);
+    }
+
+    #[test]
+    fn a_cuts_slot_price_matches_the_hand_count() {
+        let clip = Rect::new(0.0, 0.0, 2560.0, 1600.0);
+        let b = Rect::new(10.0, 10.0, 110.0, 110.0);
+        let canvas = 2560 * 1600;
+        // 900 listings, and a hundred more for the length, each at a whole 16 px cell.
+        assert_eq!(cut_slot_shade(300, 100, b, 0.0, clip), 900 * 256 + canvas);
+        assert_eq!(
+            cut_slot_shade(300, 300, b, 1599.0, clip),
+            1000 * 256 + canvas
+        );
+        // Ten curves may go to 32 px cells too, and the dearer size is charged.
+        assert_eq!(cut_slot_shade(10, 10, b, 0.0, clip), 30 * 1024 + canvas);
+    }
+
+    #[test]
+    fn a_cuts_line_matches_the_hand_count() {
+        // Many curves stay in 16 px cells, and the length counts once for each px of one.
+        assert_eq!(cut_line_shade(300, 100, 100.0, 100.0, 1000.25), 16_004);
+        assert_eq!(cut_line_shade(300, 100, 100.0, 100.0, 1000.3), 16_005);
+        // Ten curves may go to 32 px cells too, and the coarser size is charged.
+        assert_eq!(cut_line_shade(10, 10, 100.0, 100.0, 1000.0), 32_000);
+        assert_eq!(cut_line_shade(10, 10, 100.0, 100.0, 0.0), 0);
+    }
+
+    #[test]
+    fn a_line_that_cannot_be_worked_out_is_the_maximum() {
+        for bad in [f64::NAN, f64::INFINITY] {
+            for (w, h, l1) in [(bad, 9.0, 9.0), (9.0, bad, 9.0), (9.0, 9.0, bad)] {
+                assert_eq!(cut_line_shade(8, 8, w, h, l1), u64::MAX);
+            }
+        }
+        assert_eq!(
+            cut_line_shade(8, 8, 9.0, 9.0, 1.0e300),
+            u64::MAX,
+            "saturates"
+        );
+    }
+
+    #[test]
+    fn a_slot_price_that_cannot_be_worked_out_is_the_maximum() {
+        let clip = Rect::new(0.0, 0.0, 2560.0, 1600.0);
+        let b = Rect::new(0.0, 0.0, 100.0, 100.0);
+        let price = |b, l1, clip| cut_slot_shade(8, 8, b, l1, clip);
+        assert!(price(b, 400.0, clip) < SHADE_SLOT_CUT_MAX);
+        for bad in [f64::NAN, f64::INFINITY] {
+            assert_eq!(price(b, bad, clip), u64::MAX);
+            let nowhere = Rect::new(bad, bad, bad, bad);
+            assert_eq!(price(nowhere, 400.0, clip), u64::MAX);
+            assert_eq!(price(b, 400.0, nowhere), u64::MAX);
+        }
+        let endless = Rect::new(0.0, 0.0, f64::INFINITY, 100.0);
+        assert_eq!(price(endless, 400.0, clip), u64::MAX);
+        assert_eq!(
+            cut_slot_shade(u64::MAX, 8, b, 400.0, clip),
+            u64::MAX,
+            "saturates"
+        );
+    }
+
+    #[test]
+    fn the_slots_limits_on_a_cut_are_the_ones_measured() {
+        assert_eq!(SHADE_SLOT_CUT_MAX, 6_400_000_000);
+        assert_eq!(SHADE_SLOT_LINE_MAX, 2_147_483_648);
+        // `Pools::upgrade` checks the slot itself too.
+        const { assert!(SHADE_SLOT_CUT_MAX <= SHADE_SOLO_MAX) };
     }
 
     #[test]

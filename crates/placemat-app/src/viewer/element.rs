@@ -599,7 +599,8 @@ struct Planned<'a> {
     /// Each of `v.geometry.outline`'s Stroke and Ink sets priced in outline order, empty when
     /// the item paints as a dot.
     simple: Vec<Priced>,
-    /// The prices of its cut fill lines when the pools refused them at its turn, else empty.
+    /// The prices of its cut fill lines when the pools refused them, at its turn or in the late look,
+    /// else empty.
     refused_cut: Vec<Priced>,
     /// The pools after its turn.
     #[cfg(test)]
@@ -809,9 +810,10 @@ struct TagColours {
 
 /// Culls the scene through the camera, then prices each visible element and grants it what is
 /// left of the frame budget, topmost first, then raises one item with what nobody took: one whose
-/// fill was refused, or else one whose fill was skipped. Returns them in paint order. `drag` is a
-/// move preview: the offset in world units and the selection it shifts. `hidden` are elements left
-/// out, as the original of a resize or a following arrow, whose drafts paint in their place.
+/// fill was refused, or else one whose fill was skipped, or else the one whose cut was refused, at
+/// that cut's closer price. Returns them in paint order. `drag` is a move preview: the offset in
+/// world units and the selection it shifts. `hidden` are elements left out, as the original of a
+/// resize or a following arrow, whose drafts paint in their place.
 /// `previews` are such drafts, returned and granted among the rest at their board ranks and priced
 /// and cut through their own stores.
 /// Each set is priced through `prices`, which walks it only the first time it is seen at this
@@ -939,6 +941,7 @@ fn plan<'a>(
     second_chance(
         &mut seen, board, view, previews, prices, fills, cuts, &mut culls, &mut pools,
     );
+    closer_cut(&mut seen, view, previews, cuts, &mut pools);
     seen.reverse();
     prices.hold_culls(culls);
     fills.trim();
@@ -946,11 +949,9 @@ fn plan<'a>(
     seen
 }
 
-/// Raises the topmost item of `seen`, topmost first, that lost its fill lines and fits what `pools`
-/// has left with the slot paying its shade; at most one. It runs once every item has its grant, so
-/// it takes no memory from the items beneath. An item whose whole charge is at most
-/// [`SHADE_CUT_MAX`] leaves the slot alone. Uses only prices the pass already has; a skipped fill
-/// has none and is left to `second_chance`.
+/// Has the slot raise the topmost item of `seen`, topmost first, whose fill the pass looked at and
+/// refused, if it fits. At most one, after every item has its grant, so nothing beneath pays for it.
+/// One of at most [`SHADE_CUT_MAX`] leaves the slot alone.
 fn upgrade(seen: &mut [Planned<'_>], pools: &mut Pools) {
     for p in seen {
         let lines = p.fill_sets();
@@ -959,26 +960,15 @@ fn upgrade(seen: &mut [Planned<'_>], pools: &mut Pools) {
         if !refused || p.cost.full_shade <= SHADE_CUT_MAX {
             continue;
         }
-        // Whole while that is cheap, as `route` prefers, else the cut it refused, else whole.
-        let whole = PathCost::new(p.cost.full, p.cost.full_shade);
-        let cheap = (whole.shade <= SHADE_WHOLE_MAX).then_some((Route::Whole, whole));
-        let cut = (!p.refused_cut.is_empty())
-            .then(|| (Route::Cut, joined(&p.refused_cut, &p.rough[lines..])));
-        let forms = [cheap, cut, Some((Route::Whole, whole))];
-        let raised = forms.into_iter().flatten().find_map(|(route, form)| {
-            let mut cost = p.cost;
-            (cost.full, cost.full_shade) = (form.bytes, form.shade);
-            let grant = pools.upgrade(p.grant, &cost)?;
-            Some((route, cost, grant))
-        });
-        let Some((route, cost, grant)) = raised else {
+        let cut = (!p.refused_cut.is_empty()).then(|| joined(&p.refused_cut, &p.rough[lines..]));
+        let Some((route, cost, grant)) = raise(p, cut, pools) else {
             continue;
         };
         #[cfg(test)]
         {
             p.raised = Some(Raised {
                 was: p.grant,
-                whole,
+                whole: PathCost::new(p.cost.full, p.cost.full_shade),
                 left: pools.left(),
             });
         }
@@ -988,6 +978,27 @@ fn upgrade(seen: &mut [Planned<'_>], pools: &mut Pools) {
         (p.route, p.cost, p.grant) = (route, cost, grant);
         return;
     }
+}
+
+/// Has the free slot raise `p`, whose `cost` is its whole price, in the first form that `pools`
+/// hold: whole while that is cheap, as `route` prefers, else `cut`, else whole. Returns how its fill
+/// then paints, its price and its grant; None, with nothing changed, when no form fits.
+fn raise(
+    p: &Planned<'_>,
+    cut: Option<PathCost>,
+    pools: &mut Pools,
+) -> Option<(Route, Cost, Grant)> {
+    let whole = (Route::Whole, p.cost);
+    let cheap = (p.cost.full_shade <= SHADE_WHOLE_MAX).then_some(whole);
+    let cut = cut.map(|form| (Route::Cut, at_full(p.cost, form)));
+    let mut forms = [cheap, cut, Some(whole)].into_iter().flatten();
+    forms.find_map(|(route, cost)| Some((route, cost, pools.upgrade(p.grant, &cost)?)))
+}
+
+/// `cost` with `form` as its price at Full.
+fn at_full(mut cost: Cost, form: PathCost) -> Cost {
+    (cost.full, cost.full_shade) = (form.bytes, form.shade);
+    cost
 }
 
 /// Looks at one fill the pass skipped, that of the topmost item in `seen` whose outline charges
@@ -1057,28 +1068,20 @@ fn second_chance(
     ));
     let whole = total(&p.rough);
     (p.cost.full, p.cost.full_shade) = (whole.bytes, whole.shade);
-    // The forms in `upgrade`'s order, but the cut is priced only once the cheap whole fails.
-    let mut raised = None;
-    if whole.shade <= SHADE_WHOLE_MAX {
-        raised = pools.upgrade(p.grant, &p.cost);
+    // The fill is cut only where a cheap whole does not fit, which `raise` would grant first.
+    let cheap = whole.shade <= SHADE_WHOLE_MAX && pools.slot_holds(p.grant, &p.cost);
+    let cut = if cheap || inside || !pools.may_cut() {
+        None
+    } else {
+        cut_prices(&p.v, lines, lookup, view, cuts)
+    };
+    let form = cut.as_ref().map(|cut| joined(cut, &p.rough[lines.len()..]));
+    let raised = raise(p, form, pools);
+    let by_cut = matches!(raised, Some((Route::Cut, ..)));
+    if cut.is_some() && !by_cut {
+        pools.end_cuts();
     }
-    if raised.is_none()
-        && !inside
-        && pools.may_cut()
-        && let Some(cut) = cut_prices(&p.v, lines, lookup, view, cuts)
-    {
-        let form = joined(&cut, &p.rough[lines.len()..]);
-        let mut cost = p.cost;
-        (cost.full, cost.full_shade) = (form.bytes, form.shade);
-        raised = pools.upgrade(p.grant, &cost);
-        if raised.is_some() {
-            p.rough.splice(..lines.len(), cut);
-            (p.route, p.cost) = (Route::Cut, cost);
-        } else {
-            pools.end_cuts();
-        }
-    }
-    if let Some(grant) = raised.or_else(|| pools.upgrade(p.grant, &p.cost)) {
+    if let Some((route, cost, grant)) = raised {
         #[cfg(test)]
         {
             p.raised = Some(Raised {
@@ -1087,12 +1090,84 @@ fn second_chance(
                 left: pools.left(),
             });
         }
-        p.grant = grant;
+        if let Some(cut) = cut.filter(|_| by_cut) {
+            p.rough.splice(..lines.len(), cut);
+        }
+        (p.route, p.cost, p.grant) = (route, cost, grant);
+    } else {
+        // Kept for `closer_cut`.
+        p.refused_cut = cut.unwrap_or_default();
     }
     #[cfg(test)]
     {
         p.late = Some(pools.left());
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Set by a test to plan without the closer price of a cut.
+    static SLOT_PRICE_OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// `cut`, an item's price with its fill cut, at what `cuts` says that cut charges the free slot;
+/// `rest` are its other rough sets. None when the store gives no `slot_shade` for `rank`.
+fn slot_form(
+    cuts: &CutStore,
+    rank: u32,
+    view: View,
+    cut: PathCost,
+    rest: &[Priced],
+) -> Option<PathCost> {
+    #[cfg(test)]
+    if SLOT_PRICE_OFF.get() {
+        return None;
+    }
+    let shade = cuts.slot_shade(rank, clip_of(view))?;
+    Some(PathCost::new(
+        cut.bytes,
+        shade.saturating_add(total(rest).shade),
+    ))
+}
+
+/// Has the slot, if nothing took it, raise the one item whose cut was refused, at that cut's closer
+/// price. It comes after every other step, so it takes no hatching from another item.
+fn closer_cut(
+    seen: &mut [Planned<'_>],
+    view: View,
+    previews: &Previews<'_>,
+    cuts: &CutStore,
+    pools: &mut Pools,
+) {
+    // The first refused cut ends cutting, so there is never a second one.
+    let lost = |p: &&mut Planned<'_>| {
+        let refused = !p.refused_cut.is_empty() && p.grant.detail != Detail::Full;
+        refused && p.cost.full_shade > SHADE_CUT_MAX
+    };
+    let Some(p) = seen.iter_mut().find(lost) else {
+        return;
+    };
+    let cuts = p.preview.map_or(cuts, |_| &previews.cuts);
+    let lines = p.fill_sets();
+    let rest = &p.rough[lines..];
+    let cut = joined(&p.refused_cut, rest);
+    let Some(form) = slot_form(cuts, p.v.rank, view, cut, rest) else {
+        return;
+    };
+    let cost = at_full(p.cost, form);
+    let Some(grant) = pools.upgrade_cut(p.grant, &cost) else {
+        return;
+    };
+    #[cfg(test)]
+    {
+        p.raised = Some(Raised {
+            was: p.grant,
+            whole: PathCost::new(p.cost.full, p.cost.full_shade),
+            left: pools.left(),
+        });
+    }
+    p.rough.splice(..lines, p.refused_cut.drain(..));
+    (p.route, p.cost, p.grant) = (Route::Cut, cost, grant);
 }
 
 /// Prices the sets an item at `natural` detail could paint with what `pools` has left: `rough` for
@@ -1181,8 +1256,8 @@ fn price_sets<'b>(
 /// cut route it replaces their prices in `priced` by the cut's. Whole while that fits and is cheap;
 /// else cut, if the item reaches off the canvas and `pools` grants the cut; else whole again, for
 /// the pools to grant or step down. The first cut refused ends cutting for the frame, and its
-/// prices are kept in `priced` for `upgrade`. The slot is named only for a cut that would leave the
-/// pool less than its reserve.
+/// prices are kept in `priced` for `upgrade` and `closer_cut`. The slot is named only for a cut that
+/// would leave the pool less than its reserve.
 fn route<'b>(
     v: &Visible<'_>,
     priced: &mut ItemPrices,
@@ -2469,6 +2544,7 @@ mod tests {
     mod preview;
     mod replay;
     mod slot;
+    mod slot_price;
     mod stage;
 
     /// `super::plan` for a full scene, which leaves the fill store alone.
@@ -8051,19 +8127,11 @@ mod tests {
         }
     }
 
-    /// The worst plan of large stacked fills, fresh and over a pan, in release.
-    #[test]
-    #[ignore = "a timing table, not a check; run in release"]
-    fn bench_stacked_plans() {
-        let ms = |t: Instant| t.elapsed().as_secs_f64() * 1e3;
-        for (count, tenths, under) in [
-            (1_000, 10, false),
-            (1_000, 10, true),
-            (1_000, 1, false),
-            (10_000, 10, false),
-            (10_000, 10, true),
-            (10_000, 1, false),
-        ] {
+    /// Runs `row` on every large stack of each of `counts` shapes, at five zooms and both scales,
+    /// with the row's name.
+    fn each_stack(counts: &[usize], mut row: impl FnMut(&str, &Scene, &Board, View)) {
+        let kinds = [(10, false), (10, true), (1, false)];
+        for (&count, (tenths, under)) in counts.iter().flat_map(|c| kinds.map(|kind| (c, kind))) {
             let mut board = Board::new();
             // A board holds at most 10,000 elements, and the small box is one of them.
             let boxes = if under { count - 1 } else { count };
@@ -8086,26 +8154,76 @@ mod tests {
                     view.scale = scale;
                     (format!("{times}x fit"), view)
                 });
-                for (at, mut view) in zooms.into_iter().chain([("zoom 30".to_owned(), at_max)]) {
-                    let mut prices = PriceCache::default();
-                    let start = Instant::now();
-                    plan(&scene, &board, view, None, &BTreeSet::new(), &mut prices);
-                    let fresh = ms(start);
-                    let mut worst = 0.0_f64;
-                    for _ in 0..8 {
-                        view.camera.pan(60.0, 0.0);
-                        let start = Instant::now();
-                        plan(&scene, &board, view, None, &BTreeSet::new(), &mut prices);
-                        worst = worst.max(ms(start));
-                    }
-                    println!(
-                        "STACK {stack} stroke {:.1} {at} x{scale} | fresh {fresh:.1} ms, worst \
-                         60 px pan step {worst:.1} ms",
-                        f64::from(tenths) / 10.0
-                    );
+                for (at, view) in zooms.into_iter().chain([("zoom 30".to_owned(), at_max)]) {
+                    let stroke = f64::from(tenths) / 10.0;
+                    let name = format!("{stack} stroke {stroke:.1} {at} x{scale}");
+                    row(&name, &scene, &board, view);
                 }
             }
         }
+    }
+
+    /// Plans of large stacked fills in release, fresh and the worst of eight pan steps, with the
+    /// closer price of a cut off, on and off again. Only arms within one process compare: two
+    /// processes of the same build differ by more than what is looked for.
+    #[test]
+    #[ignore = "a timing table, not a check; run in release"]
+    fn bench_stacked_plans() {
+        let ms = |t: Instant| t.elapsed().as_secs_f64() * 1e3;
+        each_stack(&[1_000, 10_000], |name, scene, board, from| {
+            let (mut fresh, mut worst) = ([const { Vec::new() }; 3], [const { Vec::new() }; 3]);
+            let mut full: [Vec<usize>; 3] = Default::default();
+            // The order of the arms turns each round, and only the first five pan as well.
+            for (round, i) in (0..9).flat_map(|round| (0..3).map(move |i| (round, i))) {
+                let arm = (i + round) % 3;
+                let run = || {
+                    let (mut view, mut prices) = (from, PriceCache::default());
+                    let (mut times, mut hatched) = (Vec::new(), Vec::new());
+                    for _ in 0..if round < 5 { 9 } else { 1 } {
+                        let start = Instant::now();
+                        let planned = plan(scene, board, view, None, &BTreeSet::new(), &mut prices);
+                        times.push(ms(start));
+                        let at_full = planned.iter().filter(|p| p.grant.detail == Detail::Full);
+                        hatched.push(at_full.count());
+                        view.camera.pan(60.0, 0.0);
+                    }
+                    (times, hatched)
+                };
+                let (times, hatched) = if arm == 1 {
+                    run()
+                } else {
+                    slot_price::without_the_closer_price(run)
+                };
+                fresh[arm].push(times[0]);
+                if round < 5 {
+                    worst[arm].push(times[1..].iter().copied().fold(0.0, f64::max));
+                }
+                if round == 0 {
+                    full[arm] = hatched;
+                } else {
+                    assert!(full[arm].starts_with(&hatched), "{name}: round {round}");
+                }
+            }
+            println!("ARMS {name} | fresh {fresh:.3?} | worst {worst:.3?} | full {full:?}");
+        });
+    }
+
+    /// Plans every stack of 10,000 shapes `FRESH_PLANS` times, each time afresh. It times nothing:
+    /// two runs with different numbers differ by the plans alone, which is how to count them.
+    #[test]
+    #[ignore = "a load to count instructions of, not a check; run in release"]
+    fn repeat_fresh_plans() {
+        let plans: usize = std::env::var("FRESH_PLANS").unwrap().parse().unwrap();
+        let mut rows = 0;
+        each_stack(&[10_000], |_, scene, board, view| {
+            rows += 1;
+            for _ in 0..plans {
+                let mut prices = PriceCache::default();
+                let planned = plan(scene, board, view, None, &BTreeSet::new(), &mut prices);
+                std::hint::black_box(planned);
+            }
+        });
+        println!("FRESH {rows} rows, {plans} plans each");
     }
 
     /// Plans one frame of an outline scene and returns it with the fills it built and their

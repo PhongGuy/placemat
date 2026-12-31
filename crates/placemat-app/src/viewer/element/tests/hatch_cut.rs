@@ -9,7 +9,7 @@ use placemat_core::scene::sketch_px;
 use super::board_util::{cross_hatched_box, cross_hatched_box_with_a_mark};
 use super::*;
 use crate::viewer::budget::tests::gpui_pick;
-use crate::viewer::budget::{SHADE_WHOLE_MAX, cut_bracket};
+use crate::viewer::budget::{SHADE_WHOLE_MAX, cut_bracket, cut_cells, cut_slot_shade};
 use crate::viewer::cut::{Cut, Pen};
 use crate::viewer::input::NOTCH_ZOOM;
 use crate::viewer::open::OpenedBoard;
@@ -69,9 +69,12 @@ pub(super) struct Shaped {
 }
 
 impl Shaped {
-    fn board(self) -> Board {
+    /// The rect alone on a board, drawn with `seed`.
+    pub(super) fn board(self, seed: u32) -> Board {
+        let mut e = self.item("a");
+        e.seed = placemat_core::board::Seed::new(seed).unwrap();
         let mut board = Board::new();
-        board.insert(self.item("a")).unwrap();
+        board.insert(e).unwrap();
         board
     }
 
@@ -160,7 +163,12 @@ struct Charged {
     breaches: Vec<String>,
     /// The lowest price over real use seen, shade then bytes.
     least: Option<(f64, f64)>,
+    /// The lowest slot price over real shade.
+    least_slot: Option<f64>,
     cells: BTreeSet<u64>,
+    /// Cuts the slot prices at fewer cell sizes than the pool does, and at more than one size.
+    dropped: usize,
+    several: usize,
 }
 
 impl Charged {
@@ -168,17 +176,23 @@ impl Charged {
         self.views += other.views;
         self.breaches.extend(other.breaches);
         self.cells.extend(other.cells);
+        self.dropped += other.dropped;
+        self.several += other.several;
+        self.least_slot = match (self.least_slot, other.least_slot) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
         self.least = match (self.least, other.least) {
             (Some(a), Some(b)) => Some((a.0.min(b.0), a.1.min(b.1))),
             (a, b) => a.or(b),
         };
     }
 
-    /// Cuts `shape` in every one of `views` and holds each cut's price, curve floor and bracket
-    /// against the path GPUI bins.
-    fn of(shape: Shaped, views: &[View]) -> Charged {
+    /// Cuts `shape`, drawn with `seed`, in every one of `views` and holds each cut's prices, curve
+    /// floor and cells against the path GPUI bins.
+    fn of(shape: Shaped, seed: u32, views: &[View]) -> Charged {
         let mut found = Charged::default();
-        let board = shape.board();
+        let board = shape.board(seed);
         let scene = Scene::build(&board, &MEASURE);
         let (v, e) = only(&scene, &board);
         for &view in views {
@@ -196,6 +210,12 @@ impl Charged {
                 let (br, _) =
                     cut_bracket(most, fewest, b.width(), b.height(), cut.outline_l1()).unwrap();
                 let outside = |c: f64| c < br.lo_cell() || c > br.hi_cell();
+                let l1 = cut.outline_l1();
+                let slot_br = cut_cells(most, fewest, b.width(), b.height(), l1).unwrap();
+                let slot = cut_slot_shade(most, fewest, b, l1, clip_of(view));
+                let unpriced = |c: f64| c < slot_br.lo_cell() || c > slot_br.hi_cell();
+                found.dropped += usize::from(slot_br != br);
+                found.several += usize::from(slot_br.lo != slot_br.hi);
                 let (curves, pick) = pick_of(&path, view.scale);
                 let (paints, listings, tiles) = binned(path, view);
                 let bytes = 112 * paints.len() as u64 + 40 * listings + 56 * tiles.len() as u64;
@@ -212,6 +232,8 @@ impl Charged {
                 );
                 let least = found.least.get_or_insert(ratio);
                 *least = (least.0.min(ratio.0), least.1.min(ratio.1));
+                let least_slot = found.least_slot.get_or_insert(f64::INFINITY);
+                *least_slot = least_slot.min(slot as f64 / e1.max(1.0));
                 for (what, bad) in [
                     ("shade", (cost.shade as f64) < e1),
                     ("bytes", cost.bytes < bytes),
@@ -220,12 +242,18 @@ impl Charged {
                     ("pick outside the bracket", curves > 0 && outside(pick)),
                     ("not GPUI's own pick", cell.is_some_and(|c| c % pick != 0.0)),
                     ("no finite price", cost == PathCost::MAX),
+                    ("slot price", (slot as f64) < e1),
+                    (
+                        "pick the slot has no price for",
+                        curves > 0 && unpriced(pick),
+                    ),
+                    ("no finite slot price", slot == u64::MAX),
                 ] {
                     if bad {
                         found.breaches.push(format!(
-                            "{what}: {shape:?} zoom {} scale {} at {:?}: {cost:?} for e1 {e1:.0}, \
-                             {bytes} bytes; {curves} curves in {fewest}..{most}; cell {cell:?}, \
-                             pick {pick} in {br:?}",
+                            "{what}: {shape:?} seed {seed} zoom {} scale {} at {:?}: {cost:?} and \
+                             slot {slot} for e1 {e1:.0}, {bytes} bytes; {curves} curves in \
+                             {fewest}..{most}; cell {cell:?}, pick {pick} in {br:?}, {slot_br:?}",
                             view.camera.zoom, view.scale, view.camera.origin
                         ));
                     }
@@ -235,10 +263,12 @@ impl Charged {
         found
     }
 
-    /// `of` over `shapes`, in the views `views` gives each.
-    fn all(shapes: &[Shaped], views: impl Fn(Shaped) -> Vec<View> + Sync) -> Charged {
+    /// `of` over `shapes`, each with its seed, in the views `views` gives each.
+    fn all(shapes: &[(Shaped, u32)], views: impl Fn(Shaped) -> Vec<View> + Sync) -> Charged {
         let mut all = Charged::default();
-        for found in on_every_core(shapes, |&shape| Charged::of(shape, &views(shape))) {
+        for found in on_every_core(shapes, |&(shape, seed)| {
+            Charged::of(shape, seed, &views(shape))
+        }) {
             all.merge(found);
         }
         all
@@ -248,9 +278,12 @@ impl Charged {
         let (shade, bytes) = self.least.unwrap();
         println!(
             "PERF charge {name}: {} cuts, least price/real {shade:.2} shade, {bytes:.2} bytes, \
-             cells {:?}, {} breaches",
+             {:.3} slot, cells {:?}, {} priced at fewer sizes, {} at several, {} breaches",
             self.views,
+            self.least_slot.unwrap(),
             self.cells,
+            self.dropped,
+            self.several,
             self.breaches.len()
         );
         let shown = &self.breaches[..self.breaches.len().min(20)];
@@ -302,16 +335,17 @@ const PLACES: [((i32, i32), (i32, i32)); 11] = [
     ((FAR - 4000, FAR - 4000), (4000, 4000)),
 ];
 
-fn shapes(tenths: &[u16]) -> Vec<Shaped> {
+fn shapes(tenths: &[u16]) -> Vec<(Shaped, u32)> {
     let mut shapes = Vec::new();
     for (at, size) in PLACES {
         for style in STYLES {
-            shapes.extend(tenths.iter().map(|&tenths| Shaped {
+            let shape = |tenths| Shaped {
                 at,
                 size,
                 style,
                 tenths,
-            }));
+            };
+            shapes.extend(tenths.iter().map(|&tenths| (shape(tenths), 1)));
         }
     }
     shapes
@@ -323,6 +357,70 @@ fn a_cuts_price_covers_what_gpui_really_does() {
     found.assert_held("sample");
     assert!(found.views > 100, "only {} cuts", found.views);
     assert!(found.cells.len() > 2, "cells {:?}", found.cells);
+}
+
+/// The canvases of large windows, with their device scale.
+pub(super) const LARGE: [((f64, f64), f64); 4] = [
+    ((1920.0, 1046.0), 2.0),
+    ((2560.0, 1406.0), 2.0),
+    ((2560.0, 1406.0), 1.5),
+    ((3840.0, 2126.0), 1.0),
+];
+
+/// What the slot's price is most likely to miss: large hatchings, boxes that are long and thin both
+/// ways, where a size twice as large may win, and a few lines far apart, each with several seeds.
+fn hard_shapes(tenths: &[u16], seeds: &[u32]) -> Vec<(Shaped, u32)> {
+    let places = [
+        ((-2000, -2000), (4000, 4000)),
+        ((-4000, -4000), (8000, 8000)),
+        ((0, 0), (4000, 12)),
+        ((0, 0), (12, 4000)),
+        ((0, 0), (9000, 90)),
+        ((-30, -30), (60, 60)),
+    ];
+    let mut shapes = Vec::new();
+    for (at, size) in places {
+        for style in STYLES {
+            for &tenths in tenths {
+                let shape = Shaped {
+                    at,
+                    size,
+                    style,
+                    tenths,
+                };
+                shapes.extend(seeds.iter().map(|&seed| (shape, seed)));
+            }
+        }
+    }
+    shapes
+}
+
+#[test]
+fn a_cuts_prices_cover_what_gpui_really_does_in_large_windows() {
+    let mut all = Charged::default();
+    // A canvas and a seed each, so that every shape meets one of both.
+    for (n, (canvas, scale)) in (0_u32..).zip(LARGE) {
+        let tenths = [5, 10, 20, 40][n as usize];
+        let shapes = hard_shapes(&[tenths], &[2 + 5 * n]);
+        all.merge(Charged::all(&shapes, |s| {
+            views_of(s, canvas, scale, &[1.2, 6.0])
+        }));
+    }
+    all.assert_held("large windows");
+    assert!(all.views > 300, "only {} cuts", all.views);
+    assert!(all.dropped > 100 && all.several > 10, "{all:?}");
+    assert!(all.cells.len() > 2, "cells {:?}", all.cells);
+}
+
+#[test]
+#[ignore = "the full sweep of the sample above; run in release"]
+fn a_cuts_prices_cover_what_gpui_really_does_in_large_windows_everywhere() {
+    let shapes = hard_shapes(&[5, 10, 20, 40, 160], &[1, 2, 3, 77, 40_961, 2_147_483_647]);
+    for (canvas, scale) in LARGE.into_iter().chain([(CANVAS, 1.0), (CANVAS, 2.0)]) {
+        let zooms = [0.6, 0.8, 1.0, 1.2, 1.5, 1.9, 2.4, 3.3, 5.0, 9.0, 20.0, 60.0];
+        let found = Charged::all(&shapes, |s| views_of(s, canvas, scale, &zooms));
+        found.assert_held(&format!("{canvas:?} x{scale}"));
+    }
 }
 
 #[test]

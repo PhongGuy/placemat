@@ -17,7 +17,7 @@ use std::time::Instant;
 use placemat_core::board::VERSION;
 use rmcp::model::{CallToolRequestParams, CallToolResult};
 use rmcp::service::RunningService;
-use rmcp::transport::TokioChildProcess;
+use rmcp::transport::async_rw::AsyncRwTransport;
 use rmcp::{RoleClient, ServiceExt};
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -57,6 +57,7 @@ pub fn session_app() -> PathBuf {
 
 pub struct Pilot {
     pub client: RunningService<RoleClient, ()>,
+    _server: tokio::process::Child,
     _root: TempDir,
     _temp: TempDir,
     /// Stand-in session bus; nothing under the pilot may connect to it.
@@ -91,10 +92,19 @@ impl Pilot {
             )
             .env("DISPLAY", ":99")
             .env("WAYLAND_DISPLAY", "gpui-pilot-canary")
-            .current_dir(root.path());
-        let client = ().serve(TokioChildProcess::new(command).unwrap()).await.unwrap();
+            .current_dir(root.path())
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .kill_on_drop(true);
+        // A screenshot of a 2560 px window at scale 2 answers with more than the 16 MiB a line may
+        // hold by default, and a longer line is dropped, which leaves the call waiting for ever.
+        let mut server = command.spawn().unwrap();
+        let (read, write) = (server.stdout.take().unwrap(), server.stdin.take().unwrap());
+        let transport = AsyncRwTransport::new(read, write).with_max_line_length(64 << 20);
+        let client = ().serve(transport).await.unwrap();
         Pilot {
             client,
+            _server: server,
             _root: root,
             _temp: temp,
             bus,
@@ -372,3 +382,19 @@ pub fn ink_extent(
     }
     e
 }
+
+/// The share of light blue pixels, the hatching of `cross_hatched_boxes`, in the middle ninth of
+/// a screenshot saved at `path`.
+pub fn hatched_share(path: &Path) -> f64 {
+    let shot = decode(path);
+    let (x, y) = (shot.width / 3, shot.height / 3);
+    let mut blue = 0_u32;
+    for at in (y..2 * y).flat_map(|y| (x..2 * x).map(move |x| (x as usize, y as usize))) {
+        let i = at.1 * shot.line + at.0 * shot.samples;
+        blue += u32::from(shot.data[i + 2] > shot.data[i].saturating_add(40));
+    }
+    f64::from(blue) / f64::from(x * y)
+}
+
+/// The least `hatched_share` of a box that kept its hatching; an outline alone has none.
+pub const HATCHED_MIN: f64 = 0.05;

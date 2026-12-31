@@ -430,3 +430,19 @@ fn a_label_counts_the_chars_under_its_marks() {
     let cut = format!("{} p\u{430}ypal", "a".repeat(CHARS_MAX));
     assert_eq!(label(&cut).marks(), 1, "the cut mark alone");
 }
+
+#[test]
+fn a_labels_overhang_is_bounded_and_takes_nothing_from_what_has_no_width() {
+    // At size 10, so 2 em is 20 units.
+    for (name, c, overhang) in [
+        ("Hebrew", "\u{5E9}", 20.0),
+        ("CJK", "\u{6F22}", 20.0),
+        ("marks", "\u{5B8}", 0.0),
+        ("joiners", "\u{200D}", 0.0),
+        ("covered", "x", 0.0),
+    ] {
+        assert_eq!(label(&c.repeat(CHARS_MAX)).overhang, overhang, "{name}");
+    }
+    // A short line keeps what its own chars may add: an emoji a quarter em past its 1 em.
+    assert_eq!(label("\u{1F600}").overhang, 2.5);
+}

@@ -3742,6 +3742,46 @@ mod tests {
         assert_eq!(grants(&scene, &board), want);
     }
 
+    /// More uncovered text than the glyph pool holds, on top and just further past the window
+    /// than any label's overhang, leaves the pool to the label in view.
+    #[test]
+    fn a_label_in_view_keeps_its_glyphs_from_uncovered_text_past_the_window() {
+        use placemat_core::board::{ElementId, Kind, Point as At, Seed, Text, ZKey};
+
+        let text = |name: &str, x: i32, content: String| {
+            let z = ZKey::new(&format!("{name}V")).unwrap();
+            let kind = Kind::Text(Text::new(At::new(x, 0), content));
+            let id = ElementId::new(name).unwrap();
+            BoardItem::new(id, Seed::new(1).unwrap(), z, kind)
+        };
+        for (script, c) in [
+            ("Hebrew", "\u{5E9}"),
+            ("CJK", "\u{6F22}"),
+            ("marks", "\u{5B8}"),
+        ] {
+            let line = c.repeat(256);
+            let lines = [line.as_str(); 16].join("\n");
+            let wide = replay::with(Board::new(), [text("w", 0, lines.clone())]);
+            let width = Scene::build(&wide, &MEASURE).bounds().unwrap().x1;
+            // 2 em of a text at size 20 is 40 units, and one more is out of reach.
+            let left = -width.ceil() as i32 - 41;
+            let right = VIEWPORT.0.ceil() as i32 + 41;
+            for x in [left, right] {
+                let outer = (10..27).map(|i| text(&format!("b{i}"), x, lines.clone()));
+                let hello = text("a1", 100, "Hello".to_owned());
+                let board = replay::with(Board::new(), std::iter::once(hello).chain(outer));
+                let scene = Scene::build(&board, &MEASURE);
+                let mut view = fitted(&scene);
+                view.camera = Camera::new((0.0, 0.0), 1.0);
+                let mut prices = PriceCache::default();
+                let planned = plan(&scene, &board, view, None, &BTreeSet::new(), &mut prices);
+                let hello = planned.iter().find(|p| p.v.id.as_str() == "a1").unwrap();
+                assert!(hello.grant.label, "{script} at {x}: Hello lost its label");
+                assert_eq!(planned.len(), 1, "{script} at {x}: only Hello is kept");
+            }
+        }
+    }
+
     #[test]
     fn the_limits_board_at_fit_fills_the_glyph_pool_and_keeps_every_leaf() {
         let board = limits_board();

@@ -338,8 +338,8 @@ pub struct Label {
     pub align: Align,
     /// The block's width as measured, in world units.
     width: f32,
-    /// How far past `width` a fallback font may paint a line, in world units; 0 when the face
-    /// covers every char.
+    /// How far past `width` a fallback font is taken to paint a line, in world units, bounded
+    /// whatever its length; 0 when the face covers every char.
     overhang: f32,
     /// The non-whitespace chars across `lines`, counted once when the label is laid out.
     glyphs: usize,
@@ -697,8 +697,8 @@ impl Scene {
 
     /// Like [`Scene::visible`], but every element `moved` accepts is shifted by `offset` world
     /// units before culling and reported at its shifted bounds and origin, and a label's
-    /// element is kept while ink a fallback font may paint past its bounds could show. Paint
-    /// order and ranks are unchanged.
+    /// element is kept a little past its bounds, where a fallback font may still paint ink.
+    /// Paint order and ranks are unchanged.
     pub fn visible_moved<'a>(
         &'a self,
         view: Rect,

@@ -56,14 +56,21 @@ pub fn missing_advance_em(c: char) -> f32 {
 
 /// The widest a fallback font paints one char, in em: an emoji.
 const WIDEST_FALLBACK_EM: f32 = 1.25;
+/// The most overhang a line is given, in em. A line kept for its overhang spends the frame's glyph
+/// budget, so a long one must not reach the canvas from far outside it.
+const OVERHANG_MAX_EM: f32 = 2.0;
 
-/// How far past its measured width `line` may paint in `family`, in em; 0 for a line the face
-/// covers.
+/// How far past its measured width `line` is taken to paint in `family`, in em, at most
+/// [`OVERHANG_MAX_EM`]; 0 for a line the face covers. A char of no width adds nothing, since it
+/// paints over the one before it.
 pub(crate) fn overhang_em(line: &str, family: FontFamily) -> f32 {
     line.chars()
         .filter(|c| !c.is_ascii() && !BundledMeasure.covers(*c, family))
-        .map(|c| WIDEST_FALLBACK_EM - missing_advance_em(c))
-        .sum()
+        .map(missing_advance_em)
+        .filter(|advance| *advance > 0.0)
+        .map(|advance| WIDEST_FALLBACK_EM - advance)
+        .sum::<f32>()
+        .min(OVERHANG_MAX_EM)
 }
 
 /// Sum of per-char advances at `size`; a char whose advance is None (the face lacks it) counts

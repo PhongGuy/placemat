@@ -16,6 +16,9 @@ use placemat_core::board::FontFamily;
 use placemat_core::font::{BundledMeasure, HAND_TTF};
 use placemat_core::scene::{TextMeasure, glyph_px};
 
+#[path = "../../placemat-core/tests/font/painted.rs"]
+mod painted;
+
 /// The platform's text system, raw for shaping and wrapped for measuring, with the bundled
 /// fonts registered.
 struct Text {
@@ -144,16 +147,46 @@ fn an_on_step_label_keeps_the_shaped_layout(t: &Text) {
     }
 }
 
-/// Not a check: prints the measured against the shaped width for scripts the hand face
-/// lacks and for a decomposed accent. Runs only under `--ignored`.
-fn fallback_gap(t: &Text) {
-    let m = BundledMeasure;
-    for line in ["漢字のラベル", "مرحبا بالعالم", "e\u{301}te\u{301}", "été"] {
-        let measured = m.line_width(line, 20.0, FontFamily::Hand);
-        let painted = t.shaped(HAND_FACE, line, 20.0);
-        let gap = (measured - painted) / painted * 100.0;
-        println!("{line:?}: measured {measured:.2}, shaped {painted:.2}, gap {gap:+.1}%");
+/// How far a line may paint from its reference width and still count as painted in the
+/// reference font.
+const SAME_FONT: f32 = 0.01;
+
+/// Run by hand, never by CI, since it needs this machine's own fallback fonts:
+/// `cargo test -p placemat-app --test platform_text -- --ignored a_line_in_a_fallback_font`.
+/// Prints every reference line's measured width beside the one this machine shapes, and fails
+/// when a gap passes the tolerance, when no font here has a line's glyphs, or when no line
+/// paints as in the reference fonts.
+fn a_line_in_a_fallback_font_paints_near_its_measured_width(t: &Text) {
+    let mut wrong = Vec::new();
+    let mut in_reference = 0;
+    for (script, line, reference) in painted::PAINTED {
+        let layout = t.layout(HAND_FACE, line, 20.0);
+        let shaped = f32::from(layout.width);
+        let measured = BundledMeasure.line_width(line, 20.0, FontFamily::Hand);
+        let gap = measured / shaped - 1.0;
+        let mut said = format!(
+            "{script} {line:?}: measured {measured:.1}, shaped {shaped:.1}, gap {:+.0}%",
+            gap * 100.0
+        );
+        if (shaped / reference - 1.0).abs() <= SAME_FONT {
+            in_reference += 1;
+        } else {
+            said += &format!(", {reference} in the reference font");
+        }
+        println!("{said}");
+        let mut glyphs = layout.runs.iter().flat_map(|r| r.glyphs.iter());
+        if glyphs.any(|g| g.id.0 == 0) {
+            wrong.push(format!("no font here has every glyph: {said}"));
+        } else if gap.abs() > painted::TOLERANCE {
+            wrong.push(said);
+        }
     }
+    println!(
+        "{in_reference} of {} lines paint as in the reference fonts",
+        painted::PAINTED.len()
+    );
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    assert!(in_reference > 0, "no reference font was found here");
 }
 
 /// Not a check: prints, per bundled face, the platform's ascent and descent beside the face's
@@ -232,7 +265,11 @@ const CHECKS: [Check; 6] = [
         an_on_step_label_keeps_the_shaped_layout,
         false,
     ),
-    ("fallback_gap", fallback_gap, true),
+    (
+        "a_line_in_a_fallback_font_paints_near_its_measured_width",
+        a_line_in_a_fallback_font_paints_near_its_measured_width,
+        true,
+    ),
     ("export_metrics", export_metrics, true),
 ];
 

@@ -8354,8 +8354,8 @@ mod tests {
         }
     }
 
-    /// Plans of large stacked fills in release, fresh and the worst of eight pan steps, with the
-    /// closer price of a cut off, on and off again. Only arms within one process compare: two
+    /// Plans of large stacked fills in release, fresh and the worst of eight pan steps, with a second
+    /// item beside the slot's payer off, on and off again. Only arms within one process compare: two
     /// processes of the same build differ by more than what is looked for.
     #[test]
     #[ignore = "a timing table, not a check; run in release"]
@@ -8383,7 +8383,7 @@ mod tests {
                 let (times, hatched) = if arm == 1 {
                     run()
                 } else {
-                    slot_price::without_the_closer_price(run)
+                    slot_price::without_sharing(run)
                 };
                 fresh[arm].push(times[0]);
                 if round < 5 {

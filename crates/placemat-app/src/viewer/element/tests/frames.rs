@@ -1,6 +1,7 @@
 //! The frames the GPU burst times take the route they are timed for, all through its pan.
 
 use super::hatch_cut::{DRAG, centred, fresh_plan, on_every_core, panned};
+use super::share::is_shared;
 use super::slot_price::on_the_closer_price;
 use super::*;
 use crate::viewer::input::NOTCH_ZOOM;
@@ -34,7 +35,7 @@ pub(super) fn view_of(f: &board_util::TimedFrame, scene: &Scene) -> View {
 }
 
 /// What a frame paints: how the box goes, how many shapes there are, the MiB of their paths, and
-/// the percentage of the pool that all but the box spend.
+/// the percentage of the pool that all but the box and the slot's payer spend.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Took {
     route: Option<Route>,
@@ -50,7 +51,8 @@ fn took(f: &board_util::TimedFrame, scene: &Scene, view: View) -> Took {
         assert_eq!(p.grant.detail, p.item.detail, "{} {id}", f.name);
     }
     let is_box = |p: &&Planned<'_>| p.item.id.as_str() == "c00000";
-    let others = planned.iter().filter(|p| !is_box(p)).map(granted_shade);
+    let others = planned.iter().filter(|p| !is_box(p) && !p.by_slot);
+    let others = others.map(granted_shade);
     Took {
         route: planned.iter().find(is_box).map(|p| p.route),
         shapes: planned.len(),
@@ -104,6 +106,9 @@ fn every_timed_frame_keeps_its_route_and_share_of_the_pool_through_its_pan() {
         ("back-4000", cut, 1, 56, 0),
         ("back-8000", cut, 1, 40, 0),
         ("back-8000w", cut, 1, 48, 0),
+        ("share-8000", cut, 2, 41, 0),
+        ("share-4000", cut, 2, 46, 0),
+        ("share-8000w", cut, 2, 47, 0),
         ("master-4000", whole, 1, 60, 0),
         ("master-8000", cut, 1, 37, 0),
     ];
@@ -143,5 +148,51 @@ fn the_back_frames_are_hatched_on_the_closer_price() {
                 f.name
             );
         }
+    }
+}
+
+/// The frames named `share` are there for two hatchings at once: at every step of their pans one box
+/// is raised beside the other, and the two draw nearly all the line they may.
+#[test]
+fn the_share_frames_hatch_two_cuts() {
+    let frames = board_util::timed_frames();
+    let share: Vec<_> = frames
+        .iter()
+        .filter(|f| f.name.starts_with("share"))
+        .collect();
+    assert_eq!(share.len(), 3);
+    for f in share {
+        let scene = Scene::build(&f.board, &MEASURE);
+        for step in 0..=30 {
+            let view = panned(view_of(f, &scene), 0.0, f64::from(step));
+            let (planned, _, cuts) = fresh_plan(&scene, &f.board, view);
+            let at = format!("{} {step}", f.name);
+            assert_eq!(planned.len(), 2, "{at}");
+            for p in &planned {
+                let got = (p.grant.detail, p.route);
+                assert_eq!(got, (Detail::Full, Route::Cut), "{at} {}", p.item.id);
+            }
+            assert_eq!(planned.iter().filter(|p| is_shared(p)).count(), 1, "{at}");
+            let line: u64 = planned.iter().map(|p| cuts.line(p.v.rank).unwrap()).sum();
+            assert!(line > 2_050_000_000, "{at}: only {line}");
+        }
+    }
+}
+
+/// Prints, for each step of the slow zoom over the two boxes, how many of them are hatched, to read
+/// its screenshots by.
+#[test]
+#[ignore = "a table to read screenshots by, not a check"]
+fn steps_of_the_slow_zoom_over_two_boxes() {
+    let mut frames = board_util::timed_frames();
+    frames.retain(|f| f.name == "share-8000");
+    let scene = Scene::build(&frames[0].board, &MEASURE);
+    let mut zoom = 0.3;
+    while zoom < 3.0 {
+        let view = centred((2560.0, 1406.0), 2.0, zoom, (0.0, 0.0));
+        let (planned, ..) = fresh_plan(&scene, &frames[0].board, view);
+        let full = planned.iter().filter(|p| p.grant.detail == Detail::Full);
+        println!("LOOKS zoom-{zoom:.4} hatched {}", full.count());
+        zoom *= NOTCH_ZOOM;
     }
 }

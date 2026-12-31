@@ -412,25 +412,39 @@ async fn shown_at(pilot: &Pilot, f: &board_util::TimedFrame, camera: Camera) -> 
     camera.zoom
 }
 
-/// Zooms slowly in on the 4000 box in a large window, a quarter notch at a time, and holds that
-/// every step shows its hatching. `GPU_SHOTS` keeps the screenshots.
+/// A slow zoom on the 4000 box in a large window, a quarter notch at a time.
 #[tokio::test]
 #[ignore = "paints a large window; run alone with heavy make pilot-gpu"]
 async fn slow_zoom_stays_hatched() {
+    slow_zoom("back-4000", (0.35, 0.9), 0.25).await;
+}
+
+/// A slow zoom on the 8000 box under the 4000 one, a notch at a time. That the lower one is hatched
+/// too where it can be is for the eye.
+#[tokio::test]
+#[ignore = "paints a large window; run alone with heavy make pilot-gpu"]
+async fn slow_zoom_over_two_boxes_stays_hatched() {
+    slow_zoom("share-8000", (0.3, 3.0), 1.0).await;
+}
+
+/// Zooms in on the board of the timed frame `name` in its window, from its middle at the first zoom
+/// to past the last, `notch` of a wheel notch at a time, and holds that every step shows hatching.
+/// `GPU_SHOTS` keeps the screenshots.
+async fn slow_zoom(name: &str, (first, last): (f64, f64), notch: f64) {
     let dir = tempfile::TempDir::new().unwrap();
     let shots = std::env::var("GPU_SHOTS").map_or(dir.path().to_path_buf(), PathBuf::from);
     let mut frames = board_util::timed_frames();
-    frames.retain(|f| f.name == "back-4000");
+    frames.retain(|f| f.name == name);
     let f = &frames[0];
     let path = written(dir.path(), "slow.board", &f.board);
     let pilot = Pilot::start().await;
     let mut args = launch_scaled("headless", &[&path], 2.0);
     (args["width"], args["height"]) = (json!(f.width), json!(f.canvas + BARS));
     let (x, y) = centre(&open(&pilot, args).await);
-    let mut camera = place(&pilot, f, (0.35, (0.0, 0.0)), (x, y)).await;
+    let mut camera = place(&pilot, f, (first, (0.0, 0.0)), (x, y)).await;
     let middle = (f64::from(f.width) / 2.0, f64::from(f.canvas) / 2.0);
     let mut bare = Vec::new();
-    while camera.zoom < 0.9 {
+    while camera.zoom < last {
         let zoom = shown_at(&pilot, f, camera).await;
         let shot = shots.join(format!("zoom-{zoom:.4}.png"));
         pilot.ok("screenshot", json!({"save_to": shot})).await;
@@ -439,9 +453,9 @@ async fn slow_zoom_stays_hatched() {
         if share <= HATCHED_MIN {
             bare.push(zoom);
         }
-        let scroll = json!({"target": {"x": x, "y": y}, "dy": -15.0});
+        let scroll = json!({"target": {"x": x, "y": y}, "dy": -60.0 * notch});
         pilot.ok("scroll", scroll).await;
-        camera.zoom_about(middle, 1.1_f64.powf(0.25));
+        camera.zoom_about(middle, 1.1_f64.powf(notch));
     }
     pilot.ok("close", json!({})).await;
     assert!(bare.is_empty(), "no hatching at {bare:?}");

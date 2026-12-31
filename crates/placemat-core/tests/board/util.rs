@@ -549,6 +549,20 @@ pub fn timed_frames() -> Vec<TimedFrame> {
         ..frame(name, board, 1406, 0, false)
     };
     let huge = cross_hatched_boxes(1, 8000);
+    // `share` hatch a second box beside the one the slot pays for, near the most line and memory the
+    // two may take. Another seed for the upper box draws other lines and may lose it its hatching.
+    let two = |lower, upper: i32, (x, y): (i32, i32)| {
+        let mut e = cross_hatched_boxes(8, upper)
+            .elements()
+            .last()
+            .unwrap()
+            .clone();
+        if let Kind::Rect(body) = &mut e.kind {
+            body.at = Point::new(x - upper / 2, y - upper / 2);
+        }
+        joined(cross_hatched_boxes(1, lower), [e])
+    };
+    let concentric = two(8000, 4000, (0, 0));
     let rim = |name, board: &Board, notches| TimedFrame {
         rim: true,
         ..frame(name, board, 766, notches, false)
@@ -595,6 +609,19 @@ pub fn timed_frames() -> Vec<TimedFrame> {
             width: 1920,
             canvas: 1046,
             ..back("back-8000w", &huge, 0.343, (0.0, 0.0))
+        },
+        back("share-8000", &concentric, 1.17371, (0.5, 0.5)),
+        back(
+            "share-4000",
+            &two(4000, 2500, (900, 500)),
+            1.17371,
+            // A quarter canvas from the lower box's middle, which is not the board's.
+            (0.2156, 0.1),
+        ),
+        TimedFrame {
+            width: 1920,
+            canvas: 1046,
+            ..back("share-8000w", &concentric, 0.58715, (-0.4, 0.3))
         },
         back("master-4000", &lone, 0.35974, (0.0, 0.0)),
         back("master-8000", &huge, 0.65354, (0.0, 0.0)),

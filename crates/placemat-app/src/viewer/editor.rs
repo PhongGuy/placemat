@@ -44,9 +44,7 @@ use crate::viewer::paint;
 use crate::viewer::palette::card_rows;
 use crate::viewer::prices::PriceCache;
 use crate::viewer::style_card::style_card;
-use crate::viewer::text_edit::{
-    Ending, Start, ending, land, overlay_rect, overlay_slack, session_start,
-};
+use crate::viewer::text_edit::{Ending, Start, ending, land, overlay_rect, session_start};
 use crate::viewer::toolbar::toolbar;
 use crate::viewer::{
     Cancel, CopySelection, CutSelection, DeleteSelection, DuplicateSelection, EDITOR_CONTEXT,
@@ -678,8 +676,8 @@ impl BoardEditor {
                 .colour
                 .shown(appearance(cx.theme().mode)),
         );
-        // The platform can shape a line wider than the measure (it composes decomposed
-        // accents), and the input clips what overflows, so the box takes the wider of the two.
+        // The platform can shape a line wider or narrower than the measure (a fallback font, a
+        // composed accent), so the box follows the painted text and grows where it would clip.
         let shaped = value
             .split('\n')
             .map(|line| {
@@ -698,7 +696,7 @@ impl BoardEditor {
                 f32::from(shaped.width)
             })
             .fold(0.0_f32, f32::max);
-        let width = r.width.max(shaped + overlay_slack(scale));
+        let r = r.painted(shaped, p, camera, scale);
         Some(
             div()
                 .id("text-editor")
@@ -707,7 +705,7 @@ impl BoardEditor {
                 .absolute()
                 .left(px(r.left))
                 .top(px(r.top))
-                .w(px(width))
+                .w(px(r.width))
                 .font_family(face)
                 .text_size(px(r.font_px))
                 .line_height(px(r.line_height))

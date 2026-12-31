@@ -6,8 +6,8 @@ use placemat_app::viewer::text_edit::{
     Anchor, Ending, Hidden, Placement, ending, land, overlay_rect, session_start, text_banner,
 };
 use placemat_core::board::{
-    Arrow, ArrowEnd, Board, Boxed, Element, ElementId, FontFamily, Kind, LABEL_FONT, Path, Point,
-    Seed, Size, TEXT_LINE_CHARS_MAX, Text, ZKey, check_text, load, write,
+    Align, Arrow, ArrowEnd, Board, Boxed, Element, ElementId, FontFamily, Kind, LABEL_FONT, Path,
+    Point, Seed, Size, TEXT_LINE_CHARS_MAX, Text, ZKey, check_text, load, write,
 };
 use placemat_core::edit::{Document, Edit, EditError, TextTarget};
 use placemat_core::scene::{Camera, FixedAdvance, Scene};
@@ -110,6 +110,73 @@ fn a_centred_block_puts_its_middle_on_the_anchor() {
         close(r.left, 76.0) && close(r.top, 37.5) && close(r.width, 60.0),
         "{r:?}"
     );
+}
+
+#[test]
+fn a_centred_block_painted_at_another_width_keeps_its_painted_middle_on_the_anchor() {
+    let p = Placement::new((100.0, 50.0), Anchor::Centre, FontFamily::Hand, 20.0)
+        .aligned(Align::Center);
+    let camera = Camera::new((0.0, 0.0), 1.0);
+    // Measured 48 wide: from 76 to 124.
+    let r = overlay_rect("abcd", p, camera, 1.0, &M);
+    let narrow = r.painted(20.0, p, camera, 1.0);
+    assert!(
+        close(narrow.left, 90.0) && close(narrow.width, 60.0),
+        "the measured room stays, moved with the text: {narrow:?}"
+    );
+    let wide = r.painted(68.0, p, camera, 1.0);
+    assert!(
+        close(wide.left, 66.0) && close(wide.width, 80.0),
+        "the box grows to the painted text: {wide:?}"
+    );
+    assert_eq!(r.painted(48.0, p, camera, 1.0), r);
+}
+
+#[test]
+fn a_free_text_painted_at_another_width_opens_where_its_alignment_paints_it() {
+    let camera = Camera::new((0.0, 0.0), 1.0);
+    // Measured 48 wide: from 10 to 58. Painted narrower, then wider.
+    for (align, narrow, wide) in [
+        (Align::Left, 10.0, 10.0),
+        (Align::Center, 24.0, 0.0),
+        (Align::Right, 38.0, -10.0),
+    ] {
+        let p = at_corner(10.0, 20.0, 20.0).aligned(align);
+        let r = overlay_rect("abcd", p, camera, 1.0, &M);
+        for (painted, left, width) in [(20.0, narrow, 60.0), (68.0, wide, 80.0)] {
+            let got = r.painted(painted, p, camera, 1.0);
+            assert!(close(got.left, left), "{align:?} at {painted}: {got:?}");
+            assert!(close(got.top, 20.0) && close(got.width, width), "{got:?}");
+        }
+    }
+}
+
+#[test]
+fn a_right_aligned_text_past_the_largest_size_opens_at_its_blocks_right_edge() {
+    // Laid out 48 wide at 20, so 960 on screen at zoom 20, where the type stops at 256 px.
+    let camera = Camera::new((0.0, 0.0), 20.0);
+    let p = at_corner(0.0, 0.0, 20.0).aligned(Align::Right);
+    let r = overlay_rect("abcd", p, camera, 1.0, &M);
+    let got = r.painted(600.0, p, camera, 1.0);
+    assert!(
+        close(got.font_px, 256.0) && (got.left - 360.0).abs() < 0.01,
+        "{got:?}"
+    );
+}
+
+#[test]
+fn a_session_takes_its_texts_alignment() {
+    let mut board = Board::new();
+    let mut t = Text::new(Point::new(0, 0), "hello".to_owned());
+    t.font.align = Align::Right;
+    board.insert(el("t1", "a1", Kind::Text(t))).unwrap();
+    let b = Boxed::new(Point::new(0, 100), Size::new(200, 100));
+    board.insert(el("r1", "a2", Kind::Rect(b))).unwrap();
+    for (i, align) in [("t1", Align::Right), ("r1", Align::Center)] {
+        let target = TextTarget::Element(ElementId::new(i).unwrap());
+        let start = session_start(&board, &target, &M).unwrap();
+        assert_eq!(start.placement.align, align, "{i}");
+    }
 }
 
 #[test]

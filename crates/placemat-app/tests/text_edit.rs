@@ -12,8 +12,8 @@ use gpui_kit::{
 use placemat_app::viewer::editor::BoardEditor;
 use placemat_app::viewer::open::open_board;
 use placemat_core::board::{
-    Board, Boxed, Colour, Element, ElementId, Fill, FillStyle, FontFamily, Kind, Point, Seed, Size,
-    TEXT_LINE_CHARS_MAX, Text, ZKey, write,
+    Align, Board, Boxed, Colour, Element, ElementId, Fill, FillStyle, FontFamily, Kind, Point,
+    Seed, Size, TEXT_LINE_CHARS_MAX, Text, ZKey, write,
 };
 use placemat_core::edit::{TextTarget, ToolKind, editable_text};
 use placemat_core::scene::Camera;
@@ -56,6 +56,10 @@ fn frame(cx: &mut TestAppContext, win: AnyWindowHandle) {
 
 /// The board in a test window with the board focused, measured at a fixed advance.
 fn rig(cx: &mut TestAppContext) -> Rig {
+    rig_of(cx, &board())
+}
+
+fn rig_of(cx: &mut TestAppContext, board: &Board) -> Rig {
     cx.update(|cx| {
         placemat_app::theme::init_kit(cx);
         placemat_app::theme::install(cx);
@@ -63,7 +67,7 @@ fn rig(cx: &mut TestAppContext) -> Rig {
     });
     let dir = tempfile::TempDir::new().unwrap();
     let path = dir.path().join("t.board");
-    std::fs::write(&path, write(&board()).unwrap()).unwrap();
+    std::fs::write(&path, write(board).unwrap()).unwrap();
     let measure: Arc<dyn TextMeasure> = Arc::new(FixedAdvance::new(0.6, 1.25));
     let opened = open_board(path, Arc::clone(&measure)).unwrap();
     let opening = cx.update(|cx| {
@@ -198,6 +202,42 @@ fn overlay_bounds(cx: &mut TestAppContext, rig: &Rig) -> Bounds<Pixels> {
         w.find("text-editor").bounds()
     })
     .unwrap()
+}
+
+/// The test window's text system paints an emoji 1.2 em wide, twice what the rig measures.
+#[gpui_kit::test]
+fn a_label_painted_at_another_width_is_edited_on_its_shapes_centre(cx: &mut TestAppContext) {
+    let rig = rig(cx);
+    open(cx, &rig, TextTarget::Element(id("r1")));
+    replace(cx, &rig, "\u{1F600}\u{1F600}");
+    let left = overlay_bounds(cx, &rig).origin.x - board_origin(cx, &rig).x;
+    let font_px = 20.0 * camera(cx, &rig).zoom as f32;
+    let middle = f32::from(left) + 2.0 * 1.2 * font_px / 2.0;
+    let centre = f32::from(offset_of(cx, &rig, (100.0, 150.0)).x);
+    // The window snaps element bounds to whole pixels.
+    assert!(
+        (middle - centre).abs() < 0.5,
+        "the text's middle at {middle}, the box's at {centre}"
+    );
+}
+
+/// Two emoji paint 2.4 em in a block laid out 1.2 em wide, so a right-aligned line starts
+/// 1.2 em left of the text's corner.
+#[gpui_kit::test]
+fn a_right_aligned_text_is_edited_where_it_is_painted(cx: &mut TestAppContext) {
+    let mut t = Text::new(Point::new(0, 0), "\u{1F600}\u{1F600}".to_owned());
+    t.font.align = Align::Right;
+    let mut board = board();
+    board.insert(el("t2", "a3", Kind::Text(t))).unwrap();
+    let rig = rig_of(cx, &board);
+    open(cx, &rig, TextTarget::Element(id("t2")));
+    let left = f32::from(overlay_bounds(cx, &rig).origin.x - board_origin(cx, &rig).x);
+    let font_px = 20.0 * camera(cx, &rig).zoom as f32;
+    let painted = f32::from(offset_of(cx, &rig, (0.0, 0.0)).x) - 1.2 * font_px;
+    assert!(
+        (left - painted).abs() < 0.51,
+        "the editor opens at {left}, the canvas paints from {painted}"
+    );
 }
 
 fn editor_label(cx: &mut TestAppContext, rig: &Rig) -> Option<String> {

@@ -1,14 +1,8 @@
-//! Text measurement for scene layout, backed by GPUI's text system so labels lay out at the
-//! widths they paint at, and the mapping from a font family to the face it measures and paints in.
+//! The faces the canvas paints text in: which of the bundled ones registered, and the mapping
+//! from a font family to its face. Layout itself uses core's measure, as exports do.
 
-use std::sync::Arc;
-
-use gpui_kit::{FontId, TextSystem, font, px};
 use placemat_core::board::FontFamily;
-use placemat_core::font::BundledMeasure;
-use placemat_core::scene::TextMeasure;
 
-pub use placemat_core::font::advance_sum;
 pub use placemat_core::scene::LINE_HEIGHT_EM;
 
 /// The face hand text and labels paint in, once it is registered.
@@ -36,7 +30,7 @@ impl Faces {
         self.hand
     }
 
-    /// The face `family` measures and paints in.
+    /// The face `family` paints in.
     pub fn face(self, family: FontFamily) -> &'static str {
         match family {
             FontFamily::Hand if self.hand => HAND_FACE,
@@ -46,62 +40,3 @@ impl Faces {
 }
 
 impl gpui_kit::Global for Faces {}
-
-/// Measures lines through GPUI's text system, each family in the face `Faces` maps it to.
-pub struct GpuiMeasure {
-    text: Arc<TextSystem>,
-    hand: Measured,
-    plain: Measured,
-}
-
-/// A face as the measure reads it: the platform's font for advances, and the family whose
-/// bundled face core parsed once, for which chars it lacks. DirectWrite gives an unmapped char
-/// a placeholder advance, so the platform cannot be asked.
-#[derive(Clone, Copy)]
-struct Measured {
-    font: FontId,
-    cmap: FontFamily,
-}
-
-impl GpuiMeasure {
-    /// A measurer over `text`, resolving one font per face in `faces` and pairing it with that
-    /// face's bundled cmap.
-    pub fn new(text: Arc<TextSystem>, faces: Faces) -> Self {
-        let measured = |face: &'static str| Measured {
-            font: text.resolve_font(&font(face)),
-            cmap: if face == HAND_FACE {
-                FontFamily::Hand
-            } else {
-                FontFamily::Normal
-            },
-        };
-        let hand = measured(faces.face(FontFamily::Hand));
-        let plain = measured(PLAIN_FACE);
-        Self { text, hand, plain }
-    }
-}
-
-impl TextMeasure for GpuiMeasure {
-    // Measure in the same face the painter shapes the family in, so layout and paint agree.
-    fn line_width(&self, line: &str, size: f32, family: FontFamily) -> f32 {
-        let face = if matches!(family, FontFamily::Hand) {
-            self.hand
-        } else {
-            self.plain
-        };
-        // Advances scale linearly with size, so world units in give world units out.
-        advance_sum(line, size, |c| {
-            if !BundledMeasure.covers(c, face.cmap) {
-                return None;
-            }
-            self.text
-                .advance(face.font, px(size), c)
-                .ok()
-                .map(|s| s.width.into())
-        })
-    }
-
-    fn line_height(&self, size: f32, _: FontFamily) -> f32 {
-        LINE_HEIGHT_EM * size
-    }
-}

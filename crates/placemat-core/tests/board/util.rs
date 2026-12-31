@@ -438,10 +438,12 @@ pub fn cross_hatched_box_with_a_mark() -> Board {
     b
 }
 
-/// One frame the GPU burst times, at scale 2 in a window 1,280 px wide.
+/// One frame the GPU burst times, at scale 2.
 pub struct TimedFrame {
     pub name: &'static str,
     pub board: Board,
+    /// The canvas's width.
+    pub width: i32,
     /// The canvas height, and the wheel notches in at its middle from the board's fit.
     pub canvas: i32,
     pub notches: i32,
@@ -449,6 +451,9 @@ pub struct TimedFrame {
     pub far: bool,
     /// Whether to zoom in at the box's top left corner instead, and drag that to the middle.
     pub rim: bool,
+    /// The zoom, and the canvas middle's way from the board's in canvases, for a frame that no
+    /// whole number of notches reaches.
+    pub view: Option<(f64, (f64, f64))>,
 }
 
 /// Squares strewn over an area, `over` of them on top of the box and `under` beneath it.
@@ -529,11 +534,21 @@ pub fn timed_frames() -> Vec<TimedFrame> {
     let frame = |name, board: &Board, canvas, notches, far| TimedFrame {
         name,
         board: board.clone(),
+        width: 1280,
         canvas,
         notches,
         far,
         rim: false,
+        view: None,
     };
+    // In large windows: `back` are cuts that only their closer price lets the free slot hatch, and
+    // `master` the dearest frames there were without it.
+    let back = |name, board: &Board, zoom, pan| TimedFrame {
+        width: 2560,
+        view: Some((zoom, pan)),
+        ..frame(name, board, 1406, 0, false)
+    };
+    let huge = cross_hatched_boxes(1, 8000);
     let rim = |name, board: &Board, notches| TimedFrame {
         rim: true,
         ..frame(name, board, 766, notches, false)
@@ -574,5 +589,14 @@ pub fn timed_frames() -> Vec<TimedFrame> {
         rim("top-rim-40", &corner(8), 40),
         rim("pool-rim-30", &among(&lone, wide), 30),
         rim("pool-rim-40", &among(&lone, close), 40),
+        back("back-4000", &lone, 0.41, (0.0, 0.0)),
+        back("back-8000", &huge, 0.615, (0.0, 0.0)),
+        TimedFrame {
+            width: 1920,
+            canvas: 1046,
+            ..back("back-8000w", &huge, 0.343, (0.0, 0.0))
+        },
+        back("master-4000", &lone, 0.35974, (0.0, 0.0)),
+        back("master-8000", &huge, 0.65354, (0.0, 0.0)),
     ]
 }

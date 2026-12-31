@@ -5,8 +5,9 @@ mod common;
 
 use std::path::{Path, PathBuf};
 
-use common::{Pilot, fixture, launch_scaled, node, rect, zoom_to};
+use common::{HATCHED_MIN, Pilot, fixture, hatched_share, launch_scaled, node, rect, zoom_to};
 use placemat_core::board::{Kind, Point, Size};
+use placemat_core::scene::Camera;
 use serde_json::{Value, json};
 
 #[allow(dead_code)]
@@ -294,13 +295,14 @@ async fn hatched_burst() {
     for round in 0..BURSTS {
         for (f, path) in &frames {
             let mut args = launch_scaled("headless", &[path], 2.0);
-            args["width"] = json!(1280);
+            args["width"] = json!(f.width);
             args["height"] = json!(f.canvas + BARS);
             let tree = open(&pilot, args).await;
-            let height = rect(node(&tree, "board")).3;
+            let (_, _, width, height) = rect(node(&tree, "board"));
             assert!(
-                (height - f64::from(f.canvas)).abs() < 0.5,
-                "canvas {height} px high"
+                (width - f64::from(f.width)).abs() < 0.5
+                    && (height - f64::from(f.canvas)).abs() < 0.5,
+                "canvas {width} by {height} px"
             );
             let (x, y) = centre(&tree);
             let at = if f.rim {
@@ -309,8 +311,13 @@ async fn hatched_burst() {
             } else {
                 (x, y)
             };
-            let zoom = json!({"target": {"x": at.0, "y": at.1}, "notches": -f.notches});
-            pilot.ok("scroll", zoom).await;
+            let camera = if let Some(view) = f.view {
+                Some(place(&pilot, f, view, (x, y)).await)
+            } else {
+                let zoom = json!({"target": {"x": at.0, "y": at.1}, "notches": -f.notches});
+                pilot.ok("scroll", zoom).await;
+                None
+            };
             if f.rim {
                 let (from, to) = (json!({"x": at.0, "y": at.1}), json!({"x": x, "y": y}));
                 let drag =
@@ -335,9 +342,109 @@ async fn hatched_burst() {
             let to = if f.far { (x + 30.0, y) } else { (x, y + 30.0) };
             let cell = format!("{} round={round}", f.name);
             burst(&pilot, &cell, "middle", (x, y), to).await;
+            if let Some(mut camera) = camera {
+                // After the burst, so reading the pixels back disturbs no timed frame.
+                camera.pan(to.0 - x, to.1 - y);
+                let zoom = shown_at(&pilot, f, camera).await;
+                let shot = dir.path().join("after.png");
+                pilot.ok("screenshot", json!({"save_to": shot})).await;
+                let share = hatched_share(&shot);
+                println!("VIEW {cell} canvas={width}x{height} zoom={zoom:.4} hatched={share:.3}");
+                assert!(share > HATCHED_MIN, "{cell}: the box shows no hatching");
+            }
         }
     }
     pilot.ok("close", json!({})).await;
+}
+
+/// Scrolls by the part of a notch that takes the fitted board of `f` to `view`'s zoom, drags the
+/// canvas to its place, and returns the camera that should give.
+async fn place(
+    pilot: &Pilot,
+    f: &board_util::TimedFrame,
+    (zoom, pan): (f64, (f64, f64)),
+    (x, y): (f64, f64),
+) -> Camera {
+    let canvas = (f64::from(f.width), f64::from(f.canvas));
+    let mut camera = Camera::fit(bounds(&f.board), canvas);
+    let notches = (zoom / camera.zoom).ln() / 1.1_f64.ln();
+    let scroll = json!({"target": {"x": x, "y": y}, "dy": -60.0 * notches});
+    pilot.ok("scroll", scroll).await;
+    camera.zoom_about((canvas.0 / 2.0, canvas.1 / 2.0), zoom / camera.zoom);
+    let by = (-pan.0 * canvas.0, -pan.1 * canvas.1);
+    if by != (0.0, 0.0) {
+        // From one side of the middle to the other, so both ends lie on the canvas.
+        let from = json!({"x": x - by.0 / 2.0, "y": y - by.1 / 2.0});
+        let to = json!({"x": x + by.0 / 2.0, "y": y + by.1 / 2.0});
+        let drag = json!({"from": from, "to": to, "button": "middle", "steps": 2, "settle_ms": 0});
+        pilot.ok("drag", drag).await;
+        camera.pan(by.0, by.1);
+    }
+    camera
+}
+
+/// The bounds of `board`, which holds no text to measure.
+fn bounds(board: &placemat_core::board::Board) -> placemat_core::scene::Rect {
+    let measure = placemat_core::scene::FixedAdvance::new(0.6, 1.25);
+    let scene = placemat_core::scene::Scene::build(board, &measure);
+    scene.bounds().unwrap()
+}
+
+/// Checks that the box shows where `camera` puts it, cut off at the canvas, and returns the zoom.
+async fn shown_at(pilot: &Pilot, f: &board_util::TimedFrame, camera: Camera) -> f64 {
+    let tree = pilot.ok("tree", json!({})).await;
+    let (left, top, width, height) = rect(node(&tree, "board"));
+    let got = rect(node(&tree, "shape-c00000"));
+    let b = bounds(&f.board);
+    let (from, to) = (
+        camera.to_screen((b.x0, b.y0)),
+        camera.to_screen((b.x1, b.y1)),
+    );
+    let want = [
+        (got.0 - left, from.0.max(0.0)),
+        (got.1 - top, from.1.max(0.0)),
+        (got.0 + got.2 - left, to.0.min(width)),
+        (got.1 + got.3 - top, to.1.min(height)),
+    ];
+    for (got, want) in want {
+        assert!((got - want).abs() < 1.5, "{}: {got} for {want}", f.name);
+    }
+    camera.zoom
+}
+
+/// Zooms slowly in on the 4000 box in a large window, a quarter notch at a time, and holds that
+/// every step shows its hatching. `GPU_SHOTS` keeps the screenshots.
+#[tokio::test]
+#[ignore = "paints a large window; run alone with heavy make pilot-gpu"]
+async fn slow_zoom_stays_hatched() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let shots = std::env::var("GPU_SHOTS").map_or(dir.path().to_path_buf(), PathBuf::from);
+    let mut frames = board_util::timed_frames();
+    frames.retain(|f| f.name == "back-4000");
+    let f = &frames[0];
+    let path = written(dir.path(), "slow.board", &f.board);
+    let pilot = Pilot::start().await;
+    let mut args = launch_scaled("headless", &[&path], 2.0);
+    (args["width"], args["height"]) = (json!(f.width), json!(f.canvas + BARS));
+    let (x, y) = centre(&open(&pilot, args).await);
+    let mut camera = place(&pilot, f, (0.35, (0.0, 0.0)), (x, y)).await;
+    let middle = (f64::from(f.width) / 2.0, f64::from(f.canvas) / 2.0);
+    let mut bare = Vec::new();
+    while camera.zoom < 0.9 {
+        let zoom = shown_at(&pilot, f, camera).await;
+        let shot = shots.join(format!("zoom-{zoom:.4}.png"));
+        pilot.ok("screenshot", json!({"save_to": shot})).await;
+        let share = hatched_share(&shot);
+        println!("ZOOM {zoom:.4} hatched={share:.3}");
+        if share <= HATCHED_MIN {
+            bare.push(zoom);
+        }
+        let scroll = json!({"target": {"x": x, "y": y}, "dy": -15.0});
+        pilot.ok("scroll", scroll).await;
+        camera.zoom_about(middle, 1.1_f64.powf(0.25));
+    }
+    pilot.ok("close", json!({})).await;
+    assert!(bare.is_empty(), "no hatching at {bare:?}");
 }
 
 /// Times a cross-hatched box pulled by its south-east corner at scale 2, thirty steps up and to the

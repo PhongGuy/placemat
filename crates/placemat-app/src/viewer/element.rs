@@ -8140,24 +8140,48 @@ mod tests {
         }
     }
 
-    /// The worst plan of large stacked fills, fresh and over a pan, in release.
+    /// Plans of large stacked fills in release, fresh and the worst of eight pan steps, with the
+    /// closer price of a cut off, on and off again. Only arms within one process compare: two
+    /// processes of the same build differ by more than what is looked for.
     #[test]
     #[ignore = "a timing table, not a check; run in release"]
     fn bench_stacked_plans() {
         let ms = |t: Instant| t.elapsed().as_secs_f64() * 1e3;
-        each_stack(&[1_000, 10_000], |name, scene, board, mut view| {
-            let mut prices = PriceCache::default();
-            let start = Instant::now();
-            plan(scene, board, view, None, &BTreeSet::new(), &mut prices);
-            let fresh = ms(start);
-            let mut worst = 0.0_f64;
-            for _ in 0..8 {
-                view.camera.pan(60.0, 0.0);
-                let start = Instant::now();
-                plan(scene, board, view, None, &BTreeSet::new(), &mut prices);
-                worst = worst.max(ms(start));
+        each_stack(&[1_000, 10_000], |name, scene, board, from| {
+            let (mut fresh, mut worst) = ([const { Vec::new() }; 3], [const { Vec::new() }; 3]);
+            let mut full: [Vec<usize>; 3] = Default::default();
+            // The order of the arms turns each round, and only the first five pan as well.
+            for (round, i) in (0..9).flat_map(|round| (0..3).map(move |i| (round, i))) {
+                let arm = (i + round) % 3;
+                let run = || {
+                    let (mut view, mut prices) = (from, PriceCache::default());
+                    let (mut times, mut hatched) = (Vec::new(), Vec::new());
+                    for _ in 0..if round < 5 { 9 } else { 1 } {
+                        let start = Instant::now();
+                        let planned = plan(scene, board, view, None, &BTreeSet::new(), &mut prices);
+                        times.push(ms(start));
+                        let at_full = planned.iter().filter(|p| p.grant.detail == Detail::Full);
+                        hatched.push(at_full.count());
+                        view.camera.pan(60.0, 0.0);
+                    }
+                    (times, hatched)
+                };
+                let (times, hatched) = if arm == 1 {
+                    run()
+                } else {
+                    slot_price::without_the_closer_price(run)
+                };
+                fresh[arm].push(times[0]);
+                if round < 5 {
+                    worst[arm].push(times[1..].iter().copied().fold(0.0, f64::max));
+                }
+                if round == 0 {
+                    full[arm] = hatched;
+                } else {
+                    assert!(full[arm].starts_with(&hatched), "{name}: round {round}");
+                }
             }
-            println!("STACK {name} | fresh {fresh:.1} ms, worst 60 px pan step {worst:.1} ms");
+            println!("ARMS {name} | fresh {fresh:.3?} | worst {worst:.3?} | full {full:?}");
         });
     }
 

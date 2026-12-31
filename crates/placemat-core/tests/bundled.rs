@@ -1,14 +1,19 @@
-//! The bundled measure: hmtx advances in each family's face, 1 em for a char the face lacks,
-//! the line height, the baseline, and the glyph outlines export draws.
+//! The bundled measure: hmtx advances in each family's face, a width by script for a char the
+//! face lacks and none for a mark or a joiner, the line height, the baseline, and the glyph
+//! outlines export draws.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use placemat_core::board::FontFamily;
 use placemat_core::font::{
     BundledMeasure, GlyphOp, HAND_TTF, INTER_REGULAR, MISSING_ADVANCE_EM, advance_sum,
+    missing_advance_em,
 };
-use placemat_core::scene::{LINE_HEIGHT_EM, TextMeasure};
+use placemat_core::scene::{LINE_HEIGHT_EM, TextMeasure, label_size};
 use sha2::{Digest, Sha256};
 use ttf_parser::Face;
+
+#[path = "font/painted.rs"]
+mod painted;
 
 const FACES: [(FontFamily, &[u8]); 2] = [
     (FontFamily::Hand, HAND_TTF),
@@ -173,4 +178,106 @@ fn inter_regular_is_the_file_its_provenance_note_records() {
         hash,
         "40d692fce188e4471e2b3cba937be967878f631ad3ebbbdcd587687c7ebe0c82"
     );
+}
+
+#[test]
+fn a_char_that_draws_nothing_takes_no_width() {
+    let m = BundledMeasure;
+    for (family, _) in FACES {
+        let bare = m.line_width("ab", 20.0, family);
+        // Direction marks, joiners and an emoji selector.
+        for c in [
+            '\u{61C}', '\u{200C}', '\u{200D}', '\u{200E}', '\u{200F}', '\u{FE0F}',
+        ] {
+            if m.covers(c, family) {
+                continue;
+            }
+            let line = format!("a{c}b");
+            assert_eq!(m.line_width(&line, 20.0, family), bare, "{family:?} {c:?}");
+        }
+        // England's flag is one black flag and six tag characters.
+        let flag = "\u{1F3F4}\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}";
+        assert_eq!(m.line_width(flag, 20.0, family), 20.0, "{family:?}");
+    }
+}
+
+#[test]
+fn a_combining_mark_stands_over_its_letter_and_a_spacing_one_beside_it() {
+    // Hebrew qamats, Arabic fatha, Devanagari u and virama, Thai sara i and mai tho, an
+    // enclosing circle.
+    for c in [
+        '\u{5B8}', '\u{64E}', '\u{941}', '\u{94D}', '\u{E34}', '\u{E49}', '\u{20DD}',
+    ] {
+        assert_eq!(missing_advance_em(c), 0.0, "{c:?}");
+    }
+    // Devanagari aa, Thai sara aa and sara am.
+    for c in ['\u{93E}', '\u{E32}', '\u{E33}'] {
+        assert!(missing_advance_em(c) > 0.0, "{c:?}");
+    }
+}
+
+#[test]
+fn a_hidden_char_keeps_the_width_of_its_tag() {
+    let m = BundledMeasure;
+    let hidden = ('\0'..=char::MAX).filter(|&c| placemat_core::text::is_hidden(c) && c != '\r');
+    let mut seen = 0;
+    for c in hidden {
+        // A box label is set in the hand face at 20.
+        let tag = m.line_width(&placemat_core::text::tag(c), 20.0, FontFamily::Hand);
+        let (w, _) = label_size(&c.to_string(), &m);
+        assert!(tag > 40.0 && w == tag, "{c:?} is {w} wide, its tag {tag}");
+        seen += 1;
+    }
+    assert!(seen > 100, "{seen} hidden chars");
+}
+
+#[test]
+fn a_line_in_a_script_the_hand_face_lacks_measures_near_its_painted_width() {
+    let mut off = Vec::new();
+    for (script, line, painted) in painted::PAINTED {
+        let measured = BundledMeasure.line_width(line, 20.0, FontFamily::Hand);
+        let gap = measured / painted - 1.0;
+        if gap.abs() > painted::TOLERANCE {
+            off.push(format!(
+                "{script} {line:?}: measured {measured:.1}, painted {painted}, gap {:+.0}%",
+                gap * 100.0
+            ));
+        }
+    }
+    assert!(off.is_empty(), "{}", off.join("\n"));
+}
+
+#[test]
+fn a_char_in_no_row_of_the_table_counts_one_em() {
+    // CJK, kana, a Hangul syllable, an emoji, an arrow, a private-use char, a fullwidth letter.
+    for c in [
+        '漢',
+        'ラ',
+        '한',
+        '\u{1F600}',
+        '\u{2192}',
+        '\u{E000}',
+        '\u{FF21}',
+    ] {
+        assert_eq!(missing_advance_em(c), MISSING_ADVANCE_EM, "{c:?}");
+    }
+}
+
+#[test]
+fn a_script_the_face_covers_measures_by_its_own_advances() {
+    for (family, ttf) in FACES {
+        for line in [
+            "The quick brown fox, 0123456789",
+            "\u{C6}r\u{F8}sk\u{F8}bing caf\u{E9} na\u{EF}ve",
+            "Γειά σου κόσμε",
+            "Привет, мир",
+        ] {
+            let want: f32 = line.chars().map(|c| hmtx(ttf, c, 20.0)).sum();
+            assert_eq!(
+                BundledMeasure.line_width(line, 20.0, family),
+                want,
+                "{line}"
+            );
+        }
+    }
 }

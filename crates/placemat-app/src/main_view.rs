@@ -19,6 +19,7 @@ use gpui_kit::{
 use placemat_core::board::{Access, DiskCheck, DiskStamp, check};
 use placemat_core::edit::StateId;
 use placemat_core::export::ExportError;
+use placemat_core::font::BundledMeasure;
 use placemat_core::scene::TextMeasure;
 
 use crate::export::{self, Failure, Format, default_name};
@@ -29,7 +30,6 @@ use crate::ui::{banner_button, named_button};
 use crate::updates::{self, NoticeButton, Updater, notice_buttons, notice_text};
 use crate::viewer::editor::BoardEditor;
 use crate::viewer::findings::findings_text;
-use crate::viewer::measure::{Faces, GpuiMeasure};
 use crate::viewer::notice::{
     self, NoteKind, Tickets, WarningList, error_text, export_note, progress_text, readonly_text,
     warning_list,
@@ -289,7 +289,7 @@ impl MainView {
         } else {
             self.tickets.issue_open()
         };
-        let measure = measure(cx);
+        let measure = measure();
         let copies = cx
             .try_global::<Recovery>()
             .filter(|_| !reload)
@@ -420,7 +420,7 @@ impl MainView {
     /// ticket, so an open still in flight from before no longer lands over it.
     fn new_board(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.tickets.issue();
-        let measure = measure(cx);
+        let measure = measure();
         let opened = OpenedBoard::empty(measure.as_ref());
         self.show(opened, measure, window, cx);
         cx.notify();
@@ -488,7 +488,7 @@ impl MainView {
             Then::Nothing => {}
             Then::New => self.new_board(window, cx),
             Then::Land(opened) => {
-                self.show(*opened, measure(cx), window, cx);
+                self.show(*opened, measure(), window, cx);
                 cx.notify();
             }
             Then::Restore(restoring) => self.land_restored(*restoring, window, cx),
@@ -1591,10 +1591,10 @@ impl Render for MainView {
     }
 }
 
-/// A text measure on the window's text system, as a board's layout is measured.
-fn measure(cx: &App) -> Arc<dyn TextMeasure> {
-    let faces = cx.try_global::<Faces>().copied().unwrap_or_default();
-    Arc::new(GpuiMeasure::new(Arc::clone(cx.text_system()), faces))
+/// The measure a board is laid out with: core's own, so a label sits the same on every system
+/// and in an export.
+fn measure() -> Arc<dyn TextMeasure> {
+    Arc::new(BundledMeasure)
 }
 
 /// A full-width banner row named `id` whose accessible name is `text`, shown one line per row
@@ -1944,5 +1944,24 @@ mod tests {
         assert!(!rig.is_editing(cx));
         rig.undo(cx);
         assert_eq!(rig.text(cx), "hello", "the undo key reaches the board");
+    }
+
+    /// The test window's text system gives every letter 0.6 em, so a board laid out through the
+    /// platform would be as wide in either face.
+    #[gpui_kit::test]
+    fn the_canvas_lays_text_out_as_an_export_does(cx: &mut TestAppContext) {
+        use placemat_core::board::FontFamily;
+        use placemat_core::font::BundledMeasure;
+        use placemat_core::scene::TextMeasure as _;
+
+        let rig = rig(cx);
+        let editor = rig.editor(cx);
+        for family in [FontFamily::Hand, FontFamily::Normal, FontFamily::Code] {
+            for line in ["Wide iiii", "\u{6F22}\u{5B57}", "\u{645}\u{631}"] {
+                let canvas = cx.read(|cx| editor.read(cx).measure().line_width(line, 20.0, family));
+                let export = BundledMeasure.line_width(line, 20.0, family);
+                assert_eq!(canvas, export, "{line:?} in {family:?}");
+            }
+        }
     }
 }

@@ -5,9 +5,11 @@
 use std::sync::LazyLock;
 
 use ttf_parser::{Face, GlyphId, OutlineBuilder};
+use unicode_general_category::{GeneralCategory, get_general_category};
 
 use crate::board::FontFamily;
 use crate::scene::{LINE_HEIGHT_EM, TextMeasure};
+use crate::text::draws_nothing;
 
 /// The family name the bundled hand font registers under.
 pub const HAND_FAMILY: &str = "Placemat Hand";
@@ -16,15 +18,66 @@ pub const HAND_TTF: &[u8] = include_bytes!("../../../assets/fonts/hand/PlacematH
 /// Inter Regular, the face Normal and Code text measure and paint in.
 pub const INTER_REGULAR: &[u8] = include_bytes!("../../../assets/fonts/inter/Inter-Regular.ttf");
 
-/// The em fraction a char counts for when the face has no glyph for it: the width of the CJK
-/// fallback faces that paint it. Shared by every family.
+/// The em fraction a char of a script with no width of its own in [`missing_advance_em`] counts
+/// for when the face has no glyph for it: the width of the CJK fallback faces that paint it.
 pub const MISSING_ADVANCE_EM: f32 = 1.0;
 
+/// The em fraction `c` counts for when the face has no glyph for it: 0 for a char that draws
+/// nothing and for a mark set over the char before it, else about what a fallback font paints a
+/// char of its Unicode block, else [`MISSING_ADVANCE_EM`]. Shared by every family.
+pub fn missing_advance_em(c: char) -> f32 {
+    let mark = matches!(
+        get_general_category(c),
+        GeneralCategory::NonspacingMark | GeneralCategory::EnclosingMark
+    );
+    if mark || draws_nothing(c) {
+        return 0.0;
+    }
+    // Mean widths over sample lines, by whole blocks so a script's own digits and punctuation go
+    // with it. Scripts that paint near 1 em, or vary too much, stay out.
+    match c {
+        // Arabic and its supplement.
+        '\u{0600}'..='\u{06FF}' | '\u{0750}'..='\u{077F}' => 0.43,
+        // Devanagari, Bengali, Gurmukhi, Gujarati.
+        '\u{0900}'..='\u{0AFF}' => 0.50,
+        // Hebrew; Thai and Lao.
+        '\u{0590}'..='\u{05FF}' | '\u{0E00}'..='\u{0EFF}' => 0.53,
+        // Telugu, Kannada.
+        '\u{0C00}'..='\u{0CFF}' => 0.57,
+        // Myanmar; Khmer.
+        '\u{1000}'..='\u{109F}' | '\u{1780}'..='\u{17FF}' => 0.64,
+        // Armenian; Georgian.
+        '\u{0530}'..='\u{058F}' | '\u{10A0}'..='\u{10FF}' => 0.67,
+        // Ethiopic.
+        '\u{1200}'..='\u{137F}' => 0.72,
+        _ => MISSING_ADVANCE_EM,
+    }
+}
+
+/// The widest a fallback font paints one char, in em: an emoji.
+const WIDEST_FALLBACK_EM: f32 = 1.25;
+/// The most overhang a line is given, in em. A line kept for its overhang spends the frame's glyph
+/// budget, so a long one must not reach the canvas from far outside it.
+const OVERHANG_MAX_EM: f32 = 2.0;
+
+/// How far past its measured width `line` is taken to paint in `family`, in em, at most
+/// [`OVERHANG_MAX_EM`]; 0 for a line the face covers. A char of no width adds nothing, since it
+/// paints over the one before it.
+pub(crate) fn overhang_em(line: &str, family: FontFamily) -> f32 {
+    line.chars()
+        .filter(|c| !c.is_ascii() && !BundledMeasure.covers(*c, family))
+        .map(missing_advance_em)
+        .filter(|advance| *advance > 0.0)
+        .map(|advance| WIDEST_FALLBACK_EM - advance)
+        .sum::<f32>()
+        .min(OVERHANG_MAX_EM)
+}
+
 /// Sum of per-char advances at `size`; a char whose advance is None (the face lacks it) counts
-/// `MISSING_ADVANCE_EM * size`.
+/// [`missing_advance_em`] of `size`.
 pub fn advance_sum(line: &str, size: f32, advance: impl Fn(char) -> Option<f32>) -> f32 {
     line.chars()
-        .map(|c| advance(c).unwrap_or(MISSING_ADVANCE_EM * size))
+        .map(|c| advance(c).unwrap_or_else(|| missing_advance_em(c) * size))
         .sum()
 }
 

@@ -334,8 +334,13 @@ pub struct Label {
     pub family: FontFamily,
     /// Top-left corner of the text block, local to the element's origin.
     pub at: (f64, f64),
-    /// How each line sits within the block's widest line.
+    /// How each line sits within the block's width.
     pub align: Align,
+    /// The block's width as measured, in world units.
+    width: f32,
+    /// How far past `width` a fallback font is taken to paint a line, in world units, bounded
+    /// whatever its length; 0 when the face covers every char.
+    overhang: f32,
     /// The non-whitespace chars across `lines`, counted once when the label is laid out.
     glyphs: usize,
     /// The chars inside the lines' lookalike ranges, counted once when the label is laid out.
@@ -343,6 +348,12 @@ pub struct Label {
 }
 
 impl Label {
+    /// The text block's width in world units, as laid out.
+    #[must_use]
+    pub fn width(&self) -> f32 {
+        self.width
+    }
+
     /// The non-whitespace chars across the lines as laid out, tags' text included, so a
     /// frame can price the label without walking its text.
     #[must_use]
@@ -685,8 +696,9 @@ impl Scene {
     }
 
     /// Like [`Scene::visible`], but every element `moved` accepts is shifted by `offset` world
-    /// units before culling and reported at its shifted bounds and origin. Paint order and
-    /// ranks are unchanged.
+    /// units before culling and reported at its shifted bounds and origin, and a label's
+    /// element is kept a little past its bounds, where a fallback font may still paint ink.
+    /// Paint order and ranks are unchanged.
     pub fn visible_moved<'a>(
         &'a self,
         view: Rect,
@@ -698,7 +710,11 @@ impl Scene {
             let (dx, dy) = if moved(&e.id) { offset } else { (0.0, 0.0) };
             let b = e.built.bounds;
             let bounds = Rect::new(b.x0 + dx, b.y0 + dy, b.x1 + dx, b.y1 + dy);
-            if !bounds.intersects(&view) {
+            // The ink may pass either side, by the label's alignment; the bounds stay as they are.
+            let label = e.built.geometry.label.as_ref();
+            let past = label.map_or(0.0, |l| f64::from(l.overhang));
+            let ink = Rect::new(bounds.x0 - past, bounds.y0, bounds.x1 + past, bounds.y1);
+            if !ink.intersects(&view) {
                 return None;
             }
             Some(Visible {

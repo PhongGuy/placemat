@@ -1,5 +1,5 @@
-//! The bundled fonts in the platform's own text system: the hand face registers, and Hand
-//! measures as wide as it shapes. Runs without the default harness so the platform is built
+//! The bundled fonts in the platform's own text system: the hand face registers, and it shapes
+//! Hand as wide as core measures it. Runs without the default harness so the platform is built
 //! once on the main thread (macOS requires it) and windowed as production builds it (Windows'
 //! headless platform has no real text system). Takes libtest's name filters, `--skip`,
 //! `--ignored`, `--include-ignored` and `--list`; any failing check panics.
@@ -11,10 +11,13 @@ use std::sync::Arc;
 use gpui_kit::{FontRun, LineLayout, PlatformTextSystem, TextSystem, font, px};
 use placemat_app::theme::FONTS;
 use placemat_app::viewer::glyphs::scaled;
-use placemat_app::viewer::measure::{Faces, GpuiMeasure, HAND_FACE, PLAIN_FACE};
+use placemat_app::viewer::measure::{Faces, HAND_FACE, PLAIN_FACE};
 use placemat_core::board::FontFamily;
-use placemat_core::font::HAND_TTF;
+use placemat_core::font::{BundledMeasure, HAND_TTF};
 use placemat_core::scene::{TextMeasure, glyph_px};
+
+#[path = "../../placemat-core/tests/font/painted.rs"]
+mod painted;
 
 /// The platform's text system, raw for shaping and wrapped for measuring, with the bundled
 /// fonts registered.
@@ -30,11 +33,6 @@ impl Text {
         fonts.push(Cow::Borrowed(HAND_TTF));
         text.add_fonts(fonts).unwrap();
         Self { platform, text }
-    }
-
-    fn measure(&self) -> GpuiMeasure {
-        let faces = Faces::from_names(&self.text.all_font_names());
-        GpuiMeasure::new(Arc::clone(&self.text), faces)
     }
 
     /// The platform's shaping of `line` in `face` at `size`, as the painter shapes it.
@@ -67,7 +65,7 @@ fn the_bundled_hand_font_registers_under_its_family_name(t: &Text) {
 }
 
 fn hand_measures_apart_from_normal_and_as_wide_as_it_shapes(t: &Text) {
-    let m = t.measure();
+    let m = BundledMeasure;
     let line = "AVATAR Tower";
     let hand = m.line_width(line, 20.0, FontFamily::Hand);
     let normal = m.line_width(line, 20.0, FontFamily::Normal);
@@ -82,18 +80,8 @@ fn hand_measures_apart_from_normal_and_as_wide_as_it_shapes(t: &Text) {
     );
 }
 
-fn a_char_the_hand_face_lacks_counts_one_em(t: &Text) {
-    let m = t.measure();
-    assert_eq!(m.line_width("漢", 20.0, FontFamily::Hand), 20.0, "CJK");
-    assert_eq!(
-        m.line_width("\u{3A9}", 20.0, FontFamily::Hand),
-        20.0,
-        "Omega"
-    );
-}
-
 fn a_label_scaled_from_its_raster_size_spans_its_measured_width(t: &Text) {
-    let m = t.measure();
+    let m = BundledMeasure;
     let line = "AVATAR Tower";
     // 87 px lies between the eighth-octave steps 83.0 and 90.5, and is over 64 so it settles
     // to the moving size; 30.5 px settles to 30 px.
@@ -159,16 +147,46 @@ fn an_on_step_label_keeps_the_shaped_layout(t: &Text) {
     }
 }
 
-/// Not a check: prints the measured against the shaped width for scripts the hand face
-/// lacks and for a decomposed accent. Runs only under `--ignored`.
-fn fallback_gap(t: &Text) {
-    let m = t.measure();
-    for line in ["漢字のラベル", "مرحبا بالعالم", "e\u{301}te\u{301}", "été"] {
-        let measured = m.line_width(line, 20.0, FontFamily::Hand);
-        let painted = t.shaped(HAND_FACE, line, 20.0);
-        let gap = (measured - painted) / painted * 100.0;
-        println!("{line:?}: measured {measured:.2}, shaped {painted:.2}, gap {gap:+.1}%");
+/// How far a line may paint from its reference width and still count as painted in the
+/// reference font.
+const SAME_FONT: f32 = 0.01;
+
+/// Run by hand, never by CI, since it needs this machine's own fallback fonts:
+/// `cargo test -p placemat-app --test platform_text -- --ignored a_line_in_a_fallback_font`.
+/// Prints every reference line's measured width beside the one this machine shapes, and fails
+/// when a gap passes the tolerance, when no font here has a line's glyphs, or when no line
+/// paints as in the reference fonts.
+fn a_line_in_a_fallback_font_paints_near_its_measured_width(t: &Text) {
+    let mut wrong = Vec::new();
+    let mut in_reference = 0;
+    for (script, line, reference) in painted::PAINTED {
+        let layout = t.layout(HAND_FACE, line, 20.0);
+        let shaped = f32::from(layout.width);
+        let measured = BundledMeasure.line_width(line, 20.0, FontFamily::Hand);
+        let gap = measured / shaped - 1.0;
+        let mut said = format!(
+            "{script} {line:?}: measured {measured:.1}, shaped {shaped:.1}, gap {:+.0}%",
+            gap * 100.0
+        );
+        if (shaped / reference - 1.0).abs() <= SAME_FONT {
+            in_reference += 1;
+        } else {
+            said += &format!(", {reference} in the reference font");
+        }
+        println!("{said}");
+        let mut glyphs = layout.runs.iter().flat_map(|r| r.glyphs.iter());
+        if glyphs.any(|g| g.id.0 == 0) {
+            wrong.push(format!("no font here has every glyph: {said}"));
+        } else if gap.abs() > painted::TOLERANCE {
+            wrong.push(said);
+        }
     }
+    println!(
+        "{in_reference} of {} lines paint as in the reference fonts",
+        painted::PAINTED.len()
+    );
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    assert!(in_reference > 0, "no reference font was found here");
 }
 
 /// Not a check: prints, per bundled face, the platform's ascent and descent beside the face's
@@ -181,7 +199,7 @@ fn export_metrics(t: &Text) {
         "Γειά σου κόσμε",
         "Привет, мир",
     ];
-    let m = t.measure();
+    let m = BundledMeasure;
     let faces = [
         (HAND_FACE, FontFamily::Hand, HAND_TTF),
         (PLAIN_FACE, FontFamily::Normal, FONTS[0]),
@@ -226,7 +244,7 @@ fn export_metrics(t: &Text) {
 /// A check, and whether libtest would mark it `#[ignore]`.
 type Check = (&'static str, fn(&Text), bool);
 
-const CHECKS: [Check; 7] = [
+const CHECKS: [Check; 6] = [
     (
         "the_bundled_hand_font_registers_under_its_family_name",
         the_bundled_hand_font_registers_under_its_family_name,
@@ -235,11 +253,6 @@ const CHECKS: [Check; 7] = [
     (
         "hand_measures_apart_from_normal_and_as_wide_as_it_shapes",
         hand_measures_apart_from_normal_and_as_wide_as_it_shapes,
-        false,
-    ),
-    (
-        "a_char_the_hand_face_lacks_counts_one_em",
-        a_char_the_hand_face_lacks_counts_one_em,
         false,
     ),
     (
@@ -252,7 +265,11 @@ const CHECKS: [Check; 7] = [
         an_on_step_label_keeps_the_shaped_layout,
         false,
     ),
-    ("fallback_gap", fallback_gap, true),
+    (
+        "a_line_in_a_fallback_font_paints_near_its_measured_width",
+        a_line_in_a_fallback_font_paints_near_its_measured_width,
+        true,
+    ),
     ("export_metrics", export_metrics, true),
 ];
 

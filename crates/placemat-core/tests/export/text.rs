@@ -307,3 +307,143 @@ fn glyphs_and_bands_sit_in_the_element_group_local_to_its_origin() {
     assert_eq!(inside("<rect "), 1, "the tag band: {svg}");
     assert_eq!(uses(&svg), uses(&svg_of(&placed("a\u{200b}b", 0, 0))));
 }
+
+/// The left and right edge of every missing-glyph box, in file order.
+fn hollow(svg: &str) -> Vec<(f64, f64)> {
+    svg.lines()
+        .filter(|l| l.contains(r#"fill="none""#) && l.contains(" Z\""))
+        .filter_map(|l| l.strip_prefix("<path d=\"M"))
+        .map(|l| {
+            let mut points = l.split('L').map(|p| p.split(' ').next().unwrap());
+            let mut x = || points.next().unwrap().parse::<f64>().unwrap();
+            (x(), x())
+        })
+        .collect()
+}
+
+fn exported(content: &str) -> (String, usize) {
+    let mut out = Vec::new();
+    let b = text(content, FontFamily::Hand, Align::Left);
+    let stats = export::svg(&b, &Options::default(), &mut out).unwrap();
+    let svg = String::from_utf8(out).unwrap();
+    clean(&svg);
+    parses(&svg);
+    (svg, stats.missing_glyphs)
+}
+
+#[test]
+fn a_mark_with_no_glyph_is_counted_and_a_char_that_draws_nothing_is_not() {
+    // Hebrew shin and lamed, the shin under a qamats: a box a letter and a small one for the mark.
+    let (svg, missing) = exported("\u{5E9}\u{5B8}\u{5DC}");
+    assert_eq!((hollow(&svg).len(), missing), (3, 3), "{svg}");
+    let (svg, missing) = exported("a\u{200F}b\u{200D}");
+    assert_eq!((hollow(&svg).len(), missing), (0, 0), "{svg}");
+    assert_eq!(uses(&svg).len(), 2);
+}
+
+#[test]
+fn a_mark_with_no_glyph_changes_the_picture_of_its_letter() {
+    let (plain, none) = exported("=");
+    let (struck, one) = exported("=\u{338}");
+    assert_eq!((none, one), (0, 1));
+    assert_ne!(
+        plain, struck,
+        "an unequal sign must not read as an equal sign"
+    );
+    assert_eq!(uses(&plain), uses(&struck));
+
+    // Every letter of a struck-through word shows its own mark, inside the letter's advance.
+    let (svg, missing) = exported("a\u{336}b\u{336}");
+    let boxes = hollow(&svg);
+    assert_eq!((boxes.len(), missing), (2, 2), "{svg}");
+    let a = f64::from(M.line_width("a", 20.0, FontFamily::Hand));
+    let b = f64::from(M.line_width("ab", 20.0, FontFamily::Hand));
+    assert!(boxes[0].0 > 0.0 && boxes[0].1 < a, "{boxes:?} in {a}");
+    assert!(boxes[1].0 > a && boxes[1].1 < b, "{boxes:?} in {a} to {b}");
+}
+
+#[test]
+fn marks_with_nothing_before_them_are_not_blank() {
+    for content in ["\u{338}", "\u{338}\u{20D2}\u{336}", "\u{200F}\u{338}"] {
+        let (svg, missing) = exported(content);
+        assert_eq!(hollow(&svg), [(-2.0, 2.0)], "{content:?}: {svg}");
+        assert_eq!(
+            missing,
+            content.trim_start_matches('\u{200F}').chars().count()
+        );
+    }
+    // Each line starts anew.
+    let (svg, missing) = exported("a\n\u{338}");
+    assert_eq!((hollow(&svg), missing), (vec![(-2.0, 2.0)], 1), "{svg}");
+}
+
+#[test]
+fn a_text_of_marks_alone_shows_its_box_inside_the_picture_at_any_size() {
+    let numbers = |s: &str| -> Vec<f64> {
+        let split = s.split(|c: char| !(c.is_ascii_digit() || c == '.' || c == '-'));
+        split
+            .filter(|n| !n.is_empty())
+            .map(|n| n.parse().unwrap())
+            .collect()
+    };
+    // Up to size 100, the largest a board takes.
+    for size in [200, 500, 1000] {
+        let svg = svg_of(&sized(
+            "\u{338}\u{336}",
+            FontFamily::Hand,
+            Align::Left,
+            size,
+        ));
+        let view = svg
+            .split("viewBox=\"")
+            .nth(1)
+            .unwrap()
+            .split('"')
+            .next()
+            .unwrap();
+        let [x, y, w, h] = numbers(view)[..] else {
+            panic!("{view}");
+        };
+        let path = svg
+            .lines()
+            .find_map(|l| l.strip_prefix("<path d=\"M"))
+            .unwrap();
+        let p = numbers(path.split(" Z").next().unwrap());
+        let (left, top, right, bottom) = (p[0], p[1], p[2], p[5]);
+        assert!(
+            x < left && right < x + w && y < top && bottom < y + h,
+            "size {size}: {p:?} in {view}"
+        );
+        assert_eq!(
+            right - left,
+            0.02 * f64::from(size),
+            "size {size}: a fifth of an em"
+        );
+    }
+}
+
+#[test]
+fn a_long_run_of_marks_shares_one_box_and_counts_each() {
+    for (before, joiner) in [("a", ""), ("a", "\u{200D}"), ("", "")] {
+        let run = format!("{before}{}", format!("\u{338}{joiner}").repeat(120));
+        let (svg, missing) = exported(&run);
+        assert_eq!((hollow(&svg).len(), missing), (1, 120), "{joiner:?}");
+    }
+}
+
+#[test]
+fn missing_glyph_boxes_keep_to_their_own_advance() {
+    let content = "\u{5E9}\u{5DC}\u{5D5}\u{5DD}漢字";
+    let (svg, missing) = exported(content);
+    let boxes = hollow(&svg);
+    assert_eq!((boxes.len(), missing), (6, 6), "{svg}");
+    let mut left = 0.0;
+    for (c, (x0, x1)) in content.chars().zip(boxes) {
+        let right = left + f64::from(M.line_width(&c.to_string(), 20.0, FontFamily::Hand));
+        assert!(
+            left < x0 && x0 < x1 && x1 < right,
+            "{c:?}: the box {x0} to {x1} in {left} to {right}"
+        );
+        left = right;
+    }
+}

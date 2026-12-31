@@ -1,5 +1,5 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="-151.37 -28 1403.39 94" width="1403.39" height="94">
-<rect x="-151.37" y="-28" width="1403.39" height="94" fill="#ffffff"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-151.37 -28 1383.39 94" width="1383.39" height="94">
+<rect x="-151.37" y="-28" width="1383.39" height="94" fill="#ffffff"/>
 <defs>
 <path id="h113" d="M267 -472 Q248 -478 235.5 -499 Q223 -520 223 -548 L223 -570 Q224 -591 233.5 -642.5 Q243 -694 242 -732 Q268 -758 283 -758 Q290 -758 308.5 -748 Q327 -738 331 -725 Q333 -713 324 -681 Q324 -662 311.5 -612.5 Q299 -563 299 -504 Q285 -474 267 -472 Z M121 -509 Q105 -509 88 -531 Q71 -553 71 -573 Q69 -634 71 -694 Q81 -726 106 -726 Q125 -726 136 -706.5 Q147 -687 147 -662 Q147 -574 154 -551 Q154 -509 121 -509 Z"/>
 <path id="h122" d="M283 -61 Q276 -61 253 -68 L234 -87 Q230 -91 227 -100 L227 -114 Q227 -148 230 -175 Q233 -202 232 -238 Q223 -245 210 -245 Q200 -245 190 -245 Q180 -245 177.5 -245.5 Q175 -246 169.5 -245 Q164 -244 160 -243 Q156 -242 145 -239 L63 -239 Q32 -258 30 -304 Q30 -316 37 -322.5 Q44 -329 52.5 -331 Q61 -333 79 -336.5 Q97 -340 109 -343 Q153 -340 165.5 -340.5 Q178 -341 219 -352 Q225 -352 228.5 -398.5 Q232 -445 232 -480 L235 -518 L241 -525 L298 -525 Q300 -525 308.5 -510.5 Q317 -496 317 -493 L314 -390 Q314 -387 318.5 -372.5 Q323 -358 325 -356 Q356 -355 388 -354.5 Q420 -354 428.5 -354 Q437 -354 450.5 -352.5 Q464 -351 471 -348.5 Q478 -346 494 -340 Q497 -334 503.5 -326.5 Q510 -319 512.5 -315 Q515 -311 518 -303 Q521 -295 518 -289 Q502 -257 473 -257 Q435 -257 407.5 -259.5 Q380 -262 374 -262 Q360 -262 323 -254 Q316 -213 335 -94 Q335 -86 313 -73.5 Q291 -61 283 -61 Z"/>
@@ -44,10 +44,10 @@
 <rect x="462.8" y="25" width="97.92" height="25" fill="#f7f7f9"/>
 <rect x="560.72" y="25" width="98.54" height="25" fill="#f7f7f9"/>
 <rect x="659.26" y="25" width="99.24" height="25" fill="#f7f7f9"/>
-<rect x="778.5" y="25" width="103.02" height="25" fill="#f7f7f9"/>
-<rect x="881.52" y="25" width="100.48" height="25" fill="#f7f7f9"/>
-<rect x="982" y="25" width="101.6" height="25" fill="#f7f7f9"/>
-<rect x="1083.6" y="25" width="101.4" height="25" fill="#f7f7f9"/>
+<rect x="758.5" y="25" width="103.02" height="25" fill="#f7f7f9"/>
+<rect x="861.52" y="25" width="100.48" height="25" fill="#f7f7f9"/>
+<rect x="962" y="25" width="101.6" height="25" fill="#f7f7f9"/>
+<rect x="1063.6" y="25" width="101.4" height="25" fill="#f7f7f9"/>
 <use href="#h189" fill="#1e1e1e" fill-rule="nonzero" transform="translate(0 42.62) scale(0.02)"/>
 <use href="#h139" fill="#52525e" fill-rule="nonzero" transform="translate(10.52 42.62) scale(0.02)"/>
 <use href="#h164" fill="#52525e" fill-rule="nonzero" transform="translate(21.52 42.62) scale(0.02)"/>
@@ -109,42 +109,41 @@
 <use href="#h135" fill="#52525e" fill-rule="nonzero" transform="translate(722.42 42.62) scale(0.02)"/>
 <use href="#h132" fill="#52525e" fill-rule="nonzero" transform="translate(735.14 42.62) scale(0.02)"/>
 <use href="#h141" fill="#52525e" fill-rule="nonzero" transform="translate(747.5 42.62) scale(0.02)"/>
-<path d="M760.5 26.62 L776.5 26.62 L776.5 42.62 L760.5 42.62 Z" fill="none" stroke="#1e1e1e" stroke-width="1"/>
-<use href="#h139" fill="#52525e" fill-rule="nonzero" transform="translate(778.5 42.62) scale(0.02)"/>
-<use href="#h164" fill="#52525e" fill-rule="nonzero" transform="translate(789.5 42.62) scale(0.02)"/>
-<use href="#h122" fill="#52525e" fill-rule="nonzero" transform="translate(804.1 42.62) scale(0.02)"/>
-<use href="#h129" fill="#52525e" fill-rule="nonzero" transform="translate(815.1 42.62) scale(0.02)"/>
-<use href="#h127" fill="#52525e" fill-rule="nonzero" transform="translate(829.1 42.62) scale(0.02)"/>
-<use href="#h129" fill="#52525e" fill-rule="nonzero" transform="translate(842.38 42.62) scale(0.02)"/>
-<use href="#h148" fill="#52525e" fill-rule="nonzero" transform="translate(856.38 42.62) scale(0.02)"/>
-<use href="#h141" fill="#52525e" fill-rule="nonzero" transform="translate(870.52 42.62) scale(0.02)"/>
-<use href="#h139" fill="#52525e" fill-rule="nonzero" transform="translate(881.52 42.62) scale(0.02)"/>
-<use href="#h164" fill="#52525e" fill-rule="nonzero" transform="translate(892.52 42.62) scale(0.02)"/>
-<use href="#h122" fill="#52525e" fill-rule="nonzero" transform="translate(907.12 42.62) scale(0.02)"/>
-<use href="#h129" fill="#52525e" fill-rule="nonzero" transform="translate(918.12 42.62) scale(0.02)"/>
-<use href="#h127" fill="#52525e" fill-rule="nonzero" transform="translate(932.12 42.62) scale(0.02)"/>
-<use href="#h133" fill="#52525e" fill-rule="nonzero" transform="translate(945.4 42.62) scale(0.02)"/>
-<use href="#h133" fill="#52525e" fill-rule="nonzero" transform="translate(958.2 42.62) scale(0.02)"/>
-<use href="#h141" fill="#52525e" fill-rule="nonzero" transform="translate(971 42.62) scale(0.02)"/>
-<use href="#h139" fill="#52525e" fill-rule="nonzero" transform="translate(982 42.62) scale(0.02)"/>
-<use href="#h164" fill="#52525e" fill-rule="nonzero" transform="translate(993 42.62) scale(0.02)"/>
-<use href="#h122" fill="#52525e" fill-rule="nonzero" transform="translate(1007.6 42.62) scale(0.02)"/>
-<use href="#h129" fill="#52525e" fill-rule="nonzero" transform="translate(1018.6 42.62) scale(0.02)"/>
-<use href="#h127" fill="#52525e" fill-rule="nonzero" transform="translate(1032.6 42.62) scale(0.02)"/>
-<use href="#h129" fill="#52525e" fill-rule="nonzero" transform="translate(1045.88 42.62) scale(0.02)"/>
-<use href="#h135" fill="#52525e" fill-rule="nonzero" transform="translate(1059.88 42.62) scale(0.02)"/>
-<use href="#h141" fill="#52525e" fill-rule="nonzero" transform="translate(1072.6 42.62) scale(0.02)"/>
-<use href="#h139" fill="#52525e" fill-rule="nonzero" transform="translate(1083.6 42.62) scale(0.02)"/>
-<use href="#h164" fill="#52525e" fill-rule="nonzero" transform="translate(1094.6 42.62) scale(0.02)"/>
-<use href="#h122" fill="#52525e" fill-rule="nonzero" transform="translate(1109.2 42.62) scale(0.02)"/>
-<use href="#h149" fill="#52525e" fill-rule="nonzero" transform="translate(1120.2 42.62) scale(0.02)"/>
-<use href="#h148" fill="#52525e" fill-rule="nonzero" transform="translate(1133.42 42.62) scale(0.02)"/>
-<use href="#h149" fill="#52525e" fill-rule="nonzero" transform="translate(1147.56 42.62) scale(0.02)"/>
-<use href="#h149" fill="#52525e" fill-rule="nonzero" transform="translate(1160.78 42.62) scale(0.02)"/>
-<use href="#h141" fill="#52525e" fill-rule="nonzero" transform="translate(1174 42.62) scale(0.02)"/>
-<use href="#h271" fill="#1e1e1e" fill-rule="nonzero" transform="translate(1185 42.62) scale(0.02)"/>
+<use href="#h139" fill="#52525e" fill-rule="nonzero" transform="translate(758.5 42.62) scale(0.02)"/>
+<use href="#h164" fill="#52525e" fill-rule="nonzero" transform="translate(769.5 42.62) scale(0.02)"/>
+<use href="#h122" fill="#52525e" fill-rule="nonzero" transform="translate(784.1 42.62) scale(0.02)"/>
+<use href="#h129" fill="#52525e" fill-rule="nonzero" transform="translate(795.1 42.62) scale(0.02)"/>
+<use href="#h127" fill="#52525e" fill-rule="nonzero" transform="translate(809.1 42.62) scale(0.02)"/>
+<use href="#h129" fill="#52525e" fill-rule="nonzero" transform="translate(822.38 42.62) scale(0.02)"/>
+<use href="#h148" fill="#52525e" fill-rule="nonzero" transform="translate(836.38 42.62) scale(0.02)"/>
+<use href="#h141" fill="#52525e" fill-rule="nonzero" transform="translate(850.52 42.62) scale(0.02)"/>
+<use href="#h139" fill="#52525e" fill-rule="nonzero" transform="translate(861.52 42.62) scale(0.02)"/>
+<use href="#h164" fill="#52525e" fill-rule="nonzero" transform="translate(872.52 42.62) scale(0.02)"/>
+<use href="#h122" fill="#52525e" fill-rule="nonzero" transform="translate(887.12 42.62) scale(0.02)"/>
+<use href="#h129" fill="#52525e" fill-rule="nonzero" transform="translate(898.12 42.62) scale(0.02)"/>
+<use href="#h127" fill="#52525e" fill-rule="nonzero" transform="translate(912.12 42.62) scale(0.02)"/>
+<use href="#h133" fill="#52525e" fill-rule="nonzero" transform="translate(925.4 42.62) scale(0.02)"/>
+<use href="#h133" fill="#52525e" fill-rule="nonzero" transform="translate(938.2 42.62) scale(0.02)"/>
+<use href="#h141" fill="#52525e" fill-rule="nonzero" transform="translate(951 42.62) scale(0.02)"/>
+<use href="#h139" fill="#52525e" fill-rule="nonzero" transform="translate(962 42.62) scale(0.02)"/>
+<use href="#h164" fill="#52525e" fill-rule="nonzero" transform="translate(973 42.62) scale(0.02)"/>
+<use href="#h122" fill="#52525e" fill-rule="nonzero" transform="translate(987.6 42.62) scale(0.02)"/>
+<use href="#h129" fill="#52525e" fill-rule="nonzero" transform="translate(998.6 42.62) scale(0.02)"/>
+<use href="#h127" fill="#52525e" fill-rule="nonzero" transform="translate(1012.6 42.62) scale(0.02)"/>
+<use href="#h129" fill="#52525e" fill-rule="nonzero" transform="translate(1025.88 42.62) scale(0.02)"/>
+<use href="#h135" fill="#52525e" fill-rule="nonzero" transform="translate(1039.88 42.62) scale(0.02)"/>
+<use href="#h141" fill="#52525e" fill-rule="nonzero" transform="translate(1052.6 42.62) scale(0.02)"/>
+<use href="#h139" fill="#52525e" fill-rule="nonzero" transform="translate(1063.6 42.62) scale(0.02)"/>
+<use href="#h164" fill="#52525e" fill-rule="nonzero" transform="translate(1074.6 42.62) scale(0.02)"/>
+<use href="#h122" fill="#52525e" fill-rule="nonzero" transform="translate(1089.2 42.62) scale(0.02)"/>
+<use href="#h149" fill="#52525e" fill-rule="nonzero" transform="translate(1100.2 42.62) scale(0.02)"/>
+<use href="#h148" fill="#52525e" fill-rule="nonzero" transform="translate(1113.42 42.62) scale(0.02)"/>
+<use href="#h149" fill="#52525e" fill-rule="nonzero" transform="translate(1127.56 42.62) scale(0.02)"/>
+<use href="#h149" fill="#52525e" fill-rule="nonzero" transform="translate(1140.78 42.62) scale(0.02)"/>
+<use href="#h141" fill="#52525e" fill-rule="nonzero" transform="translate(1154 42.62) scale(0.02)"/>
+<use href="#h271" fill="#1e1e1e" fill-rule="nonzero" transform="translate(1165 42.62) scale(0.02)"/>
+<path d="M1178.02 26.62 L1194.02 26.62 L1194.02 42.62 L1178.02 42.62 Z" fill="none" stroke="#1e1e1e" stroke-width="1"/>
 <path d="M1198.02 26.62 L1214.02 26.62 L1214.02 42.62 L1198.02 42.62 Z" fill="none" stroke="#1e1e1e" stroke-width="1"/>
-<path d="M1218.02 26.62 L1234.02 26.62 L1234.02 42.62 L1218.02 42.62 Z" fill="none" stroke="#1e1e1e" stroke-width="1"/>
 </g>
 <g transform="translate(0 0)">
 <path d="M0 0 C0.26 -0.02 0.5 0.03 1 0 M0 0 C0.36 -0.01 0.72 0.01 1 0 M1 0 C1.02 0.32 0.98 0.55 1 1 M1 0 C1.02 0.3 0.99 0.6 1 1 M1 1 C0.67 1.01 0.36 1.02 0 1 M1 1 C0.66 1 0.3 0.99 0 1 M0 1 C-0.01 0.72 0.03 0.46 0 0 M0 1 C0 0.69 0 0.36 0 0" fill="none" stroke="#1e1e1e" stroke-width="2" stroke-linecap="round" stroke-linejoin="bevel"/>

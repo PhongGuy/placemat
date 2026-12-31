@@ -117,25 +117,16 @@
 <use href="#h141" fill="#52525e" fill-rule="nonzero" transform="translate(1001.08 65.12) scale(0.02)"/>
 </g>
 <g transform="translate(0 400)">
-<path d="M2 3.78 L18 3.78 L18 19.78 L2 19.78 Z" fill="none" stroke="#e03131" stroke-width="1"/>
-<path d="M22 3.78 L38 3.78 L38 19.78 L22 19.78 Z" fill="none" stroke="#e03131" stroke-width="1"/>
-<path d="M42 3.78 L58 3.78 L58 19.78 L42 19.78 Z" fill="none" stroke="#e03131" stroke-width="1"/>
-<path d="M62 3.78 L78 3.78 L78 19.78 L62 19.78 Z" fill="none" stroke="#e03131" stroke-width="1"/>
-<path d="M82 3.78 L98 3.78 L98 19.78 L82 19.78 Z" fill="none" stroke="#e03131" stroke-width="1"/>
-<path d="M102 3.78 L118 3.78 L118 19.78 L102 19.78 Z" fill="none" stroke="#e03131" stroke-width="1"/>
-<path d="M127.63 3.78 L143.63 3.78 L143.63 19.78 L127.63 19.78 Z" fill="none" stroke="#e03131" stroke-width="1"/>
-<path d="M147.63 3.78 L163.63 3.78 L163.63 19.78 L147.63 19.78 Z" fill="none" stroke="#e03131" stroke-width="1"/>
-<path d="M167.63 3.78 L183.63 3.78 L183.63 19.78 L167.63 19.78 Z" fill="none" stroke="#e03131" stroke-width="1"/>
-<path d="M187.63 3.78 L203.63 3.78 L203.63 19.78 L187.63 19.78 Z" fill="none" stroke="#e03131" stroke-width="1"/>
-<path d="M207.63 3.78 L223.63 3.78 L223.63 19.78 L207.63 19.78 Z" fill="none" stroke="#e03131" stroke-width="1"/>
-<path d="M227.63 3.78 L243.63 3.78 L243.63 19.78 L227.63 19.78 Z" fill="none" stroke="#e03131" stroke-width="1"/>
-<path d="M247.63 3.78 L263.63 3.78 L263.63 19.78 L247.63 19.78 Z" fill="none" stroke="#e03131" stroke-width="1"/>
+<path d="M0.86 3.78 L7.74 3.78 L7.74 19.78 L0.86 19.78 Z" fill="none" stroke="#e03131" stroke-width="1"/>
+<path d="M9.46 3.78 L16.34 3.78 L16.34 19.78 L9.46 19.78 Z" fill="none" stroke="#e03131" stroke-width="1"/>
+<path d="M18.06 3.78 L24.94 3.78 L24.94 19.78 L18.06 19.78 Z" fill="none" stroke="#e03131" stroke-width="1"/>
+<path d="M26.66 3.78 L33.54 3.78 L33.54 19.78 L26.66 19.78 Z" fill="none" stroke="#e03131" stroke-width="1"/>
+<path d="M35.26 3.78 L42.14 3.78 L42.14 19.78 L35.26 19.78 Z" fill="none" stroke="#e03131" stroke-width="1"/>
+<path d="M50.63 3.78 L66.63 3.78 L66.63 19.78 L50.63 19.78 Z" fill="none" stroke="#e03131" stroke-width="1"/>
 </g>
 <g transform="translate(0 600)">
 <path d="M2 3.78 L18 3.78 L18 19.78 L2 19.78 Z" fill="none" stroke="#e03131" stroke-width="1"/>
 <path d="M22 3.78 L38 3.78 L38 19.78 L22 19.78 Z" fill="none" stroke="#e03131" stroke-width="1"/>
 <path d="M42 3.78 L58 3.78 L58 19.78 L42 19.78 Z" fill="none" stroke="#e03131" stroke-width="1"/>
-<path d="M62 3.78 L78 3.78 L78 19.78 L62 19.78 Z" fill="none" stroke="#e03131" stroke-width="1"/>
-<path d="M82 3.78 L98 3.78 L98 19.78 L82 19.78 Z" fill="none" stroke="#e03131" stroke-width="1"/>
 </g>
 </svg>

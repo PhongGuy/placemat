@@ -417,3 +417,20 @@ async fn the_wave_follows_its_word_on_a_right_to_left_line() {
         "no wave under the Arabic: {left} left, {right} right"
     );
 }
+
+/// The ink may sit off the shape's middle by the side bearings of the first and last glyph.
+const CENTRE_TOL: f64 = 6.0;
+
+/// Painted far narrower than an em per letter, or as missing-glyph boxes where no font has
+/// Arabic, the line's middle is the box's either way.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_right_to_left_label_sits_on_its_boxs_centre() {
+    let (tree, shot) = shot_of("hidden/lookalike-rtl.board", "dark").await;
+    let boxed = rect(node(&tree, "shape-lkRtl001"));
+    let line = line_ink(&shot, boxed, 8.0);
+    let (ink, middle) = (centre(line).0, centre(boxed).0);
+    assert!(
+        (ink - middle).abs() <= CENTRE_TOL,
+        "the ink is centred on {ink}, the box on {middle}"
+    );
+}

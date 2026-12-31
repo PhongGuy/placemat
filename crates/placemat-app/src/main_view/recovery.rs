@@ -254,7 +254,7 @@ impl MainView {
         let found = offer.found;
         let (name, file) = (copy_name(&found), found.file().to_owned());
         let ticket = self.tickets.issue_open();
-        let measure = measure(cx);
+        let measure = measure();
         cx.spawn_in(window, async move |this, cx| {
             let opened = cx
                 .background_executor()
@@ -311,7 +311,7 @@ impl MainView {
     ) {
         let Restoring { opened, file } = restoring;
         // Until the board is shown, the copy is the only place that holds the work.
-        self.show(opened, measure(cx), window, cx);
+        self.show(opened, measure(), window, cx);
         self.offer_gone(&file);
         let found = self
             .copies

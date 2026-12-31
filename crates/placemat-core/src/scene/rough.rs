@@ -352,6 +352,7 @@ fn text(t: &Text, measure: &dyn TextMeasure) -> Built {
                 world_size,
                 t.font.family,
                 (0.0, 0.0),
+                w,
                 t.font.align,
             )),
             ..Geometry::default()
@@ -388,7 +389,14 @@ fn centred(
         p.round(centre.0 - f64::from(w) / 2.0),
         p.round(centre.1 - f64::from(h) / 2.0),
     );
-    let label = Label::new(lines, world_size, LABEL_FONT.family, at, LABEL_FONT.align);
+    let label = Label::new(
+        lines,
+        world_size,
+        LABEL_FONT.family,
+        at,
+        w,
+        LABEL_FONT.align,
+    );
     Some((label, (w, h)))
 }
 

@@ -3,8 +3,8 @@
 
 use gpui_kit::SharedString;
 use placemat_core::board::{
-    Board, Element, ElementId, FontFamily, Kind, LABEL_FONT, Limit, Stroke, TEXT_LINE_CHARS_MAX,
-    TEXT_LINES_MAX,
+    Align, Board, Element, ElementId, FontFamily, Kind, LABEL_FONT, Limit, Stroke,
+    TEXT_LINE_CHARS_MAX, TEXT_LINES_MAX,
 };
 use placemat_core::edit::{Document, Edit, EditError, TextTarget};
 use placemat_core::scene::{Camera, LABEL_MIN_PX, Scene, TextMeasure, label_px};
@@ -47,17 +47,26 @@ pub struct Placement {
     pub family: FontFamily,
     /// The font size, in world units.
     pub world_size: f32,
+    /// How each line sits within the block's width.
+    pub align: Align,
 }
 
 impl Placement {
-    /// Text in `family` at `world_size`, with its `anchor` point on `at`.
+    /// Left-aligned text in `family` at `world_size`, with its `anchor` point on `at`.
     pub fn new(at: (f64, f64), anchor: Anchor, family: FontFamily, world_size: f32) -> Self {
         Self {
             at,
             anchor,
             family,
             world_size,
+            align: Align::Left,
         }
+    }
+
+    /// The same placement with its lines aligned by `align`.
+    #[must_use]
+    pub fn aligned(self, align: Align) -> Self {
+        Self { align, ..self }
     }
 }
 
@@ -77,6 +86,35 @@ pub struct OverlayRect {
     pub font_px: f32,
     /// The distance between baselines.
     pub line_height: f32,
+}
+
+impl OverlayRect {
+    /// This box, laid out for `p` under `camera`, for text whose widest line paints `painted` px
+    /// wide: it opens where the canvas aligns that line within the block, and grows to hold it.
+    /// It never shrinks.
+    #[must_use]
+    pub fn painted(self, painted: f32, p: Placement, camera: Camera, scale: f64) -> OverlayRect {
+        let slack = overlay_slack(scale);
+        let measured = self.width - slack;
+        // The block goes on scaling with the zoom where the type size is clamped, so on screen it
+        // is not always as wide as the text measured at the overlay's size.
+        let block = (f64::from(measured) * f64::from(p.world_size) * camera.zoom
+            / f64::from(self.font_px)) as f32;
+        let corner = match p.anchor {
+            Anchor::TopLeft => self.left,
+            Anchor::Centre => self.left - (block - measured) / 2.0,
+        };
+        let shift = match p.align {
+            Align::Center => (block - painted) / 2.0,
+            Align::Right => block - painted,
+            Align::Left | _ => 0.0,
+        };
+        OverlayRect {
+            left: corner + shift,
+            width: self.width.max(painted + slack),
+            ..self
+        }
+    }
 }
 
 /// The overlay for `text` placed by `p` under `camera` on a display of `scale` device pixels
@@ -156,7 +194,8 @@ pub fn session_start(board: &Board, target: &TextTarget, m: &dyn TextMeasure) ->
             let world_size = f32::from(t.font.size) / 10.0;
             return Some(Start {
                 text: t.content.clone(),
-                placement: Placement::new(at, Anchor::TopLeft, t.font.family, world_size),
+                placement: Placement::new(at, Anchor::TopLeft, t.font.family, world_size)
+                    .aligned(t.font.align),
                 hidden: on_board.then(|| Hidden::Element(element.id.clone())),
                 name: "Edit text",
                 stroke: element.stroke,
@@ -176,7 +215,8 @@ pub fn session_start(board: &Board, target: &TextTarget, m: &dyn TextMeasure) ->
             Anchor::Centre,
             LABEL_FONT.family,
             world_size,
-        ),
+        )
+        .aligned(LABEL_FONT.align),
         hidden: on_board.then(|| Hidden::Label(element.id.clone())),
         name,
         stroke: element.stroke,

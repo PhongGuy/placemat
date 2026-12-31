@@ -840,7 +840,7 @@ fn plan<'a>(
     cuts.begin(key, clip_of(view));
     previews.prices.begin(key);
     previews.cuts.begin(key, clip_of(view));
-    // One cull for both cases: a zero offset culls exactly as `visible` does.
+    // One cull for both cases: a zero offset shifts nothing.
     let offset = drag.map_or((0.0, 0.0), |(offset, _)| offset);
     let moved =
         move |id: &placemat_core::board::ElementId| drag.is_some_and(|(_, s)| s.contains(id));
@@ -2286,7 +2286,7 @@ fn cubic_at(p: [(f32, f32); 4], t: f64) -> (f32, f32) {
 }
 
 /// Shapes each label line in the label's face at its raster size and lays it out at its exact
-/// screen size, aligned within the widest line; a label too small to read adds nothing.
+/// screen size, aligned within the label's laid-out width; a label too small to read adds nothing.
 #[expect(
     clippy::too_many_arguments,
     reason = "one call site threading the frame's state"
@@ -2336,7 +2336,10 @@ fn label_lines(
         })
         .collect();
     let top_left = point(px(corner.0 + x), px(corner.1 + y));
-    let placed = place(laid, top_left, px(line_height), align);
+    // A fallback font may paint a line wider or narrower than the scene measured it, so the lines
+    // align within the block as laid out, which is what sits on the shape's centre.
+    let within = px((f64::from(label.width()) * camera.zoom) as f32);
+    let placed = place(laid, within, top_left, px(line_height), align);
     let mark = UnderlineStyle {
         thickness: px(mark_thickness(size_px)),
         color: Some(view.tags.fg),
@@ -2417,21 +2420,18 @@ fn mark_thickness(size_px: f32) -> f32 {
 }
 
 /// Stacks `laid` lines `line_height` apart from `top_left`, each starting where `align` puts
-/// it within the widest line, with no marks yet.
+/// it in a block `within` wide, with no marks yet.
 fn place(
     laid: Vec<(LineLayout, Vec<DecorationRun>)>,
+    within: Pixels,
     top_left: Point<Pixels>,
     line_height: Pixels,
     align: TextAlign,
 ) -> Vec<TextLine> {
-    let width = laid
-        .iter()
-        .map(|(layout, _)| layout.width)
-        .fold(px(0.), Pixels::max);
     laid.into_iter()
         .enumerate()
         .map(|(i, (layout, decorations))| {
-            let x = aligned_x(top_left.x, align, width, layout.width);
+            let x = aligned_x(top_left.x, align, within, layout.width);
             TextLine {
                 origin: point(x, top_left.y + line_height * i as f32),
                 layout,
@@ -3694,6 +3694,91 @@ mod tests {
             assert_eq!(ink(SetKind::Sketch, &stroke, filled, a), shown(fill_colour));
             assert_eq!(ink(SetKind::Fill, &stroke, Fill::None, a), None);
             assert_eq!(ink(SetKind::Sketch, &stroke, Fill::None, a), None);
+        }
+    }
+
+    /// More covered text than the glyph pool holds, with more of it on top just past either side
+    /// of the window: the outer texts are culled at their boxes, so they take none of the pool.
+    #[test]
+    fn covered_labels_past_the_window_change_no_grant() {
+        use placemat_core::board::{ElementId, Kind, Point as At, Seed, Text, ZKey};
+
+        // Display text the hand face covers: letters, a tag and, past the cap, a cut mark.
+        let line = format!(
+            "\u{202E}{}",
+            "\u{C6}r\u{F8}\u{41F}\u{440}\u{438}x".repeat(40)
+        );
+        let lines = [line.as_str(); 16].join("\n");
+        let text = |name: String, x: i32| {
+            let z = ZKey::new(&format!("{name}V")).unwrap();
+            let kind = Kind::Text(Text::new(At::new(x, 0), lines.clone()));
+            BoardItem::new(
+                ElementId::new(&name).unwrap(),
+                Seed::new(1).unwrap(),
+                z,
+                kind,
+            )
+        };
+        let inner = replay::with(Board::new(), (10..30).map(|i| text(format!("a{i}"), 0)));
+        let alone = Scene::build(&inner, &MEASURE);
+        let width = alone.bounds().unwrap().x1;
+        let mut view = fitted(&alone);
+        view.camera = Camera::new((0.0, 0.0), 1.0);
+        let (left, right) = (-width.ceil() as i32 - 1, VIEWPORT.0.ceil() as i32 + 1);
+        let outer = [text("b1".into(), left), text("b2".into(), right)];
+        let board = replay::with(inner.clone(), outer);
+        let scene = Scene::build(&board, &MEASURE);
+
+        let grants = |scene: &Scene, board: &Board| -> Vec<(String, Grant)> {
+            let mut prices = PriceCache::default();
+            plan(scene, board, view, None, &BTreeSet::new(), &mut prices)
+                .iter()
+                .map(|p| (p.v.id.to_string(), p.grant))
+                .collect()
+        };
+        let want = grants(&alone, &inner);
+        let labels = want.iter().filter(|(_, g)| g.label).count();
+        assert!(0 < labels && labels < want.len(), "{labels} labels granted");
+        assert_eq!(grants(&scene, &board), want);
+    }
+
+    /// More uncovered text than the glyph pool holds, on top and just further past the window
+    /// than any label's overhang, leaves the pool to the label in view.
+    #[test]
+    fn a_label_in_view_keeps_its_glyphs_from_uncovered_text_past_the_window() {
+        use placemat_core::board::{ElementId, Kind, Point as At, Seed, Text, ZKey};
+
+        let text = |name: &str, x: i32, content: String| {
+            let z = ZKey::new(&format!("{name}V")).unwrap();
+            let kind = Kind::Text(Text::new(At::new(x, 0), content));
+            let id = ElementId::new(name).unwrap();
+            BoardItem::new(id, Seed::new(1).unwrap(), z, kind)
+        };
+        for (script, c) in [
+            ("Hebrew", "\u{5E9}"),
+            ("CJK", "\u{6F22}"),
+            ("marks", "\u{5B8}"),
+        ] {
+            let line = c.repeat(256);
+            let lines = [line.as_str(); 16].join("\n");
+            let wide = replay::with(Board::new(), [text("w", 0, lines.clone())]);
+            let width = Scene::build(&wide, &MEASURE).bounds().unwrap().x1;
+            // 2 em of a text at size 20 is 40 units, and one more is out of reach.
+            let left = -width.ceil() as i32 - 41;
+            let right = VIEWPORT.0.ceil() as i32 + 41;
+            for x in [left, right] {
+                let outer = (10..27).map(|i| text(&format!("b{i}"), x, lines.clone()));
+                let hello = text("a1", 100, "Hello".to_owned());
+                let board = replay::with(Board::new(), std::iter::once(hello).chain(outer));
+                let scene = Scene::build(&board, &MEASURE);
+                let mut view = fitted(&scene);
+                view.camera = Camera::new((0.0, 0.0), 1.0);
+                let mut prices = PriceCache::default();
+                let planned = plan(&scene, &board, view, None, &BTreeSet::new(), &mut prices);
+                let hello = planned.iter().find(|p| p.v.id.as_str() == "a1").unwrap();
+                assert!(hello.grant.label, "{script} at {x}: Hello lost its label");
+                assert_eq!(planned.len(), 1, "{script} at {x}: only Hello is kept");
+            }
         }
     }
 
@@ -6008,21 +6093,56 @@ mod tests {
     #[test]
     fn placing_shifts_each_aligned_line_to_where_it_starts() {
         let top_left = point(px(5.), px(7.));
-        let right = place(short_then_long(), top_left, px(12.), TextAlign::Right);
+        let within = px(50.);
+        let right = place(
+            short_then_long(),
+            within,
+            top_left,
+            px(12.),
+            TextAlign::Right,
+        );
         assert_eq!(origins(&right), [(45., 7.), (5., 19.)]);
-        let centred = place(short_then_long(), top_left, px(12.), TextAlign::Center);
+        let centred = place(
+            short_then_long(),
+            within,
+            top_left,
+            px(12.),
+            TextAlign::Center,
+        );
         assert_eq!(origins(&centred), [(25., 7.), (5., 19.)]);
     }
 
     #[test]
-    fn placing_leaves_left_aligned_and_single_lines_at_the_corner() {
+    fn placing_leaves_left_aligned_and_full_width_lines_at_the_corner() {
         let top_left = point(px(5.), px(7.));
-        let left = place(short_then_long(), top_left, px(12.), TextAlign::Left);
+        let within = px(50.);
+        let left = place(
+            short_then_long(),
+            within,
+            top_left,
+            px(12.),
+            TextAlign::Left,
+        );
         assert_eq!(origins(&left), [(5., 7.), (5., 19.)]);
         for align in [TextAlign::Left, TextAlign::Center, TextAlign::Right] {
-            let one = place(short_then_long().split_off(1), top_left, px(12.), align);
+            let full = short_then_long().split_off(1);
+            let one = place(full, within, top_left, px(12.), align);
             assert_eq!(origins(&one), [(5., 7.)]);
         }
+    }
+
+    #[test]
+    fn placing_aligns_within_the_laid_out_width_not_the_painted_one() {
+        let top_left = point(px(5.), px(7.));
+        let at = |within: f32, align| {
+            let lines = place(short_then_long(), px(within), top_left, px(12.), align);
+            origins(&lines).iter().map(|o| o.0).collect::<Vec<_>>()
+        };
+        // Painted 50 wide in a block laid out 90 wide, then in one laid out 30 wide.
+        assert_eq!(at(90., TextAlign::Center), [45., 25.]);
+        assert_eq!(at(90., TextAlign::Right), [85., 45.]);
+        assert_eq!(at(90., TextAlign::Left), [5., 5.]);
+        assert_eq!(at(30., TextAlign::Center), [15., -5.]);
     }
 
     /// A line of glyphs 10 px apart from x = 0, grouped into runs, each glyph with the source

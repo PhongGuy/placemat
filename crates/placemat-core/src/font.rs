@@ -18,21 +18,39 @@ pub const HAND_TTF: &[u8] = include_bytes!("../../../assets/fonts/hand/PlacematH
 /// Inter Regular, the face Normal and Code text measure and paint in.
 pub const INTER_REGULAR: &[u8] = include_bytes!("../../../assets/fonts/inter/Inter-Regular.ttf");
 
-/// The em fraction a char with a width of its own counts for when the face has no glyph for it:
-/// the width of the CJK fallback faces that paint it. Shared by every family.
+/// The em fraction a char of a script with no width of its own in [`missing_advance_em`] counts
+/// for when the face has no glyph for it: the width of the CJK fallback faces that paint it.
 pub const MISSING_ADVANCE_EM: f32 = 1.0;
 
 /// The em fraction `c` counts for when the face has no glyph for it: 0 for a char that draws
-/// nothing and for a mark set over the char before it, else [`MISSING_ADVANCE_EM`].
+/// nothing and for a mark set over the char before it, else about what a fallback font paints a
+/// char of its Unicode block, else [`MISSING_ADVANCE_EM`]. Shared by every family.
 pub fn missing_advance_em(c: char) -> f32 {
     let mark = matches!(
         get_general_category(c),
         GeneralCategory::NonspacingMark | GeneralCategory::EnclosingMark
     );
     if mark || draws_nothing(c) {
-        0.0
-    } else {
-        MISSING_ADVANCE_EM
+        return 0.0;
+    }
+    // Mean widths over sample lines, by whole blocks so a script's own digits and punctuation go
+    // with it. Scripts that paint near 1 em, or vary too much, stay out.
+    match c {
+        // Arabic and its supplement.
+        '\u{0600}'..='\u{06FF}' | '\u{0750}'..='\u{077F}' => 0.43,
+        // Devanagari, Bengali, Gurmukhi, Gujarati.
+        '\u{0900}'..='\u{0AFF}' => 0.50,
+        // Hebrew; Thai and Lao.
+        '\u{0590}'..='\u{05FF}' | '\u{0E00}'..='\u{0EFF}' => 0.53,
+        // Telugu, Kannada.
+        '\u{0C00}'..='\u{0CFF}' => 0.57,
+        // Myanmar; Khmer.
+        '\u{1000}'..='\u{109F}' | '\u{1780}'..='\u{17FF}' => 0.64,
+        // Armenian; Georgian.
+        '\u{0530}'..='\u{058F}' | '\u{10A0}'..='\u{10FF}' => 0.67,
+        // Ethiopic.
+        '\u{1200}'..='\u{137F}' => 0.72,
+        _ => MISSING_ADVANCE_EM,
     }
 }
 

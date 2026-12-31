@@ -385,3 +385,20 @@ fn a_long_run_of_marks_shares_one_box_and_counts_each() {
         assert_eq!((hollow(&svg).len(), missing), (1, 120), "{joiner:?}");
     }
 }
+
+#[test]
+fn missing_glyph_boxes_keep_to_their_own_advance() {
+    let content = "\u{5E9}\u{5DC}\u{5D5}\u{5DD}漢字";
+    let (svg, missing) = exported(content);
+    let boxes = hollow(&svg);
+    assert_eq!((boxes.len(), missing), (6, 6), "{svg}");
+    let mut left = 0.0;
+    for (c, (x0, x1)) in content.chars().zip(boxes) {
+        let right = left + f64::from(M.line_width(&c.to_string(), 20.0, FontFamily::Hand));
+        assert!(
+            left < x0 && x0 < x1 && x1 < right,
+            "{c:?}: the box {x0} to {x1} in {left} to {right}"
+        );
+        left = right;
+    }
+}

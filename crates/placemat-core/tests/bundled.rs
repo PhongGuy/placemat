@@ -11,6 +11,9 @@ use placemat_core::scene::{LINE_HEIGHT_EM, TextMeasure, label_size};
 use sha2::{Digest, Sha256};
 use ttf_parser::Face;
 
+#[path = "font/painted.rs"]
+mod painted;
+
 const FACES: [(FontFamily, &[u8]); 2] = [
     (FontFamily::Hand, HAND_TTF),
     (FontFamily::Normal, INTER_REGULAR),
@@ -225,4 +228,55 @@ fn a_hidden_char_keeps_the_width_of_its_tag() {
         seen += 1;
     }
     assert!(seen > 100, "{seen} hidden chars");
+}
+
+#[test]
+fn a_line_in_a_script_the_hand_face_lacks_measures_near_its_painted_width() {
+    let mut off = Vec::new();
+    for (script, line, painted) in painted::PAINTED {
+        let measured = BundledMeasure.line_width(line, 20.0, FontFamily::Hand);
+        let gap = measured / painted - 1.0;
+        if gap.abs() > painted::TOLERANCE {
+            off.push(format!(
+                "{script} {line:?}: measured {measured:.1}, painted {painted}, gap {:+.0}%",
+                gap * 100.0
+            ));
+        }
+    }
+    assert!(off.is_empty(), "{}", off.join("\n"));
+}
+
+#[test]
+fn a_char_in_no_row_of_the_table_counts_one_em() {
+    // CJK, kana, a Hangul syllable, an emoji, an arrow, a private-use char, a fullwidth letter.
+    for c in [
+        '漢',
+        'ラ',
+        '한',
+        '\u{1F600}',
+        '\u{2192}',
+        '\u{E000}',
+        '\u{FF21}',
+    ] {
+        assert_eq!(missing_advance_em(c), MISSING_ADVANCE_EM, "{c:?}");
+    }
+}
+
+#[test]
+fn a_script_the_face_covers_measures_by_its_own_advances() {
+    for (family, ttf) in FACES {
+        for line in [
+            "The quick brown fox, 0123456789",
+            "\u{C6}r\u{F8}sk\u{F8}bing caf\u{E9} na\u{EF}ve",
+            "Γειά σου κόσμε",
+            "Привет, мир",
+        ] {
+            let want: f32 = line.chars().map(|c| hmtx(ttf, c, 20.0)).sum();
+            assert_eq!(
+                BundledMeasure.line_width(line, 20.0, family),
+                want,
+                "{line}"
+            );
+        }
+    }
 }

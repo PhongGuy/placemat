@@ -764,7 +764,7 @@ fn label_glyphs<W: Write>(
                     missing += 1;
                     // A lacked mark must still leave ink, or `=` under a stroke would read as `=`.
                     let (x0, x1, bottom) = if adv > 0.0 {
-                        (x + 0.1 * em, x + 0.9 * em, y)
+                        (x + 0.1 * adv, x + 0.9 * adv, y)
                     } else if boxed {
                         continue;
                     } else {

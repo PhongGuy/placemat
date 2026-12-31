@@ -5818,6 +5818,7 @@ dependencies = [
  "tar",
  "thiserror 2.0.21",
  "ttf-parser",
+ "unicode-general-category",
  "unicode-script",
  "unicode-security",
  "ureq",

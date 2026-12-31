@@ -188,3 +188,17 @@ fn a_wide_freedraw_hits_deep_inside_its_ink_and_not_past_its_edge() {
         "within the margin"
     );
 }
+
+#[test]
+fn a_text_of_no_width_is_still_picked_near_its_line() {
+    // A lone direction mark: shown, so not tagged, with nothing to draw.
+    let t = Text::new(Point::new(0, 0), "\u{200F}".into());
+    let mut board = Board::new();
+    board.insert(el("t", "a1", Kind::Text(t))).unwrap();
+    let scene = Scene::build(&board, &placemat_core::font::BundledMeasure);
+    let bounds = scene.bounds().unwrap();
+    assert_eq!((bounds.x0, bounds.x1), (0.0, 0.0));
+    let s = (board, scene);
+    assert_eq!(hit(&s, 2.0, 10.0, 4.0).as_deref(), Some("t"));
+    assert_eq!(hit(&s, 12.0, 10.0, 4.0), None);
+}

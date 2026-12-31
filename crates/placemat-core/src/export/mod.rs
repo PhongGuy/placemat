@@ -163,7 +163,8 @@ pub fn render_view(
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Stats {
-    /// Characters no bundled face could draw.
+    /// Characters no bundled face could draw, marks included; one that draws nothing anyway, such
+    /// as a joiner, does not count.
     pub missing_glyphs: usize,
     /// The nodes the writer counted: one per SVG element written, plus the root.
     pub nodes: usize,

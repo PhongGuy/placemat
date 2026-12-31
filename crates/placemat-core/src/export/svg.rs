@@ -8,11 +8,12 @@ use std::io::{self, BufWriter, Write};
 
 use super::{Cap, ExportError, Options, Stats};
 use crate::board::{Align, Board, Colour, FontFamily};
-use crate::font::{BundledMeasure, GlyphOp, MISSING_ADVANCE_EM};
+use crate::font::{BundledMeasure, GlyphOp, missing_advance_em};
 use crate::scene::{
     LINE_HEIGHT_EM, Label, Op, Paint, Rect, Scene, TextMeasure, Visible, dash_array, fill_of,
     set_style, stroke_px,
 };
+use crate::text::draws_nothing;
 
 const M: BundledMeasure = BundledMeasure;
 
@@ -664,7 +665,8 @@ fn glyph_def<W: Write>(w: &mut Capped<W>, prefix: char, g: u16, ops: &[GlyphOp])
 }
 
 /// Writes a label's lines aligned within its widest line: per line the tag bands, then a use
-/// per outlined glyph and a hollow box per char the face lacks. Returns the boxes drawn.
+/// per outlined glyph and a hollow box per char the face lacks. Lacked marks over one char share
+/// a small box, and a char that draws nothing gets none. Returns how many chars were lacked.
 fn label_glyphs<W: Write>(
     w: &mut Capped<W>,
     label: &Label,
@@ -703,7 +705,7 @@ fn label_glyphs<W: Write>(
             .map(|(at, c)| {
                 let adv = f64::from(
                     M.advance(c, size, family)
-                        .unwrap_or(MISSING_ADVANCE_EM * size),
+                        .unwrap_or_else(|| missing_advance_em(c) * size),
                 );
                 let here = x;
                 x += adv;
@@ -731,7 +733,15 @@ fn label_glyphs<W: Write>(
             writeln!(w, "/>")?;
         }
         let y = top + baseline;
-        for &(at, c, x, _) in &chars {
+        // The middle of the last char with an advance, which a lacked mark stands over, and
+        // whether the marks since then already have their box.
+        let mut base = None;
+        let mut boxed = false;
+        for &(at, c, x, adv) in &chars {
+            if adv > 0.0 {
+                base = Some(x + adv / 2.0);
+                boxed = false;
+            }
             let colour = if tagged(at) { MUTED_FOREGROUND } else { ink };
             match M.glyph(c, family) {
                 Some(g) if matches!(glyphs.get(&(face, g)), Some(Some(_))) => {
@@ -749,10 +759,23 @@ fn label_glyphs<W: Write>(
                 }
                 // A blank glyph such as a space only advances.
                 Some(_) => {}
+                None if draws_nothing(c) => {}
                 None => {
                     missing += 1;
-                    let (x0, x1) = (Num(x + 0.1 * em), Num(x + 0.9 * em));
-                    let (y0, y1) = (Num(y - 0.8 * em), Num(y));
+                    // A lacked mark must still leave ink, or `=` under a stroke would read as `=`.
+                    let (x0, x1, bottom) = if adv > 0.0 {
+                        (x + 0.1 * em, x + 0.9 * em, y)
+                    } else if boxed {
+                        continue;
+                    } else {
+                        boxed = true;
+                        match base {
+                            Some(mid) => (mid - 0.1 * em, mid + 0.1 * em, y - 0.6 * em),
+                            None => (x + 0.1 * em, x + 0.9 * em, y),
+                        }
+                    };
+                    let (x0, x1) = (Num(x0), Num(x1));
+                    let (y0, y1) = (Num(y - 0.8 * em), Num(bottom));
                     w.node()?;
                     write!(
                         w,

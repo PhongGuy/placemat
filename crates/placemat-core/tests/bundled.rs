@@ -5,8 +5,9 @@
 use placemat_core::board::FontFamily;
 use placemat_core::font::{
     BundledMeasure, GlyphOp, HAND_TTF, INTER_REGULAR, MISSING_ADVANCE_EM, advance_sum,
+    missing_advance_em,
 };
-use placemat_core::scene::{LINE_HEIGHT_EM, TextMeasure};
+use placemat_core::scene::{LINE_HEIGHT_EM, TextMeasure, label_size};
 use sha2::{Digest, Sha256};
 use ttf_parser::Face;
 
@@ -173,4 +174,55 @@ fn inter_regular_is_the_file_its_provenance_note_records() {
         hash,
         "40d692fce188e4471e2b3cba937be967878f631ad3ebbbdcd587687c7ebe0c82"
     );
+}
+
+#[test]
+fn a_char_that_draws_nothing_takes_no_width() {
+    let m = BundledMeasure;
+    for (family, _) in FACES {
+        let bare = m.line_width("ab", 20.0, family);
+        // Direction marks, joiners and an emoji selector.
+        for c in [
+            '\u{61C}', '\u{200C}', '\u{200D}', '\u{200E}', '\u{200F}', '\u{FE0F}',
+        ] {
+            if m.covers(c, family) {
+                continue;
+            }
+            let line = format!("a{c}b");
+            assert_eq!(m.line_width(&line, 20.0, family), bare, "{family:?} {c:?}");
+        }
+        // England's flag is one black flag and six tag characters.
+        let flag = "\u{1F3F4}\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}";
+        assert_eq!(m.line_width(flag, 20.0, family), 20.0, "{family:?}");
+    }
+}
+
+#[test]
+fn a_combining_mark_stands_over_its_letter_and_a_spacing_one_beside_it() {
+    // Hebrew qamats, Arabic fatha, Devanagari u and virama, Thai sara i and mai tho, an
+    // enclosing circle.
+    for c in [
+        '\u{5B8}', '\u{64E}', '\u{941}', '\u{94D}', '\u{E34}', '\u{E49}', '\u{20DD}',
+    ] {
+        assert_eq!(missing_advance_em(c), 0.0, "{c:?}");
+    }
+    // Devanagari aa, Thai sara aa and sara am.
+    for c in ['\u{93E}', '\u{E32}', '\u{E33}'] {
+        assert!(missing_advance_em(c) > 0.0, "{c:?}");
+    }
+}
+
+#[test]
+fn a_hidden_char_keeps_the_width_of_its_tag() {
+    let m = BundledMeasure;
+    let hidden = ('\0'..=char::MAX).filter(|&c| placemat_core::text::is_hidden(c) && c != '\r');
+    let mut seen = 0;
+    for c in hidden {
+        // A box label is set in the hand face at 20.
+        let tag = m.line_width(&placemat_core::text::tag(c), 20.0, FontFamily::Hand);
+        let (w, _) = label_size(&c.to_string(), &m);
+        assert!(tag > 40.0 && w == tag, "{c:?} is {w} wide, its tag {tag}");
+        seen += 1;
+    }
+    assert!(seen > 100, "{seen} hidden chars");
 }

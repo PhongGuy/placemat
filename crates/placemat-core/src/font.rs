@@ -5,9 +5,11 @@
 use std::sync::LazyLock;
 
 use ttf_parser::{Face, GlyphId, OutlineBuilder};
+use unicode_general_category::{GeneralCategory, get_general_category};
 
 use crate::board::FontFamily;
 use crate::scene::{LINE_HEIGHT_EM, TextMeasure};
+use crate::text::draws_nothing;
 
 /// The family name the bundled hand font registers under.
 pub const HAND_FAMILY: &str = "Placemat Hand";
@@ -16,15 +18,29 @@ pub const HAND_TTF: &[u8] = include_bytes!("../../../assets/fonts/hand/PlacematH
 /// Inter Regular, the face Normal and Code text measure and paint in.
 pub const INTER_REGULAR: &[u8] = include_bytes!("../../../assets/fonts/inter/Inter-Regular.ttf");
 
-/// The em fraction a char counts for when the face has no glyph for it: the width of the CJK
-/// fallback faces that paint it. Shared by every family.
+/// The em fraction a char with a width of its own counts for when the face has no glyph for it:
+/// the width of the CJK fallback faces that paint it. Shared by every family.
 pub const MISSING_ADVANCE_EM: f32 = 1.0;
 
+/// The em fraction `c` counts for when the face has no glyph for it: 0 for a char that draws
+/// nothing and for a mark set over the char before it, else [`MISSING_ADVANCE_EM`].
+pub fn missing_advance_em(c: char) -> f32 {
+    let mark = matches!(
+        get_general_category(c),
+        GeneralCategory::NonspacingMark | GeneralCategory::EnclosingMark
+    );
+    if mark || draws_nothing(c) {
+        0.0
+    } else {
+        MISSING_ADVANCE_EM
+    }
+}
+
 /// Sum of per-char advances at `size`; a char whose advance is None (the face lacks it) counts
-/// `MISSING_ADVANCE_EM * size`.
+/// [`missing_advance_em`] of `size`.
 pub fn advance_sum(line: &str, size: f32, advance: impl Fn(char) -> Option<f32>) -> f32 {
     line.chars()
-        .map(|c| advance(c).unwrap_or(MISSING_ADVANCE_EM * size))
+        .map(|c| advance(c).unwrap_or_else(|| missing_advance_em(c) * size))
         .sum()
 }
 

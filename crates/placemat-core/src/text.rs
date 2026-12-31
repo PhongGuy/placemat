@@ -69,6 +69,12 @@ pub fn is_hidden(c: char) -> bool {
     in_table(&HIDDEN, c) && !is_context(c)
 }
 
+/// Whether `c`, where [`pieces`] shows it, has nothing to draw: a direction mark or a joiner,
+/// a selector, or a tag character inside a flag.
+pub(crate) fn draws_nothing(c: char) -> bool {
+    matches!(c, '\u{061C}' | '\u{200C}'..='\u{200F}') || is_context(c)
+}
+
 /// The visible tag for `c`: `<U+202E>`, `<U+0007>`, `<U+E0FFF>`.
 pub fn tag(c: char) -> String {
     format!("<U+{:04X}>", u32::from(c))

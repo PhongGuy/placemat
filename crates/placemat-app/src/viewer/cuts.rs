@@ -88,14 +88,23 @@ impl CutStore {
     /// the anchor they were cut for. None when they are not held, or when their lines add up to
     /// more than [`SHADE_SLOT_LINE_MAX`].
     pub(crate) fn slot_shade(&self, rank: u32, clip: Rect) -> Option<u64> {
+        (self.line(rank)? <= SHADE_SLOT_LINE_MAX)
+            .then(|| self.sum(rank, |cut, anchor| cut.slot_shade(anchor, clip)))?
+    }
+
+    /// The line the cut sets of the item at `rank` draw together, for the anchor they were cut for;
+    /// None when they are not held.
+    pub(crate) fn line(&self, rank: u32) -> Option<u64> {
+        self.sum(rank, Cut::slot_line)
+    }
+
+    /// What `of` gives for each cut set of the item at `rank` and its anchor, added up; None when
+    /// they are not held.
+    fn sum(&self, rank: u32, of: impl Fn(&Cut, (f64, f64)) -> u64) -> Option<u64> {
         let held = self.held.get(&rank)?;
         let anchor = held.anchor?;
-        let sum = |of: &dyn Fn(&Cut) -> u64| {
-            let each = held.sets.iter().map(|set| of(&set.cut));
-            each.fold(0, u64::saturating_add)
-        };
-        let line = sum(&|cut| cut.slot_line(anchor));
-        (line <= SHADE_SLOT_LINE_MAX).then(|| sum(&|cut| cut.slot_shade(anchor, clip)))
+        let each = held.sets.iter().map(|set| of(&set.cut, anchor));
+        Some(each.fold(0, u64::saturating_add))
     }
 
     /// Ends a frame's plan: drops the cuts it did not ask for.
@@ -283,6 +292,20 @@ mod tests {
         };
         assert!(slot_shade_of(vec![set()]).is_some());
         assert_eq!(slot_shade_of(vec![set(), set()]), None);
+    }
+
+    /// The slot gives no price past its line limit, and the line itself is still there to read.
+    #[test]
+    fn an_items_line_is_that_of_all_its_cut_sets() {
+        let (at, mut cuts) = ((0.0, 0.0), CutStore::default());
+        cuts.begin(key(), wide());
+        let (few, many) = (lines(100, 1.0), lines(6900, 1.0));
+        let want = few.0.slot_line(at) + many.0.slot_line(at);
+        assert!(want > SHADE_SLOT_LINE_MAX, "{want}");
+        assert_eq!(cuts.prices(3, at, || vec![few, many]).count(), 2);
+        assert_eq!(cuts.line(3), Some(want));
+        assert_eq!(cuts.slot_shade(3, wide()), None);
+        assert_eq!(cuts.line(4), None, "an item not cut");
     }
 
     #[test]

@@ -31,7 +31,7 @@ use crate::console;
 #[cfg(test)]
 use crate::viewer::budget::Left;
 use crate::viewer::budget::{
-    CULL_PX, Cost, Grant, PathCost, Pools, SHADE_CUT_MAX, SHADE_WHOLE_MAX, label_cost,
+    CULL_PX, Cost, Grant, PathCost, Pools, SHADE_CUT_MAX, SHADE_WHOLE_MAX, SlotUse, label_cost,
     stroke_curves, stroke_l1, whole,
 };
 use crate::viewer::cut::{Cut, Pen};
@@ -590,6 +590,8 @@ struct Planned<'a> {
     /// The price on `route`. Its Full costs are a lower bound when `fill` was skipped, else exact.
     cost: Cost,
     grant: Grant,
+    /// Whether the slot paid for it.
+    by_slot: bool,
     fill: FillLook,
     /// The fill lines looked at that the scene left out.
     lines: Option<Arc<OpSet>>,
@@ -913,6 +915,7 @@ fn plan<'a>(
                 route,
                 cost,
                 grant: Grant::new(Detail::Dot, false),
+                by_slot: false,
                 fill: priced.fill,
                 lines: priced.lines,
                 rough: priced.rough,
@@ -926,10 +929,13 @@ fn plan<'a>(
                 late: None,
             };
             let offered = planned.offered();
+            // A grant from the pool may fall back on the slot, so only the pools say who took it.
+            let spent = pools.slot_spent();
             planned.grant = match source {
                 Source::Pool => pools.grant(&offered),
                 Source::Slot => pools.grant_from_slot(&offered),
             };
+            planned.by_slot = pools.slot_spent() != spent;
             #[cfg(test)]
             {
                 planned.left = pools.left();
@@ -975,7 +981,7 @@ fn upgrade(seen: &mut [Planned<'_>], pools: &mut Pools) {
         if route == Route::Cut {
             p.rough.splice(..lines, p.refused_cut.drain(..));
         }
-        (p.route, p.cost, p.grant) = (route, cost, grant);
+        (p.route, p.cost, p.grant, p.by_slot) = (route, cost, grant, true);
         return;
     }
 }
@@ -1093,7 +1099,7 @@ fn second_chance(
         if let Some(cut) = cut.filter(|_| by_cut) {
             p.rough.splice(..lines.len(), cut);
         }
-        (p.route, p.cost, p.grant) = (route, cost, grant);
+        (p.route, p.cost, p.grant, p.by_slot) = (route, cost, grant, true);
     } else {
         // Kept for `closer_cut`.
         p.refused_cut = cut.unwrap_or_default();
@@ -1130,8 +1136,40 @@ fn slot_form(
     ))
 }
 
-/// Has the slot, if nothing took it, raise the one item whose cut was refused, at that cut's closer
-/// price. It comes after every other step, so it takes no hatching from another item.
+#[cfg(test)]
+thread_local! {
+    /// Set by a test to plan without a second item beside the slot's payer.
+    static SHARE_OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// What the item the slot paid for took of it, read from the store it was cut in. None when it is not
+/// a hatched cut, or when that store has no price for it.
+fn slot_use(
+    payer: &Planned<'_>,
+    view: View,
+    previews: &Previews<'_>,
+    cuts: &CutStore,
+) -> Option<SlotUse> {
+    #[cfg(test)]
+    if SHARE_OFF.get() {
+        return None;
+    }
+    if payer.route != Route::Cut || payer.grant.detail != Detail::Full {
+        return None;
+    }
+    let (cuts, rank) = (payer.preview.map_or(cuts, |_| &previews.cuts), payer.v.rank);
+    // Its fill lines already carry their cut's prices, so only the sets after them are added.
+    let rest = total(&payer.rough[payer.fill_sets()..]);
+    let shade = cuts.slot_shade(rank, clip_of(view))?;
+    Some(SlotUse::new(
+        cuts.line(rank)?,
+        shade.saturating_add(rest.shade),
+    ))
+}
+
+/// Raises the one item whose cut was refused, at that cut's closer price: the slot pays if nothing
+/// took it, else the item may share the limits of the slot's payer, if that is cut too. It comes
+/// after every other step, so it takes no hatching from another item.
 fn closer_cut(
     seen: &mut [Planned<'_>],
     view: View,
@@ -1139,6 +1177,8 @@ fn closer_cut(
     cuts: &CutStore,
     pools: &mut Pools,
 ) {
+    let payer = seen.iter().find(|p| p.by_slot);
+    let used = payer.map(|payer| slot_use(payer, view, previews, cuts));
     // The first refused cut ends cutting, so there is never a second one.
     let lost = |p: &&mut Planned<'_>| {
         let refused = !p.refused_cut.is_empty() && p.grant.detail != Detail::Full;
@@ -1155,7 +1195,13 @@ fn closer_cut(
         return;
     };
     let cost = at_full(p.cost, form);
-    let Some(grant) = pools.upgrade_cut(p.grant, &cost) else {
+    let grant = match used {
+        None => pools.upgrade_cut(p.grant, &cost),
+        Some(used) => used
+            .zip(cuts.line(p.v.rank))
+            .and_then(|(used, line)| pools.share_cut(p.grant, &cost, line, used)),
+    };
+    let Some(grant) = grant else {
         return;
     };
     #[cfg(test)]
@@ -1168,6 +1214,7 @@ fn closer_cut(
     }
     p.rough.splice(..lines, p.refused_cut.drain(..));
     (p.route, p.cost, p.grant) = (Route::Cut, cost, grant);
+    p.by_slot = used.is_none();
 }
 
 /// Prices the sets an item at `natural` detail could paint with what `pools` has left: `rough` for
@@ -2528,8 +2575,8 @@ mod tests {
     use super::*;
     use crate::theme::THEME_JSON;
     use crate::viewer::budget::{
-        FILL_SUBPATHS_MAX, GLYPHS_MAX, PATH_BYTES_MAX, SHADE_MAX, SHADE_SOLO_MAX, allocate,
-        allocate_within, path_cost_near,
+        FILL_SUBPATHS_MAX, GLYPHS_MAX, PATH_BYTES_MAX, SHADE_MAX, SHADE_SLOT_CUT_MAX,
+        SHADE_SOLO_MAX, SHARE_BYTES_MAX, allocate, allocate_within, path_cost_near,
     };
     use crate::viewer::measure::{HAND_FACE, PLAIN_FACE};
     use crate::viewer::prices::{L1_EPS, Record};
@@ -2543,6 +2590,7 @@ mod tests {
     mod pan;
     mod preview;
     mod replay;
+    mod share;
     mod slot;
     mod slot_price;
     mod stage;
@@ -3961,6 +4009,7 @@ mod tests {
     /// an item is granted shade, what is left is the solo cap if that is larger. One item is paid
     /// by the slot, and then the pool holds its outline or nothing of it: a first item, or a later
     /// one raised after the pass, which is checked as the pass left it and once more at the end.
+    /// Beside a payer that is cut, one more item may be raised to its own cut, last of all.
     fn assert_the_rule(name: &str, planned: &[Planned<'_>]) {
         let glyphs: usize = planned
             .iter()
@@ -3970,7 +4019,7 @@ mod tests {
         assert!(glyphs <= GLYPHS_MAX, "{name}: {glyphs} glyphs granted");
         let (mut bytes, mut shade) = (PATH_BYTES_MAX, SHADE_MAX);
         let (mut solo, mut slot, mut looked) = (true, true, 0_u64);
-        let mut raised = None;
+        let (mut raised, mut shared) = (None, None);
         for p in planned.iter().rev() {
             let paid = PathCost::new(granted_bytes(p), granted_shade(p));
             let (was, whole, paid) = match p.raised {
@@ -3979,11 +4028,16 @@ mod tests {
                     (p.grant.detail, whole, paid)
                 }
                 Some(r) => {
-                    assert!(raised.is_none(), "{name}: two items were raised");
+                    let raised = if r.left.shared {
+                        &mut shared
+                    } else {
+                        &mut raised
+                    };
+                    assert!(raised.is_none(), "{name}: two items were raised alike");
                     let simple = r.was.detail == Detail::Simple;
                     let simple = simple.then_some((p.cost.simple, p.cost.simple_shade));
                     let (bytes, shade) = simple.unwrap_or_default();
-                    raised = Some((p, paid.bytes - bytes));
+                    *raised = Some((p, paid.bytes - bytes));
                     (r.was.detail, r.whole, PathCost::new(bytes, shade))
                 }
             };
@@ -4055,6 +4109,23 @@ mod tests {
             let shade = granted_shade(p);
             assert!(more <= bytes, "{name} {id}: raised past the bytes left");
             assert!(shade <= SHADE_SOLO_MAX, "{name} {id}: {shade} of the slot");
+            (bytes, slot) = (bytes - more, false);
+        }
+        if let Some((p, more)) = shared {
+            let id = p.item.id;
+            assert!(!slot, "{name} {id}: shared a slot that was free");
+            let was = p.raised.map(|r| r.was.detail);
+            assert_ne!(was, Some(Detail::Full), "{name} {id}: was hatched before");
+            let payer = planned.iter().find(|p| p.by_slot).unwrap();
+            for p in [p, payer] {
+                let got = (p.grant.detail, p.route);
+                assert_eq!(got, (Detail::Full, Route::Cut), "{name} {}", p.item.id);
+            }
+            assert!(more <= bytes, "{name} {id}: raised past the bytes left");
+            let shade = granted_shade(p);
+            assert!(shade <= SHADE_SLOT_CUT_MAX, "{name} {id}: {shade}");
+            let all: u64 = planned.iter().map(granted_bytes).sum();
+            assert!(all <= SHARE_BYTES_MAX, "{name} {id}: {all} bytes");
         }
     }
 

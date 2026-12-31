@@ -39,6 +39,20 @@ pub(super) fn without_the_closer_price<T>(f: impl FnOnce() -> T) -> T {
     f()
 }
 
+/// Runs `f` with no second item raised beside the slot's payer, and again with one after it, also
+/// when it panics.
+pub(super) fn without_sharing<T>(f: impl FnOnce() -> T) -> T {
+    struct On;
+    impl Drop for On {
+        fn drop(&mut self) {
+            SHARE_OFF.set(false);
+        }
+    }
+    let _on = On;
+    SHARE_OFF.set(true);
+    f()
+}
+
 /// The prices of a box alone in one view, its outline included, worked out beside the plan.
 #[derive(Clone, Copy, Debug)]
 struct Prices {

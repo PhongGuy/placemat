@@ -935,7 +935,7 @@ fn plan<'a>(
             planned
         })
         .collect();
-    upgrade(&mut seen, &mut pools);
+    upgrade(&mut seen, view, previews, cuts, &mut pools);
     second_chance(
         &mut seen, board, view, previews, prices, fills, cuts, &mut culls, &mut pools,
     );
@@ -950,8 +950,15 @@ fn plan<'a>(
 /// has left with the slot paying its shade; at most one. It runs once every item has its grant, so
 /// it takes no memory from the items beneath. An item whose whole charge is at most
 /// [`SHADE_CUT_MAX`] leaves the slot alone. Uses only prices the pass already has; a skipped fill
-/// has none and is left to `second_chance`.
-fn upgrade(seen: &mut [Planned<'_>], pools: &mut Pools) {
+/// has none and is left to `second_chance`. A refused cut is still held by the store that made it,
+/// `cuts` or that of `previews`, and its closer price is read from there.
+fn upgrade(
+    seen: &mut [Planned<'_>],
+    view: View,
+    previews: &Previews<'_>,
+    cuts: &CutStore,
+    pools: &mut Pools,
+) {
     for p in seen {
         let lines = p.fill_sets();
         let looked = matches!(p.fill, FillLook::Looked { .. }) && lines > 0;
@@ -959,26 +966,17 @@ fn upgrade(seen: &mut [Planned<'_>], pools: &mut Pools) {
         if !refused || p.cost.full_shade <= SHADE_CUT_MAX {
             continue;
         }
-        // Whole while that is cheap, as `route` prefers, else the cut it refused, else whole.
-        let whole = PathCost::new(p.cost.full, p.cost.full_shade);
-        let cheap = (whole.shade <= SHADE_WHOLE_MAX).then_some((Route::Whole, whole));
-        let cut = (!p.refused_cut.is_empty())
-            .then(|| (Route::Cut, joined(&p.refused_cut, &p.rough[lines..])));
-        let forms = [cheap, cut, Some((Route::Whole, whole))];
-        let raised = forms.into_iter().flatten().find_map(|(route, form)| {
-            let mut cost = p.cost;
-            (cost.full, cost.full_shade) = (form.bytes, form.shade);
-            let grant = pools.upgrade(p.grant, &cost)?;
-            Some((route, cost, grant))
-        });
-        let Some((route, cost, grant)) = raised else {
+        let cuts = p.preview.map_or(cuts, |_| &previews.cuts);
+        let rest = &p.rough[lines..];
+        let cut = (!p.refused_cut.is_empty()).then(|| joined(&p.refused_cut, rest));
+        let Some((route, cost, grant)) = raise(p, cut, rest, view, cuts, pools) else {
             continue;
         };
         #[cfg(test)]
         {
             p.raised = Some(Raised {
                 was: p.grant,
-                whole,
+                whole: PathCost::new(p.cost.full, p.cost.full_shade),
                 left: pools.left(),
             });
         }
@@ -988,6 +986,64 @@ fn upgrade(seen: &mut [Planned<'_>], pools: &mut Pools) {
         (p.route, p.cost, p.grant) = (route, cost, grant);
         return;
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Set by a test to plan without the closer price of a cut.
+    static SLOT_PRICE_OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// `cut`, an item's price with its fill cut, at what `cuts` says that cut charges the free slot;
+/// `rest` are its other rough sets. None when the store gives no `slot_shade` for `rank`.
+fn slot_form(
+    cuts: &CutStore,
+    rank: u32,
+    view: View,
+    cut: PathCost,
+    rest: &[Priced],
+) -> Option<PathCost> {
+    #[cfg(test)]
+    if SLOT_PRICE_OFF.get() {
+        return None;
+    }
+    let shade = cuts.slot_shade(rank, clip_of(view))?;
+    Some(PathCost::new(
+        cut.bytes,
+        shade.saturating_add(total(rest).shade),
+    ))
+}
+
+/// Has the free slot raise `p`, whose `cost` is its whole price, in the first form that `pools`
+/// hold: whole while that is cheap, as `route` prefers, else `cut`, else whole, else `cut` again at
+/// its closer price. `cuts` holds that cut, and `rest` are `p`'s other rough sets. Returns how its
+/// fill then paints, its price and its grant; None, with nothing changed, when no form fits.
+fn raise(
+    p: &Planned<'_>,
+    cut: Option<PathCost>,
+    rest: &[Priced],
+    view: View,
+    cuts: &CutStore,
+    pools: &mut Pools,
+) -> Option<(Route, Cost, Grant)> {
+    let at = |form: PathCost| {
+        let mut cost = p.cost;
+        (cost.full, cost.full_shade) = (form.bytes, form.shade);
+        cost
+    };
+    let cheap = (p.cost.full_shade <= SHADE_WHOLE_MAX).then_some((Route::Whole, p.cost));
+    let first = cut.map(|cut| (Route::Cut, at(cut)));
+    for (route, cost) in [cheap, first, Some((Route::Whole, p.cost))]
+        .into_iter()
+        .flatten()
+    {
+        if let Some(grant) = pools.upgrade(p.grant, &cost) {
+            return Some((route, cost, grant));
+        }
+    }
+    let cost = at(slot_form(cuts, p.v.rank, view, cut?, rest)?);
+    let grant = pools.upgrade_cut(p.grant, &cost)?;
+    Some((Route::Cut, cost, grant))
 }
 
 /// Looks at one fill the pass skipped, that of the topmost item in `seen` whose outline charges
@@ -1057,28 +1113,21 @@ fn second_chance(
     ));
     let whole = total(&p.rough);
     (p.cost.full, p.cost.full_shade) = (whole.bytes, whole.shade);
-    // The forms in `upgrade`'s order, but the cut is priced only once the cheap whole fails.
-    let mut raised = None;
-    if whole.shade <= SHADE_WHOLE_MAX {
-        raised = pools.upgrade(p.grant, &p.cost);
+    // The fill is cut only where a cheap whole does not fit, which `raise` would grant first.
+    let cheap = whole.shade <= SHADE_WHOLE_MAX && pools.slot_holds(p.grant, &p.cost);
+    let cut = if cheap || inside || !pools.may_cut() {
+        None
+    } else {
+        cut_prices(&p.v, lines, lookup, view, cuts)
+    };
+    let rest = &p.rough[lines.len()..];
+    let form = cut.as_ref().map(|cut| joined(cut, rest));
+    let raised = raise(p, form, rest, view, cuts, pools);
+    let by_cut = matches!(raised, Some((Route::Cut, ..)));
+    if cut.is_some() && !by_cut {
+        pools.end_cuts();
     }
-    if raised.is_none()
-        && !inside
-        && pools.may_cut()
-        && let Some(cut) = cut_prices(&p.v, lines, lookup, view, cuts)
-    {
-        let form = joined(&cut, &p.rough[lines.len()..]);
-        let mut cost = p.cost;
-        (cost.full, cost.full_shade) = (form.bytes, form.shade);
-        raised = pools.upgrade(p.grant, &cost);
-        if raised.is_some() {
-            p.rough.splice(..lines.len(), cut);
-            (p.route, p.cost) = (Route::Cut, cost);
-        } else {
-            pools.end_cuts();
-        }
-    }
-    if let Some(grant) = raised.or_else(|| pools.upgrade(p.grant, &p.cost)) {
+    if let Some((route, cost, grant)) = raised {
         #[cfg(test)]
         {
             p.raised = Some(Raised {
@@ -1087,7 +1136,10 @@ fn second_chance(
                 left: pools.left(),
             });
         }
-        p.grant = grant;
+        if let Some(cut) = cut.filter(|_| by_cut) {
+            p.rough.splice(..lines.len(), cut);
+        }
+        (p.route, p.cost, p.grant) = (route, cost, grant);
     }
     #[cfg(test)]
     {
@@ -2469,6 +2521,7 @@ mod tests {
     mod preview;
     mod replay;
     mod slot;
+    mod slot_price;
     mod stage;
 
     /// `super::plan` for a full scene, which leaves the fill store alone.

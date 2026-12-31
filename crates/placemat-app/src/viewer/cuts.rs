@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use gpui_kit::Path;
 use placemat_core::scene::Rect;
 
-use crate::viewer::budget::PathCost;
+use crate::viewer::budget::{PathCost, SHADE_SLOT_LINE_MAX};
 use crate::viewer::cut::Cut;
 use crate::viewer::prices::Key;
 
@@ -82,6 +82,20 @@ impl CutStore {
         }
         held.asked = true;
         held.sets.iter().map(|set| set.cost)
+    }
+
+    /// What the cut sets of the item at `rank` charge the free slot together, under `clip` and for
+    /// the anchor they were cut for. None when they are not held, or when their lines add up to
+    /// more than [`SHADE_SLOT_LINE_MAX`].
+    pub(crate) fn slot_shade(&self, rank: u32, clip: Rect) -> Option<u64> {
+        let held = self.held.get(&rank)?;
+        let anchor = held.anchor?;
+        let sum = |of: &dyn Fn(&Cut) -> u64| {
+            let each = held.sets.iter().map(|set| of(&set.cut));
+            each.fold(0, u64::saturating_add)
+        };
+        let line = sum(&|cut| cut.slot_line(anchor));
+        (line <= SHADE_SLOT_LINE_MAX).then(|| sum(&|cut| cut.slot_shade(anchor, clip)))
     }
 
     /// Ends a frame's plan: drops the cuts it did not ask for.
@@ -192,6 +206,118 @@ mod tests {
             frame(&mut cuts, key, clip, anchor);
             assert_eq!((cuts.made(), cuts.len()), (n, 1), "change {n}");
         }
+    }
+
+    /// A square canvas that holds millions of px of hatching.
+    fn wide() -> Rect {
+        Rect::new(0.0, 0.0, 4000.0, 4000.0)
+    }
+
+    /// `count` level lines across the canvas and one more `last` px long, as one cut set.
+    fn lines(count: usize, last: f64) -> (Cut, PathCost) {
+        let across = (0..=count).flat_map(|i| {
+            let (y, long) = (50.0 + i as f64 * 0.5, if i < count { 3900.0 } else { last });
+            [Op::Move(50.0, y), Op::Line(50.0 + long, y)]
+        });
+        let pen = Pen {
+            width: 2.0,
+            zoom: 1.0,
+            scale: 1.0,
+        };
+        let set = OpSet::new(SetKind::Sketch, across.collect());
+        let cut = Cut::new(&set, pen, (0.0, 0.0), wide());
+        let cost = cut.cost((0.0, 0.0), wide());
+        (cut, cost)
+    }
+
+    /// What the store says of an item with the cut sets `sets`.
+    fn slot_shade_of(sets: Vec<(Cut, PathCost)>) -> Option<u64> {
+        let mut cuts = CutStore::default();
+        cuts.begin(key(), wide());
+        assert!(cuts.prices(3, (0.0, 0.0), || sets).count() > 0);
+        cuts.slot_shade(3, wide())
+    }
+
+    #[test]
+    fn the_slot_pays_for_line_up_to_its_limit_and_no_further() {
+        let limit = crate::viewer::budget::SHADE_SLOT_LINE_MAX;
+        let drawn = |count, last| lines(count, last).0.slot_line((0.0, 0.0));
+        let (mut count, mut over) = (1, 7000);
+        while over - count > 1 {
+            let half = usize::midpoint(count, over);
+            *(if drawn(half, 1.0) <= limit {
+                &mut count
+            } else {
+                &mut over
+            }) = half;
+        }
+        // The last line's length sets the sum to the unit.
+        let length_of = |want: u64| {
+            let (mut short, mut long) = (1.0, 3900.0);
+            for _ in 0..50 {
+                let half = f64::midpoint(short, long);
+                *(if drawn(count, half) <= want {
+                    &mut short
+                } else {
+                    &mut long
+                }) = half;
+            }
+            assert_eq!(drawn(count, short), want);
+            short
+        };
+        for (want, pays) in [(limit, true), (limit + 1, false)] {
+            let set = lines(count, length_of(want));
+            assert_eq!(slot_shade_of(vec![set]).is_some(), pays, "{want}");
+        }
+    }
+
+    #[test]
+    fn the_slot_weighs_the_line_of_all_an_items_cut_sets_together() {
+        let limit = crate::viewer::budget::SHADE_SLOT_LINE_MAX;
+        // More than half of what the slot pays for, but not all of it.
+        let half = limit / 2 + 1..=limit;
+        let set = || {
+            let mut sets = (1..70).map(|n| lines(100 * n, 1.0));
+            let set = sets.find(|(cut, _)| half.contains(&cut.slot_line((0.0, 0.0))));
+            set.unwrap()
+        };
+        assert!(slot_shade_of(vec![set()]).is_some());
+        assert_eq!(slot_shade_of(vec![set(), set()]), None);
+    }
+
+    #[test]
+    fn an_items_slot_price_is_that_of_all_its_cut_sets() {
+        let mut cuts = CutStore::default();
+        let at = (3.0, -7.0);
+        cuts.begin(key(), canvas());
+        let two = || line(at).into_iter().chain(line(at)).collect();
+        assert_eq!(cuts.prices(3, at, two).count(), 2);
+        let one = line(at)[0].0.slot_shade(at, canvas());
+        // The canvas counts once a set, as a set's own price has it.
+        assert!(one > 200 * 100 && one < u64::MAX);
+        assert_eq!(cuts.slot_shade(3, canvas()), Some(2 * one));
+        assert_eq!(cuts.slot_shade(4, canvas()), None, "an item not cut");
+        // A set with nothing on the canvas charges nothing.
+        let off = Cut::new(
+            &OpSet::new(
+                SetKind::Sketch,
+                vec![Op::Move(0.0, 900.0), Op::Line(9.0, 900.0)],
+            ),
+            Pen {
+                width: 2.0,
+                zoom: 1.0,
+                scale: 1.0,
+            },
+            at,
+            canvas(),
+        );
+        assert_eq!((off.slot_shade(at, canvas()), off.slot_line(at)), (0, 0));
+        cuts.trim();
+        frame(&mut cuts, key(), canvas(), (0.0, 0.0));
+        assert_eq!(
+            cuts.slot_shade(3, canvas()),
+            Some(line((0.0, 0.0))[0].0.slot_shade((0.0, 0.0), canvas()))
+        );
     }
 
     #[test]

@@ -5,7 +5,9 @@
 use gpui_kit::Path;
 use placemat_core::scene::{Op, OpSet, Rect, round_caps};
 
-use crate::viewer::budget::{CULL_PX, PathCost, cut_cost, stroke_curves, stroke_l1};
+use crate::viewer::budget::{
+    CULL_PX, PathCost, cut_cost, cut_line_shade, cut_slot_shade, stroke_curves, stroke_l1,
+};
 use crate::viewer::outline::{Placing, Seg, Sink};
 use crate::viewer::paint::cubic_lines;
 
@@ -152,6 +154,23 @@ impl Cut {
         };
         let (most, fewest) = self.curves();
         cut_cost(most, fewest, bounds, self.outline_l1(), clip)
+    }
+
+    /// What painting it at `anchor` under `clip`, both device px, charges the free slot; 0 when it
+    /// is empty.
+    pub(crate) fn slot_shade(&self, anchor: (f64, f64), clip: Rect) -> u64 {
+        let (most, fewest) = self.curves();
+        self.bounds(anchor).map_or(0, |b| {
+            cut_slot_shade(most, fewest, b, self.outline_l1(), clip)
+        })
+    }
+
+    /// The [`cut_line_shade`] of painting it at `anchor`, device px; 0 when it is empty.
+    pub(crate) fn slot_line(&self, anchor: (f64, f64)) -> u64 {
+        let (most, fewest) = self.curves();
+        self.bounds(anchor).map_or(0, |b| {
+            cut_line_shade(most, fewest, b.width(), b.height(), self.outline_l1())
+        })
     }
 
     /// The pieces stroked by GPUI with the item at `anchor`, device px, on a canvas whose top

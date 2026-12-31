@@ -2,9 +2,11 @@
 
 use placemat_core::board::{Boxed, Dash, Fill, Kind};
 
-use super::hatch_cut::{CANVAS, Shaped, at_notch, centred, on_every_core, painted};
+use super::hatch_cut::{CANVAS, LARGE, Shaped, at_notch, centred, on_every_core, painted};
 use super::replay::{Asked, Checked, Seen, TALL, with};
+use super::slot_price::lost_views;
 use super::*;
+use crate::viewer::budget::SHADE_SLOT_CUT_MAX;
 
 pub(super) const CROSS: Option<FillStyle> = Some(FillStyle::CrossHatch);
 pub(super) const HACHURE: Option<FillStyle> = Some(FillStyle::Hachure);
@@ -646,5 +648,150 @@ fn a_raised_box_paints_the_curves_it_paints_alone() {
             assert_eq!((raised, on), (true, route), "{at}");
             assert!(got == want, "{at}: other curves");
         }
+    }
+}
+
+/// The 4000 box with a dashed outline under `count` hachured squares `side` wide, seen at `zoom` in
+/// a large window half a canvas below the box's middle. The squares leave the pool less than the
+/// box's outline charges there, so its fill is looked at only after the pass.
+fn dashed_under(count: i32, side: i32, zoom: f64) -> (Board, View) {
+    let canvas = (2560.0, 1406.0);
+    let below = 0.5 * canvas.1 / zoom;
+    let square = |i: i32| {
+        let at = (7 * i - side / 2, below as i32 - side / 2 + 5 * i);
+        boxed(&format!("t{i:02}"), at, (side, side), HACHURE, 20)
+    };
+    let board = background(FillStyle::CrossHatch, Dash::Dashed, 10);
+    let view = centred(canvas, 1.5, zoom, (0.0, below));
+    (with(board, (0..count).map(square)), view)
+}
+
+/// A view in which the late look hatches the box, and only on its cut's closer price.
+pub(super) fn late_on_the_closer_price() -> (Board, View) {
+    dashed_under(6, 1200, 0.5944)
+}
+
+/// The slot can pay this box whole, though not its cut on the first price. It paints whole at that
+/// price, as it always did, though the cut's closer price is lower and would fit too.
+#[test]
+fn a_late_look_tries_the_closer_price_only_after_the_whole_fill() {
+    let (board, view) = dashed_under(1, 1700, 0.5594);
+    let scene = Scene::build(&board, &MEASURE);
+    let (planned, ..) = super::hatch_cut::fresh_plan(&scene, &board, view);
+    let frame = checked("whole", &board, view);
+    let at = frame.at("c").unwrap();
+    let (item, p) = (&frame.items[at], &planned[0]);
+    let (cut, closer) = (item.cut.unwrap(), item.closer.unwrap());
+    assert!(is_dear(item) && cut.1 > SHADE_SOLO_MAX, "{item:?}");
+    assert!(
+        closer.1 < item.whole.1 && closer.1 <= SHADE_SLOT_CUT_MAX,
+        "{item:?}"
+    );
+    assert!(p.late.is_some(), "looked at after the pass");
+    assert_eq!((p.item.id.as_str(), p.route), ("c", Route::Whole));
+    assert_eq!(p.grant.detail, Detail::Full);
+    assert_eq!((p.cost.full, p.cost.full_shade), item.whole);
+    assert_eq!(
+        (frame.old.slot, frame.old.end),
+        (frame.want.slot, frame.want.end)
+    );
+}
+
+#[test]
+fn a_late_look_hatches_a_box_on_its_cuts_closer_price() {
+    let (board, view) = late_on_the_closer_price();
+    let frame = checked("closer", &board, view);
+    let at = frame.at("c").unwrap();
+    assert_eq!((frame.old.late, frame.old.slot), (Some(at), None));
+    assert_eq!((frame.want.late, frame.want.closer), (Some(at), Some(at)));
+    assert_eq!(detail_of(&frame, "c"), Detail::Full);
+}
+
+/// Of two large boxes the lower had the slot where the first price refused the upper one's cut. Now
+/// the upper one has it there, and the lower one its outline.
+#[test]
+fn the_upper_of_two_large_boxes_takes_the_slot_on_the_closer_price() {
+    let low = boxed("b", (-750, -750), (1500, 1500), CROSS, 10);
+    let board = with(cross_box(), [low]);
+    let scene = Scene::build(&board, &MEASURE);
+    let mut seen = Seen::default();
+    for view in lost_views() {
+        let frame = seen.check("two", &scene, &board, view);
+        if frame.old.slot == Some((1, false)) {
+            assert_eq!(frame.want.slot, Some((0, false)));
+            let details = ["c", "b"].map(|id| detail_of(&frame, id));
+            assert_eq!(details, [Detail::Full, Detail::Simple]);
+        }
+    }
+    assert!(seen.taken > 5, "{seen:?}");
+}
+
+/// Every `every`th view of large boxes over, under and among others, in large windows about the
+/// zooms at which the first price refuses a cut.
+fn large_windows(seen: &mut Seen, every: usize) {
+    let box_of =
+        |id: &str, side: i32, style| boxed(id, (-side / 2, -side / 2), (side, side), style, 10);
+    let boards = [
+        ("over six", with(cross_box(), six((0, 300)))),
+        ("over a box", with(cross_box(), [box_of("b", 1500, CROSS)])),
+        (
+            "over a large box",
+            with(cross_box(), [box_of("b", 4000, HACHURE)]),
+        ),
+        (
+            "under a small box",
+            with(cross_box(), [box_of("t", 200, None)]),
+        ),
+        (
+            "8000 over a box",
+            with(
+                Board::new(),
+                [box_of("c", 8000, CROSS), box_of("b", 1000, HACHURE)],
+            ),
+        ),
+        ("late", late_on_the_closer_price().0),
+        ("late and whole", dashed_under(1, 1700, 0.5594).0),
+    ];
+    let mut n = 0;
+    for (name, board) in &boards {
+        let scene = Scene::build(board, &MEASURE);
+        for (canvas, scale) in LARGE {
+            for step in 0..24 {
+                let zoom = canvas.0 / 4000.0 * 0.5 * 1.06_f64.powi(step);
+                for (x, y) in [(0.0, 0.0), (0.25, 0.25), (0.0, 0.5), (0.5, 0.0)] {
+                    n += 1;
+                    if n % every == 0 {
+                        let centre = (x * canvas.0 / zoom, y * canvas.1 / zoom);
+                        let view = centred(canvas, scale, zoom, centre);
+                        seen.check(&format!("{name}, zoom {zoom}"), &scene, board, view);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_frame_keeps_its_guarantees_in_large_windows() {
+    let mut seen = Seen::default();
+    large_windows(&mut seen, 13);
+    assert!(seen.closer > seen.taken && seen.taken > 0, "{seen:?}");
+}
+
+/// The timed comparison of the closer price against none switches it off, so "off" has to be the
+/// frame as it was, item by item.
+#[test]
+fn a_frame_with_the_closer_price_switched_off_is_as_it_was() {
+    let mut seen = Seen::switched_off();
+    large_windows(&mut seen, 13);
+    assert!(seen.turned_off > 10 && seen.closer == 0, "{seen:?}");
+}
+
+#[test]
+#[ignore = "the full sweep of the sample above; run in release"]
+fn a_frame_keeps_its_guarantees_in_large_windows_everywhere() {
+    for mut seen in [Seen::default(), Seen::full_cache()] {
+        large_windows(&mut seen, 1);
+        println!("PERF {seen:?}");
     }
 }

@@ -1,6 +1,7 @@
 //! The flat cull scan, paint order and the invalidate choke point.
 
-use placemat_core::board::{ArrowEnd, Board, ElementId, Kind};
+use placemat_core::board::{Align, ArrowEnd, Board, Element, ElementId, Kind, Point, Seed, Text};
+use placemat_core::font::BundledMeasure;
 use placemat_core::scene::{Rect, Scene};
 
 use crate::util::{Row, STUB, arrow, everything, id, rect, rows, small_board, z};
@@ -154,4 +155,57 @@ fn invalidate_after_any_edit_matches_a_fresh_build() {
             assert_eq!(rows(&scene, everything()), fresh, "seed {s} step {step}");
         }
     }
+}
+
+/// Whether the canvas's cull keeps the one element of `scene` in a view of `x0` to `x1`.
+fn kept(scene: &Scene, x0: f64, x1: f64) -> bool {
+    let view = Rect::new(x0, 0.0, x1, 25.0);
+    let mut seen = scene.visible_moved(view, (0.0, 0.0), |_| false);
+    seen.next().is_some_and(|v| {
+        assert_eq!(Some(v.bounds), scene.bounds(), "the cull widens no bounds");
+        true
+    })
+}
+
+#[test]
+fn a_text_a_fallback_font_paints_past_its_box_is_not_culled_at_the_views_edge() {
+    // Noto Sans Hebrew paints this line 129.8 wide at size 20, some 26 past its box.
+    const PAINTED: f64 = 129.8;
+    for align in [Align::Left, Align::Center, Align::Right] {
+        let mut t = Text::new(Point::new(0, 0), "ממשק משתמש".to_owned());
+        t.font.align = align;
+        let mut board = Board::new();
+        let text = Element::new(id("t"), Seed::new(1).unwrap(), z("a1"), Kind::Text(t));
+        board.insert(text).unwrap();
+        let scene = Scene::build(&board, &BundledMeasure);
+        let laid = scene.bounds().unwrap().x1;
+        assert!(PAINTED - laid > 20.0, "laid out {laid} wide");
+        // Where the ink ends on each side, as the canvas aligns it within the box.
+        let left = match align {
+            Align::Left => 0.0,
+            Align::Center => (laid - PAINTED) / 2.0,
+            Align::Right | _ => laid - PAINTED,
+        };
+        let right = left + PAINTED;
+        if left < 0.0 {
+            assert!(kept(&scene, -500.0, left + 1.0), "{align:?}: the left end");
+        }
+        if right > laid {
+            assert!(kept(&scene, right - 1.0, 900.0), "{align:?}: the right end");
+        }
+        assert!(!kept(&scene, laid + 300.0, 900.0), "{align:?}: far off");
+        assert!(!kept(&scene, -900.0, -300.0), "{align:?}: far off");
+    }
+}
+
+#[test]
+fn a_text_the_face_covers_is_culled_at_its_box() {
+    let t = Text::new(Point::new(0, 0), "Ærø Привет".to_owned());
+    let mut board = Board::new();
+    let text = Element::new(id("t"), Seed::new(1).unwrap(), z("a1"), Kind::Text(t));
+    board.insert(text).unwrap();
+    let scene = Scene::build(&board, &BundledMeasure);
+    let laid = scene.bounds().unwrap().x1;
+    assert!(kept(&scene, laid - 1.0, 900.0));
+    assert!(!kept(&scene, laid + 1.0, 900.0));
 }

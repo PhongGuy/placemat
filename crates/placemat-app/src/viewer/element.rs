@@ -840,7 +840,7 @@ fn plan<'a>(
     cuts.begin(key, clip_of(view));
     previews.prices.begin(key);
     previews.cuts.begin(key, clip_of(view));
-    // One cull for both cases: a zero offset culls exactly as `visible` does.
+    // One cull for both cases: a zero offset shifts nothing.
     let offset = drag.map_or((0.0, 0.0), |(offset, _)| offset);
     let moved =
         move |id: &placemat_core::board::ElementId| drag.is_some_and(|(_, s)| s.contains(id));
@@ -3695,6 +3695,51 @@ mod tests {
             assert_eq!(ink(SetKind::Fill, &stroke, Fill::None, a), None);
             assert_eq!(ink(SetKind::Sketch, &stroke, Fill::None, a), None);
         }
+    }
+
+    /// More covered text than the glyph pool holds, with more of it on top just past either side
+    /// of the window: the outer texts are culled at their boxes, so they take none of the pool.
+    #[test]
+    fn covered_labels_past_the_window_change_no_grant() {
+        use placemat_core::board::{ElementId, Kind, Point as At, Seed, Text, ZKey};
+
+        // Display text the hand face covers: letters, a tag and, past the cap, a cut mark.
+        let line = format!(
+            "\u{202E}{}",
+            "\u{C6}r\u{F8}\u{41F}\u{440}\u{438}x".repeat(40)
+        );
+        let lines = [line.as_str(); 16].join("\n");
+        let text = |name: String, x: i32| {
+            let z = ZKey::new(&format!("{name}V")).unwrap();
+            let kind = Kind::Text(Text::new(At::new(x, 0), lines.clone()));
+            BoardItem::new(
+                ElementId::new(&name).unwrap(),
+                Seed::new(1).unwrap(),
+                z,
+                kind,
+            )
+        };
+        let inner = replay::with(Board::new(), (10..30).map(|i| text(format!("a{i}"), 0)));
+        let alone = Scene::build(&inner, &MEASURE);
+        let width = alone.bounds().unwrap().x1;
+        let mut view = fitted(&alone);
+        view.camera = Camera::new((0.0, 0.0), 1.0);
+        let (left, right) = (-width.ceil() as i32 - 1, VIEWPORT.0.ceil() as i32 + 1);
+        let outer = [text("b1".into(), left), text("b2".into(), right)];
+        let board = replay::with(inner.clone(), outer);
+        let scene = Scene::build(&board, &MEASURE);
+
+        let grants = |scene: &Scene, board: &Board| -> Vec<(String, Grant)> {
+            let mut prices = PriceCache::default();
+            plan(scene, board, view, None, &BTreeSet::new(), &mut prices)
+                .iter()
+                .map(|p| (p.v.id.to_string(), p.grant))
+                .collect()
+        };
+        let want = grants(&alone, &inner);
+        let labels = want.iter().filter(|(_, g)| g.label).count();
+        assert!(0 < labels && labels < want.len(), "{labels} labels granted");
+        assert_eq!(grants(&scene, &board), want);
     }
 
     #[test]

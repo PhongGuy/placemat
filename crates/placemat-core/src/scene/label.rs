@@ -3,6 +3,7 @@
 
 use super::{Label, LabelLine, TextMeasure};
 use crate::board::{Align, FontFamily};
+use crate::font::overhang_em;
 use crate::text::{self, Piece};
 use std::ops::Range;
 
@@ -100,8 +101,8 @@ pub(crate) fn shows_hidden(text: &str) -> bool {
 }
 
 impl Label {
-    /// A label over `lines` laid out in a block `width` wide, its glyph and marked-char counts taken here so no frame
-    /// walks the text.
+    /// A label over `lines` laid out in a block `width` wide, its glyph and marked-char
+    /// counts and its overhang taken here so no frame walks the text.
     pub(crate) fn new(
         lines: Vec<LabelLine>,
         world_size: f32,
@@ -120,6 +121,11 @@ impl Label {
             .flat_map(|l| l.lookalike.iter().filter_map(|r| l.text.get(r.clone())))
             .map(|s| s.chars().count())
             .fold(0, usize::saturating_add);
+        let overhang = lines
+            .iter()
+            .map(|l| overhang_em(&l.text, family))
+            .fold(0.0, f32::max)
+            * world_size;
         Label {
             lines,
             world_size,
@@ -127,6 +133,7 @@ impl Label {
             at,
             align,
             width,
+            overhang,
             glyphs,
             marks,
         }

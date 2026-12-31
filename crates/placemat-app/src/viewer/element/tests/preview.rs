@@ -14,6 +14,7 @@ use super::hatch_cut::{CANVAS, centred};
 use super::replay::with;
 use super::slot::{
     CROSS, HACHURE, Random, SEED, boxed, cross_box, late_on_the_closer_price, random_board, six,
+    under_a_failed_late_look,
 };
 use super::slot_price::{lost_views, on_the_closer_price, too_much_line};
 use super::*;
@@ -537,6 +538,18 @@ fn a_box_hatched_on_the_closer_price_is_dragged_as_it_is_let_go() {
         assert!(met.closer.iter().all(|n| *n > 0), "{met:?}");
     }
     assert!(pass.late == 0 && late.late > 0, "{pass:?} {late:?}");
+}
+
+/// The same for a box beneath one that the late look finds and the slot cannot pay for.
+#[test]
+fn a_box_hatched_last_under_another_is_dragged_as_it_is_let_go() {
+    let mut met = Met::default();
+    let (board, view) = under_a_failed_late_look();
+    let mut steps = resize(board.get(&id("b")).unwrap());
+    steps.extend([(30, 40), (-250, 90)].map(|by| Gesture::Move(vec![id("b")], by)));
+    met.check("under another", &board, &steps, view);
+    assert!(met.closer.iter().all(|n| *n > 0), "{met:?}");
+    assert!(met.late == 0 && met.beneath > 0, "{met:?}");
 }
 
 #[test]

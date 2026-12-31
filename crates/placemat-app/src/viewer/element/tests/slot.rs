@@ -655,13 +655,18 @@ fn a_raised_box_paints_the_curves_it_paints_alone() {
 /// a large window half a canvas below the box's middle. The squares leave the pool less than the
 /// box's outline charges there, so its fill is looked at only after the pass.
 fn dashed_under(count: i32, side: i32, zoom: f64) -> (Board, View) {
+    let board = background(FillStyle::CrossHatch, Dash::Dashed, 10);
+    under_squares(board, count, side, zoom)
+}
+
+/// `board` under `count` hachured squares `side` wide and the view of `dashed_under`.
+fn under_squares(board: Board, count: i32, side: i32, zoom: f64) -> (Board, View) {
     let canvas = (2560.0, 1406.0);
     let below = 0.5 * canvas.1 / zoom;
     let square = |i: i32| {
         let at = (7 * i - side / 2, below as i32 - side / 2 + 5 * i);
         boxed(&format!("t{i:02}"), at, (side, side), HACHURE, 20)
     };
-    let board = background(FillStyle::CrossHatch, Dash::Dashed, 10);
     let view = centred(canvas, 1.5, zoom, (0.0, below));
     (with(board, (0..count).map(square)), view)
 }
@@ -704,13 +709,14 @@ fn a_late_look_hatches_a_box_on_its_cuts_closer_price() {
     let at = frame.at("c").unwrap();
     assert_eq!((frame.old.late, frame.old.slot), (Some(at), None));
     assert_eq!((frame.want.late, frame.want.closer), (Some(at), Some(at)));
+    assert!(!frame.want.end.cutting, "its cut was refused before that");
     assert_eq!(detail_of(&frame, "c"), Detail::Full);
 }
 
-/// Of two large boxes the lower had the slot where the first price refused the upper one's cut. Now
-/// the upper one has it there, and the lower one its outline.
+/// Of two large boxes the lower has the slot where the first price refuses the upper one's cut. It
+/// keeps it, though the closer price could pay for the upper one.
 #[test]
-fn the_upper_of_two_large_boxes_takes_the_slot_on_the_closer_price() {
+fn the_lower_of_two_large_boxes_keeps_the_slot_it_has() {
     let low = boxed("b", (-750, -750), (1500, 1500), CROSS, 10);
     let board = with(cross_box(), [low]);
     let scene = Scene::build(&board, &MEASURE);
@@ -718,12 +724,109 @@ fn the_upper_of_two_large_boxes_takes_the_slot_on_the_closer_price() {
     for view in lost_views() {
         let frame = seen.check("two", &scene, &board, view);
         if frame.old.slot == Some((1, false)) {
-            assert_eq!(frame.want.slot, Some((0, false)));
+            assert_eq!((frame.want.slot, frame.want.closer), (frame.old.slot, None));
             let details = ["c", "b"].map(|id| detail_of(&frame, id));
-            assert_eq!(details, [Detail::Full, Detail::Simple]);
+            assert_eq!(details, [Detail::Simple, Detail::Full]);
         }
     }
-    assert!(seen.taken > 5, "{seen:?}");
+    assert!(seen.gave_way > 5, "{seen:?}");
+}
+
+/// Squares over a dashed hachured box over a solid cross-hatched one, whose refused cut must not
+/// take the slot that hatches the upper box.
+#[test]
+fn board_taken_from_above() {
+    let canvas = (2560.0, 1406.0);
+    let mut late = 0;
+    for count in 1..=8 {
+        for side in [600, 900, 1200, 1700] {
+            for step in 0..12 {
+                let zoom = 0.54 * 1.03_f64.powi(step);
+                let below = 0.5 * canvas.1 / zoom;
+                let square = |i: i32| {
+                    let at = (7 * i - side / 2, below as i32 - side / 2 + 5 * i);
+                    boxed(&format!("t{i:02}"), at, (side, side), HACHURE, 20)
+                };
+                let upper = background(FillStyle::Hachure, Dash::Dashed, 10);
+                let lower = boxed("b", (-2000, -2000), (4000, 4000), CROSS, 10);
+                let board = with(with(upper, [lower]), (0..count).map(square));
+                let view = centred(canvas, 1.5, zoom, (0.0, below));
+                let frame = checked(&format!("{count} of {side} at {zoom}"), &board, view);
+                late += usize::from(frame.old.late.is_some() && frame.old.slot.is_some());
+            }
+        }
+    }
+    assert!(
+        late > 0,
+        "no view had the upper box raised late: change the sweep"
+    );
+}
+
+/// A 4000 box about the origin with a dashed outline.
+fn dashed(id: &str, style: Option<FillStyle>) -> BoardItem {
+    let mut e = boxed(id, (-2000, -2000), (4000, 4000), style, 10);
+    e.stroke.dash = Dash::Dashed;
+    e
+}
+
+/// The late look finds a box beneath the one whose cut was refused, and that box keeps the slot.
+#[test]
+fn a_late_item_beneath_a_refused_cut_keeps_the_slot() {
+    let boxes = with(cross_box(), [dashed("b", HACHURE)]);
+    let mut seen = Seen::default();
+    for (count, side, zoom) in [(1, 1700, 0.6078), (6, 1200, 0.5562), (8, 900, 0.5901)] {
+        let (board, view) = under_squares(boxes.clone(), count, side, zoom);
+        let scene = Scene::build(&board, &MEASURE);
+        let frame = seen.check(&format!("{count} of {side}"), &scene, &board, view);
+        let (upper, lower) = (frame.at("c"), frame.at("b"));
+        assert_eq!((frame.old.refused, frame.old.late), (upper, lower));
+        assert_eq!(frame.want.slot, lower.map(|at| (at, false)));
+        assert_eq!(detail_of(&frame, "b"), Detail::Full);
+    }
+    assert_eq!((seen.late, seen.gave_way), (3, 3), "{seen:?}");
+}
+
+/// A box whose cut is refused, under one that the late look finds and the slot cannot pay for.
+pub(super) fn under_a_failed_late_look() -> (Board, View) {
+    let boxes = with(
+        Board::new(),
+        [
+            dashed("c", CROSS),
+            boxed("b", (-2000, -2000), (4000, 4000), CROSS, 10),
+        ],
+    );
+    under_squares(boxes, 6, 1200, 0.5562)
+}
+
+#[test]
+fn a_refused_cut_is_hatched_after_a_late_look_that_fails() {
+    let (board, view) = under_a_failed_late_look();
+    let frame = checked("failed look", &board, view);
+    let (upper, lower) = (frame.at("c"), frame.at("b"));
+    assert_eq!((frame.old.late, frame.old.slot), (upper, None));
+    assert_eq!((frame.want.late, frame.want.closer), (upper, lower));
+    assert_eq!(detail_of(&frame, "b"), Detail::Full);
+    assert_ne!(detail_of(&frame, "c"), Detail::Full);
+}
+
+/// Boxes too large to paint whole, whose corners just show, use up the looks of the frame down to the
+/// large box, so there is no late look at all.
+#[test]
+fn a_refused_cut_is_hatched_past_the_look_limit() {
+    let view = centred((1920.0, 1046.0), 2.0, 0.4914, (0.0, 0.0));
+    let place = |i| {
+        boxed(
+            &format!("t{i:02}"),
+            (1950, 1061),
+            (34_000, 34_000),
+            CROSS,
+            10,
+        )
+    };
+    let frame = checked("limit", &with(cross_box(), (0..6).map(place)), view);
+    assert!(frame.want.end.looked >= FILL_SUBPATHS_MAX);
+    assert_eq!((frame.want.late, frame.want.closer), (None, frame.at("c")));
+    assert_eq!(detail_of(&frame, "c"), Detail::Full);
 }
 
 /// Every `every`th view of large boxes over, under and among others, in large windows about the
@@ -775,7 +878,7 @@ fn large_windows(seen: &mut Seen, every: usize) {
 fn a_frame_keeps_its_guarantees_in_large_windows() {
     let mut seen = Seen::default();
     large_windows(&mut seen, 13);
-    assert!(seen.closer > seen.taken && seen.taken > 0, "{seen:?}");
+    assert!(seen.closer > 0 && seen.gave_way > 0, "{seen:?}");
 }
 
 /// The timed comparison of the closer price against none switches it off, so "off" has to be the

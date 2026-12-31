@@ -32,11 +32,12 @@ pub const SHADE_WHOLE_MAX: u64 = 1 << 32;
 /// may take more, and then it leaves the pool this much or the slot pays. Also the floor for a
 /// raise after the pass: an item whose whole charge is at most this is never raised.
 pub const SHADE_CUT_MAX: u64 = 1 << 26;
-/// The most a cut item may charge the free slot when its cut is priced by [`cut_slot_shade`]. In
-/// units of that price, so never compared with [`SHADE_SOLO_MAX`] or charged to the pool.
+/// The most the cuts in the free slot, one item's or two items' together, may charge it when
+/// priced by [`cut_slot_shade`]. In units of that price, so never compared with
+/// [`SHADE_SOLO_MAX`] or charged to the pool.
 pub const SHADE_SLOT_CUT_MAX: u64 = 6_400_000_000;
-/// The most [`cut_line_shade`] the cut sets of one item may add up to on that price. GPU time
-/// follows the length of line drawn, which the evaluations alone do not bound.
+/// The most [`cut_line_shade`] those cuts may add up to on that price, one item's or two items'
+/// together. GPU time follows the length of line drawn, which the evaluations alone do not bound.
 pub const SHADE_SLOT_LINE_MAX: u64 = 1 << 31;
 
 /// The most path bytes a frame may hold once a second item is raised beside the slot's payer.

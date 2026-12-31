@@ -607,7 +607,7 @@ struct Planned<'a> {
     /// The pools after its turn.
     #[cfg(test)]
     left: Left,
-    /// What it was before the slot raised it; None for every item but that one.
+    /// What it was before it was raised after the pass; None for every item that was not.
     #[cfg(test)]
     raised: Option<Raised>,
     /// The pools once its fill was looked at after the pass; None for every item but that one.
@@ -615,7 +615,7 @@ struct Planned<'a> {
     late: Option<Left>,
 }
 
-/// An item the slot raised after the pass, as the pass left it.
+/// An item raised after the pass, as the pass left it.
 #[cfg(test)]
 #[derive(Clone, Copy, Debug)]
 struct Raised {
@@ -813,7 +813,8 @@ struct TagColours {
 /// Culls the scene through the camera, then prices each visible element and grants it what is
 /// left of the frame budget, topmost first, then raises one item with what nobody took: one whose
 /// fill was refused, or else one whose fill was skipped, or else the one whose cut was refused, at
-/// that cut's closer price. Returns them in paint order. `drag` is a move preview: the offset in
+/// that cut's closer price. When a cut pays from the slot, a second item may be raised beside it
+/// within the slot's limits. Returns them in paint order. `drag` is a move preview: the offset in
 /// world units and the selection it shifts. `hidden` are elements left out, as the original of a
 /// resize or a following arrow, whose drafts paint in their place.
 /// `previews` are such drafts, returned and granted among the rest at their board ranks and priced

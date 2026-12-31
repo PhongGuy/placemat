@@ -1,5 +1,6 @@
-//! The bundled measure: hmtx advances in each family's face, 1 em for a char the face lacks,
-//! the line height, the baseline, and the glyph outlines export draws.
+//! The bundled measure: hmtx advances in each family's face, a width by script for a char the
+//! face lacks and none for a mark or a joiner, the line height, the baseline, and the glyph
+//! outlines export draws.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use placemat_core::board::FontFamily;

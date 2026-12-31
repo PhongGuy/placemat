@@ -763,16 +763,16 @@ fn label_glyphs<W: Write>(
                 None => {
                     missing += 1;
                     // A lacked mark must still leave ink, or `=` under a stroke would read as `=`.
+                    // With no char before it the box is centred on the pen, so it stays inside the
+                    // picture's margin though such a text has no width.
                     let (x0, x1, bottom) = if adv > 0.0 {
                         (x + 0.1 * adv, x + 0.9 * adv, y)
                     } else if boxed {
                         continue;
                     } else {
                         boxed = true;
-                        match base {
-                            Some(mid) => (mid - 0.1 * em, mid + 0.1 * em, y - 0.6 * em),
-                            None => (x + 0.1 * em, x + 0.9 * em, y),
-                        }
+                        let mid = base.unwrap_or(x);
+                        (mid - 0.1 * em, mid + 0.1 * em, y - 0.6 * em)
                     };
                     let (x0, x1) = (Num(x0), Num(x1));
                     let (y0, y1) = (Num(y - 0.8 * em), Num(bottom));

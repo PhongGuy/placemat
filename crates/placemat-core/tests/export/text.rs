@@ -366,7 +366,7 @@ fn a_mark_with_no_glyph_changes_the_picture_of_its_letter() {
 fn marks_with_nothing_before_them_are_not_blank() {
     for content in ["\u{338}", "\u{338}\u{20D2}\u{336}", "\u{200F}\u{338}"] {
         let (svg, missing) = exported(content);
-        assert_eq!(hollow(&svg), [(2.0, 18.0)], "{content:?}: {svg}");
+        assert_eq!(hollow(&svg), [(-2.0, 2.0)], "{content:?}: {svg}");
         assert_eq!(
             missing,
             content.trim_start_matches('\u{200F}').chars().count()
@@ -374,7 +374,52 @@ fn marks_with_nothing_before_them_are_not_blank() {
     }
     // Each line starts anew.
     let (svg, missing) = exported("a\n\u{338}");
-    assert_eq!((hollow(&svg), missing), (vec![(2.0, 18.0)], 1), "{svg}");
+    assert_eq!((hollow(&svg), missing), (vec![(-2.0, 2.0)], 1), "{svg}");
+}
+
+#[test]
+fn a_text_of_marks_alone_shows_its_box_inside_the_picture_at_any_size() {
+    let numbers = |s: &str| -> Vec<f64> {
+        let split = s.split(|c: char| !(c.is_ascii_digit() || c == '.' || c == '-'));
+        split
+            .filter(|n| !n.is_empty())
+            .map(|n| n.parse().unwrap())
+            .collect()
+    };
+    // Up to size 100, the largest a board takes.
+    for size in [200, 500, 1000] {
+        let svg = svg_of(&sized(
+            "\u{338}\u{336}",
+            FontFamily::Hand,
+            Align::Left,
+            size,
+        ));
+        let view = svg
+            .split("viewBox=\"")
+            .nth(1)
+            .unwrap()
+            .split('"')
+            .next()
+            .unwrap();
+        let [x, y, w, h] = numbers(view)[..] else {
+            panic!("{view}");
+        };
+        let path = svg
+            .lines()
+            .find_map(|l| l.strip_prefix("<path d=\"M"))
+            .unwrap();
+        let p = numbers(path.split(" Z").next().unwrap());
+        let (left, top, right, bottom) = (p[0], p[1], p[2], p[5]);
+        assert!(
+            x < left && right < x + w && y < top && bottom < y + h,
+            "size {size}: {p:?} in {view}"
+        );
+        assert_eq!(
+            right - left,
+            0.02 * f64::from(size),
+            "size {size}: a fifth of an em"
+        );
+    }
 }
 
 #[test]

@@ -8051,19 +8051,11 @@ mod tests {
         }
     }
 
-    /// The worst plan of large stacked fills, fresh and over a pan, in release.
-    #[test]
-    #[ignore = "a timing table, not a check; run in release"]
-    fn bench_stacked_plans() {
-        let ms = |t: Instant| t.elapsed().as_secs_f64() * 1e3;
-        for (count, tenths, under) in [
-            (1_000, 10, false),
-            (1_000, 10, true),
-            (1_000, 1, false),
-            (10_000, 10, false),
-            (10_000, 10, true),
-            (10_000, 1, false),
-        ] {
+    /// Runs `row` on every large stack of each of `counts` shapes, at five zooms and both scales,
+    /// with the row's name.
+    fn each_stack(counts: &[usize], mut row: impl FnMut(&str, &Scene, &Board, View)) {
+        let kinds = [(10, false), (10, true), (1, false)];
+        for (&count, (tenths, under)) in counts.iter().flat_map(|c| kinds.map(|kind| (c, kind))) {
             let mut board = Board::new();
             // A board holds at most 10,000 elements, and the small box is one of them.
             let boxes = if under { count - 1 } else { count };
@@ -8086,26 +8078,52 @@ mod tests {
                     view.scale = scale;
                     (format!("{times}x fit"), view)
                 });
-                for (at, mut view) in zooms.into_iter().chain([("zoom 30".to_owned(), at_max)]) {
-                    let mut prices = PriceCache::default();
-                    let start = Instant::now();
-                    plan(&scene, &board, view, None, &BTreeSet::new(), &mut prices);
-                    let fresh = ms(start);
-                    let mut worst = 0.0_f64;
-                    for _ in 0..8 {
-                        view.camera.pan(60.0, 0.0);
-                        let start = Instant::now();
-                        plan(&scene, &board, view, None, &BTreeSet::new(), &mut prices);
-                        worst = worst.max(ms(start));
-                    }
-                    println!(
-                        "STACK {stack} stroke {:.1} {at} x{scale} | fresh {fresh:.1} ms, worst \
-                         60 px pan step {worst:.1} ms",
-                        f64::from(tenths) / 10.0
-                    );
+                for (at, view) in zooms.into_iter().chain([("zoom 30".to_owned(), at_max)]) {
+                    let stroke = f64::from(tenths) / 10.0;
+                    let name = format!("{stack} stroke {stroke:.1} {at} x{scale}");
+                    row(&name, &scene, &board, view);
                 }
             }
         }
+    }
+
+    /// The worst plan of large stacked fills, fresh and over a pan, in release.
+    #[test]
+    #[ignore = "a timing table, not a check; run in release"]
+    fn bench_stacked_plans() {
+        let ms = |t: Instant| t.elapsed().as_secs_f64() * 1e3;
+        each_stack(&[1_000, 10_000], |name, scene, board, mut view| {
+            let mut prices = PriceCache::default();
+            let start = Instant::now();
+            plan(scene, board, view, None, &BTreeSet::new(), &mut prices);
+            let fresh = ms(start);
+            let mut worst = 0.0_f64;
+            for _ in 0..8 {
+                view.camera.pan(60.0, 0.0);
+                let start = Instant::now();
+                plan(scene, board, view, None, &BTreeSet::new(), &mut prices);
+                worst = worst.max(ms(start));
+            }
+            println!("STACK {name} | fresh {fresh:.1} ms, worst 60 px pan step {worst:.1} ms");
+        });
+    }
+
+    /// Plans every stack of 10,000 shapes `FRESH_PLANS` times, each time afresh. It times nothing:
+    /// two runs with different numbers differ by the plans alone, which is how to count them.
+    #[test]
+    #[ignore = "a load to count instructions of, not a check; run in release"]
+    fn repeat_fresh_plans() {
+        let plans: usize = std::env::var("FRESH_PLANS").unwrap().parse().unwrap();
+        let mut rows = 0;
+        each_stack(&[10_000], |_, scene, board, view| {
+            rows += 1;
+            for _ in 0..plans {
+                let mut prices = PriceCache::default();
+                let planned = plan(scene, board, view, None, &BTreeSet::new(), &mut prices);
+                std::hint::black_box(planned);
+            }
+        });
+        println!("FRESH {rows} rows, {plans} plans each");
     }
 
     /// Plans one frame of an outline scene and returns it with the fills it built and their

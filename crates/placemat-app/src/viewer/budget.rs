@@ -32,12 +32,16 @@ pub const SHADE_WHOLE_MAX: u64 = 1 << 32;
 /// may take more, and then it leaves the pool this much or the slot pays. Also the floor for a
 /// raise after the pass: an item whose whole charge is at most this is never raised.
 pub const SHADE_CUT_MAX: u64 = 1 << 26;
-/// The most a cut item may charge the free slot when its cut is priced by [`cut_slot_shade`]. In
-/// units of that price, so never compared with [`SHADE_SOLO_MAX`] or charged to the pool.
+/// The most the cuts in the free slot, one item's or two items' together, may charge it when
+/// priced by [`cut_slot_shade`]. In units of that price, so never compared with
+/// [`SHADE_SOLO_MAX`] or charged to the pool.
 pub const SHADE_SLOT_CUT_MAX: u64 = 6_400_000_000;
-/// The most [`cut_line_shade`] the cut sets of one item may add up to on that price. GPU time
-/// follows the length of line drawn, which the evaluations alone do not bound.
+/// The most [`cut_line_shade`] those cuts may add up to on that price, one item's or two items'
+/// together. GPU time follows the length of line drawn, which the evaluations alone do not bound.
 pub const SHADE_SLOT_LINE_MAX: u64 = 1 << 31;
+
+/// The most path bytes a frame may hold once a second item is raised beside the slot's payer.
+pub const SHARE_BYTES_MAX: u64 = 48 << 20;
 
 /// The fill subpaths one frame looks at before it looks at no further fill.
 // Keeps the worst stacked boards interactive and cost no ordinary view a fill; see docs/research/2026-12-24-fill-limit-probe.md.
@@ -637,6 +641,22 @@ fn held(was: Grant, cost: &Cost) -> u64 {
     }
 }
 
+/// What the item the free slot paid for took of the slot's limits, over all its cut sets; `shade`
+/// with its other rough sets.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SlotUse {
+    line: u64,
+    shade: u64,
+}
+
+impl SlotUse {
+    /// The use of an item whose cuts draw `line` and charge `shade`, its slot price.
+    pub const fn new(line: u64, shade: u64) -> Self {
+        Self { line, shade }
+    }
+}
+
 /// What is left of a frame's budget while it is handed out, topmost item first.
 #[non_exhaustive]
 #[derive(Clone, Debug)]
@@ -649,6 +669,8 @@ pub struct Pools {
     solo: bool,
     /// Whether the slot beside the pool, of `solo_max`, has paid for no item yet.
     slot: bool,
+    /// Whether an item was raised beside the one the slot paid for.
+    shared: bool,
     /// Subpaths of the fills looked at so far.
     looked: u64,
     /// Whether no cut has been refused yet.
@@ -674,6 +696,7 @@ impl Pools {
             solo_max,
             solo: true,
             slot: true,
+            shared: false,
             looked: 0,
             cutting: true,
         }
@@ -772,10 +795,7 @@ impl Pools {
         }
         self.bytes = self.bytes.saturating_add(held(was, cost)) - cost.full;
         self.slot = false;
-        if was.label {
-            return Some(Grant::new(Detail::Full, true));
-        }
-        Some(self.grant_label(Detail::Full, cost.glyphs))
+        Some(self.raised_label(was, cost.glyphs))
     }
 
     /// [`Pools::upgrade`] for a cut whose shade is its slot price, [`cut_slot_shade`]; None, with
@@ -785,6 +805,38 @@ impl Pools {
             return None;
         }
         self.upgrade(was, cost)
+    }
+
+    /// Raises an item from `was` to its hatched cut beside the slot's payer. `cost.full_shade` is its
+    /// slot price and `line` what its cut sets draw. None, with nothing changed, while the slot is
+    /// free, after a first such raise, and past a limit.
+    pub fn share_cut(
+        &mut self,
+        was: Grant,
+        cost: &Cost,
+        line: u64,
+        used: SlotUse,
+    ) -> Option<Grant> {
+        // The two cuts together keep within what the slot allows one, and the whole frame within a
+        // lower limit on bytes than the pool's, since its CPU time follows them.
+        let left = self.bytes.saturating_add(held(was, cost));
+        let frame = PATH_BYTES_MAX
+            .saturating_sub(left)
+            .saturating_add(cost.full);
+        let fits = used.line.saturating_add(line) <= SHADE_SLOT_LINE_MAX
+            && used.shade.saturating_add(cost.full_shade) <= SHADE_SLOT_CUT_MAX
+            && frame <= SHARE_BYTES_MAX;
+        if self.slot || self.shared || !fits {
+            return None;
+        }
+        self.bytes = left.checked_sub(cost.full)?;
+        self.shared = true;
+        Some(self.raised_label(was, cost.glyphs))
+    }
+
+    /// Whether something took the free slot.
+    pub fn slot_spent(&self) -> bool {
+        !self.slot
     }
 
     /// Whether the slot is free and holds `cost`'s Full charges for an item granted `was`, whose
@@ -813,6 +865,15 @@ impl Pools {
         Grant { detail, label }
     }
 
+    /// The Full grant of an item raised from `was`: a label it has is kept and not paid for again,
+    /// another of `glyphs` is granted as [`Pools::grant_label`] does.
+    fn raised_label(&mut self, was: Grant, glyphs: usize) -> Grant {
+        if was.label {
+            return Grant::new(Detail::Full, true);
+        }
+        self.grant_label(Detail::Full, glyphs)
+    }
+
     /// Everything the pools still hold.
     #[cfg(test)]
     pub(crate) fn left(&self) -> Left {
@@ -822,6 +883,7 @@ impl Pools {
             shade: self.shade,
             solo: self.solo,
             slot: self.slot,
+            shared: self.shared,
             looked: self.looked,
             cutting: self.cutting,
         }
@@ -837,6 +899,7 @@ pub(crate) struct Left {
     pub(crate) shade: u64,
     pub(crate) solo: bool,
     pub(crate) slot: bool,
+    pub(crate) shared: bool,
     pub(crate) looked: u64,
     pub(crate) cutting: bool,
 }
@@ -1966,6 +2029,106 @@ pub(crate) mod tests {
             "the slot pays, and the pool nothing more"
         );
         assert_eq!(left.upgrade_cut(was, &cut(0, 1)), None, "one slot");
+    }
+
+    /// The cost of an item with an outline of seven bytes and a cut of `bytes` and `shade`.
+    fn cut_of(bytes: u64, glyphs: usize, shade: u64) -> Cost {
+        Cost::new(Detail::Full, bytes, 7, glyphs, shade, 40)
+    }
+
+    /// What the slot's payer and a small item hold in [`beneath_a_payer`].
+    const HELD: u64 = 1_500;
+
+    /// Pools after the slot paid for a cut, the pool for a small item, and an item with a label of
+    /// `glyphs` beneath them got its outline, which holds seven bytes more; and that item's grant.
+    fn beneath_a_payer(glyphs: usize) -> (Pools, Grant) {
+        let mut left = Pools::new(3, PATH_BYTES_MAX, SHADE_MAX, SHADE_SOLO_MAX);
+        let payer = Cost::new(Detail::Full, HELD - 500, 5, 0, 1 << 30, 40);
+        left.grant_from_slot(&payer);
+        left.grant(&Cost::new(Detail::Full, 500, 1, 0, 40, 4));
+        let was = left.grant(&cut_of(PATH_BYTES_MAX, glyphs, 1));
+        assert_eq!(was.detail, Detail::Simple);
+        assert_eq!(left.left().bytes, PATH_BYTES_MAX - HELD - 7);
+        (left, was)
+    }
+
+    #[test]
+    fn a_second_cut_is_raised_beside_the_payer_up_to_each_limit() {
+        assert_eq!(SHARE_BYTES_MAX, 48 * 1024 * 1024);
+        // The second cut's bytes, shade and line, then the payer's shade and line, each pair adding
+        // up to its limit. The bytes are those of the whole frame, less the outline given back.
+        let most = [
+            SHARE_BYTES_MAX - HELD,
+            SHADE_SLOT_CUT_MAX - 900,
+            SHADE_SLOT_LINE_MAX - 70,
+            900,
+            70,
+        ];
+        let raise = |[bytes, shade, line, used_shade, used_line]: [u64; 5]| {
+            let (mut left, was) = beneath_a_payer(0);
+            let before = left.left();
+            let used = SlotUse::new(used_line, used_shade);
+            let grant = left.share_cut(was, &cut_of(bytes, 0, shade), line, used);
+            (grant, before, left.left())
+        };
+        let (grant, before, after) = raise(most);
+        assert_eq!(grant, Some(Grant::new(Detail::Full, false)));
+        let want = Left {
+            bytes: PATH_BYTES_MAX - SHARE_BYTES_MAX,
+            shared: true,
+            ..before
+        };
+        assert_eq!(after, want, "the shade pool pays nothing");
+        for (which, name) in ["bytes", "shade", "line", "payer's shade", "payer's line"]
+            .into_iter()
+            .enumerate()
+        {
+            for value in [most[which] + 1, u64::MAX] {
+                let mut over = most;
+                over[which] = value;
+                let (grant, before, after) = raise(over);
+                assert_eq!(grant, None, "{name} of {value}");
+                assert_eq!(after, before, "{name}: a refusal changes nothing");
+            }
+        }
+    }
+
+    #[test]
+    fn nothing_is_raised_beside_a_free_slot_or_a_second_time() {
+        let used = SlotUse::new(1, 1);
+        let mut free = Pools::default();
+        let was = free.grant(&cut_of(PATH_BYTES_MAX + 1, 0, 1));
+        let before = free.left();
+        assert!(before.slot && !free.slot_spent());
+        assert_eq!(free.share_cut(was, &cut_of(60, 0, 1), 1, used), None);
+        assert_eq!(free.left(), before, "a free slot");
+        let (mut left, was) = beneath_a_payer(0);
+        assert!(left.slot_spent());
+        let second = left.share_cut(was, &cut_of(60, 0, 1), 1, used);
+        assert_eq!(second, Some(Grant::new(Detail::Full, false)));
+        let before = left.left();
+        assert_eq!(left.share_cut(was, &cut_of(60, 0, 1), 1, used), None);
+        assert_eq!(left.left(), before, "a third cut");
+    }
+
+    #[test]
+    fn a_second_cut_keeps_its_label_and_gets_one_only_if_glyphs_are_left() {
+        let used = SlotUse::new(1, 1);
+        // Three glyphs in all, and the label it had at Simple is not paid for twice.
+        let (mut left, was) = beneath_a_payer(3);
+        assert_eq!((was.label, left.left().glyphs), (true, 0));
+        let second = left.share_cut(was, &cut_of(60, 3, 1), 1, used);
+        assert_eq!(second, Some(Grant::new(Detail::Full, true)));
+        assert_eq!(left.left().glyphs, 0);
+        // A dot holds no bytes and no label.
+        for (glyphs, label) in [(3, true), (4, false)] {
+            let (mut left, _) = beneath_a_payer(0);
+            let (dot, before) = (Grant::new(Detail::Dot, false), left.left());
+            let second = left.share_cut(dot, &cut_of(60, glyphs, 1), 1, used);
+            assert_eq!(second, Some(Grant::new(Detail::Full, label)));
+            assert_eq!(left.left().bytes, before.bytes - 60);
+            assert_eq!(left.left().glyphs, if label { 0 } else { 3 });
+        }
     }
 
     #[test]

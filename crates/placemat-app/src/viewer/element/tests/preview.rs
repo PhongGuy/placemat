@@ -12,6 +12,7 @@ use placemat_core::edit::{
 
 use super::hatch_cut::{CANVAS, centred};
 use super::replay::with;
+use super::share::{is_shared, together};
 use super::slot::{
     CROSS, HACHURE, Random, SEED, boxed, cross_box, late_on_the_closer_price, random_board, six,
     under_a_failed_late_look,
@@ -50,6 +51,7 @@ struct Got {
     sets: [Vec<Set>; 2],
     left: Left,
     raised: String,
+    by_slot: bool,
     late: Option<Left>,
 }
 
@@ -79,6 +81,7 @@ fn got(planned: &[Planned<'_>], culls: &Culls) -> Frame {
             sets: [sets(&p.rough), sets(&p.simple)],
             left: p.left,
             raised: format!("{:?}", p.raised),
+            by_slot: p.by_slot,
             late: p.late,
         };
         (p.v.id.clone(), got)
@@ -143,6 +146,9 @@ struct Met {
     late: usize,
     /// Previews raised on the closer price of their cut, and shapes of the board that were.
     closer: [usize; 2],
+    /// Frames with an item raised beside the slot's payer: both the board's, the payer a preview,
+    /// the raised item one, and both.
+    shared: [usize; 4],
     /// Previews with something of the board painted over them.
     beneath: usize,
 }
@@ -200,6 +206,11 @@ fn frame_of(
         &mut kept.fills,
         &mut kept.cuts,
     );
+    if let Some(second) = planned.iter().find(|p| is_shared(p)) {
+        let payer = planned.iter().find(|p| p.by_slot).unwrap();
+        let [payer, second] = [payer, second].map(|p| usize::from(p.preview.is_some()));
+        met.shared[payer + 2 * second] += 1;
+    }
     for (at, p) in planned.iter().enumerate() {
         let e = p.preview.or_else(|| board.get(p.v.id)).unwrap();
         met.closer[usize::from(p.preview.is_none())] +=
@@ -565,6 +576,53 @@ fn a_box_with_too_much_line_for_the_slot_is_dragged_as_it_is_let_go() {
         met.details[1] > 0,
         "an outline while it is dragged: {met:?}"
     );
+}
+
+/// Of two boxes hatched together each is pulled as it is let go, whether the slot pays for it or it
+/// is raised beside the payer, and so are both when they move.
+#[test]
+fn boxes_hatched_together_are_dragged_as_they_are_let_go() {
+    let mut met = Met::default();
+    for (name, board, view) in together() {
+        let ids: Vec<Id> = board.elements().map(|e| e.id.clone()).collect();
+        let still = [Gesture::Move(Vec::new(), (0, 0))];
+        met.check(name, &board, &still, view);
+        let moves = |ids: &[Id]| [(3, 4), (-25, 9)].map(|by| Gesture::Move(ids.to_vec(), by));
+        met.check(name, &board, &moves(&ids), view);
+        for id in &ids {
+            let e = board.get(id).unwrap();
+            // A pixel or so first, then as far as every other resize here goes.
+            let mut near = e.clone();
+            if let Kind::Rect(b) = &mut near.kind {
+                b.size = Side::new(b.size.w + 1, b.size.h - 1);
+            }
+            let mut steps = vec![Gesture::Shape(e.clone()), Gesture::Shape(near)];
+            steps.extend(resize(e));
+            steps.extend(moves(std::slice::from_ref(id)));
+            met.check(&format!("{name} {id}"), &board, &steps, view);
+        }
+    }
+    let [board, payer, second, _] = met.shared;
+    assert!(board > 0 && payer > 0 && second > 0, "{met:?}");
+}
+
+/// The same with both boxes drawn as previews, whose ranks and cuts are not the board's.
+#[test]
+fn previews_hatched_together_are_granted_what_the_board_would_be() {
+    let mut met = Met::default();
+    for (name, board, view) in together() {
+        let doc = opened(&board);
+        let draft = |e: &BoardItem| Scene::draft(e, &board, &MEASURE);
+        for e in board.elements() {
+            let drawn = (e.clone(), Arc::new(draft(e)));
+            let others = board.elements().filter(|other| other.id != e.id);
+            let others: Vec<_> = others.map(|o| (o.id.clone(), draft(o))).collect();
+            let mut kept = Kept::default();
+            let during = frame_of(&doc, None, Some(&drawn), &others, view, &mut kept, &mut met);
+            same(&format!("{name} {}", e.id), &during, &fresh(&board, view));
+        }
+    }
+    assert_eq!(met.shared, [0, 0, 0, 2 * together().count()], "{met:?}");
 }
 
 /// What is granted on the closer price hangs on the view alone, not on the frames before it.

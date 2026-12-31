@@ -2286,7 +2286,7 @@ fn cubic_at(p: [(f32, f32); 4], t: f64) -> (f32, f32) {
 }
 
 /// Shapes each label line in the label's face at its raster size and lays it out at its exact
-/// screen size, aligned within the widest line; a label too small to read adds nothing.
+/// screen size, aligned within the label's laid-out width; a label too small to read adds nothing.
 #[expect(
     clippy::too_many_arguments,
     reason = "one call site threading the frame's state"
@@ -2336,7 +2336,10 @@ fn label_lines(
         })
         .collect();
     let top_left = point(px(corner.0 + x), px(corner.1 + y));
-    let placed = place(laid, top_left, px(line_height), align);
+    // A fallback font may paint a line wider or narrower than the scene measured it, so the lines
+    // align within the block as laid out, which is what sits on the shape's centre.
+    let within = px((f64::from(label.width()) * camera.zoom) as f32);
+    let placed = place(laid, within, top_left, px(line_height), align);
     let mark = UnderlineStyle {
         thickness: px(mark_thickness(size_px)),
         color: Some(view.tags.fg),
@@ -2417,21 +2420,18 @@ fn mark_thickness(size_px: f32) -> f32 {
 }
 
 /// Stacks `laid` lines `line_height` apart from `top_left`, each starting where `align` puts
-/// it within the widest line, with no marks yet.
+/// it in a block `within` wide, with no marks yet.
 fn place(
     laid: Vec<(LineLayout, Vec<DecorationRun>)>,
+    within: Pixels,
     top_left: Point<Pixels>,
     line_height: Pixels,
     align: TextAlign,
 ) -> Vec<TextLine> {
-    let width = laid
-        .iter()
-        .map(|(layout, _)| layout.width)
-        .fold(px(0.), Pixels::max);
     laid.into_iter()
         .enumerate()
         .map(|(i, (layout, decorations))| {
-            let x = aligned_x(top_left.x, align, width, layout.width);
+            let x = aligned_x(top_left.x, align, within, layout.width);
             TextLine {
                 origin: point(x, top_left.y + line_height * i as f32),
                 layout,
@@ -6008,21 +6008,56 @@ mod tests {
     #[test]
     fn placing_shifts_each_aligned_line_to_where_it_starts() {
         let top_left = point(px(5.), px(7.));
-        let right = place(short_then_long(), top_left, px(12.), TextAlign::Right);
+        let within = px(50.);
+        let right = place(
+            short_then_long(),
+            within,
+            top_left,
+            px(12.),
+            TextAlign::Right,
+        );
         assert_eq!(origins(&right), [(45., 7.), (5., 19.)]);
-        let centred = place(short_then_long(), top_left, px(12.), TextAlign::Center);
+        let centred = place(
+            short_then_long(),
+            within,
+            top_left,
+            px(12.),
+            TextAlign::Center,
+        );
         assert_eq!(origins(&centred), [(25., 7.), (5., 19.)]);
     }
 
     #[test]
-    fn placing_leaves_left_aligned_and_single_lines_at_the_corner() {
+    fn placing_leaves_left_aligned_and_full_width_lines_at_the_corner() {
         let top_left = point(px(5.), px(7.));
-        let left = place(short_then_long(), top_left, px(12.), TextAlign::Left);
+        let within = px(50.);
+        let left = place(
+            short_then_long(),
+            within,
+            top_left,
+            px(12.),
+            TextAlign::Left,
+        );
         assert_eq!(origins(&left), [(5., 7.), (5., 19.)]);
         for align in [TextAlign::Left, TextAlign::Center, TextAlign::Right] {
-            let one = place(short_then_long().split_off(1), top_left, px(12.), align);
+            let full = short_then_long().split_off(1);
+            let one = place(full, within, top_left, px(12.), align);
             assert_eq!(origins(&one), [(5., 7.)]);
         }
+    }
+
+    #[test]
+    fn placing_aligns_within_the_laid_out_width_not_the_painted_one() {
+        let top_left = point(px(5.), px(7.));
+        let at = |within: f32, align| {
+            let lines = place(short_then_long(), px(within), top_left, px(12.), align);
+            origins(&lines).iter().map(|o| o.0).collect::<Vec<_>>()
+        };
+        // Painted 50 wide in a block laid out 90 wide, then in one laid out 30 wide.
+        assert_eq!(at(90., TextAlign::Center), [45., 25.]);
+        assert_eq!(at(90., TextAlign::Right), [85., 45.]);
+        assert_eq!(at(90., TextAlign::Left), [5., 5.]);
+        assert_eq!(at(30., TextAlign::Center), [15., -5.]);
     }
 
     /// A line of glyphs 10 px apart from x = 0, grouped into runs, each glyph with the source

@@ -416,8 +416,8 @@ fn a_flagged_word_ending_at_the_cap_stops_before_a_plain_tails_mark() {
 
 /// `text` laid out as a label.
 fn label(text: &str) -> Label {
-    let (lines, _, _) = layout(text, 10.0, FontFamily::Hand, &STUB);
-    Label::new(lines, 10.0, FontFamily::Hand, (0.0, 0.0), Align::Left)
+    let (lines, w, _) = layout(text, 10.0, FontFamily::Hand, &STUB);
+    Label::new(lines, 10.0, FontFamily::Hand, (0.0, 0.0), w, Align::Left)
 }
 
 #[test]

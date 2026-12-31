@@ -221,3 +221,35 @@ fn labels_stay_on_what_a_gesture_pulls_about(cx: &mut TestAppContext) {
     assert!(stage.read(|e| e.tools().preview().is_some()));
     assert_eq!(lines(&stage.frame()), 2, "both during a move");
 }
+
+/// The test window's text system paints an emoji 1.2 em wide while the scene lays it out 0.6 em
+/// wide, so the two widths differ as they do for a script painted in a fallback font. Far in,
+/// the painted size stops at its cap while the shape goes on growing.
+#[gpui_kit::test]
+fn a_label_painted_at_another_width_sits_on_its_shapes_centre(cx: &mut TestAppContext) {
+    let mut e = boxed("a", (0, 0), (200, 100), None, 10);
+    if let Kind::Rect(b) = &mut e.kind {
+        b.label = Some("\u{1F600}\u{1F600}\u{1F600}\nab".to_owned());
+    }
+    let board = with(Board::new(), [e]);
+    for zoom in [1.0, 20.0] {
+        let mut stage = Stage::open(cx, &board, 1.0, zoom, (100.0, 50.0));
+        let frame = stage.frame();
+        let middles: Vec<f32> = frame
+            .draws
+            .iter()
+            .filter_map(|d| match d {
+                Draw::Text(t) => Some(f32::from(t.origin.x + t.layout.width / 2.0)),
+                Draw::Path(..) | Draw::Dot(..) => None,
+            })
+            .collect();
+        assert_eq!(middles.len(), 2, "both lines paint at zoom {zoom}");
+        let centre = super::stage::STAGE.0 as f32 / 2.0;
+        for x in middles {
+            assert!(
+                (x - centre).abs() < 0.01,
+                "a line's middle at {x}, the shape's at {centre}, zoom {zoom}"
+            );
+        }
+    }
+}

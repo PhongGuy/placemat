@@ -139,3 +139,40 @@ fn a_labels_stored_glyph_count_matches_a_walk_of_its_lines() {
     }
     assert_eq!(seen, labelled, "every element carries its label");
 }
+
+#[test]
+fn a_label_keeps_the_width_of_its_block() {
+    use placemat_core::board::{Board, Boxed, Element, Point, Seed, Size, Text};
+
+    use crate::util::{id, z};
+
+    // The first line is the wide one: 9 chars at half an em of 20.
+    let content = "nine char\nfour";
+    let mut body = Boxed::new(Point::new(0, 0), Size::new(300, 100));
+    body.label = Some(content.to_owned());
+    let mut board = Board::new();
+    for (name, kind) in [
+        ("box", Kind::Rect(body)),
+        (
+            "text",
+            Kind::Text(Text::new(Point::new(0, 200), content.to_owned())),
+        ),
+    ] {
+        let seed = Seed::new(1).unwrap();
+        board
+            .insert(Element::new(id(name), seed, z("a1"), kind))
+            .unwrap();
+    }
+    let scene = Scene::build(&board, &STUB);
+    let mut seen = 0;
+    for v in scene.visible(everything()) {
+        let l = v.geometry.label.as_ref().unwrap();
+        assert_eq!(l.width(), 90.0, "{}", v.id);
+        seen += 1;
+        if v.id.as_str() == "box" {
+            // The block's middle is the box's.
+            assert_eq!(l.at.0 + f64::from(l.width()) / 2.0, 150.0);
+        }
+    }
+    assert_eq!(seen, 2);
+}

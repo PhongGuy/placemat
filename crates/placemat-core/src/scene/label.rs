@@ -100,13 +100,14 @@ pub(crate) fn shows_hidden(text: &str) -> bool {
 }
 
 impl Label {
-    /// A label over laid-out `lines`, its glyph and marked-char counts taken here so no frame
+    /// A label over `lines` laid out in a block `width` wide, its glyph and marked-char counts taken here so no frame
     /// walks the text.
     pub(crate) fn new(
         lines: Vec<LabelLine>,
         world_size: f32,
         family: FontFamily,
         at: (f64, f64),
+        width: f32,
         align: Align,
     ) -> Label {
         let glyphs = lines
@@ -125,6 +126,7 @@ impl Label {
             family,
             at,
             align,
+            width,
             glyphs,
             marks,
         }

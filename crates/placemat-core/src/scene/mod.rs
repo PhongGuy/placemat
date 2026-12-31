@@ -334,8 +334,10 @@ pub struct Label {
     pub family: FontFamily,
     /// Top-left corner of the text block, local to the element's origin.
     pub at: (f64, f64),
-    /// How each line sits within the block's widest line.
+    /// How each line sits within the block's width.
     pub align: Align,
+    /// The block's width as measured, in world units.
+    width: f32,
     /// The non-whitespace chars across `lines`, counted once when the label is laid out.
     glyphs: usize,
     /// The chars inside the lines' lookalike ranges, counted once when the label is laid out.
@@ -343,6 +345,12 @@ pub struct Label {
 }
 
 impl Label {
+    /// The text block's width in world units, as laid out.
+    #[must_use]
+    pub fn width(&self) -> f32 {
+        self.width
+    }
+
     /// The non-whitespace chars across the lines as laid out, tags' text included, so a
     /// frame can price the label without walking its text.
     #[must_use]

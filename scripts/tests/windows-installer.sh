@@ -20,7 +20,8 @@ MACHINE='HKLM\Software\Classes'
 # Where the installer keeps its folder, which the uninstaller leaves behind.
 SAVED='HKCU\Software\placemat\Placemat'
 KEYS=("$MINE\.board" "$MINE\Placemat.Board" "$MINE\Foreign.Board"
-  "$MACHINE\.board" "$MACHINE\Placemat.Board" "$MACHINE\Foreign.Board" "$SAVED")
+  "$MACHINE\.board" "$MACHINE\Placemat.Board" "$MACHINE\Foreign.Board" "$SAVED"
+  "$MINE\First.Board")
 FAILS=0
 STARTED=()
 TEST=setup
@@ -88,16 +89,18 @@ reset_registry() {
 
 # Windows asks for a program with OpenWith.exe. One that was not there at the start came from a
 # test, and is ended by its process id so the next open does not wait behind it.
-prompts() {
+running_prompts() {
   raw tasklist.exe /fi 'imagename eq OpenWith.exe' /fo csv /nh |
     tr -d '\r' | awk -F'","' '/^"OpenWith/ {print $2}'
 }
-OLD_PROMPTS=" $(prompts | xargs) "
+OLD_PROMPTS=" $(running_prompts | xargs) "
+prompts() {
+  local pid
+  for pid in $(running_prompts); do [[ $OLD_PROMPTS == *" $pid "* ]] || echo "$pid"; done
+}
 close_prompts() {
   local pid
-  for pid in $(prompts); do
-    [[ $OLD_PROMPTS == *" $pid "* ]] || raw taskkill.exe /PID "$pid" /F || true
-  done
+  for pid in $(prompts); do raw taskkill.exe /PID "$pid" /F || true; done
 }
 
 # Only processes this script started are ended.
@@ -112,7 +115,7 @@ trap finish EXIT
 
 # The stand-in writes its arguments and the board it was handed to started.txt beside itself,
 # then sleeps for the given seconds, under whichever name it is copied to.
-mkdir -p "$WORK/bin" "$WORK/open" "$WORK/foreign"
+mkdir -p "$WORK/bin" "$WORK/open" "$WORK/foreign" "$WORK/first"
 cat >"$WORK/standin.rs" <<'RUST'
 fn main() {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
@@ -129,6 +132,7 @@ rustc -o "$WORK/bin/placemat-app.exe" "$WORK/standin.rs"
 cp "$WORK/bin/placemat-app.exe" "$WORK/bin/placemat.exe"
 cp "$WORK/bin/placemat-app.exe" "$WORK/bin/placemat.exe" "$WORK/open/"
 cp "$WORK/bin/placemat-app.exe" "$WORK/foreign/foreign.exe"
+cp "$WORK/bin/placemat-app.exe" "$WORK/first/first.exe"
 
 # Holds the file named first open, shared with nobody, and creates the second once it does.
 cat >"$WORK/hold.rs" <<'RUST'
@@ -411,45 +415,54 @@ test_a_program_that_cannot_be_moved_stops_the_install() {
 BOARD_FILE="$(cygpath -wl "$WORK")"'\100% %TEMP% & my ø.board'
 touch "$BOARD_FILE"
 
-# The two programs that can open it, as the stand-in prints being started.
+# The programs that can open it, as the stand-in prints being started.
 OURS="args [\"--\", \"${BOARD_FILE//\\/\\\\}\"] board None"
 FOREIGN="args [\"foreign\", \"${BOARD_FILE//\\/\\\\}\"] board None"
+FIRST="args [\"first\", \"${BOARD_FILE//\\/\\\\}\"] board None"
 
 # open_board: opens the board by its file type, as a double-click does, and sets $GOT to what the
-# program that got it was started with, or to "nothing".
+# program that got it was started with, to "prompt" when Windows asks instead, or to "nothing".
 # shellcheck disable=SC2016
 open_board() {
   local _ file code=0
-  rm -f "$HOME_DIR/started.txt" "$WORK/foreign/started.txt"
+  rm -f "$HOME_DIR/started.txt" "$WORK/foreign/started.txt" "$WORK/first/started.txt"
   echo "   .board resolves to: $("$WORK/assoc.exe" .board)"
   MSYS2_ENV_CONV_EXCL=BOARD_TO_OPEN BOARD_TO_OPEN=$BOARD_FILE timeout 30 \
     powershell.exe -NoProfile -NonInteractive -Command \
     'Start-Process -ErrorAction Stop -FilePath $env:BOARD_TO_OPEN' </dev/null || code=$?
   GOT=nothing
   for _ in {1..40}; do
-    for file in "$HOME_DIR/started.txt" "$WORK/foreign/started.txt"; do
+    for file in "$HOME_DIR/started.txt" "$WORK/foreign/started.txt" "$WORK/first/started.txt"; do
       if [[ -e $file ]]; then GOT=$(cat "$file"); break 2; fi
     done
     sleep 0.25
   done
+  [[ $GOT != nothing || -z $(prompts) ]] || GOT=prompt
   echo "   Start-Process exit $code; OpenWith.exe running: $(prompts | xargs)"
   # The stand-in ends by itself a second after it wrote.
   sleep 2
 }
 
-# check_opens <what> <$OURS or $FOREIGN>: on a mismatch, prints all that Windows decides from.
-check_opens() {
+# show_registry <when>: prints all that Windows decides from.
+show_registry() {
   local key
+  echo "   the registry $1, then the programs Windows has met:"
+  registration
+  for key in "$MINE\Foreign.Board" "$MACHINE\Foreign.Board" "$MINE\First.Board" "$NOTES"; do
+    reg_ query "$key" /s 2>/dev/null | tr -d '\r' || true
+  done
+  met
+}
+
+# check_opens <what> <expected> [also accepted]: shows the registry after an open that went wrong,
+# and before and after every open in a test that sets $SHOW.
+check_opens() {
+  local want=$2
+  [[ -z ${SHOW:-} ]] || show_registry "before the open"
   open_board
-  check "$1" "$2" "$GOT"
-  if [[ $GOT != "$2" ]]; then
-    echo "   the registry at that moment, then the programs Windows has met:"
-    registration
-    for key in "$MINE\Foreign.Board" "$MACHINE\Foreign.Board" "$NOTES"; do
-      reg_ query "$key" /s 2>/dev/null | tr -d '\r' || true
-    done
-    met
-  fi
+  [[ -z ${3:-} || $GOT != "$3" ]] || want=$3
+  check "$1" "$want" "$GOT"
+  [[ -z ${SHOW:-} && $GOT == "$want" ]] || show_registry "after the open"
   close_prompts
 }
 
@@ -508,14 +521,48 @@ keeps_foreign_default() {
 test_a_default_of_this_user_is_kept() { keeps_foreign_default "$MINE" "REG_SZ Foreign.Board"; }
 test_a_default_of_the_machine_is_kept() { keeps_foreign_default "$MACHINE" none; }
 
-# yields_to_a_later_default: another program takes the file type from an installed Placemat.
+# What Windows does when a program takes `.board` from one that has opened a board, with no
+# Placemat involved: "prompt" when it asks, empty when it opens the new program. Keyed by the case
+# and by the first or second open after the change. The control tests sort before their users, and
+# a case without an answer counts as empty, which is the strict one.
+declare -A CONTROL=()
+
+# takes_over_from_another_program <case>: the control. Anything but the new program or a prompt
+# means it measured nothing, and fails.
+takes_over_from_another_program() {
+  local SHOW=1 app turn
+  app=$(cygpath -wl "$WORK/first/first.exe")
+  reg_set "$MINE\First.Board" "" "First board"
+  reg_set "$MINE\First.Board\DefaultIcon" "" "\"$app\",0"
+  reg_set "$MINE\First.Board\shell\open\command" "" "\"$app\" first \"%1\""
+  reg_set "$MINE\.board" "" First.Board
+  "$WORK/notify.exe"
+  check_opens "what opens the board first" "$FIRST"
+  [[ $1 != offered ]] || reg_set "$MINE\.board\OpenWithProgids" Foreign.Board ""
+  foreign_default "$MINE"
+  for turn in 1 2; do
+    check_opens "what opens the board after the change, open $turn" "$FOREIGN" prompt
+    echo "   CONTROL $1, open $turn: $GOT"
+    [[ $GOT != prompt ]] || CONTROL[$1 $turn]=prompt
+    "$WORK/notify.exe"
+  done
+}
+
+test_a_control_another_program_is_replaced() { takes_over_from_another_program plain; }
+test_a_control_another_program_is_replaced_by_an_offered_one() {
+  takes_over_from_another_program offered
+}
+
+# yields_to_a_later_default [case]: another program takes the file type from an installed Placemat.
+# With a case, Windows may ask where it also asked in that control, while Placemat is installed.
 yields_to_a_later_default() {
   foreign_default "$MINE"
-  check_opens "what opens the board once the other program has it" "$FOREIGN"
+  check_opens "what opens the board once the other program has it" "$FOREIGN" \
+    "${CONTROL[${1:-none} 1]:-}"
   run "$GUARDED" /P
   check "the exit code of the update" 0 "$CODE"
   check_registered "REG_SZ Foreign.Board"
-  check_opens "what opens the board after our update" "$FOREIGN"
+  check_opens "what opens the board after our update" "$FOREIGN" "${CONTROL[${1:-none} 2]:-}"
   uninstall
   check_uninstalled "REG_SZ Foreign.Board"
   check_opens "what opens the board after our uninstall" "$FOREIGN"
@@ -529,16 +576,18 @@ test_a_later_default_is_kept() {
 
 # Windows notes the program that opened a board, so this can differ from the test above.
 test_a_later_default_is_kept_after_we_opened_a_board() {
+  local SHOW=1
   run "$GUARDED" /S
   check_opens "what opens the board first" "$OURS"
-  yields_to_a_later_default
+  yields_to_a_later_default plain
 }
 
 test_a_later_default_that_is_also_offered_under_open_with_is_kept() {
+  local SHOW=1
   run "$GUARDED" /S
   check_opens "what opens the board first" "$OURS"
   reg_set "$MINE\.board\OpenWithProgids" Foreign.Board ""
-  yields_to_a_later_default
+  yields_to_a_later_default offered
   check "the other program's offer" REG_SZ "$(reg_get "$MINE\.board\OpenWithProgids" Foreign.Board)"
 }
 

@@ -343,7 +343,7 @@ pub struct Label {
     /// How far past `width` a fallback font is taken to paint a line, in world units, bounded
     /// whatever its length; 0 when the face covers every char.
     overhang: f32,
-    /// The non-whitespace chars across `lines`, counted once when the label is laid out.
+    /// The chars across `lines` that are not blank, counted once when the label is laid out.
     glyphs: usize,
     /// The chars inside the lines' lookalike ranges, counted once when the label is laid out.
     marks: usize,
@@ -356,8 +356,8 @@ impl Label {
         self.width
     }
 
-    /// The non-whitespace chars across the lines as laid out, tags' text included, so a
-    /// frame can price the label without walking its text.
+    /// The chars across the lines as laid out that are not [blank](crate::text::is_blank), tags'
+    /// text included, so a frame can price the label without walking its text.
     #[must_use]
     pub fn glyphs(&self) -> usize {
         self.glyphs

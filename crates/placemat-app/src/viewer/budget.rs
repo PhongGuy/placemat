@@ -54,7 +54,7 @@ pub const QUAD_GLYPHS: usize = 2;
 /// label never has more spans than marked chars.
 pub const MARK_GLYPHS: usize = 1;
 
-/// A label's glyph sprites: its stored non-whitespace char count, one sprite each, plus
+/// A label's glyph sprites: its stored count of chars that are not blank, one sprite each, plus
 /// [`QUAD_GLYPHS`] for each tag's background quad and [`MARK_GLYPHS`] for each marked char.
 pub fn label_cost(label: &Label) -> usize {
     let tags = label
@@ -1216,6 +1216,15 @@ pub(crate) mod tests {
         assert_eq!(mixed.marks(), 6);
         assert_eq!(label_cost(&mixed), 15 + 6 * MARK_GLYPHS);
         assert_eq!(label_cost(&laid_out("paypal.com login")), 15);
+    }
+
+    #[test]
+    fn label_cost_counts_the_one_space_that_paints() {
+        // Latin beside Ogham is a lookalike word, so each of its four chars is marked too.
+        let ogham = laid_out("a\u{1680}\u{1680}b");
+        assert_eq!((ogham.glyphs(), ogham.marks()), (4, 4));
+        assert_eq!(label_cost(&ogham), 8);
+        assert_eq!(label_cost(&laid_out("a\u{A0}\u{3000}b")), 2);
     }
 
     #[test]

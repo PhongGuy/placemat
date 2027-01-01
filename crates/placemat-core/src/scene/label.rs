@@ -122,7 +122,7 @@ impl Label {
     ) -> Label {
         let glyphs = lines
             .iter()
-            .map(|l| l.text.chars().filter(|c| !c.is_whitespace()).count())
+            .map(|l| l.text.chars().filter(|&c| !text::is_blank(c)).count())
             .fold(0, usize::saturating_add);
         // Every char under a flagged range, tag and cut-mark chars included.
         let marks = lines

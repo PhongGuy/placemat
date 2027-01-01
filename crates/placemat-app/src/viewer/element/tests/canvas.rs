@@ -253,3 +253,31 @@ fn a_label_painted_at_another_width_sits_on_its_shapes_centre(cx: &mut TestAppCo
         }
     }
 }
+
+#[gpui_kit::test]
+fn a_row_of_blanks_paints_nothing_and_keeps_its_place(cx: &mut TestAppContext) {
+    // The tops of the painted lines of a label in a box it fits, at 25 px a line.
+    let mut tops = |label: &str| -> Vec<f32> {
+        let mut e = boxed("a", (0, 0), (200, 200), None, 10);
+        if let Kind::Rect(b) = &mut e.kind {
+            b.label = Some(label.to_owned());
+        }
+        let mut stage = Stage::open(cx, &with(Board::new(), [e]), 1.0, 1.0, (100.0, 100.0));
+        let frame = stage.frame();
+        let top = |d: &Draw| match d {
+            Draw::Text(t) => Some(f32::from(t.origin.y)),
+            Draw::Path(..) | Draw::Dot(..) => None,
+        };
+        frame.draws.iter().filter_map(top).collect()
+    };
+    for blank in ["", " ", " \u{A0}\u{3000}"] {
+        let got = tops(&format!("ab\n{blank}\ncd"));
+        assert_eq!(got.len(), 2, "{blank:?} shapes nothing");
+        assert!((got[1] - got[0] - 50.0).abs() < 0.01, "{blank:?}: {got:?}");
+    }
+    assert_eq!(
+        tops("ab\n\u{1680}\ncd").len(),
+        3,
+        "an ogham space has a glyph"
+    );
+}

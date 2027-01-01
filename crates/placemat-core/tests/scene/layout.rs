@@ -87,11 +87,16 @@ fn text_and_label_layout_match_the_golden() {
     );
 }
 
-/// The walk the app used to run per label every frame: non-whitespace display chars.
+/// The walk the app used to run per label every frame: display chars that paint.
 fn walked(l: &Label) -> usize {
     l.lines
         .iter()
-        .map(|line| line.text.chars().filter(|c| !c.is_whitespace()).count())
+        .map(|line| {
+            line.text
+                .chars()
+                .filter(|c| !placemat_core::text::is_blank(*c))
+                .count()
+        })
         .sum()
 }
 
@@ -107,6 +112,7 @@ fn a_labels_stored_glyph_count_matches_a_walk_of_its_lines() {
         "x\u{202E}y\u{200B}\tz",
         "\u{6F22}\u{5B57} \u{304B}\u{306A}",
         "\u{1F600}\u{1F44D}\u{1F3FD} \u{1F468}\u{200D}\u{1F469}",
+        "a\u{1680}b\u{3000}",
     ];
     let mut board = Board::new();
     let mut labelled = 0;

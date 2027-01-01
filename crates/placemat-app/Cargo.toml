@@ -121,6 +121,22 @@ Section PlacematMoveOldGui
   ClearErrors
 SectionEnd
 
+; A double-click on a board opens it in its own window. The user's and the machine's default are
+; both read, because a default that anyone has is never replaced.
+Section PlacematFileType
+  WriteRegStr SHCTX "Software\Classes\Placemat.Board" "" "Placemat board"
+  WriteRegStr SHCTX "Software\Classes\Placemat.Board\DefaultIcon" "" '"$INSTDIR\${MAINBINARYNAME}.exe",0'
+  WriteRegStr SHCTX "Software\Classes\Placemat.Board\shell\open\command" "" '"$INSTDIR\${MAINBINARYNAME}.exe" -- "%1"'
+  ReadRegStr $0 HKCU "Software\Classes\.board" ""
+  ReadRegStr $1 HKLM "Software\Classes\.board" ""
+  ${If} "$0$1" == ""
+    WriteRegStr SHCTX "Software\Classes\.board" "" "Placemat.Board"
+  ${EndIf}
+  ; Flags 0 tell Explorer without waiting for it: a wait here would give a window time to open.
+  System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
+  ClearErrors
+SectionEnd
+
 ; The uninstaller has the same check, so it gets the same wait.
 Section un.PlacematWaitForWindows
   StrCpy $1 0
@@ -143,6 +159,17 @@ SectionEnd
 ; Uninstall section, so the moved files are gone when that one removes the empty folder.
 Section un.PlacematSweepOldGui
   Delete "$INSTDIR\placemat.exe.old*"
+  ClearErrors
+SectionEnd
+
+; Only what is still ours goes: other programs may have values below `.board`, so that key stays.
+Section un.PlacematFileType
+  ReadRegStr $0 SHCTX "Software\Classes\.board" ""
+  ${If} $0 == "Placemat.Board"
+    DeleteRegValue SHCTX "Software\Classes\.board" ""
+  ${EndIf}
+  DeleteRegKey SHCTX "Software\Classes\Placemat.Board"
+  System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
   ClearErrors
 SectionEnd
 '''

@@ -3,7 +3,8 @@
 use std::time::{Duration, Instant};
 
 use placemat_core::board::{
-    Board, Boxed, Dash, Element, ElementId, Kind, Path, Point, Seed, Size, ZKey,
+    Board, Boxed, Colour, Dash, Element, ElementId, Fill, FillStyle, Kind, Path, Point, Seed, Size,
+    ZKey,
 };
 use placemat_core::export::{self, Cap, ExportError, Options, PNG_PIXELS_MAX, PNG_SIDE_MAX};
 use resvg::tiny_skia::Pixmap;
@@ -46,6 +47,43 @@ fn one_and_two_x_are_the_view_box_times_the_scale() {
             (p.width(), p.height()),
             ((w * s).ceil() as u32, (h * s).ceil() as u32)
         );
+    }
+}
+
+type Shape = (&'static str, fn(Boxed) -> Kind);
+
+/// A rough outline can be two loops, one over the other, and the fill follows both.
+#[test]
+fn a_solid_fill_covers_the_middle_of_every_shape_however_rough() {
+    let kinds: [Shape; 3] = [
+        ("rect", Kind::Rect),
+        ("ellipse", Kind::Ellipse),
+        ("diamond", Kind::Diamond),
+    ];
+    for (name, kind) in kinds {
+        for (roughness, seed) in [(0, 1), (1, 1), (1, 22), (2, 1), (2, 22)] {
+            let mut body = Boxed::new(Point::new(0, 0), Size::new(240, 160));
+            body.fill = Fill::Colour {
+                colour: Colour::rgb(0xa5, 0xd8, 0xff),
+                style: FillStyle::Solid,
+            };
+            let mut e = Element::new(
+                ElementId::new("a").unwrap(),
+                Seed::new(seed).unwrap(),
+                ZKey::new("a1").unwrap(),
+                kind(body),
+            );
+            e.stroke.roughness = roughness;
+            let mut b = Board::new();
+            b.insert(e).unwrap();
+            let p = decoded(&export::png(&b, 1, &Options::default()).unwrap());
+            let mid = p.pixel(p.width() / 2, p.height() / 2).unwrap();
+            assert_eq!(
+                (mid.red(), mid.green(), mid.blue()),
+                (0xa5, 0xd8, 0xff),
+                "{name} at roughness {roughness}, seed {seed}"
+            );
+        }
     }
 }
 

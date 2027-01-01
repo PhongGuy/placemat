@@ -90,7 +90,9 @@ pub fn set_paint(kind: SetKind, stroke: &Stroke, zoom: f64) -> (Paint, bool) {
     let line = |width, dashed| Paint::Stroke { width, dashed };
     let outline = stroke_px(drawn_tenths(stroke), zoom);
     match kind {
-        SetKind::Fill | SetKind::Solid => (Paint::Fill { nonzero: false }, false),
+        // A rough ellipse's fill is two loops, one over the other: even-odd would leave it empty.
+        SetKind::Fill => (Paint::Fill { nonzero: true }, false),
+        SetKind::Solid => (Paint::Fill { nonzero: false }, false),
         SetKind::Ink if ink_thin(stroke.width, zoom) => (line(HAIRLINE_PX, false), true),
         // Ink is one self-crossing outline, so a loop in the stroke stays solid only by winding.
         SetKind::Ink => (Paint::Fill { nonzero: true }, false),

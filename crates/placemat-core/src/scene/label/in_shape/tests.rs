@@ -149,6 +149,21 @@ fn a_long_label_in_a_diamond_of_any_height_ends_with_every_word_whole() {
     }
 }
 
+#[test]
+fn a_label_still_gaining_rows_after_16_passes_takes_the_least_chord() {
+    // At 16 to 31 rows the width is 834.2 down to 683.45, 10.05 a row. Each line of two words is
+    // one char shorter than the line before, so every pass breaks one line more.
+    let chars = std::iter::once(85).chain((69..=83).rev());
+    let lines: Vec<String> = chars
+        .map(|n| format!("{} {}", "a".repeat(40), "b".repeat(n - 41)))
+        .collect();
+    let l = in_shape(&lines.join("\n"), Diamond, (1005.0, 2500.0), &TEN);
+    let wrap = l.wrap.unwrap();
+    assert!(wrap.rows.iter().all(|r| r.len() == 2), "{:?}", wrap.rows);
+    // A 17th pass would hold at 32 rows, 673.4 wide. Half the diamond less the pad is narrower.
+    assert!((wrap.width - 492.5).abs() < 0.01, "{}", wrap.width);
+}
+
 /// Answers every question with one number.
 struct Hostile(f32);
 

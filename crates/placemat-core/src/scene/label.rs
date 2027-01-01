@@ -16,6 +16,11 @@ mod breaks;
     dead_code,
     reason = "the scene breaks labels once the shapes' rule is in"
 )]
+mod in_shape;
+#[allow(
+    dead_code,
+    reason = "the scene breaks labels once the shapes' rule is in"
+)]
 mod kit;
 
 /// The most lines a block keeps; later lines are dropped.
@@ -207,6 +212,23 @@ impl LabelLine {
             text: out,
             hidden,
             lookalike,
+        }
+    }
+
+    /// The stretch `at` of the display text as a line of its own, its ranges cut to it.
+    pub(super) fn part(&self, at: Range<usize>) -> LabelLine {
+        let cut = |ranges: &[Range<usize>]| {
+            ranges
+                .iter()
+                .map(|r| r.start.max(at.start)..r.end.min(at.end))
+                .filter(|r| r.start < r.end)
+                .map(|r| r.start - at.start..r.end - at.start)
+                .collect()
+        };
+        LabelLine {
+            text: self.text.get(at.clone()).unwrap_or_default().to_owned(),
+            hidden: cut(&self.hidden),
+            lookalike: cut(&self.lookalike),
         }
     }
 

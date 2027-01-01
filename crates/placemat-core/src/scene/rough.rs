@@ -320,7 +320,7 @@ fn finite(s: &OpSet) -> bool {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum Shape {
+pub(super) enum Shape {
     Rect,
     Ellipse,
     Diamond,

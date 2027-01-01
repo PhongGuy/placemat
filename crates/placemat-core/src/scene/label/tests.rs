@@ -446,3 +446,17 @@ fn a_labels_overhang_is_bounded_and_takes_nothing_from_what_has_no_width() {
     // A short line keeps what its own chars may add: an emoji a quarter em past its 1 em.
     assert_eq!(label("\u{1F600}").overhang, 2.5);
 }
+
+#[test]
+fn a_part_keeps_the_ranges_on_the_same_characters() {
+    // "ne tw" is flagged and the override becomes a tag: "one two<U+202E>x".
+    let line = LabelLine::marked("one two\u{202E}x", &[1..6]);
+    let first = line.part(0..3);
+    assert_eq!(first.text, "one");
+    assert_eq!((first.lookalike, first.hidden), (vec![1..3], vec![]));
+    let second = line.part(4..16);
+    assert_eq!(second.text, "two<U+202E>x");
+    assert_eq!((second.lookalike, second.hidden), (vec![0..2], vec![3..11]));
+    assert_eq!(line.part(0..16), line);
+    assert_eq!(line.part(3..3), LabelLine::new(""));
+}

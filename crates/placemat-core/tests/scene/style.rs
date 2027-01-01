@@ -27,12 +27,12 @@ fn filled(style: FillStyle) -> Fill {
 }
 
 #[test]
-fn fills_and_solids_fill_evenodd_and_ink_fills_nonzero() {
+fn fills_and_ink_fill_nonzero_and_solids_fill_evenodd() {
     let s = Stroke::default();
     let f = set_style(SetKind::Fill, &s, filled(FillStyle::Solid), 1.0).unwrap();
     assert_eq!(
         (f.colour, f.paint, f.spine),
-        (BLUE, Paint::Fill { nonzero: false }, false)
+        (BLUE, Paint::Fill { nonzero: true }, false)
     );
     let solid = set_style(SetKind::Solid, &s, filled(FillStyle::Solid), 1.0).unwrap();
     assert_eq!(

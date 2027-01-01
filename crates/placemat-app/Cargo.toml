@@ -121,9 +121,8 @@ Section PlacematMoveOldGui
   ClearErrors
 SectionEnd
 
-; A double-click on a board opens it in its own window. Our own per-user key can hide a
-; machine-wide default in the merged view, so both hives are read, and a default that anyone has
-; is never replaced.
+; A double-click on a board opens it in its own window. The user's and the machine's default are
+; both read, because a default that anyone has is never replaced.
 Section PlacematFileType
   WriteRegStr SHCTX "Software\Classes\Placemat.Board" "" "Placemat board"
   WriteRegStr SHCTX "Software\Classes\Placemat.Board\DefaultIcon" "" '"$INSTDIR\${MAINBINARYNAME}.exe",0'
@@ -133,7 +132,6 @@ Section PlacematFileType
   ${If} "$0$1" == ""
     WriteRegStr SHCTX "Software\Classes\.board" "" "Placemat.Board"
   ${EndIf}
-  WriteRegStr SHCTX "Software\Classes\.board\OpenWithProgids" "Placemat.Board" ""
   ; Flags 0 tell Explorer without waiting for it: a wait here would give a window time to open.
   System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
   ClearErrors
@@ -170,7 +168,6 @@ Section un.PlacematFileType
   ${If} $0 == "Placemat.Board"
     DeleteRegValue SHCTX "Software\Classes\.board" ""
   ${EndIf}
-  DeleteRegValue SHCTX "Software\Classes\.board\OpenWithProgids" "Placemat.Board"
   DeleteRegKey SHCTX "Software\Classes\Placemat.Board"
   System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
   ClearErrors

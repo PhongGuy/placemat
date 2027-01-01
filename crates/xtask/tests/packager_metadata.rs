@@ -219,8 +219,7 @@ fn a_board_opens_with_quoted_paths_behind_the_end_of_the_options() {
     }
 }
 
-// Our own per-user key can hide a machine-wide one in the merged view, so each hive is read by
-// itself, and before anything is written below `.board`.
+// A default anyone has is never replaced, so both places are read before `.board` is written.
 #[test]
 fn a_default_in_either_hive_is_read_before_board_is_claimed() {
     let (text, body) = installer_section("PlacematFileType");
@@ -231,15 +230,24 @@ fn a_default_in_either_hive_is_read_before_board_is_claimed() {
         &body,
         r#"WriteRegStr SHCTX "Software\Classes\.board" "" "Placemat.Board""#,
     );
-    let offer = only(
-        &body,
-        r#"WriteRegStr SHCTX "Software\Classes\.board\OpenWithProgids" "Placemat.Board" """#,
-    );
     assert!(user < condition && machine < condition, "{body:#?}");
     assert_eq!(claim, condition + 1, "{body:#?}");
     assert_eq!(body[claim + 1], "${EndIf}");
-    assert!(claim < offer, "{body:#?}");
+    let writes = body
+        .iter()
+        .filter(|l| l.starts_with("WriteReg") && l.contains(r#""Software\Classes\.board"#));
+    assert_eq!(writes.count(), 1, "{body:#?}");
     assert!(!text.contains("HKCR"), "{text}");
+}
+
+// A second program offered for boards makes Windows ask which one to use, even when another
+// program is the default.
+#[test]
+fn placemat_is_not_offered_beside_another_program() {
+    let (text, _) = installer_section("PlacematFileType");
+    for name in ["OpenWithProgids", "Applications\\"] {
+        assert!(!text.contains(name), "{name} in {text}");
+    }
 }
 
 // The packager's own macro flushes, which waits between our check for open windows and its own.
@@ -265,7 +273,6 @@ fn an_uninstall_removes_only_what_is_still_ours() {
         deletes,
         [
             r#"DeleteRegValue SHCTX "Software\Classes\.board" """#,
-            r#"DeleteRegValue SHCTX "Software\Classes\.board\OpenWithProgids" "Placemat.Board""#,
             r#"DeleteRegKey SHCTX "Software\Classes\Placemat.Board""#,
         ]
     );

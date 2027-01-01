@@ -210,9 +210,11 @@ impl LabelLine {
 
     /// The stretch `at` of the display text as a line of its own, its ranges cut to it.
     pub(super) fn part(&self, at: Range<usize>) -> LabelLine {
+        // The ranges ascend, so a row finds its first by search and stops at the first past it.
         let cut = |ranges: &[Range<usize>]| {
-            ranges
-                .iter()
+            let first = ranges.partition_point(|r| r.end <= at.start);
+            let rest = ranges.get(first..).unwrap_or_default().iter();
+            rest.take_while(|r| r.start < at.end)
                 .map(|r| r.start.max(at.start)..r.end.min(at.end))
                 .filter(|r| r.start < r.end)
                 .map(|r| r.start - at.start..r.end - at.start)

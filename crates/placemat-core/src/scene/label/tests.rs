@@ -460,3 +460,25 @@ fn a_part_keeps_the_ranges_on_the_same_characters() {
     assert_eq!(line.part(0..16), line);
     assert_eq!(line.part(3..3), LabelLine::new(""));
 }
+
+#[test]
+fn a_part_of_a_line_full_of_tags_keeps_only_its_own() {
+    // Each soft hyphen shows as a tag of 8 bytes, and every one is flagged.
+    let source = "\u{AD}".repeat(CHARS_MAX);
+    let flagged: Vec<_> = (0..CHARS_MAX).map(|i| i * 2..i * 2 + 2).collect();
+    let line = LabelLine::marked(&source, &flagged);
+    assert_eq!(line.hidden.len(), CHARS_MAX);
+    for i in 0..CHARS_MAX - 1 {
+        let whole = line.part(i * 8..i * 8 + 16);
+        assert_eq!(whole.text, "<U+00AD><U+00AD>");
+        assert_eq!(
+            (whole.hidden, whole.lookalike),
+            (vec![0..8, 8..16], vec![0..8, 8..16])
+        );
+        let cut = line.part(i * 8 + 3..i * 8 + 10);
+        assert_eq!(
+            (cut.hidden, cut.lookalike),
+            (vec![0..5, 5..7], vec![0..5, 5..7])
+        );
+    }
+}

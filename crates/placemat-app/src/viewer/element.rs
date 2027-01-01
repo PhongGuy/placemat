@@ -26,6 +26,7 @@ use placemat_core::scene::{
     Visible, dash_array, fill_of, label_px, round_caps, set_colour, set_paint, sketch_px,
     stroke_px,
 };
+use placemat_core::text::is_blank;
 
 use crate::console;
 #[cfg(test)]
@@ -2334,7 +2335,8 @@ fn cubic_at(p: [(f32, f32); 4], t: f64) -> (f32, f32) {
 }
 
 /// Shapes each label line in the label's face at its raster size and lays it out at its exact
-/// screen size, aligned within the label's laid-out width; a label too small to read adds nothing.
+/// screen size, aligned within the label's laid-out width. A label too small to read adds
+/// nothing, and nor does a line of blanks, whose row stays empty.
 #[expect(
     clippy::too_many_arguments,
     reason = "one call site threading the frame's state"
@@ -2360,10 +2362,12 @@ fn label_lines(
     // positions scale up so the line spans exactly what was measured.
     let raster = glyphs::raster_px(size_px, view.scale, view.moving);
     let mut marks = Vec::with_capacity(label.lines.len());
-    let laid: Vec<(LineLayout, Vec<DecorationRun>)> = label
+    let laid: Vec<Row> = label
         .lines
         .iter()
-        .map(|line| {
+        .enumerate()
+        .filter(|(_, line)| !line.text.chars().all(is_blank))
+        .map(|(row, line)| {
             let runs = label_runs(line, colour, view.tags, view.faces.face(label.family));
             let shaped = window.text_system().shape_line(
                 SharedString::from(line.text.clone()),
@@ -2380,7 +2384,11 @@ fn label_lines(
                 .map(|s| s.chars().count())
                 .sum();
             marks.push(mark_spans(&layout, &line.text, &line.lookalike, cap));
-            (layout, glyphs::decorations(&runs))
+            Row {
+                row,
+                layout,
+                decorations: glyphs::decorations(&runs),
+            }
         })
         .collect();
     let top_left = point(px(corner.0 + x), px(corner.1 + y));
@@ -2467,23 +2475,29 @@ fn mark_thickness(size_px: f32) -> f32 {
     (size_px / 14.0).clamp(1.0, 2.5)
 }
 
-/// Stacks `laid` lines `line_height` apart from `top_left`, each starting where `align` puts
-/// it in a block `within` wide, with no marks yet.
+/// A label line as shaped, and the row of its block it is painted in.
+struct Row {
+    row: usize,
+    layout: LineLayout,
+    decorations: Vec<DecorationRun>,
+}
+
+/// Puts each of `laid` in its row, rows `line_height` apart from `top_left`, starting where
+/// `align` puts it in a block `within` wide, with no marks yet.
 fn place(
-    laid: Vec<(LineLayout, Vec<DecorationRun>)>,
+    laid: Vec<Row>,
     within: Pixels,
     top_left: Point<Pixels>,
     line_height: Pixels,
     align: TextAlign,
 ) -> Vec<TextLine> {
     laid.into_iter()
-        .enumerate()
-        .map(|(i, (layout, decorations))| {
-            let x = aligned_x(top_left.x, align, within, layout.width);
+        .map(|line| {
+            let x = aligned_x(top_left.x, align, within, line.layout.width);
             TextLine {
-                origin: point(x, top_left.y + line_height * i as f32),
-                layout,
-                decorations,
+                origin: point(x, top_left.y + line_height * line.row as f32),
+                layout: line.layout,
+                decorations: line.decorations,
                 line_height,
                 marks: Vec::new(),
                 mark: UnderlineStyle::default(),
@@ -2588,6 +2602,7 @@ mod tests {
     mod done;
     mod frames;
     mod hatch_cut;
+    mod labels;
     mod pan;
     mod preview;
     mod replay;
@@ -6144,17 +6159,20 @@ mod tests {
     }
 
     /// Two laid lines, 10 and 50 wide, with no decorations.
-    fn short_then_long() -> Vec<(LineLayout, Vec<DecorationRun>)> {
-        [10., 50.]
-            .into_iter()
-            .map(|w| {
-                let layout = LineLayout {
-                    width: px(w),
-                    ..LineLayout::default()
-                };
-                (layout, Vec::new())
-            })
-            .collect()
+    fn short_then_long() -> Vec<Row> {
+        vec![laid_out(0, 10.), laid_out(1, 50.)]
+    }
+
+    fn laid_out(row: usize, width: f32) -> Row {
+        let layout = LineLayout {
+            width: px(width),
+            ..LineLayout::default()
+        };
+        Row {
+            row,
+            layout,
+            decorations: Vec::new(),
+        }
     }
 
     fn origins(lines: &[TextLine]) -> Vec<(f32, f32)> {
@@ -6199,7 +6217,7 @@ mod tests {
         );
         assert_eq!(origins(&left), [(5., 7.), (5., 19.)]);
         for align in [TextAlign::Left, TextAlign::Center, TextAlign::Right] {
-            let full = short_then_long().split_off(1);
+            let full = vec![laid_out(0, 50.)];
             let one = place(full, within, top_left, px(12.), align);
             assert_eq!(origins(&one), [(5., 7.)]);
         }

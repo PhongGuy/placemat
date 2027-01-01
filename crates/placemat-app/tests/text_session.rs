@@ -3,14 +3,15 @@
 
 use crate::refusals::CAPS;
 use placemat_app::viewer::text_edit::{
-    Anchor, Ending, Hidden, Placement, ending, land, overlay_rect, session_start, text_banner,
+    Anchor, Ending, Hidden, Placement, ending, kit_row_width, land, overlay_rect, past_rows,
+    session_start, text_banner, wrap_box_px, wrapped_rect,
 };
 use placemat_core::board::{
     Align, Arrow, ArrowEnd, Board, Boxed, Element, ElementId, FontFamily, Kind, LABEL_FONT, Path,
     Point, Seed, Size, TEXT_LINE_CHARS_MAX, Text, ZKey, check_text, load, write,
 };
 use placemat_core::edit::{Document, Edit, EditError, TextTarget};
-use placemat_core::scene::{Camera, FixedAdvance, Scene};
+use placemat_core::scene::{Camera, FixedAdvance, Scene, wrapped_label};
 
 const M: FixedAdvance = FixedAdvance::new(0.6, 1.25);
 
@@ -39,6 +40,13 @@ fn text_board() -> Board {
     let mut board = Board::new();
     board.insert(el("t1", "a1", Kind::Text(t))).unwrap();
     board
+}
+
+#[test]
+fn a_wrap_width_scales_with_the_type_and_keeps_the_kits_margin() {
+    assert!(close(wrap_box_px(198.0, 20.0, 20.0), 208.0));
+    assert!(close(wrap_box_px(198.0, 4.0, 20.0), 49.6));
+    assert!(close(wrap_box_px(198.0, 256.0, 20.0), 2544.4));
 }
 
 #[test]
@@ -262,20 +270,20 @@ fn ending_a_session_applies_skips_refuses_or_finds_it_gone() {
         text: "bye".to_owned(),
     };
     assert_eq!(
-        ending(&d, &TextTarget::Element(t1), "bye"),
+        ending(&d, &TextTarget::Element(t1), "hello", "bye"),
         Ending::Apply(edit)
     );
     let gone = TextTarget::Element(ElementId::new("nope").unwrap());
-    assert_eq!(ending(&d, &gone, "bye"), Ending::Gone);
+    assert_eq!(ending(&d, &gone, "hello", "bye"), Ending::Gone);
     let draft = el(
         "n1",
         "a2",
         Kind::Text(Text::new(Point::new(0, 0), String::new())),
     );
     let new = TextTarget::New(Box::new(draft));
-    assert_eq!(ending(&d, &new, " \n "), Ending::Nothing);
+    assert_eq!(ending(&d, &new, "", " \n "), Ending::Nothing);
     let long = "x".repeat(TEXT_LINE_CHARS_MAX + 1);
-    assert_eq!(ending(&d, &new, &long), Ending::Refused(CAPS.into()));
+    assert_eq!(ending(&d, &new, "", &long), Ending::Refused(CAPS.into()));
 }
 
 #[test]
@@ -284,7 +292,7 @@ fn an_element_past_the_caps_is_refused_when_it_lands() {
     let before = write(d.board()).unwrap();
     let t1 = ElementId::new("t1").unwrap();
     let long = "x".repeat(TEXT_LINE_CHARS_MAX + 1);
-    let Ending::Apply(edit) = ending(&d, &TextTarget::Element(t1.clone()), &long) else {
+    let Ending::Apply(edit) = ending(&d, &TextTarget::Element(t1.clone()), "hello", &long) else {
         panic!("an element's SetText is checked only when it lands");
     };
     assert_eq!(land(&mut d, edit, &M), Err(CAPS.into()));
@@ -373,4 +381,74 @@ fn an_unlabelled_shape_opens_empty_and_an_arrow_centres_on_its_shaft() {
         )
         .is_none()
     );
+}
+
+#[test]
+fn a_text_left_as_it_opened_does_nothing_unless_its_element_is_gone() {
+    let d = doc(&text_board());
+    let t1 = TextTarget::Element(ElementId::new("t1").unwrap());
+    for text in ["", "  ", "a\rb", "hello"] {
+        assert_eq!(ending(&d, &t1, text, text), Ending::Nothing, "{text:?}");
+    }
+    let long = "x".repeat(TEXT_LINE_CHARS_MAX + 1);
+    assert_eq!(ending(&d, &t1, &long, &long), Ending::Nothing);
+    assert!(
+        matches!(ending(&d, &t1, "hello", ""), Ending::Apply(_)),
+        "emptying a text is an edit"
+    );
+    let gone = TextTarget::Element(ElementId::new("nope").unwrap());
+    assert_eq!(ending(&d, &gone, "bye", "bye"), Ending::Gone);
+}
+
+#[test]
+fn a_wrapped_label_is_boxed_at_cores_width_and_centred_by_its_rows() {
+    let size = Size::new(200, 100);
+    let r1 = el("r1", "a1", Kind::Rect(Boxed::new(Point::new(0, 0), size)));
+    let label = wrapped_label(&r1, "Validates the token", &M).unwrap();
+    let rows: Vec<&str> = label.rows.iter().map(|r| r.text.as_str()).collect();
+    assert_eq!(rows, ["Validates the", "token"]);
+    let p = Placement::new((100.0, 50.0), Anchor::Centre, FontFamily::Hand, 20.0)
+        .aligned(Align::Center);
+    // "Validates the" measures 156; a platform may paint it at another width.
+    for (painted, left) in [(156.0, 22.0), (120.0, 40.0)] {
+        let r = wrapped_rect(&label, painted, p, Camera::new((0.0, 0.0), 1.0), &M);
+        assert!(close(r.left, left) && close(r.top, 25.0), "{r:?}");
+        assert!(
+            close(r.width, label.width + 10.0) && close(r.height, 50.0),
+            "{r:?}"
+        );
+    }
+    // At zoom 0.1 the type would be 2 px and is held at 4, so the width follows the type.
+    let r = wrapped_rect(&label, 31.2, p, Camera::new((0.0, 0.0), 0.1), &M);
+    assert!(
+        close(r.font_px, 4.0) && close(r.width, label.width * 0.2 + 10.0),
+        "{r:?}"
+    );
+    assert!(close(r.left, 10.0 - 15.6) && close(r.top, 0.0), "{r:?}");
+}
+
+#[test]
+fn a_press_is_past_the_rows_only_after_the_caret() {
+    assert!(!past_rows(110.0, 10.0, 100.0));
+    assert!(!past_rows(111.0, 10.0, 100.0));
+    assert!(past_rows(111.5, 10.0, 100.0));
+    assert!(!past_rows(5.0, 10.0, 100.0));
+}
+
+/// Every character 12 wide, so a tab stop every 24.
+#[test]
+fn a_tab_runs_to_the_next_stop_in_the_kits_rows() {
+    let width = |s: &str| s.chars().count() as f32 * 12.0;
+    for (row, want) in [
+        ("", 0.0),
+        ("abc", 36.0),
+        ("abc\td", 60.0),
+        ("\t\tx", 60.0),
+        ("ab\tab\tab\tab\t", 192.0),
+    ] {
+        assert!(close(kit_row_width(row, width), want), "{row:?}");
+    }
+    // Six advances of 6.6 can sum to just under the third stop of 13.2.
+    let short = |s: &str| s.len() as f32 * 6.6 - if s.len() > 1 { 0.001 } else { 0.0 };
+    assert!(close(kit_row_width("aaaaaa\t", short), 52.8));
 }

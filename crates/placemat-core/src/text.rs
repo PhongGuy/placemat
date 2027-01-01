@@ -85,6 +85,11 @@ pub fn shown(c: char) -> char {
     if c == '\t' { ' ' } else { c }
 }
 
+/// Whether `c` is white space that paints nothing: any but U+1680, which has a visible glyph.
+pub fn is_blank(c: char) -> bool {
+    c.is_whitespace() && c != '\u{1680}'
+}
+
 /// `s` with every hidden code point replaced by its tag and every tab by one space.
 pub fn display(s: &str) -> String {
     let mut out = String::with_capacity(s.len());

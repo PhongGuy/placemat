@@ -6,11 +6,13 @@ use crate::refusals::CAPS;
 use gpui_kit::test::ClickOptions;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
-    AnyWindowHandle, AppContext as _, Bounds, Entity, EntityInputHandler as _, Focusable as _,
-    Pixels, Point as Px, TestAppContext, WindowOptions, point, px, size,
+    AnyWindowHandle, AppContext as _, Bounds, ClipboardItem, Entity, EntityInputHandler as _,
+    Focusable as _, Modifiers, MouseButton, Pixels, Point as Px, TestAppContext, VisualTestContext,
+    WindowOptions, point, px, size,
 };
 use placemat_app::viewer::editor::BoardEditor;
 use placemat_app::viewer::open::open_board;
+use placemat_app::viewer::text_edit::kit_rows;
 use placemat_core::board::{
     Align, Board, Boxed, Colour, Element, ElementId, Fill, FillStyle, FontFamily, Kind, Point,
     Seed, Size, TEXT_LINE_CHARS_MAX, Text, ZKey, write,
@@ -374,6 +376,12 @@ const REDO: &str = if cfg!(target_os = "macos") {
 } else {
     "ctrl-shift-z"
 };
+/// The kit input's own redo key.
+const INPUT_REDO: &str = if cfg!(target_os = "macos") {
+    "cmd-shift-z"
+} else {
+    "ctrl-y"
+};
 
 fn tool(cx: &mut TestAppContext, rig: &Rig) -> ToolKind {
     cx.read(|cx| rig.editor.read(cx).tool())
@@ -672,4 +680,404 @@ fn a_tool_key_on_the_board_keeps_the_tool_while_a_session_waits(cx: &mut TestApp
     );
     assert!(selected(cx, &rig, "r1"), "the pick cleared the selection");
     assert!(!input_focused(cx, &rig), "the pick moved the focus");
+}
+
+fn labelled(i: &str, z: &str, y: i32, label: &str) -> Element {
+    let mut b = Boxed::new(Point::new(0, y), Size::new(200, 100));
+    b.label = Some(label.to_owned());
+    el(i, z, Kind::Rect(b))
+}
+
+/// The board as a save would write it, and whether the window counts it as changed.
+fn file(cx: &mut TestAppContext, rig: &Rig) -> (String, bool) {
+    cx.read(|cx| {
+        let editor = rig.editor.read(cx);
+        (write(editor.board()).unwrap(), editor.document().is_dirty())
+    })
+}
+
+#[gpui_kit::test]
+fn closing_an_unedited_text_leaves_the_file_as_it_was(cx: &mut TestAppContext) {
+    let mut board = board();
+    let blank = Text::new(Point::new(300, 0), "  ".to_owned());
+    for e in [
+        el("t2", "a3", Kind::Text(blank)),
+        labelled("r2", "a4", 250, ""),
+        labelled("r3", "a5", 400, "a\rb"),
+        labelled("r4", "a6", 550, "Validates the token"),
+        labelled("r5", "a7", 700, "trailing   "),
+    ] {
+        board.insert(e).unwrap();
+    }
+    let rig = rig_of(cx, &board);
+    let before = file(cx, &rig);
+    assert!(!before.1);
+    for i in ["t1", "t2", "r1", "r2", "r3", "r4", "r5"] {
+        open(cx, &rig, TextTarget::Element(id(i)));
+        assert!(editing(cx, &rig), "{i} opens");
+        cx.simulate_keystrokes(rig.win, "escape");
+        frame(cx, rig.win);
+        assert!(!editing(cx, &rig), "{i} closes");
+        assert_eq!(file(cx, &rig), before, "{i}");
+    }
+}
+
+/// The rows the open editor shows, without trailing spaces.
+fn rows(cx: &mut TestAppContext, rig: &Rig) -> Vec<String> {
+    frame(cx, rig.win);
+    let input = cx.read(|cx| rig.editor.read(cx).text_input()).unwrap();
+    cx.read(|cx| {
+        kit_rows(input.read(cx))
+            .iter()
+            .map(|r| r.trim_end_matches(' ').to_owned())
+            .collect()
+    })
+}
+
+/// The test fonts are 0.6 em a character, so 12 world units.
+#[gpui_kit::test]
+fn a_label_wraps_in_every_shape_as_it_will_on_the_canvas(cx: &mut TestAppContext) {
+    let boxed = |y| Boxed::new(Point::new(0, y), Size::new(200, 100));
+    let mut board = Board::new();
+    for e in [
+        el("r1", "a1", Kind::Rect(boxed(0))),
+        el("e1", "a2", Kind::Ellipse(boxed(150))),
+        el("d1", "a3", Kind::Diamond(boxed(300))),
+    ] {
+        board.insert(e).unwrap();
+    }
+    let rig = rig_of(cx, &board);
+    let wide: &[&str] = &["Validates the", "token"];
+    let narrow: &[&str] = &["Validates", "the token"];
+    for (i, y, want) in [
+        ("r1", 50.0, wide),
+        ("e1", 200.0, wide),
+        ("d1", 350.0, narrow),
+    ] {
+        open(cx, &rig, TextTarget::Element(id(i)));
+        cx.simulate_input(rig.win, "Validates the token");
+        assert_eq!(rows(cx, &rig), want);
+        let b = overlay_bounds(cx, &rig);
+        let font_px = 20.0 * camera(cx, &rig).zoom as f32;
+        let longest = want.iter().map(|r| r.len()).max().unwrap() as f32 * 0.6 * font_px;
+        let middle = f32::from(b.origin.x - board_origin(cx, &rig).x) + longest / 2.0;
+        let centre = offset_of(cx, &rig, (100.0, y));
+        assert!(
+            (middle - f32::from(centre.x)).abs() < 1.0,
+            "{want:?}: {b:?}"
+        );
+        // gpui rounds a line to whole px, so the height drifts by half a pixel a row at most.
+        let height = want.len() as f32 * (1.25 * font_px).round();
+        assert!(
+            (f32::from(b.size.height) - height).abs() < 1.0,
+            "{want:?}: {b:?}"
+        );
+        let top = f32::from(b.origin.y - board_origin(cx, &rig).y);
+        let core_top = f32::from(centre.y) - want.len() as f32 * 1.25 * font_px / 2.0;
+        assert!((top - core_top).abs() < 1.0, "{want:?}: {b:?}");
+    }
+}
+
+#[gpui_kit::test]
+fn a_label_wraps_and_unwraps_as_it_is_typed(cx: &mut TestAppContext) {
+    let rig = rig(cx);
+    open(cx, &rig, TextTarget::Element(id("r1")));
+    cx.simulate_input(rig.win, "Validates");
+    assert_eq!(rows(cx, &rig), ["Validates"]);
+    let fits = overlay_bounds(cx, &rig);
+    cx.simulate_input(rig.win, " the token");
+    assert_eq!(rows(cx, &rig), ["Validates the", "token"]);
+    for _ in 0.." the token".len() {
+        cx.simulate_keystrokes(rig.win, "backspace");
+    }
+    assert_eq!(rows(cx, &rig), ["Validates"]);
+    assert_eq!(overlay_bounds(cx, &rig), fits);
+}
+
+#[gpui_kit::test]
+fn a_label_edited_across_a_wrap_is_kept_as_typed(cx: &mut TestAppContext) {
+    let rig = rig(cx);
+    let before = file(cx, &rig).0;
+    open(cx, &rig, TextTarget::Element(id("r1")));
+    cx.simulate_input(rig.win, "Validates the token  then ");
+    assert!(rows(cx, &rig).len() > 1);
+    cx.simulate_keystrokes(rig.win, "backspace backspace");
+    compose(cx, &rig, "かな");
+    assert!(composing(cx, &rig) && rows(cx, &rig).len() > 1);
+    cx.simulate_keystrokes(rig.win, "escape");
+    replace(cx, &rig, "\u{200b}pasted text   ");
+    let typed = "Validates the token  theかな\u{200b}pasted text   ";
+    assert_eq!(value(cx, &rig).as_deref(), Some(typed));
+    cx.simulate_keystrokes(rig.win, "escape");
+    frame(cx, rig.win);
+    assert!(!editing(cx, &rig));
+    assert_eq!(text_of(cx, &rig, "r1").as_deref(), Some(typed));
+    cx.simulate_keystrokes(rig.win, UNDO);
+    frame(cx, rig.win);
+    assert_eq!(file(cx, &rig).0, before, "one undo takes the label back");
+}
+
+/// 84 groups of "ab ", five to a row: more rows than a stored label may have lines.
+#[gpui_kit::test]
+fn a_label_of_many_rows_shows_them_all(cx: &mut TestAppContext) {
+    let rig = rig(cx);
+    open(cx, &rig, TextTarget::Element(id("r1")));
+    replace(cx, &rig, &"ab ".repeat(84));
+    assert_eq!(rows(cx, &rig).len(), 17);
+    let line = (1.25 * 20.0 * camera(cx, &rig).zoom as f32).round();
+    let height = f32::from(overlay_bounds(cx, &rig).size.height);
+    assert!(
+        (height - 17.0 * line).abs() < 1.0,
+        "{height} for 17 of {line}"
+    );
+}
+
+#[gpui_kit::test]
+fn a_free_text_never_wraps(cx: &mut TestAppContext) {
+    let rig = rig(cx);
+    open(cx, &rig, TextTarget::Element(id("t1")));
+    replace(cx, &rig, &"ab ".repeat(84));
+    assert_eq!(rows(cx, &rig).len(), 1);
+}
+
+fn press_editor(cx: &mut TestAppContext, rig: &Rig, at: Px<Pixels>, button: MouseButton) {
+    cx.update_window(rig.win, |_, w, cx| {
+        let options = ClickOptions::new().with_offset(at).with_button(button);
+        w.click_with_options("text-editor", options, cx)
+    })
+    .unwrap();
+    frame(cx, rig.win);
+}
+
+/// The right edge of the editor's box, past every row, at half its height so that it is in the
+/// window however tall the box is.
+fn beside_rows(cx: &mut TestAppContext, rig: &Rig) -> Px<Pixels> {
+    let size = overlay_bounds(cx, rig).size;
+    point(size.width - px(2.), size.height / 2.)
+}
+
+#[gpui_kit::test]
+fn a_press_beside_a_wrapped_label_ends_the_session(cx: &mut TestAppContext) {
+    let rig = rig(cx);
+    for button in [MouseButton::Left, MouseButton::Middle] {
+        open(cx, &rig, TextTarget::Element(id("r1")));
+        cx.simulate_input(rig.win, "Validates the token");
+        let at = beside_rows(cx, &rig);
+        press_editor(cx, &rig, at, button);
+        assert!(!editing(cx, &rig), "{button:?}");
+        assert_eq!(
+            text_of(cx, &rig, "r1").as_deref(),
+            Some("Validates the token")
+        );
+        assert_eq!(cx.read(|cx| rig.editor.read(cx).board().len()), 2);
+    }
+}
+
+#[gpui_kit::test]
+fn a_press_right_of_a_short_row_places_the_caret(cx: &mut TestAppContext) {
+    let rig = rig(cx);
+    open(cx, &rig, TextTarget::Element(id("r1")));
+    cx.simulate_input(rig.win, "Validates the token");
+    cx.simulate_keystrokes(rig.win, "home");
+    // "token" ends 60 world units in, the row above it at 156.
+    let font_px = 20.0 * camera(cx, &rig).zoom as f32;
+    let at = point(px(100.0 / 20.0 * font_px), px(1.5 * 1.25 * font_px));
+    let cursor = |cx: &mut TestAppContext| {
+        cx.read(|cx| rig.editor.read(cx).text_input().unwrap().read(cx).cursor())
+    };
+    assert_ne!(cursor(cx), 19);
+    press_editor(cx, &rig, at, MouseButton::Left);
+    assert!(editing(cx, &rig) && input_focused(cx, &rig));
+    assert_eq!(cursor(cx), 19);
+}
+
+#[gpui_kit::test]
+fn a_press_beside_a_refused_label_keeps_it(cx: &mut TestAppContext) {
+    let rig = rig(cx);
+    open(cx, &rig, TextTarget::Element(id("r1")));
+    let long = "x".repeat(TEXT_LINE_CHARS_MAX + 1);
+    replace(cx, &rig, &long);
+    let at = beside_rows(cx, &rig);
+    press_editor(cx, &rig, at, MouseButton::Left);
+    assert!(editing(cx, &rig) && input_focused(cx, &rig));
+    assert_eq!(value(cx, &rig), Some(long));
+    assert_eq!(banner(cx, &rig).as_deref(), Some(CAPS));
+}
+
+#[gpui_kit::test]
+fn a_press_after_a_label_that_fits_stays_in_the_editor(cx: &mut TestAppContext) {
+    let rig = rig(cx);
+    open(cx, &rig, TextTarget::Element(id("r1")));
+    cx.simulate_input(rig.win, "Go");
+    let at = beside_rows(cx, &rig);
+    press_editor(cx, &rig, at, MouseButton::Left);
+    assert!(editing(cx, &rig) && input_focused(cx, &rig));
+}
+
+#[gpui_kit::test]
+fn a_refused_text_put_back_closes_without_its_banner(cx: &mut TestAppContext) {
+    let rig = rig(cx);
+    open(cx, &rig, TextTarget::Element(id("t1")));
+    replace(cx, &rig, &"x".repeat(TEXT_LINE_CHARS_MAX + 1));
+    let empty = empty_spot(cx, &rig);
+    click_board(cx, &rig, empty, 1);
+    assert!(editing(cx, &rig));
+    assert_eq!(banner(cx, &rig).as_deref(), Some(CAPS));
+    cx.simulate_keystrokes(rig.win, UNDO);
+    assert_eq!(value(cx, &rig).as_deref(), Some("hello"));
+    click_board(cx, &rig, empty, 1);
+    assert!(!editing(cx, &rig));
+    assert_eq!(banner(cx, &rig), None);
+}
+
+#[gpui_kit::test]
+fn an_older_banner_outlives_a_text_closed_unedited(cx: &mut TestAppContext) {
+    let rig = rig(cx);
+    cx.write_to_clipboard(ClipboardItem::new_string("no shapes".to_owned()));
+    cx.update(|cx| rig.editor.update(cx, |e, cx| e.paste(cx)));
+    let older = banner(cx, &rig);
+    assert!(older.is_some());
+    open(cx, &rig, TextTarget::Element(id("t1")));
+    cx.simulate_keystrokes(rig.win, "escape");
+    frame(cx, rig.win);
+    assert!(!editing(cx, &rig));
+    assert_eq!(banner(cx, &rig), older);
+}
+
+/// A window point at world `at`, as an offset into the editor's box.
+fn in_editor(cx: &mut TestAppContext, rig: &Rig, at: (f64, f64)) -> Px<Pixels> {
+    let board = board_origin(cx, rig);
+    board + offset_of(cx, rig, at) - overlay_bounds(cx, rig).origin
+}
+
+fn cursor(cx: &mut TestAppContext, rig: &Rig) -> usize {
+    cx.read(|cx| rig.editor.read(cx).text_input().unwrap().read(cx).cursor())
+}
+
+/// The kit widens a tab to the next stop, two spaces apart: a group of "ab" and a tab is four
+/// characters wide, though it shapes as three.
+#[gpui_kit::test]
+fn a_press_on_text_after_a_tab_places_the_caret(cx: &mut TestAppContext) {
+    let rig = rig(cx);
+    open(cx, &rig, TextTarget::Element(id("r1")));
+    replace(cx, &rig, &"ab\t".repeat(10));
+    let shown = rows(cx, &rig);
+    assert!(
+        shown.len() > 1 && shown[0].starts_with("ab\tab\tab\tab"),
+        "{shown:?}"
+    );
+    let font_px = 20.0 * camera(cx, &rig).zoom as f32;
+    // The fourth group starts 144 world units in and its "b" 156.
+    let at = point(px(158.0 / 20.0 * font_px), px(0.5 * 1.25 * font_px));
+    press_editor(cx, &rig, at, MouseButton::Left);
+    assert!(editing(cx, &rig) && input_focused(cx, &rig));
+    assert_eq!(cursor(cx, &rig), 10);
+}
+
+#[gpui_kit::test]
+fn a_label_with_a_tab_that_fits_stays_on_one_row(cx: &mut TestAppContext) {
+    let rig = rig(cx);
+    open(cx, &rig, TextTarget::Element(id("r1")));
+    replace(cx, &rig, "ab\tc");
+    assert_eq!(rows(cx, &rig), ["ab\tc"]);
+}
+
+/// The kit's wrap goes on and off with the label's, under the caret, undo and a composition.
+#[gpui_kit::test]
+fn wrapping_on_and_off_keeps_the_undo_and_the_composition(cx: &mut TestAppContext) {
+    let rig = rig(cx);
+    open(cx, &rig, TextTarget::Element(id("r1")));
+    replace(cx, &rig, "Validates the token");
+    assert_eq!(rows(cx, &rig).len(), 2);
+    assert_eq!(cursor(cx, &rig), 19);
+    cx.simulate_keystrokes(rig.win, UNDO);
+    assert_eq!(rows(cx, &rig), [""]);
+    cx.simulate_keystrokes(rig.win, INPUT_REDO);
+    assert_eq!(rows(cx, &rig), ["Validates the", "token"]);
+    for _ in 0.." the token".len() {
+        cx.simulate_keystrokes(rig.win, "backspace");
+    }
+    assert_eq!(rows(cx, &rig), ["Validates"]);
+    assert_eq!(cursor(cx, &rig), 9);
+    compose(cx, &rig, " the token");
+    assert_eq!(rows(cx, &rig).len(), 2);
+    assert!(composing(cx, &rig), "the wrap ended the composition");
+}
+
+/// The editor opens while a resize is held, so the release changes the box under the session
+/// and flips the wrap with the text left alone.
+#[gpui_kit::test]
+fn a_selection_stands_while_the_wrap_goes_off_and_on(cx: &mut TestAppContext) {
+    let mut board = Board::new();
+    board
+        .insert(labelled("r1", "a1", 0, "Validates the token"))
+        .unwrap();
+    let rig = rig_of(cx, &board);
+    let still = Camera::new((-100.0, -100.0), 1.0);
+    cx.update(|cx| rig.editor.update(cx, |e, cx| e.set_camera(still, cx)));
+    frame(cx, rig.win);
+    let outline = offset_of(cx, &rig, (0.0, 50.0));
+    click_board(cx, &rig, outline, 1);
+    assert!(selected(cx, &rig, "r1"));
+    let (one, two): (&[&str], &[&str]) = (&["Validates the token"], &["Validates the", "token"]);
+    for (from, to, before, after) in [(200.0, 300.0, two, one), (300.0, 200.0, one, two)] {
+        // The corner's handle sits 4 px outside the box.
+        let grip =
+            board_origin(cx, &rig) + offset_of(cx, &rig, (from, 100.0)) + point(px(4.), px(4.));
+        let end = grip + point(px((to - from) as f32), px(0.));
+        let mut mouse = VisualTestContext::from_window(rig.win, cx);
+        mouse.simulate_mouse_down(grip, MouseButton::Left, Modifiers::default());
+        mouse.simulate_mouse_move(end, MouseButton::Left, Modifiers::default());
+        open(cx, &rig, TextTarget::Element(id("r1")));
+        let input = cx.read(|cx| rig.editor.read(cx).text_input()).unwrap();
+        cx.update(|cx| input.update(cx, |s, cx| s.set_selected_range(10..13, cx)));
+        assert_eq!(rows(cx, &rig), before);
+        mouse.simulate_mouse_up(end, MouseButton::Left, Modifiers::default());
+        assert_eq!(rows(cx, &rig), after, "the release did not flip the wrap");
+        assert_eq!(cx.read(|cx| input.read(cx).selected_range()), 10..13);
+        cx.simulate_keystrokes(rig.win, "escape");
+        frame(cx, rig.win);
+        assert!(!editing(cx, &rig));
+    }
+}
+
+#[gpui_kit::test]
+fn a_right_press_beside_the_rows_stays_in_the_editor(cx: &mut TestAppContext) {
+    let rig = rig(cx);
+    open(cx, &rig, TextTarget::Element(id("r1")));
+    cx.simulate_input(rig.win, "Validates the token");
+    let at = beside_rows(cx, &rig);
+    press_editor(cx, &rig, at, MouseButton::Right);
+    assert!(editing(cx, &rig));
+}
+
+#[gpui_kit::test]
+fn a_press_beside_the_rows_is_found_after_a_pan_and_a_zoom(cx: &mut TestAppContext) {
+    let rig = rig(cx);
+    open(cx, &rig, TextTarget::Element(id("r1")));
+    cx.simulate_input(rig.win, "Validates the token");
+    let moved = Camera::new((-130.0, 40.0), 1.5);
+    cx.update(|cx| rig.editor.update(cx, |e, cx| e.set_camera(moved, cx)));
+    frame(cx, rig.win);
+    // "Validates the" is 156 wide about x = 100, and its space ends at 190.
+    let on = in_editor(cx, &rig, (176.0, 138.0));
+    press_editor(cx, &rig, on, MouseButton::Left);
+    assert!(editing(cx, &rig));
+    let past = in_editor(cx, &rig, (194.0, 138.0));
+    press_editor(cx, &rig, past, MouseButton::Left);
+    assert!(!editing(cx, &rig));
+}
+
+#[gpui_kit::test]
+fn a_press_beside_the_rows_keeps_what_is_being_composed(cx: &mut TestAppContext) {
+    let rig = rig(cx);
+    open(cx, &rig, TextTarget::Element(id("r1")));
+    cx.simulate_input(rig.win, "Validates the token ");
+    compose(cx, &rig, "かな");
+    assert!(composing(cx, &rig));
+    let at = beside_rows(cx, &rig);
+    press_editor(cx, &rig, at, MouseButton::Left);
+    assert!(!editing(cx, &rig));
+    let typed = "Validates the token かな";
+    assert_eq!(text_of(cx, &rig, "r1").as_deref(), Some(typed));
 }

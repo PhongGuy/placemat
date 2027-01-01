@@ -3,7 +3,7 @@
 //! past 4,096 units, 2^-32; the label block is unioned after.
 
 use placemat_core::board::{Board, Dash, FillStyle, Kind};
-use placemat_core::scene::{Rect, Scene, label_size};
+use placemat_core::scene::{Rect, Scene};
 
 use crate::util::{STUB, shaped};
 
@@ -126,8 +126,13 @@ fn a_hatched_box_label_is_unioned_after_the_margin() {
     }
     let bare = Scene::draft(&plain, &none, &STUB).bounds;
     let d = Scene::draft(&labelled, &none, &STUB);
-    let at = d.geometry.label.as_ref().unwrap().at;
-    let (w, h) = label_size(text, &STUB);
+    let label = d.geometry.label.as_ref().unwrap();
+    assert!(
+        label.lines.len() > 2,
+        "taller than the box: {:?}",
+        label.lines
+    );
+    let (at, w, h) = (label.at, label.width(), 25.0 * label.lines.len() as f32);
     let (x, y) = (d.origin.0 + at.0, d.origin.1 + at.1);
     let block = Rect::new(x, y, x + f64::from(w), y + f64::from(h));
     assert_eq!(d.bounds, bare.union(&block));

@@ -7,9 +7,10 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use gpui_kit::base::input::{
-    Escape, InputAccessibility, InputEditorStyle, Textarea, TextareaState,
+    Escape, InputAccessibility, InputEditorStyle, Textarea, TextareaState, WrappingIndent,
 };
 use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Bounds, ClipboardItem, Context, Entity,
     EntityInputHandler as _, FocusHandle, Focusable as _, HitboxBehavior, Hsla,
@@ -19,15 +20,17 @@ use gpui_kit::{
     WeakEntity, Window, canvas, div, font, px,
 };
 use placemat_core::board::{
-    ArrowEnd, Board, Element, ElementId, Expect, Kind, Limit, LimitReached, Point, Rng, SaveError,
-    Saved, TEXT_LINES_MAX, save, save_expecting,
+    ArrowEnd, Board, Element, ElementId, Expect, FontFamily, Kind, Limit, LimitReached, Point, Rng,
+    SaveError, Saved, TEXT_LINE_CHARS_MAX, TEXT_LINES_MAX, save, save_expecting,
 };
 use placemat_core::edit::clip::{PasteError, copy, duplicate, parse};
 use placemat_core::edit::{
     Button, Document, Edit, EditError, Effect, Handle, Pointer, Selection, StylePatch, TextTarget,
     ToolKind, Tools,
 };
-use placemat_core::scene::{Camera, Draft, Framing, SETTLE, Scene, Settle, TextMeasure};
+use placemat_core::scene::{
+    Camera, Draft, Framing, SETTLE, Scene, Settle, TextMeasure, WrappedLabel, wrapped_label,
+};
 
 use crate::viewer::clipboard::{
     Pastes, READ_ONLY, copy_notice, duplicate_step, paste_notice, paste_offset,
@@ -44,7 +47,10 @@ use crate::viewer::paint;
 use crate::viewer::palette::card_rows;
 use crate::viewer::prices::PriceCache;
 use crate::viewer::style_card::style_card;
-use crate::viewer::text_edit::{Ending, Start, ending, land, overlay_rect, session_start};
+use crate::viewer::text_edit::{
+    Ending, Start, ending, kit_row_width, kit_rows, land, overlay_rect, past_rows, session_start,
+    wrapped_rect,
+};
 use crate::viewer::toolbar::toolbar;
 use crate::viewer::{
     Cancel, CopySelection, CutSelection, DeleteSelection, DuplicateSelection, EDITOR_CONTEXT,
@@ -139,11 +145,40 @@ pub(crate) struct ViewState {
     pub(crate) outlines: RefCell<OutlineCache>,
 }
 
+/// The face the canvas and the editor set `family` in.
+fn face(family: FontFamily, cx: &App) -> &'static str {
+    let faces = cx.try_global::<Faces>().copied().unwrap_or_default();
+    faces.face(family)
+}
+
+/// How wide the platform paints `line` in `face` at `font_px`.
+fn painted_width(line: &str, face: &'static str, font_px: f32, window: &Window) -> f32 {
+    let run = TextRun {
+        len: line.len(),
+        font: font(face),
+        color: Hsla::default(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let line = SharedString::from(line.to_owned());
+    let shaped = window
+        .text_system()
+        .shape_line(line, px(font_px), &[run], None);
+    shaped.width.into()
+}
+
 /// An open text editor: the text it edits, what it opened with, and the kit input it types in.
 struct TextSession {
     target: TextTarget,
     start: Start,
     input: Entity<TextareaState>,
+    /// What the input held as it opened, so that leaving it alone edits nothing.
+    opened: SharedString,
+    /// The banner of this session's last refusal, which goes once the text is put back.
+    refused: Option<SharedString>,
+    /// Whether the input wraps now: only while core breaks the label into rows.
+    wraps: bool,
     /// The fit the session pinned, handed back at the end while the camera is untouched.
     unpin: Option<Framing>,
     /// Commits the session when the input loses the focus; dropped with the session.
@@ -526,9 +561,19 @@ impl BoardEditor {
             selection: cx.theme().selection,
             ..InputEditorStyle::default()
         };
-        let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, TEXT_LINES_MAX));
+        // A box's label can wrap inside its shape, and then show a row per character of each line.
+        let can_wrap = matches!(&target, TextTarget::Element(id) if self.doc.board().get(id)
+            .is_some_and(|e| matches!(e.kind, Kind::Rect(_) | Kind::Ellipse(_) | Kind::Diamond(_))));
+        let rows = if can_wrap {
+            TEXT_LINES_MAX * TEXT_LINE_CHARS_MAX
+        } else {
+            TEXT_LINES_MAX
+        };
+        let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, rows));
         input.update(cx, |state, cx| {
+            // Each frame turns the wrap on or off as core breaks the label.
             state.set_soft_wrap(false, window, cx);
+            state.set_wrapping_indent(WrappingIndent::None, window, cx);
             state.set_value(start.text.clone(), window, cx);
             state.set_selected_range(0..start.text.len(), cx);
             state.set_editor_style(style);
@@ -537,6 +582,7 @@ impl BoardEditor {
             );
             state.focus(window, cx);
         });
+        let opened = input.read(cx).value();
         // The overlay sits on world coordinates, so a resize must not refit under it.
         let unpin = self.pin_view();
         // Losing the focus commits; a refusal leaves the overlay showing, unfocused. Leaving the
@@ -550,6 +596,9 @@ impl BoardEditor {
             target,
             start,
             input,
+            opened,
+            refused: None,
+            wraps: false,
             unpin,
             _blur: blur,
         });
@@ -581,19 +630,26 @@ impl BoardEditor {
         let input = session.input.clone();
         let value = input.read(cx).value();
         input.update(cx, |state, cx| state.unmark_text(window, cx));
-        // The banner after the end: a landed edit clears it, nothing done keeps it, and a gone
-        // target says the text was dropped; a refusal keeps the session open with its reason.
-        let after = match ending(&self.doc, &session.target, &value) {
+        // The banner after the end: a landed edit clears it, nothing done clears only this
+        // session's own refusal, and a gone target says the text was dropped; a refusal keeps
+        // the session open with its reason.
+        let after = match ending(&self.doc, &session.target, &session.opened, &value) {
             Ending::Refused(why) => Err(why),
             Ending::Apply(edit) => {
                 land(&mut self.doc, edit, &*self.measure).map(|changed| (None, changed))
             }
-            Ending::Nothing => Ok((self.edit_error.take(), false)),
+            Ending::Nothing => {
+                let older = self.edit_error.take();
+                Ok((older.filter(|e| Some(e) != session.refused.as_ref()), false))
+            }
             Ending::Gone => Ok((Some(GONE.into()), false)),
         };
         cx.notify();
         let changed = match after {
             Err(why) => {
+                if let Some(session) = &mut self.text {
+                    session.refused = Some(why.clone());
+                }
                 self.edit_error = Some(why);
                 return false;
             }
@@ -655,20 +711,76 @@ impl BoardEditor {
         cx.stop_propagation();
     }
 
+    /// The rows core breaks the open label into as it reads now; None when it is drawn as typed.
+    /// The input's wrap follows the answer: a label that fits is never wrapped by the kit.
+    fn wrapped(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<WrappedLabel> {
+        let session = self.text.as_mut()?;
+        let label =
+            match &session.target {
+                TextTarget::Element(id) => self.doc.board().get(id).and_then(|e| {
+                    wrapped_label(e, &session.input.read(cx).value(), &*self.measure)
+                }),
+                TextTarget::New(_) | _ => None,
+            };
+        if session.wraps != label.is_some() {
+            session.wraps = label.is_some();
+            session.input.update(cx, |state, cx| {
+                state.set_soft_wrap(label.is_some(), window, cx);
+            });
+        }
+        label
+    }
+
+    /// A press in a wrapped label's box, seen before the input sees it: past the rows it ends
+    /// the session as a press on the board does, and anywhere else it is left to the input.
+    fn press_in_box(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let ends = matches!(event.button, MouseButton::Left | MouseButton::Middle)
+            && self.is_beside_rows(event.position.x, window, cx);
+        if ends {
+            cx.stop_propagation();
+            self.press(event, window, cx);
+        }
+    }
+
+    /// Whether window x `at` lies past the widest row the open input shows, trailing blanks
+    /// included.
+    fn is_beside_rows(&self, at: Pixels, window: &Window, cx: &App) -> bool {
+        let (Some(session), Some(camera)) = (&self.text, self.view.framing.get().camera()) else {
+            return false;
+        };
+        let input = session.input.read(cx);
+        let Some(bounds) = input.text_bounds() else {
+            return false;
+        };
+        let p = session.start.placement;
+        let (face, font_px) = (face(p.family, cx), p.font_px(camera));
+        let width = |text: &str| painted_width(text, face, font_px, window);
+        let (at, left) = (at.into(), bounds.left().into());
+        // The first row that reaches the press settles it, and the rest are never shaped.
+        kit_rows(input)
+            .iter()
+            .all(|row| past_rows(at, left, kit_row_width(row, width)))
+    }
+
     /// The open session's overlay: the input placed on the canvas text under the current
-    /// camera, set in the text's face, size and ink; None with no session or no camera yet.
-    fn overlay(&self, window: &Window, cx: &Context<Self>) -> Option<AnyElement> {
+    /// camera, set in the text's face, size and ink, and boxed by core's rows when it is
+    /// `wrapped`; None with no session or no camera yet.
+    fn overlay(
+        &self,
+        wrapped: Option<WrappedLabel>,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
         let session = self.text.as_ref()?;
         let camera = self.view.framing.get().camera()?;
         let p = session.start.placement;
-        let value = session.input.read(cx).value();
-        let scale = f64::from(window.scale_factor());
-        let r = overlay_rect(&value, p, camera, scale, &*self.measure);
-        let face = cx
-            .try_global::<Faces>()
-            .copied()
-            .unwrap_or_default()
-            .face(p.family);
+        let font_px = p.font_px(camera);
+        let face = face(p.family, cx);
         let ink = paint::rgba(
             session
                 .start
@@ -677,26 +789,24 @@ impl BoardEditor {
                 .shown(appearance(cx.theme().mode)),
         );
         // The platform can shape a line wider or narrower than the measure (a fallback font, a
-        // composed accent), so the box follows the painted text and grows where it would clip.
-        let shaped = value
-            .split('\n')
-            .map(|line| {
-                let run = TextRun {
-                    len: line.len(),
-                    font: font(face),
-                    color: ink.into(),
-                    background_color: None,
-                    underline: None,
-                    strikethrough: None,
-                };
-                let line = SharedString::from(line.to_owned());
-                let shaped = window
-                    .text_system()
-                    .shape_line(line, px(r.font_px), &[run], None);
-                f32::from(shaped.width)
-            })
-            .fold(0.0_f32, f32::max);
-        let r = r.painted(shaped, p, camera, scale);
+        // composed accent), so the box is placed by the painted text. Only a box that does not
+        // wrap may grow with it: a wrapped one keeps the width that breaks the rows as core does.
+        let width = |line: &str| painted_width(line, face, font_px, window);
+        let wraps = wrapped.is_some();
+        let r = match wrapped {
+            Some(label) => {
+                let painted = label.rows.iter().map(|row| width(&row.text));
+                let painted = painted.fold(0.0_f32, f32::max);
+                wrapped_rect(&label, painted, p, camera, &*self.measure)
+            }
+            None => {
+                let value = session.input.read(cx).value();
+                let scale = f64::from(window.scale_factor());
+                let painted = value.split('\n').map(width).fold(0.0_f32, f32::max);
+                overlay_rect(&value, p, camera, scale, &*self.measure)
+                    .painted(painted, p, camera, scale)
+            }
+        };
         Some(
             div()
                 .id("text-editor")
@@ -717,6 +827,12 @@ impl BoardEditor {
                 // which listens for both the left and the middle button.
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
+                // A wrapped box reaches past its rows, and there it looks like bare board.
+                .when(wraps, |d| {
+                    d.capture_any_mouse_down(cx.listener(|this, event, window, cx| {
+                        this.press_in_box(event, window, cx);
+                    }))
+                })
                 .child(wheel_catcher(cx.entity().downgrade()))
                 .child(Textarea::new(&session.input))
                 .into_any_element(),
@@ -1095,7 +1211,8 @@ fn shifted(e: &Element, dx: i32, dy: i32) -> Element {
 
 impl Render for BoardEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let overlay = self.overlay(window, cx);
+        let wrapped = self.wrapped(window, cx);
+        let overlay = self.overlay(wrapped, window, cx);
         div()
             .id("board")
             .test_support()

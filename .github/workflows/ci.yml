@@ -176,6 +176,13 @@ jobs:
       # A quit through the system reaches the app's hook only here, on the main thread.
       - name: Copy at the system's quit
         run: cargo test --locked -p placemat-app --test quit_copy
+      # CoreText shapes the label editor's rows here. The count is checked, since a filter that
+      # matches nothing passes.
+      - name: Label rows in the editor
+        run: |
+          set -o pipefail
+          cargo test --locked -p placemat-app --test platform_text -- an_ordinary_label_wraps | tee "$RUNNER_TEMP/label-rows.txt"
+          grep -qE '^test result: ok\. [1-9]' "$RUNNER_TEMP/label-rows.txt"
 
   windows:
     runs-on: windows-latest

@@ -13,4 +13,5 @@ pub const GOLDENS: &[&str] = &[
     "boards/hidden/labels.board",
     "boards/hand/text.board",
     "export/labels.board",
+    "export/wrapped.board",
 ];

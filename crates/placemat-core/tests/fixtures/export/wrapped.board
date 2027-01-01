@@ -1,0 +1,31 @@
+placemat-board version=1
+
+rect "wRect001" {
+    at 0 0
+    seed 21
+    size 98 100
+    fill none
+    stroke "#1e1e1e" width=2 roughness=1 dash=solid
+    label "Payment gateway"
+    z "a1"
+}
+
+ellipse "wElli002" {
+    at 150 0
+    seed 22
+    size 160 120
+    fill none
+    stroke "#1971c2" width=2 roughness=1 dash=solid
+    label "Validates the token, then refreshes the session"
+    z "a2"
+}
+
+diamond "wDiam003" {
+    at 350 0
+    seed 23
+    size 200 140
+    fill none
+    stroke "#2f9e44" width=2 roughness=1 dash=solid
+    label "Does the user have permission?"
+    z "a3"
+}

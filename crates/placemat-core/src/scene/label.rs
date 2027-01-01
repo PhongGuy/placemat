@@ -1,11 +1,23 @@
 //! Text layout for free text and box and arrow labels: lines capped in number and length, and
-//! the block measured through the injected [`TextMeasure`], sanitised.
+//! the block measured through the injected [`TextMeasure`], sanitised. A box label that does not
+//! fit its shape is then broken into rows, each a line of its own; free text and arrow labels
+//! keep their stored lines.
 
 use super::{Label, LabelLine, TextMeasure};
-use crate::board::{Align, FontFamily};
+use crate::board::{Align, FontFamily, LABEL_FONT};
 use crate::font::overhang_em;
 use crate::text::{self, Piece};
 use std::ops::Range;
+
+mod breaks;
+mod in_shape;
+mod kit;
+
+pub(super) use in_shape::in_shape;
+pub use in_shape::{WrappedLabel, wrapped_label};
+
+/// The size of a box or arrow label's font, in world units.
+pub(super) const LABEL_SIZE: f32 = LABEL_FONT.size as f32 / 10.0;
 
 /// The most lines a block keeps; later lines are dropped.
 pub(crate) const LINES_MAX: usize = crate::board::TEXT_LINES_MAX;
@@ -83,12 +95,18 @@ pub(crate) fn layout(
             line
         })
         .collect();
+    let (w, h) = block(&lines, size, family, m);
+    (lines, w, h)
+}
+
+/// The width of the widest of `lines` and the height of all of them, sanitised.
+fn block(lines: &[LabelLine], size: f32, family: FontFamily, m: &dyn TextMeasure) -> (f32, f32) {
     let w = lines
         .iter()
         .map(|l| sane(m.line_width(&l.text, size, family)))
         .fold(0.0, f32::max);
     let h = sane(sane(m.line_height(size, family)) * lines.len() as f32);
-    (lines, w, h)
+    (w, h)
 }
 
 /// Whether `text`, split into lines the way [`layout`] splits it but never cut, would show a
@@ -113,7 +131,7 @@ impl Label {
     ) -> Label {
         let glyphs = lines
             .iter()
-            .map(|l| l.text.chars().filter(|c| !c.is_whitespace()).count())
+            .map(|l| l.text.chars().filter(|&c| !text::is_blank(c)).count())
             .fold(0, usize::saturating_add);
         // Every char under a flagged range, tag and cut-mark chars included.
         let marks = lines
@@ -196,6 +214,25 @@ impl LabelLine {
             text: out,
             hidden,
             lookalike,
+        }
+    }
+
+    /// The stretch `at` of the display text as a line of its own, its ranges cut to it.
+    pub(super) fn part(&self, at: Range<usize>) -> LabelLine {
+        // The ranges ascend, so a row finds its first by search and stops at the first past it.
+        let cut = |ranges: &[Range<usize>]| {
+            let first = ranges.partition_point(|r| r.end <= at.start);
+            let rest = ranges.get(first..).unwrap_or_default().iter();
+            rest.take_while(|r| r.start < at.end)
+                .map(|r| r.start.max(at.start)..r.end.min(at.end))
+                .filter(|r| r.start < r.end)
+                .map(|r| r.start - at.start..r.end - at.start)
+                .collect()
+        };
+        LabelLine {
+            text: self.text.get(at.clone()).unwrap_or_default().to_owned(),
+            hidden: cut(&self.hidden),
+            lookalike: cut(&self.lookalike),
         }
     }
 

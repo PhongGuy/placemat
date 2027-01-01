@@ -2,12 +2,13 @@
 //! session opens with, and what ending it does to the document.
 
 use gpui_kit::SharedString;
+use gpui_kit::base::input::TextareaState;
 use placemat_core::board::{
     Align, Board, Element, ElementId, FontFamily, Kind, LABEL_FONT, Limit, Stroke,
     TEXT_LINE_CHARS_MAX, TEXT_LINES_MAX,
 };
 use placemat_core::edit::{Document, Edit, EditError, TextTarget};
-use placemat_core::scene::{Camera, LABEL_MIN_PX, Scene, TextMeasure, label_px};
+use placemat_core::scene::{Camera, LABEL_MIN_PX, Scene, TextMeasure, WrappedLabel, label_px};
 
 use crate::viewer::editor::refusal;
 
@@ -17,6 +18,9 @@ const CARET_PX: f32 = 1.0;
 /// How close the caret may come to the input's right edge before the kit scrolls it into
 /// view, in screen px (gpui-base's `RIGHT_MARGIN` in input/base/element.rs, not exported).
 const KIT_SCROLL_MARGIN_PX: f32 = 10.0;
+
+/// How many spaces apart the kit's tab stops are (gpui-base's default `TabSize`).
+const KIT_TAB_SPACES: f32 = 2.0;
 
 /// The room the box keeps past the widest line on a display of `scale` device pixels per
 /// logical pixel: the caret, one device pixel, and the kit's scroll margin, so the input never
@@ -68,6 +72,12 @@ impl Placement {
     pub fn aligned(self, align: Align) -> Self {
         Self { align, ..self }
     }
+
+    /// The size the overlay sets this text in under `camera`: the canvas's label size, floored
+    /// at LABEL_MIN_PX so text too small to paint stays editable.
+    pub fn font_px(self, camera: Camera) -> f32 {
+        label_px(self.world_size, camera.zoom).unwrap_or(LABEL_MIN_PX)
+    }
 }
 
 /// The overlay box and type metrics, in canvas-local logical px.
@@ -78,7 +88,7 @@ pub struct OverlayRect {
     pub left: f32,
     /// Top edge.
     pub top: f32,
-    /// Width: the widest line plus `overlay_slack`.
+    /// Width: the widest line plus `overlay_slack`, or what wraps a label as core does.
     pub width: f32,
     /// Height: one line height per line.
     pub height: f32,
@@ -118,8 +128,7 @@ impl OverlayRect {
 }
 
 /// The overlay for `text` placed by `p` under `camera` on a display of `scale` device pixels
-/// per logical pixel. The font is the canvas's label size, floored at LABEL_MIN_PX so text too
-/// small to paint stays editable; the box fits the text plus `overlay_slack`.
+/// per logical pixel. The box fits the text plus `overlay_slack`.
 pub fn overlay_rect(
     text: &str,
     p: Placement,
@@ -127,7 +136,7 @@ pub fn overlay_rect(
     scale: f64,
     m: &dyn TextMeasure,
 ) -> OverlayRect {
-    let font_px = label_px(p.world_size, camera.zoom).unwrap_or(LABEL_MIN_PX);
+    let font_px = p.font_px(camera);
     let line_height = m.line_height(font_px, p.family);
     let text_width = text
         .split('\n')
@@ -150,6 +159,79 @@ pub fn overlay_rect(
         font_px,
         line_height,
     }
+}
+
+/// The overlay's width in screen px for a label wrapped at `width` world units: `width` in type
+/// of `font_px`, plus the margin the kit keeps free.
+pub fn wrap_box_px(width: f32, font_px: f32, world_size: f32) -> f32 {
+    width * font_px / world_size + KIT_SCROLL_MARGIN_PX
+}
+
+/// The overlay for a label core breaks into rows, the widest of which paints `painted` px wide:
+/// as wide as the kit needs to wrap as core does, its text's middle on `p`'s anchor.
+pub fn wrapped_rect(
+    label: &WrappedLabel,
+    painted: f32,
+    p: Placement,
+    camera: Camera,
+    m: &dyn TextMeasure,
+) -> OverlayRect {
+    let font_px = p.font_px(camera);
+    let line_height = m.line_height(font_px, p.family);
+    let height = label.rows.len() as f32 * line_height;
+    let (x, y) = camera.to_screen(p.at);
+    OverlayRect {
+        // By the painted rows: the box is wider than they are, by what the wrap leaves free.
+        left: x as f32 - painted / 2.0,
+        top: y as f32 - height / 2.0,
+        width: wrap_box_px(label.width, font_px, p.world_size),
+        height,
+        font_px,
+        line_height,
+    }
+}
+
+/// The rows `input` shows, top to bottom, each with its trailing blanks and without its newline.
+pub fn kit_rows(input: &TextareaState) -> Vec<String> {
+    let value = input.value();
+    let map = input.display_map();
+    let count = map.display_row_count();
+    // Each row runs to where the next one starts, and the last to the end of the value.
+    let start = |row| {
+        if row < count {
+            map.display_row_column_to_offset(row, 0)
+        } else {
+            value.len()
+        }
+    };
+    (0..count)
+        .map(|row| {
+            let text = value.get(start(row)..start(row + 1)).unwrap_or_default();
+            text.strip_suffix('\n').unwrap_or(text).to_owned()
+        })
+        .collect()
+}
+
+/// The width of `row` as the kit shows it, given the `width` of text without tabs: each tab runs
+/// to the next stop, counted from the row's start (gpui-base's tab_stops.rs, not exported).
+pub fn kit_row_width(row: &str, width: impl Fn(&str) -> f32) -> f32 {
+    let stop = KIT_TAB_SPACES * width(" ");
+    if stop <= 0.0 {
+        return width(row);
+    }
+    let mut pieces = row.split('\t');
+    let first = width(pieces.next().unwrap_or_default());
+    pieces.fold(first, |x, piece| {
+        // Text that ends a hair short of a stop counts as on it, and its tab takes a whole one.
+        let snap = (x * 1e-4).clamp(0.01, 0.5);
+        stop * (((x + snap) / stop).floor() + 1.0) + width(piece)
+    })
+}
+
+/// Whether window x `at` lies past rows that start at `left` and are at most `widest` wide, and
+/// past the caret after them: `at > left + widest + CARET_PX`.
+pub fn past_rows(at: f32, left: f32, widest: f32) -> bool {
+    at > left + widest + CARET_PX
 }
 
 /// What the canvas leaves unpainted while a session edits it.
@@ -281,13 +363,18 @@ pub enum Ending {
     Refused(SharedString),
 }
 
-/// What ending a session on `target` with `value` does. An element that has left the board
-/// is gone; otherwise the target's commit decides, and a refused commit carries its banner.
-pub fn ending(doc: &Document, target: &TextTarget, value: &str) -> Ending {
+/// What ending a session on `target` with `value` does, when its input held `opened` at the
+/// start. An element that has left the board is gone; a value left as it was does nothing;
+/// otherwise the target's commit decides, and a refused commit carries its banner.
+pub fn ending(doc: &Document, target: &TextTarget, opened: &str, value: &str) -> Ending {
     if let TextTarget::Element(id) = target
         && doc.board().get(id).is_none()
     {
         return Ending::Gone;
+    }
+    // Before the commit: a file may hold a label that a commit would drop, rewrite or refuse.
+    if value == opened {
+        return Ending::Nothing;
     }
     match target.commit(value) {
         Err(err) => Ending::Refused(text_banner(&err)),

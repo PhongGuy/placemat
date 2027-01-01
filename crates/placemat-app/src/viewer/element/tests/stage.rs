@@ -15,10 +15,36 @@ use crate::viewer::editor::{drafted, following};
 use crate::viewer::open::open_board;
 
 /// The canvas element, timed, which hands its frame back instead of painting it unless `paints`.
-struct Alone {
-    canvas: BoardElement,
-    paints: bool,
-    took: Rc<Cell<Duration>>,
+pub(super) struct Alone {
+    pub(super) canvas: BoardElement,
+    pub(super) paints: bool,
+    pub(super) took: Rc<Cell<Duration>>,
+    pub(super) text: Rc<Cell<Text>>,
+}
+
+/// The label lines a frame draws and their glyphs, in all and on the canvas.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct Text {
+    pub(super) lines: usize,
+    pub(super) glyphs: usize,
+    pub(super) seen: usize,
+}
+
+impl Text {
+    fn of(frame: &Frame, canvas: Bounds<Pixels>) -> Self {
+        let mut text = Self::default();
+        for draw in &frame.draws {
+            if let Draw::Text(line) = draw {
+                text.lines += 1;
+                for glyph in line.layout.runs.iter().flat_map(|run| &run.glyphs) {
+                    text.glyphs += 1;
+                    let at = line.origin + glyph.position;
+                    text.seen += usize::from(canvas.contains(&at));
+                }
+            }
+        }
+        text
+    }
 }
 
 impl Element for Alone {
@@ -57,6 +83,7 @@ impl Element for Alone {
             .canvas
             .prepaint(id, inspector, bounds, layout, window, cx);
         self.took.set(self.took.get() + start.elapsed());
+        self.text.set(Text::of(&frame, bounds));
         frame
     }
 
@@ -170,6 +197,7 @@ impl Stage {
                 canvas,
                 paints,
                 took: timer,
+                text: Rc::default(),
             }
         });
         (frame, took.get())

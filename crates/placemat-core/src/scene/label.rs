@@ -12,6 +12,11 @@ use std::ops::Range;
     reason = "the scene breaks labels once the shapes' rule is in"
 )]
 mod breaks;
+#[allow(
+    dead_code,
+    reason = "the scene breaks labels once the shapes' rule is in"
+)]
+mod kit;
 
 /// The most lines a block keeps; later lines are dropped.
 pub(crate) const LINES_MAX: usize = crate::board::TEXT_LINES_MAX;

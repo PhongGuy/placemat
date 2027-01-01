@@ -1,7 +1,7 @@
 # Builds the Windows installer around stand-in programs and runs it, so a change to the
-# installer or the updater cannot close a window that holds unsaved work or lose the board to
-# open again. It needs cargo-packager, which is slow to install, so it runs only when something
-# it covers changes.
+# installer or the updater cannot close a window that holds unsaved work, lose the board to
+# open again or take `.board` files from another program. It needs cargo-packager, which is slow
+# to install, so it runs only when something it covers changes.
 name: Windows installer
 
 on:
@@ -51,5 +51,5 @@ jobs:
       # The version the release workflow packages with.
       - name: Install cargo-packager
         run: cargo install --locked cargo-packager --version 0.11.8
-      - name: Installer against open windows
+      - name: Installer against open windows and the file type
         run: bash scripts/tests/windows-installer.sh

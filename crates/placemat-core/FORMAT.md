@@ -152,6 +152,9 @@ KIND "ID" {
 - A word that is not a string is refused at every version.
 - **Label font.** Box and arrow labels have no font line: they are set in `hand`, size 20,
   `center`.
+- **Label breaks.** A box label that does not fit its shape is broken into rows when it is drawn.
+  Where it breaks is not part of the format and is never written: `label` holds only the line
+  breaks someone typed.
 
 ## Canonical text
 

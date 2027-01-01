@@ -19,6 +19,9 @@ const CARET_PX: f32 = 1.0;
 /// view, in screen px (gpui-base's `RIGHT_MARGIN` in input/base/element.rs, not exported).
 const KIT_SCROLL_MARGIN_PX: f32 = 10.0;
 
+/// How many spaces apart the kit's tab stops are (gpui-base's default `TabSize`).
+const KIT_TAB_SPACES: f32 = 2.0;
+
 /// The room the box keeps past the widest line on a display of `scale` device pixels per
 /// logical pixel: the caret, one device pixel, and the kit's scroll margin, so the input never
 /// scrolls and clips the first glyph while the caret sits at a line's end.
@@ -207,6 +210,22 @@ pub fn kit_rows(input: &TextareaState) -> Vec<String> {
             text.strip_suffix('\n').unwrap_or(text).to_owned()
         })
         .collect()
+}
+
+/// The width of `row` as the kit shows it, given the `width` of text without tabs: each tab runs
+/// to the next stop, counted from the row's start (gpui-base's tab_stops.rs, not exported).
+pub fn kit_row_width(row: &str, width: impl Fn(&str) -> f32) -> f32 {
+    let stop = KIT_TAB_SPACES * width(" ");
+    if stop <= 0.0 {
+        return width(row);
+    }
+    let mut pieces = row.split('\t');
+    let first = width(pieces.next().unwrap_or_default());
+    pieces.fold(first, |x, piece| {
+        // Text that ends a hair short of a stop counts as on it, and its tab takes a whole one.
+        let snap = (x * 1e-4).clamp(0.01, 0.5);
+        stop * (((x + snap) / stop).floor() + 1.0) + width(piece)
+    })
 }
 
 /// Whether window x `at` lies past rows that start at `left` and are at most `widest` wide, and

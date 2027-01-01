@@ -3,8 +3,8 @@
 
 use crate::refusals::CAPS;
 use placemat_app::viewer::text_edit::{
-    Anchor, Ending, Hidden, Placement, ending, land, overlay_rect, past_rows, session_start,
-    text_banner, wrap_box_px, wrapped_rect,
+    Anchor, Ending, Hidden, Placement, ending, kit_row_width, land, overlay_rect, past_rows,
+    session_start, text_banner, wrap_box_px, wrapped_rect,
 };
 use placemat_core::board::{
     Align, Arrow, ArrowEnd, Board, Boxed, Element, ElementId, FontFamily, Kind, LABEL_FONT, Path,
@@ -433,4 +433,22 @@ fn a_press_is_past_the_rows_only_after_the_caret() {
     assert!(!past_rows(111.0, 10.0, 100.0));
     assert!(past_rows(111.5, 10.0, 100.0));
     assert!(!past_rows(5.0, 10.0, 100.0));
+}
+
+/// Every character 12 wide, so a tab stop every 24.
+#[test]
+fn a_tab_runs_to_the_next_stop_in_the_kits_rows() {
+    let width = |s: &str| s.chars().count() as f32 * 12.0;
+    for (row, want) in [
+        ("", 0.0),
+        ("abc", 36.0),
+        ("abc\td", 60.0),
+        ("\t\tx", 60.0),
+        ("ab\tab\tab\tab\t", 192.0),
+    ] {
+        assert!(close(kit_row_width(row, width), want), "{row:?}");
+    }
+    // Six advances of 6.6 can sum to just under the third stop of 13.2.
+    let short = |s: &str| s.len() as f32 * 6.6 - if s.len() > 1 { 0.001 } else { 0.0 };
+    assert!(close(kit_row_width("aaaaaa\t", short), 52.8));
 }

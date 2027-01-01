@@ -48,7 +48,8 @@ use crate::viewer::palette::card_rows;
 use crate::viewer::prices::PriceCache;
 use crate::viewer::style_card::style_card;
 use crate::viewer::text_edit::{
-    Ending, Start, ending, kit_rows, land, overlay_rect, past_rows, session_start, wrapped_rect,
+    Ending, Start, ending, kit_row_width, kit_rows, land, overlay_rect, past_rows, session_start,
+    wrapped_rect,
 };
 use crate::viewer::toolbar::toolbar;
 use crate::viewer::{
@@ -150,30 +151,21 @@ fn face(family: FontFamily, cx: &App) -> &'static str {
     faces.face(family)
 }
 
-/// How wide the platform paints the widest of `lines` in `face` at `font_px`.
-fn widest<'a>(
-    lines: impl Iterator<Item = &'a str>,
-    face: &'static str,
-    font_px: f32,
-    window: &Window,
-) -> f32 {
-    lines
-        .map(|line| {
-            let run = TextRun {
-                len: line.len(),
-                font: font(face),
-                color: Hsla::default(),
-                background_color: None,
-                underline: None,
-                strikethrough: None,
-            };
-            let line = SharedString::from(line.to_owned());
-            let shaped = window
-                .text_system()
-                .shape_line(line, px(font_px), &[run], None);
-            f32::from(shaped.width)
-        })
-        .fold(0.0_f32, f32::max)
+/// How wide the platform paints `line` in `face` at `font_px`.
+fn painted_width(line: &str, face: &'static str, font_px: f32, window: &Window) -> f32 {
+    let run = TextRun {
+        len: line.len(),
+        font: font(face),
+        color: Hsla::default(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let line = SharedString::from(line.to_owned());
+    let shaped = window
+        .text_system()
+        .shape_line(line, px(font_px), &[run], None);
+    shaped.width.into()
 }
 
 /// An open text editor: the text it edits, what it opened with, and the kit input it types in.
@@ -753,9 +745,11 @@ impl BoardEditor {
             return false;
         };
         let p = session.start.placement;
+        let (face, font_px) = (face(p.family, cx), p.font_px(camera));
+        let width = |text: &str| painted_width(text, face, font_px, window);
         let rows = kit_rows(input);
-        let rows = rows.iter().map(String::as_str);
-        let widest = widest(rows, face(p.family, cx), p.font_px(camera), window);
+        let rows = rows.iter().map(|row| kit_row_width(row, width));
+        let widest = rows.fold(0.0_f32, f32::max);
         past_rows(at.into(), bounds.left().into(), widest)
     }
 
@@ -779,16 +773,17 @@ impl BoardEditor {
         // The platform can shape a line wider or narrower than the measure (a fallback font, a
         // composed accent), so the box is placed by the painted text. Only a box that does not
         // wrap may grow with it: a wrapped one keeps the width that breaks the rows as core does.
+        let width = |line: &str| painted_width(line, face, r.font_px, window);
         let wrapped = self.wrapped(session, &value);
         let wraps = wrapped.is_some();
         let r = match wrapped {
             Some(label) => {
-                let rows = label.rows.iter().map(|row| row.text.as_str());
-                let painted = widest(rows, face, r.font_px, window);
+                let painted = label.rows.iter().map(|row| width(&row.text));
+                let painted = painted.fold(0.0_f32, f32::max);
                 wrapped_rect(&label, painted, p, camera, &*self.measure)
             }
             None => {
-                let painted = widest(value.split('\n'), face, r.font_px, window);
+                let painted = value.split('\n').map(width).fold(0.0_f32, f32::max);
                 r.painted(painted, p, camera, scale)
             }
         };

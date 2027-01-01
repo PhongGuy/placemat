@@ -937,3 +937,74 @@ fn an_older_banner_outlives_a_text_closed_unedited(cx: &mut TestAppContext) {
     assert!(!editing(cx, &rig));
     assert_eq!(banner(cx, &rig), older);
 }
+
+/// A window point at world `at`, as an offset into the editor's box.
+fn in_editor(cx: &mut TestAppContext, rig: &Rig, at: (f64, f64)) -> Px<Pixels> {
+    let board = board_origin(cx, rig);
+    board + offset_of(cx, rig, at) - overlay_bounds(cx, rig).origin
+}
+
+fn cursor(cx: &mut TestAppContext, rig: &Rig) -> usize {
+    cx.read(|cx| rig.editor.read(cx).text_input().unwrap().read(cx).cursor())
+}
+
+/// The kit widens a tab to the next stop, two spaces apart: a group of "ab" and a tab is four
+/// characters wide, though it shapes as three.
+#[gpui_kit::test]
+fn a_press_on_text_after_a_tab_places_the_caret(cx: &mut TestAppContext) {
+    let rig = rig(cx);
+    open(cx, &rig, TextTarget::Element(id("r1")));
+    replace(cx, &rig, &"ab\t".repeat(10));
+    let shown = rows(cx, &rig);
+    assert!(
+        shown.len() > 1 && shown[0].starts_with("ab\tab\tab\tab"),
+        "{shown:?}"
+    );
+    let font_px = 20.0 * camera(cx, &rig).zoom as f32;
+    // The fourth group starts 144 world units in and its "b" 156.
+    let at = point(px(158.0 / 20.0 * font_px), px(0.5 * 1.25 * font_px));
+    press_editor(cx, &rig, at, MouseButton::Left);
+    assert!(editing(cx, &rig) && input_focused(cx, &rig));
+    assert_eq!(cursor(cx, &rig), 10);
+}
+
+#[gpui_kit::test]
+fn a_right_press_beside_the_rows_stays_in_the_editor(cx: &mut TestAppContext) {
+    let rig = rig(cx);
+    open(cx, &rig, TextTarget::Element(id("r1")));
+    cx.simulate_input(rig.win, "Validates the token");
+    let at = beside_rows(cx, &rig);
+    press_editor(cx, &rig, at, MouseButton::Right);
+    assert!(editing(cx, &rig));
+}
+
+#[gpui_kit::test]
+fn a_press_beside_the_rows_is_found_after_a_pan_and_a_zoom(cx: &mut TestAppContext) {
+    let rig = rig(cx);
+    open(cx, &rig, TextTarget::Element(id("r1")));
+    cx.simulate_input(rig.win, "Validates the token");
+    let moved = Camera::new((-130.0, 40.0), 1.5);
+    cx.update(|cx| rig.editor.update(cx, |e, cx| e.set_camera(moved, cx)));
+    frame(cx, rig.win);
+    // "Validates the" is 156 wide about x = 100, and its space ends at 190.
+    let on = in_editor(cx, &rig, (176.0, 138.0));
+    press_editor(cx, &rig, on, MouseButton::Left);
+    assert!(editing(cx, &rig));
+    let past = in_editor(cx, &rig, (194.0, 138.0));
+    press_editor(cx, &rig, past, MouseButton::Left);
+    assert!(!editing(cx, &rig));
+}
+
+#[gpui_kit::test]
+fn a_press_beside_the_rows_keeps_what_is_being_composed(cx: &mut TestAppContext) {
+    let rig = rig(cx);
+    open(cx, &rig, TextTarget::Element(id("r1")));
+    cx.simulate_input(rig.win, "Validates the token ");
+    compose(cx, &rig, "かな");
+    assert!(composing(cx, &rig));
+    let at = beside_rows(cx, &rig);
+    press_editor(cx, &rig, at, MouseButton::Left);
+    assert!(!editing(cx, &rig));
+    let typed = "Validates the token かな";
+    assert_eq!(text_of(cx, &rig, "r1").as_deref(), Some(typed));
+}

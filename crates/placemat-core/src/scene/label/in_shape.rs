@@ -3,9 +3,10 @@
 use std::f64::consts::FRAC_1_SQRT_2;
 
 use super::breaks::Breaks;
+use super::kit::{EditorWidth, editor_width};
 use super::{layout, sane};
-use crate::board::LABEL_FONT;
-use crate::scene::rough::Shape;
+use crate::board::{Element, LABEL_FONT};
+use crate::scene::rough::{Shape, shape_of};
 use crate::scene::{LINE_HEIGHT_EM, LabelLine, TextMeasure};
 
 /// The label font's size in world units.
@@ -102,6 +103,33 @@ pub(in crate::scene) fn in_shape(
         height,
         wrap: Some(wrap),
     }
+}
+
+/// A box label broken into rows, for an editor over it.
+#[non_exhaustive]
+#[derive(Clone, Debug, PartialEq)]
+pub struct WrappedLabel {
+    /// The rows as the scene draws them.
+    pub rows: Vec<LabelLine>,
+    /// The width, in world units, to wrap the editor at.
+    pub width: f32,
+    /// Whether the kit's rule at `width` gives `rows`.
+    pub matches: bool,
+}
+
+/// How `e`'s label would be laid out if it read `text`. None when it would be drawn as it is
+/// stored: it lies inside the outline, it is empty, or `e` is no box or a flat one.
+pub fn wrapped_label(e: &Element, text: &str, m: &dyn TextMeasure) -> Option<WrappedLabel> {
+    let (shape, b) = shape_of(e).filter(|_| !text.is_empty())?;
+    let size = (f64::from(b.size.w).abs(), f64::from(b.size.h).abs());
+    let laid = in_shape(text, shape, size, m);
+    let wrap = laid.wrap?;
+    let EditorWidth { width, matches } = editor_width(&wrap.lines, &wrap.rows, wrap.width);
+    Some(WrappedLabel {
+        rows: laid.lines,
+        width,
+        matches,
+    })
 }
 
 /// Breaks `lines` at the width their own number of rows allows. More rows leave less width in an

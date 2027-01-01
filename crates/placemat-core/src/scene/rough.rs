@@ -20,7 +20,7 @@ use roughr::{Point2D, Srgba};
 use self::coord::{Coord, Precision, local_extent};
 pub use self::fill::FillKey;
 use super::freehand::{self, SIZE_FACTOR, StrokeOptions};
-use super::label::layout;
+use super::label::{in_shape, layout};
 use super::style::drawn_tenths;
 use super::{Geometry, Label, LabelLine, Op, OpSet, Rect, SetKind, TextMeasure};
 use crate::board::{
@@ -252,15 +252,20 @@ pub(crate) fn has_fill_lines(e: &Element) -> bool {
     FillKey::of(e).is_some()
 }
 
+/// The shape and box of a boxed `e`; None for every other kind.
+pub(super) fn shape_of(e: &Element) -> Option<(Shape, &Boxed)> {
+    match &e.kind {
+        Kind::Rect(b) => Some((Shape::Rect, b)),
+        Kind::Ellipse(b) => Some((Shape::Ellipse, b)),
+        Kind::Diamond(b) => Some((Shape::Diamond, b)),
+        Kind::Line(_) | Kind::Freedraw(_) | Kind::Arrow(_) | Kind::Text(_) => None,
+    }
+}
+
 /// The shape and box `e` draws fill lines in and their style: one with a hachure, cross-hatch
 /// or zigzag fill and neither side zero.
 fn line_fill(e: &Element) -> Option<(Shape, &Boxed, FillStyle)> {
-    let (shape, b) = match &e.kind {
-        Kind::Rect(b) => (Shape::Rect, b),
-        Kind::Ellipse(b) => (Shape::Ellipse, b),
-        Kind::Diamond(b) => (Shape::Diamond, b),
-        Kind::Line(_) | Kind::Freedraw(_) | Kind::Arrow(_) | Kind::Text(_) => return None,
-    };
+    let (shape, b) = shape_of(e)?;
     let Fill::Colour { style, .. } = b.fill else {
         return None;
     };
@@ -361,30 +366,28 @@ fn text(t: &Text, measure: &dyn TextMeasure) -> Built {
     }
 }
 
-/// The one layout rule for a box or arrow label: its lines and block size in [`LABEL_FONT`].
+/// A box or arrow label as it is stored, never wrapped: its lines and block size in
+/// [`LABEL_FONT`].
 fn label_layout(text: &str, measure: &dyn TextMeasure) -> (Vec<LabelLine>, f32, f32) {
     let world_size = f32::from(LABEL_FONT.size) / 10.0;
     layout(text, world_size, LABEL_FONT.family, measure)
 }
 
-/// The width and height of the block a box or arrow label lays out to, in world units: the
-/// size the scene centres on the box.
+/// The width and height of the block a box or arrow label lays out to as it is stored, in world
+/// units: what a box must hold for the scene not to wrap its label.
 pub fn label_size(text: &str, m: &dyn TextMeasure) -> (f32, f32) {
     let (_, w, h) = label_layout(text, m);
     (w, h)
 }
 
-/// A box or arrow label laid out in [`LABEL_FONT`] and centred on `centre`, its corner held at
-/// precision `p`, with its block size; an absent or empty label is no label.
+/// A box or arrow label's `lines`, a block `w` x `h` in [`LABEL_FONT`], centred on `centre` with
+/// its corner held at precision `p`, and the block's size.
 fn centred(
-    text: Option<&str>,
+    (lines, w, h): (Vec<LabelLine>, f32, f32),
     centre: (f64, f64),
     p: Precision,
-    measure: &dyn TextMeasure,
-) -> Option<(Label, (f32, f32))> {
-    let text = text.filter(|t| !t.is_empty())?;
+) -> (Label, (f32, f32)) {
     let world_size = f32::from(LABEL_FONT.size) / 10.0;
-    let (lines, w, h) = label_layout(text, measure);
     let at = (
         p.round(centre.0 - f64::from(w) / 2.0),
         p.round(centre.1 - f64::from(h) / 2.0),
@@ -397,7 +400,12 @@ fn centred(
         w,
         LABEL_FONT.align,
     );
-    Some((label, (w, h)))
+    (label, (w, h))
+}
+
+/// The label an element draws: an empty one is none.
+fn shown(text: Option<&str>) -> Option<&str> {
+    text.filter(|t| !t.is_empty())
 }
 
 fn labelled(mut g: Geometry, label: Option<(Label, (f32, f32))>) -> (Geometry, (f32, f32)) {
@@ -411,7 +419,8 @@ fn labelled(mut g: Geometry, label: Option<(Label, (f32, f32))>) -> (Geometry, (
 }
 
 /// A box drawn from its normalised corner: the full shape when both sides are positive, a
-/// single unfilled line when one side is zero, and a dot when both are. A label is centred.
+/// single unfilled line when one side is zero, and a dot when both are. A label is centred, and
+/// broken into rows when it does not fit the shape.
 fn boxed(
     b: &Boxed,
     shape: Shape,
@@ -434,7 +443,11 @@ fn boxed(
         Precision::Single => box_geometry(shape, w as f32, h as f32, fill, style, depth),
         Precision::Double => box_geometry(shape, w, h, fill, style, depth),
     };
-    let label = centred(b.label.as_deref(), (w / 2.0, h / 2.0), p, measure);
+    let label = shown(b.label.as_deref()).map(|text| {
+        let laid = in_shape(text, shape, (w, h), measure);
+        let block = (laid.lines, laid.width, laid.height);
+        centred(block, (w / 2.0, h / 2.0), p)
+    });
     let (geometry, block) = labelled(geometry, label);
     (origin, geometry, block)
 }
@@ -496,7 +509,8 @@ fn arrow(
         }
     };
     let centre = (p.round(dx / 2.0), p.round(dy / 2.0));
-    let label = centred(a.label.as_deref(), centre, p, measure);
+    let label = shown(a.label.as_deref());
+    let label = label.map(|text| centred(label_layout(text, measure), centre, p));
     let (geometry, block) = labelled(geometry, label);
     (start, geometry, block)
 }

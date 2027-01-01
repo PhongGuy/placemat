@@ -19,8 +19,11 @@ canonical/escapes.board esc origin (0.0, 0.0)
   line "q\"b\\s" hidden []
   line "n<U+000D>r t<U+0008>b<U+000C>f<U+0000><U+001B><U+007F><U+0085>\u{200E}<U+202E><U+2066><U+2028><U+FEFF>\u{00E9}\u{6F22}\u{1F389}" hidden [1..9, 12..20, 21..29, 30..38, 38..46, 46..54, 54..62, 65..73, 73..81, 81..89, 89..97]
 canonical/escapes.board uni origin (0.0, 0.0)
-  world_size 20.0 family Hand at (-104.5, -12.0)
-  line "\u{65E5}\u{672C}\u{8A9E} \u{2713} <U+202E>txt.exe" hidden [14..22]
+  world_size 20.0 family Hand at (-39.5, -49.5)
+  line "\u{65E5}\u{672C}\u{8A9E} \u{2713}" hidden []
+  line "<U+202E>" hidden [0..8]
+  line "txt.ex" hidden []
+  line "e" hidden []
 canonical/freedraw.board f7Hj2kLm origin (0.0, 0.0)
   no label
 canonical/heads.board arrow1 origin (0.0, 0.0)

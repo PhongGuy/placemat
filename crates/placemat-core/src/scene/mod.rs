@@ -28,6 +28,7 @@ mod style;
 mod view;
 
 pub use freehand::SIZE_FACTOR as INK_SIZE_FACTOR;
+pub use label::{WrappedLabel, wrapped_label};
 pub use rough::{FillKey, label_size};
 pub(crate) use rough::{resolve, tips};
 pub use settle::{SETTLE, Settle};
@@ -326,7 +327,8 @@ impl OpSet {
 #[non_exhaustive]
 #[derive(Clone, Debug, PartialEq)]
 pub struct Label {
-    /// The lines in order, already broken, capped and expanded for display.
+    /// The lines in order, already broken, capped and expanded for display. For a box label that
+    /// does not fit its shape these are its rows, which can be more than the stored lines.
     pub lines: Vec<LabelLine>,
     /// Font size in world units.
     pub world_size: f32,

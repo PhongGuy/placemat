@@ -1,5 +1,7 @@
 //! Text layout for free text and box and arrow labels: lines capped in number and length, and
-//! the block measured through the injected [`TextMeasure`], sanitised.
+//! the block measured through the injected [`TextMeasure`], sanitised. A box label that does not
+//! fit its shape is then broken into rows, each a line of its own; free text and arrow labels
+//! keep their stored lines.
 
 use super::{Label, LabelLine, TextMeasure};
 use crate::board::{Align, FontFamily};
@@ -7,21 +9,12 @@ use crate::font::overhang_em;
 use crate::text::{self, Piece};
 use std::ops::Range;
 
-#[allow(
-    dead_code,
-    reason = "the scene breaks labels once the shapes' rule is in"
-)]
 mod breaks;
-#[allow(
-    dead_code,
-    reason = "the scene breaks labels once the shapes' rule is in"
-)]
 mod in_shape;
-#[allow(
-    dead_code,
-    reason = "the scene breaks labels once the shapes' rule is in"
-)]
 mod kit;
+
+pub(super) use in_shape::in_shape;
+pub use in_shape::{WrappedLabel, wrapped_label};
 
 /// The most lines a block keeps; later lines are dropped.
 pub(crate) const LINES_MAX: usize = crate::board::TEXT_LINES_MAX;

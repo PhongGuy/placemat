@@ -59,6 +59,29 @@ fn spaced(count: usize) -> String {
     vec![line; count].join("\n")
 }
 
+/// Labels whose row count takes about ten passes to settle: 16 lines of falling length, each in
+/// a tall ellipse, over plain boxes.
+fn settling() -> Board {
+    let words = "the quick brown fox jumps over the lazy dog ";
+    let line = |i: usize| -> String { words.chars().cycle().take(256 - 4 * i).collect() };
+    let lines: Vec<String> = (0..16).map(|i| line(i).trim_end().to_owned()).collect();
+    let label = lines.join("\n");
+    let items = (0..10_000).map(|i| {
+        let at = At::new(i % 100 * 10, i / 100 * 6);
+        let kind = if i < 9_720 {
+            Kind::Rect(Boxed::new(at, Size::new(300, 60)))
+        } else {
+            let mut body = Boxed::new(at, Size::new(370, 5_600));
+            body.label = Some(label.clone());
+            Kind::Ellipse(body)
+        };
+        let id = placemat_core::board::ElementId::new(&format!("b{i:05}")).unwrap();
+        let (seed, z) = (Seed::new(1).unwrap(), ZKey::new("a1").unwrap());
+        BoardItem::new(id, seed, z, kind)
+    });
+    with(Board::new(), items)
+}
+
 /// A board open in a window of its own.
 struct Shown {
     window: AnyWindowHandle,
@@ -120,6 +143,7 @@ fn bench_label_frames() {
             crowded(10_000, (60, 400), 250, &spaced(16)),
             1.0,
         ),
+        ("f settling", settling(), 1.0),
     ];
     let platform = gpui_kit::platform::current_platform(true);
     let mut cx = HeadlessAppContext::new(platform.text_system());

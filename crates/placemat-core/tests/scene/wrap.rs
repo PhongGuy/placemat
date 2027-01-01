@@ -66,6 +66,14 @@ fn known_labels_break_where_they_should_and_say_whether_the_editor_can_follow() 
 }
 
 #[test]
+fn a_word_wider_than_the_chord_stays_whole_in_a_shape_that_is_wider() {
+    let e = bare(2, (200, 140));
+    let got = wrapped_label(&e, "Does the user have permission?", &BundledMeasure).unwrap();
+    assert_eq!(texts(&got.rows), ["Does the", "user have", "permission?"]);
+    assert!(got.matches);
+}
+
+#[test]
 fn only_a_box_with_a_label_outside_it_is_broken() {
     let text = "a label far too long for the shape it sits in";
     assert!(wrapped_label(&bare(0, (100, 100)), text, &STUB).is_some());

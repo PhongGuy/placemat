@@ -38,8 +38,9 @@ pub(super) fn wrap_width(shape: Shape, size: (f64, f64), rows: usize, longest: f
         Shape::Ellipse => w * (1.0 - down * down).sqrt().max(FRAC_1_SQRT_2),
         Shape::Diamond => w * (1.0 - down).max(0.5),
     };
-    // A word that needs the padding takes it rather than break.
-    (chord - PAD).max(longest.min(chord)).max(NARROWEST)
+    // A word is kept whole if the shape is as wide, though it may then cross the outline.
+    let word = if longest <= w { longest } else { chord };
+    (chord - PAD).max(word).max(NARROWEST)
 }
 
 /// A row's height by the line height every label is painted with.

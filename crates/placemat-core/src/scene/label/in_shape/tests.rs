@@ -51,6 +51,12 @@ fn the_wrap_width_is_the_chord_less_the_pad_or_the_longest_piece() {
     near(Diamond, size, 1, 50.0, 140.0);
     near(Diamond, size, 3, 50.0, 90.0);
     near(Diamond, size, 3, 95.0, 95.0);
+    // A piece past the chord may be as wide as the shape, and past that it is broken.
+    near(Diamond, size, 3, 150.0, 150.0);
+    near(Diamond, size, 3, 200.0, 200.0);
+    near(Diamond, size, 3, 201.0, 100.0);
+    near(Ellipse, size, 4, 180.0, 180.0);
+    near(Ellipse, size, 4, 201.0, 141.42);
 }
 
 #[test]
@@ -88,13 +94,13 @@ fn a_label_past_its_outline_breaks_into_what_each_row_shows() {
             &["Validates the", "tokens"],
             (130.0, 50.0),
         ),
-        // One row allows 110 and gives two; two allow 80 and give three; three allow the floor's 80.
+        // One row allows 110 and gives two; two would allow 70, but "Validates" needs 90.
         (
             "Validates the token",
             Diamond,
             (160.0, 100.0),
-            &["Validate", "s the", "token"],
-            (80.0, 75.0),
+            &["Validates", "the token"],
+            (90.0, 50.0),
         ),
         // A source line of only blanks is one empty row.
         (

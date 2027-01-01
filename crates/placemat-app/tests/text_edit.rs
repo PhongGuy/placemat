@@ -6,8 +6,9 @@ use crate::refusals::CAPS;
 use gpui_kit::test::ClickOptions;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
-    AnyWindowHandle, AppContext as _, Bounds, Entity, EntityInputHandler as _, Focusable as _,
-    MouseButton, Pixels, Point as Px, TestAppContext, WindowOptions, point, px, size,
+    AnyWindowHandle, AppContext as _, Bounds, ClipboardItem, Entity, EntityInputHandler as _,
+    Focusable as _, MouseButton, Pixels, Point as Px, TestAppContext, WindowOptions, point, px,
+    size,
 };
 use placemat_app::viewer::editor::BoardEditor;
 use placemat_app::viewer::open::open_board;
@@ -905,4 +906,34 @@ fn a_press_after_a_label_that_fits_stays_in_the_editor(cx: &mut TestAppContext) 
     let at = beside_rows(cx, &rig);
     press_editor(cx, &rig, at, MouseButton::Left);
     assert!(editing(cx, &rig) && input_focused(cx, &rig));
+}
+
+#[gpui_kit::test]
+fn a_refused_text_put_back_closes_without_its_banner(cx: &mut TestAppContext) {
+    let rig = rig(cx);
+    open(cx, &rig, TextTarget::Element(id("t1")));
+    replace(cx, &rig, &"x".repeat(TEXT_LINE_CHARS_MAX + 1));
+    let empty = empty_spot(cx, &rig);
+    click_board(cx, &rig, empty, 1);
+    assert!(editing(cx, &rig));
+    assert_eq!(banner(cx, &rig).as_deref(), Some(CAPS));
+    cx.simulate_keystrokes(rig.win, UNDO);
+    assert_eq!(value(cx, &rig).as_deref(), Some("hello"));
+    click_board(cx, &rig, empty, 1);
+    assert!(!editing(cx, &rig));
+    assert_eq!(banner(cx, &rig), None);
+}
+
+#[gpui_kit::test]
+fn an_older_banner_outlives_a_text_closed_unedited(cx: &mut TestAppContext) {
+    let rig = rig(cx);
+    cx.write_to_clipboard(ClipboardItem::new_string("no shapes".to_owned()));
+    cx.update(|cx| rig.editor.update(cx, |e, cx| e.paste(cx)));
+    let older = banner(cx, &rig);
+    assert!(older.is_some());
+    open(cx, &rig, TextTarget::Element(id("t1")));
+    cx.simulate_keystrokes(rig.win, "escape");
+    frame(cx, rig.win);
+    assert!(!editing(cx, &rig));
+    assert_eq!(banner(cx, &rig), older);
 }

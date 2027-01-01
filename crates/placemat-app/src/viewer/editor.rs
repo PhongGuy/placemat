@@ -183,6 +183,8 @@ struct TextSession {
     input: Entity<TextareaState>,
     /// What the input held as it opened, so that leaving it alone edits nothing.
     opened: SharedString,
+    /// The banner of this session's last refusal, which goes once the text is put back.
+    refused: Option<SharedString>,
     /// The fit the session pinned, handed back at the end while the camera is untouched.
     unpin: Option<Framing>,
     /// Commits the session when the input loses the focus; dropped with the session.
@@ -602,6 +604,7 @@ impl BoardEditor {
             start,
             input,
             opened,
+            refused: None,
             unpin,
             _blur: blur,
         });
@@ -633,19 +636,26 @@ impl BoardEditor {
         let input = session.input.clone();
         let value = input.read(cx).value();
         input.update(cx, |state, cx| state.unmark_text(window, cx));
-        // The banner after the end: a landed edit clears it, nothing done keeps it, and a gone
-        // target says the text was dropped; a refusal keeps the session open with its reason.
+        // The banner after the end: a landed edit clears it, nothing done clears only this
+        // session's own refusal, and a gone target says the text was dropped; a refusal keeps
+        // the session open with its reason.
         let after = match ending(&self.doc, &session.target, &session.opened, &value) {
             Ending::Refused(why) => Err(why),
             Ending::Apply(edit) => {
                 land(&mut self.doc, edit, &*self.measure).map(|changed| (None, changed))
             }
-            Ending::Nothing => Ok((self.edit_error.take(), false)),
+            Ending::Nothing => {
+                let older = self.edit_error.take();
+                Ok((older.filter(|e| Some(e) != session.refused.as_ref()), false))
+            }
             Ending::Gone => Ok((Some(GONE.into()), false)),
         };
         cx.notify();
         let changed = match after {
             Err(why) => {
+                if let Some(session) = &mut self.text {
+                    session.refused = Some(why.clone());
+                }
                 self.edit_error = Some(why);
                 return false;
             }

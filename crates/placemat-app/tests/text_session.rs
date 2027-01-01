@@ -270,20 +270,20 @@ fn ending_a_session_applies_skips_refuses_or_finds_it_gone() {
         text: "bye".to_owned(),
     };
     assert_eq!(
-        ending(&d, &TextTarget::Element(t1), "bye"),
+        ending(&d, &TextTarget::Element(t1), "hello", "bye"),
         Ending::Apply(edit)
     );
     let gone = TextTarget::Element(ElementId::new("nope").unwrap());
-    assert_eq!(ending(&d, &gone, "bye"), Ending::Gone);
+    assert_eq!(ending(&d, &gone, "hello", "bye"), Ending::Gone);
     let draft = el(
         "n1",
         "a2",
         Kind::Text(Text::new(Point::new(0, 0), String::new())),
     );
     let new = TextTarget::New(Box::new(draft));
-    assert_eq!(ending(&d, &new, " \n "), Ending::Nothing);
+    assert_eq!(ending(&d, &new, "", " \n "), Ending::Nothing);
     let long = "x".repeat(TEXT_LINE_CHARS_MAX + 1);
-    assert_eq!(ending(&d, &new, &long), Ending::Refused(CAPS.into()));
+    assert_eq!(ending(&d, &new, "", &long), Ending::Refused(CAPS.into()));
 }
 
 #[test]
@@ -292,7 +292,7 @@ fn an_element_past_the_caps_is_refused_when_it_lands() {
     let before = write(d.board()).unwrap();
     let t1 = ElementId::new("t1").unwrap();
     let long = "x".repeat(TEXT_LINE_CHARS_MAX + 1);
-    let Ending::Apply(edit) = ending(&d, &TextTarget::Element(t1.clone()), &long) else {
+    let Ending::Apply(edit) = ending(&d, &TextTarget::Element(t1.clone()), "hello", &long) else {
         panic!("an element's SetText is checked only when it lands");
     };
     assert_eq!(land(&mut d, edit, &M), Err(CAPS.into()));
@@ -381,4 +381,21 @@ fn an_unlabelled_shape_opens_empty_and_an_arrow_centres_on_its_shaft() {
         )
         .is_none()
     );
+}
+
+#[test]
+fn a_text_left_as_it_opened_does_nothing_unless_its_element_is_gone() {
+    let d = doc(&text_board());
+    let t1 = TextTarget::Element(ElementId::new("t1").unwrap());
+    for text in ["", "  ", "a\rb", "hello"] {
+        assert_eq!(ending(&d, &t1, text, text), Ending::Nothing, "{text:?}");
+    }
+    let long = "x".repeat(TEXT_LINE_CHARS_MAX + 1);
+    assert_eq!(ending(&d, &t1, &long, &long), Ending::Nothing);
+    assert!(
+        matches!(ending(&d, &t1, "hello", ""), Ending::Apply(_)),
+        "emptying a text is an edit"
+    );
+    let gone = TextTarget::Element(ElementId::new("nope").unwrap());
+    assert_eq!(ending(&d, &gone, "bye", "bye"), Ending::Gone);
 }

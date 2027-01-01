@@ -309,13 +309,18 @@ pub enum Ending {
     Refused(SharedString),
 }
 
-/// What ending a session on `target` with `value` does. An element that has left the board
-/// is gone; otherwise the target's commit decides, and a refused commit carries its banner.
-pub fn ending(doc: &Document, target: &TextTarget, value: &str) -> Ending {
+/// What ending a session on `target` with `value` does, when its input held `opened` at the
+/// start. An element that has left the board is gone; a value left as it was does nothing;
+/// otherwise the target's commit decides, and a refused commit carries its banner.
+pub fn ending(doc: &Document, target: &TextTarget, opened: &str, value: &str) -> Ending {
     if let TextTarget::Element(id) = target
         && doc.board().get(id).is_none()
     {
         return Ending::Gone;
+    }
+    // Before the commit: a file may hold a label that a commit would drop, rewrite or refuse.
+    if value == opened {
+        return Ending::Nothing;
     }
     match target.commit(value) {
         Err(err) => Ending::Refused(text_banner(&err)),

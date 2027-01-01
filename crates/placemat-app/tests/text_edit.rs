@@ -673,3 +673,43 @@ fn a_tool_key_on_the_board_keeps_the_tool_while_a_session_waits(cx: &mut TestApp
     assert!(selected(cx, &rig, "r1"), "the pick cleared the selection");
     assert!(!input_focused(cx, &rig), "the pick moved the focus");
 }
+
+fn labelled(i: &str, z: &str, y: i32, label: &str) -> Element {
+    let mut b = Boxed::new(Point::new(0, y), Size::new(200, 100));
+    b.label = Some(label.to_owned());
+    el(i, z, Kind::Rect(b))
+}
+
+/// The board as a save would write it, and whether the window counts it as changed.
+fn file(cx: &mut TestAppContext, rig: &Rig) -> (String, bool) {
+    cx.read(|cx| {
+        let editor = rig.editor.read(cx);
+        (write(editor.board()).unwrap(), editor.document().is_dirty())
+    })
+}
+
+#[gpui_kit::test]
+fn closing_an_unedited_text_leaves_the_file_as_it_was(cx: &mut TestAppContext) {
+    let mut board = board();
+    let blank = Text::new(Point::new(300, 0), "  ".to_owned());
+    for e in [
+        el("t2", "a3", Kind::Text(blank)),
+        labelled("r2", "a4", 250, ""),
+        labelled("r3", "a5", 400, "a\rb"),
+        labelled("r4", "a6", 550, "Validates the token"),
+        labelled("r5", "a7", 700, "trailing   "),
+    ] {
+        board.insert(e).unwrap();
+    }
+    let rig = rig_of(cx, &board);
+    let before = file(cx, &rig);
+    assert!(!before.1);
+    for i in ["t1", "t2", "r1", "r2", "r3", "r4", "r5"] {
+        open(cx, &rig, TextTarget::Element(id(i)));
+        assert!(editing(cx, &rig), "{i} opens");
+        cx.simulate_keystrokes(rig.win, "escape");
+        frame(cx, rig.win);
+        assert!(!editing(cx, &rig), "{i} closes");
+        assert_eq!(file(cx, &rig), before, "{i}");
+    }
+}

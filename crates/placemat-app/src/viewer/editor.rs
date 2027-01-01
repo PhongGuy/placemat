@@ -144,6 +144,8 @@ struct TextSession {
     target: TextTarget,
     start: Start,
     input: Entity<TextareaState>,
+    /// What the input held as it opened, so that leaving it alone edits nothing.
+    opened: SharedString,
     /// The fit the session pinned, handed back at the end while the camera is untouched.
     unpin: Option<Framing>,
     /// Commits the session when the input loses the focus; dropped with the session.
@@ -537,6 +539,7 @@ impl BoardEditor {
             );
             state.focus(window, cx);
         });
+        let opened = input.read(cx).value();
         // The overlay sits on world coordinates, so a resize must not refit under it.
         let unpin = self.pin_view();
         // Losing the focus commits; a refusal leaves the overlay showing, unfocused. Leaving the
@@ -550,6 +553,7 @@ impl BoardEditor {
             target,
             start,
             input,
+            opened,
             unpin,
             _blur: blur,
         });
@@ -583,7 +587,7 @@ impl BoardEditor {
         input.update(cx, |state, cx| state.unmark_text(window, cx));
         // The banner after the end: a landed edit clears it, nothing done keeps it, and a gone
         // target says the text was dropped; a refusal keeps the session open with its reason.
-        let after = match ending(&self.doc, &session.target, &value) {
+        let after = match ending(&self.doc, &session.target, &session.opened, &value) {
             Ending::Refused(why) => Err(why),
             Ending::Apply(edit) => {
                 land(&mut self.doc, edit, &*self.measure).map(|changed| (None, changed))

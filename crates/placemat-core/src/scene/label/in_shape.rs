@@ -4,13 +4,11 @@ use std::f64::consts::FRAC_1_SQRT_2;
 
 use super::breaks::Breaks;
 use super::kit::{EditorWidth, editor_width};
-use super::{layout, sane};
+use super::{LABEL_SIZE, block, layout};
 use crate::board::{Element, LABEL_FONT};
 use crate::scene::rough::{Shape, shape_of};
 use crate::scene::{LINE_HEIGHT_EM, LabelLine, TextMeasure};
 
-/// The label font's size in world units.
-const SIZE: f32 = LABEL_FONT.size as f32 / 10.0;
 /// The space kept clear in a row's chord, both sides together.
 const PAD: f64 = 10.0;
 /// The narrowest a label is wrapped, so a small shape does not turn it into a column of letters.
@@ -45,7 +43,7 @@ pub(super) fn wrap_width(shape: Shape, size: (f64, f64), rows: usize, longest: f
 
 /// A row's height by the line height every label is painted with.
 fn row_height() -> f64 {
-    f64::from(SIZE * LINE_HEIGHT_EM)
+    f64::from(LABEL_SIZE * LINE_HEIGHT_EM)
 }
 
 /// A box label laid out in its shape.
@@ -75,7 +73,7 @@ pub(in crate::scene) fn in_shape(
     m: &dyn TextMeasure,
 ) -> Laid {
     let family = LABEL_FONT.family;
-    let (stored, width, height) = layout(text, SIZE, family, m);
+    let (stored, width, height) = layout(text, LABEL_SIZE, family, m);
     let flat = size.0 <= 0.0 || size.1 <= 0.0;
     if flat || fits(shape, size, (f64::from(width), f64::from(height))) {
         return Laid {
@@ -85,7 +83,7 @@ pub(in crate::scene) fn in_shape(
             wrap: None,
         };
     }
-    let breaks = stored.iter().map(|l| Breaks::new(l, SIZE, family, m));
+    let breaks = stored.iter().map(|l| Breaks::new(l, LABEL_SIZE, family, m));
     let wrap = broken(breaks.collect(), shape, size);
     let mut lines = Vec::new();
     for ((line, breaks), ends) in stored.iter().zip(&wrap.lines).zip(&wrap.rows) {
@@ -93,11 +91,7 @@ pub(in crate::scene) fn in_shape(
         let rows = starts.zip(ends).map(|(&start, &end)| start..end);
         lines.extend(rows.map(|row| line.part(breaks.shown(row))));
     }
-    let width = lines
-        .iter()
-        .map(|l| sane(m.line_width(&l.text, SIZE, family)))
-        .fold(0.0, f32::max);
-    let height = sane(sane(m.line_height(SIZE, family)) * lines.len() as f32);
+    let (width, height) = block(&lines, LABEL_SIZE, family, m);
     Laid {
         lines,
         width,

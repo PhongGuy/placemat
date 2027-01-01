@@ -20,7 +20,7 @@ use roughr::{Point2D, Srgba};
 use self::coord::{Coord, Precision, local_extent};
 pub use self::fill::FillKey;
 use super::freehand::{self, SIZE_FACTOR, StrokeOptions};
-use super::label::{in_shape, layout};
+use super::label::{LABEL_SIZE, in_shape, layout};
 use super::style::drawn_tenths;
 use super::{Geometry, Label, LabelLine, Op, OpSet, Rect, SetKind, TextMeasure};
 use crate::board::{
@@ -369,8 +369,7 @@ fn text(t: &Text, measure: &dyn TextMeasure) -> Built {
 /// A box or arrow label as it is stored, never wrapped: its lines and block size in
 /// [`LABEL_FONT`].
 fn label_layout(text: &str, measure: &dyn TextMeasure) -> (Vec<LabelLine>, f32, f32) {
-    let world_size = f32::from(LABEL_FONT.size) / 10.0;
-    layout(text, world_size, LABEL_FONT.family, measure)
+    layout(text, LABEL_SIZE, LABEL_FONT.family, measure)
 }
 
 /// The width and height of the block a box or arrow label lays out to as it is stored, in world
@@ -387,14 +386,13 @@ fn centred(
     centre: (f64, f64),
     p: Precision,
 ) -> (Label, (f32, f32)) {
-    let world_size = f32::from(LABEL_FONT.size) / 10.0;
     let at = (
         p.round(centre.0 - f64::from(w) / 2.0),
         p.round(centre.1 - f64::from(h) / 2.0),
     );
     let label = Label::new(
         lines,
-        world_size,
+        LABEL_SIZE,
         LABEL_FONT.family,
         at,
         w,

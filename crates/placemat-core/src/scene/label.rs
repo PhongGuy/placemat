@@ -4,7 +4,7 @@
 //! keep their stored lines.
 
 use super::{Label, LabelLine, TextMeasure};
-use crate::board::{Align, FontFamily};
+use crate::board::{Align, FontFamily, LABEL_FONT};
 use crate::font::overhang_em;
 use crate::text::{self, Piece};
 use std::ops::Range;
@@ -15,6 +15,9 @@ mod kit;
 
 pub(super) use in_shape::in_shape;
 pub use in_shape::{WrappedLabel, wrapped_label};
+
+/// The size of a box or arrow label's font, in world units.
+pub(super) const LABEL_SIZE: f32 = LABEL_FONT.size as f32 / 10.0;
 
 /// The most lines a block keeps; later lines are dropped.
 pub(crate) const LINES_MAX: usize = crate::board::TEXT_LINES_MAX;
@@ -92,12 +95,18 @@ pub(crate) fn layout(
             line
         })
         .collect();
+    let (w, h) = block(&lines, size, family, m);
+    (lines, w, h)
+}
+
+/// The width of the widest of `lines` and the height of all of them, sanitised.
+fn block(lines: &[LabelLine], size: f32, family: FontFamily, m: &dyn TextMeasure) -> (f32, f32) {
     let w = lines
         .iter()
         .map(|l| sane(m.line_width(&l.text, size, family)))
         .fold(0.0, f32::max);
     let h = sane(sane(m.line_height(size, family)) * lines.len() as f32);
-    (lines, w, h)
+    (w, h)
 }
 
 /// Whether `text`, split into lines the way [`layout`] splits it but never cut, would show a

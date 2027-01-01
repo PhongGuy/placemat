@@ -7,8 +7,8 @@ use gpui_kit::test::ClickOptions;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
     AnyWindowHandle, AppContext as _, Bounds, ClipboardItem, Entity, EntityInputHandler as _,
-    Focusable as _, MouseButton, Pixels, Point as Px, TestAppContext, WindowOptions, point, px,
-    size,
+    Focusable as _, Modifiers, MouseButton, Pixels, Point as Px, TestAppContext, VisualTestContext,
+    WindowOptions, point, px, size,
 };
 use placemat_app::viewer::editor::BoardEditor;
 use placemat_app::viewer::open::open_board;
@@ -982,9 +982,9 @@ fn a_label_with_a_tab_that_fits_stays_on_one_row(cx: &mut TestAppContext) {
     assert_eq!(rows(cx, &rig), ["ab\tc"]);
 }
 
-/// The kit's wrap goes on and off with the label's, under the caret, selection and undo.
+/// The kit's wrap goes on and off with the label's, under the caret, undo and a composition.
 #[gpui_kit::test]
-fn wrapping_on_and_off_keeps_the_selection_and_the_undo(cx: &mut TestAppContext) {
+fn wrapping_on_and_off_keeps_the_undo_and_the_composition(cx: &mut TestAppContext) {
     let rig = rig(cx);
     open(cx, &rig, TextTarget::Element(id("r1")));
     replace(cx, &rig, "Validates the token");
@@ -1002,16 +1002,43 @@ fn wrapping_on_and_off_keeps_the_selection_and_the_undo(cx: &mut TestAppContext)
     compose(cx, &rig, " the token");
     assert_eq!(rows(cx, &rig).len(), 2);
     assert!(composing(cx, &rig), "the wrap ended the composition");
-    cx.simulate_keystrokes(rig.win, "escape");
-    cx.simulate_keystrokes(rig.win, "shift-home");
-    let selected = |cx: &mut TestAppContext| {
+}
+
+/// The editor opens while a resize is held, so the release changes the box under the session
+/// and flips the wrap with the text left alone.
+#[gpui_kit::test]
+fn a_selection_stands_while_the_wrap_goes_off_and_on(cx: &mut TestAppContext) {
+    let mut board = Board::new();
+    board
+        .insert(labelled("r1", "a1", 0, "Validates the token"))
+        .unwrap();
+    let rig = rig_of(cx, &board);
+    let still = Camera::new((-100.0, -100.0), 1.0);
+    cx.update(|cx| rig.editor.update(cx, |e, cx| e.set_camera(still, cx)));
+    frame(cx, rig.win);
+    let outline = offset_of(cx, &rig, (0.0, 50.0));
+    click_board(cx, &rig, outline, 1);
+    assert!(selected(cx, &rig, "r1"));
+    let (one, two): (&[&str], &[&str]) = (&["Validates the token"], &["Validates the", "token"]);
+    for (from, to, before, after) in [(200.0, 300.0, two, one), (300.0, 200.0, one, two)] {
+        // The corner's handle sits 4 px outside the box.
+        let grip =
+            board_origin(cx, &rig) + offset_of(cx, &rig, (from, 100.0)) + point(px(4.), px(4.));
+        let end = grip + point(px((to - from) as f32), px(0.));
+        let mut mouse = VisualTestContext::from_window(rig.win, cx);
+        mouse.simulate_mouse_down(grip, MouseButton::Left, Modifiers::default());
+        mouse.simulate_mouse_move(end, MouseButton::Left, Modifiers::default());
+        open(cx, &rig, TextTarget::Element(id("r1")));
         let input = cx.read(|cx| rig.editor.read(cx).text_input()).unwrap();
-        cx.read(|cx| input.read(cx).selected_range())
-    };
-    let held = selected(cx);
-    assert!(held.start < held.end);
-    assert_eq!(rows(cx, &rig).len(), 2);
-    assert_eq!(selected(cx), held);
+        cx.update(|cx| input.update(cx, |s, cx| s.set_selected_range(10..13, cx)));
+        assert_eq!(rows(cx, &rig), before);
+        mouse.simulate_mouse_up(end, MouseButton::Left, Modifiers::default());
+        assert_eq!(rows(cx, &rig), after, "the release did not flip the wrap");
+        assert_eq!(cx.read(|cx| input.read(cx).selected_range()), 10..13);
+        cx.simulate_keystrokes(rig.win, "escape");
+        frame(cx, rig.win);
+        assert!(!editing(cx, &rig));
+    }
 }
 
 #[gpui_kit::test]

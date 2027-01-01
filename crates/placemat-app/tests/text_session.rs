@@ -4,14 +4,14 @@
 use crate::refusals::CAPS;
 use placemat_app::viewer::text_edit::{
     Anchor, Ending, Hidden, Placement, ending, land, overlay_rect, session_start, text_banner,
-    wrap_box_px,
+    wrap_box_px, wrapped_rect,
 };
 use placemat_core::board::{
     Align, Arrow, ArrowEnd, Board, Boxed, Element, ElementId, FontFamily, Kind, LABEL_FONT, Path,
     Point, Seed, Size, TEXT_LINE_CHARS_MAX, Text, ZKey, check_text, load, write,
 };
 use placemat_core::edit::{Document, Edit, EditError, TextTarget};
-use placemat_core::scene::{Camera, FixedAdvance, Scene};
+use placemat_core::scene::{Camera, FixedAdvance, Scene, wrapped_label};
 
 const M: FixedAdvance = FixedAdvance::new(0.6, 1.25);
 
@@ -398,4 +398,31 @@ fn a_text_left_as_it_opened_does_nothing_unless_its_element_is_gone() {
     );
     let gone = TextTarget::Element(ElementId::new("nope").unwrap());
     assert_eq!(ending(&d, &gone, "bye", "bye"), Ending::Gone);
+}
+
+#[test]
+fn a_wrapped_label_is_boxed_at_cores_width_and_centred_by_its_rows() {
+    let size = Size::new(200, 100);
+    let r1 = el("r1", "a1", Kind::Rect(Boxed::new(Point::new(0, 0), size)));
+    let label = wrapped_label(&r1, "Validates the token", &M).unwrap();
+    let rows: Vec<&str> = label.rows.iter().map(|r| r.text.as_str()).collect();
+    assert_eq!(rows, ["Validates the", "token"]);
+    let p = Placement::new((100.0, 50.0), Anchor::Centre, FontFamily::Hand, 20.0)
+        .aligned(Align::Center);
+    // "Validates the" measures 156; a platform may paint it at another width.
+    for (painted, left) in [(156.0, 22.0), (120.0, 40.0)] {
+        let r = wrapped_rect(&label, painted, p, Camera::new((0.0, 0.0), 1.0), &M);
+        assert!(close(r.left, left) && close(r.top, 25.0), "{r:?}");
+        assert!(
+            close(r.width, label.width + 10.0) && close(r.height, 50.0),
+            "{r:?}"
+        );
+    }
+    // At zoom 0.1 the type would be 2 px and is held at 4, so the width follows the type.
+    let r = wrapped_rect(&label, 31.2, p, Camera::new((0.0, 0.0), 0.1), &M);
+    assert!(
+        close(r.font_px, 4.0) && close(r.width, label.width * 0.2 + 10.0),
+        "{r:?}"
+    );
+    assert!(close(r.left, 10.0 - 15.6) && close(r.top, 0.0), "{r:?}");
 }

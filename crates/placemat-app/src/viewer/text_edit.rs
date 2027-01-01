@@ -8,7 +8,7 @@ use placemat_core::board::{
     TEXT_LINE_CHARS_MAX, TEXT_LINES_MAX,
 };
 use placemat_core::edit::{Document, Edit, EditError, TextTarget};
-use placemat_core::scene::{Camera, LABEL_MIN_PX, Scene, TextMeasure, label_px};
+use placemat_core::scene::{Camera, LABEL_MIN_PX, Scene, TextMeasure, WrappedLabel, label_px};
 
 use crate::viewer::editor::refusal;
 
@@ -69,6 +69,12 @@ impl Placement {
     pub fn aligned(self, align: Align) -> Self {
         Self { align, ..self }
     }
+
+    /// The size the overlay sets this text in under `camera`: the canvas's label size, floored
+    /// at LABEL_MIN_PX so text too small to paint stays editable.
+    pub fn font_px(self, camera: Camera) -> f32 {
+        label_px(self.world_size, camera.zoom).unwrap_or(LABEL_MIN_PX)
+    }
 }
 
 /// The overlay box and type metrics, in canvas-local logical px.
@@ -79,7 +85,7 @@ pub struct OverlayRect {
     pub left: f32,
     /// Top edge.
     pub top: f32,
-    /// Width: the widest line plus `overlay_slack`.
+    /// Width: the widest line plus `overlay_slack`, or what wraps a label as core does.
     pub width: f32,
     /// Height: one line height per line.
     pub height: f32,
@@ -119,8 +125,7 @@ impl OverlayRect {
 }
 
 /// The overlay for `text` placed by `p` under `camera` on a display of `scale` device pixels
-/// per logical pixel. The font is the canvas's label size, floored at LABEL_MIN_PX so text too
-/// small to paint stays editable; the box fits the text plus `overlay_slack`.
+/// per logical pixel. The box fits the text plus `overlay_slack`.
 pub fn overlay_rect(
     text: &str,
     p: Placement,
@@ -128,7 +133,7 @@ pub fn overlay_rect(
     scale: f64,
     m: &dyn TextMeasure,
 ) -> OverlayRect {
-    let font_px = label_px(p.world_size, camera.zoom).unwrap_or(LABEL_MIN_PX);
+    let font_px = p.font_px(camera);
     let line_height = m.line_height(font_px, p.family);
     let text_width = text
         .split('\n')
@@ -157,6 +162,30 @@ pub fn overlay_rect(
 /// of `font_px`, plus the margin the kit keeps free.
 pub fn wrap_box_px(width: f32, font_px: f32, world_size: f32) -> f32 {
     width * font_px / world_size + KIT_SCROLL_MARGIN_PX
+}
+
+/// The overlay for a label core breaks into rows, the widest of which paints `painted` px wide:
+/// as wide as the kit needs to wrap as core does, its text's middle on `p`'s anchor.
+pub fn wrapped_rect(
+    label: &WrappedLabel,
+    painted: f32,
+    p: Placement,
+    camera: Camera,
+    m: &dyn TextMeasure,
+) -> OverlayRect {
+    let font_px = p.font_px(camera);
+    let line_height = m.line_height(font_px, p.family);
+    let height = label.rows.len() as f32 * line_height;
+    let (x, y) = camera.to_screen(p.at);
+    OverlayRect {
+        // By the painted rows: the box is wider than they are, by what the wrap leaves free.
+        left: x as f32 - painted / 2.0,
+        top: y as f32 - height / 2.0,
+        width: wrap_box_px(label.width, font_px, p.world_size),
+        height,
+        font_px,
+        line_height,
+    }
 }
 
 /// The rows `input` shows, top to bottom, each with its trailing blanks and without its newline.

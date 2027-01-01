@@ -11,6 +11,7 @@ use gpui_kit::{
 };
 use placemat_app::viewer::editor::BoardEditor;
 use placemat_app::viewer::open::open_board;
+use placemat_app::viewer::text_edit::kit_rows;
 use placemat_core::board::{
     Align, Board, Boxed, Colour, Element, ElementId, Fill, FillStyle, FontFamily, Kind, Point,
     Seed, Size, TEXT_LINE_CHARS_MAX, Text, ZKey, write,
@@ -712,4 +713,122 @@ fn closing_an_unedited_text_leaves_the_file_as_it_was(cx: &mut TestAppContext) {
         assert!(!editing(cx, &rig), "{i} closes");
         assert_eq!(file(cx, &rig), before, "{i}");
     }
+}
+
+/// The rows the open editor shows, without trailing spaces.
+fn rows(cx: &mut TestAppContext, rig: &Rig) -> Vec<String> {
+    frame(cx, rig.win);
+    let input = cx.read(|cx| rig.editor.read(cx).text_input()).unwrap();
+    cx.read(|cx| {
+        kit_rows(input.read(cx))
+            .iter()
+            .map(|r| r.trim_end_matches(' ').to_owned())
+            .collect()
+    })
+}
+
+/// The test fonts are 0.6 em a character, so 12 world units.
+#[gpui_kit::test]
+fn a_label_wraps_in_every_shape_as_it_will_on_the_canvas(cx: &mut TestAppContext) {
+    let boxed = |y| Boxed::new(Point::new(0, y), Size::new(200, 100));
+    let mut board = Board::new();
+    for e in [
+        el("r1", "a1", Kind::Rect(boxed(0))),
+        el("e1", "a2", Kind::Ellipse(boxed(150))),
+        el("d1", "a3", Kind::Diamond(boxed(300))),
+    ] {
+        board.insert(e).unwrap();
+    }
+    let rig = rig_of(cx, &board);
+    let wide: &[&str] = &["Validates the", "token"];
+    let narrow: &[&str] = &["Validates", "the token"];
+    for (i, y, want) in [
+        ("r1", 50.0, wide),
+        ("e1", 200.0, wide),
+        ("d1", 350.0, narrow),
+    ] {
+        open(cx, &rig, TextTarget::Element(id(i)));
+        cx.simulate_input(rig.win, "Validates the token");
+        assert_eq!(rows(cx, &rig), want);
+        let b = overlay_bounds(cx, &rig);
+        let font_px = 20.0 * camera(cx, &rig).zoom as f32;
+        let longest = want.iter().map(|r| r.len()).max().unwrap() as f32 * 0.6 * font_px;
+        let middle = f32::from(b.origin.x - board_origin(cx, &rig).x) + longest / 2.0;
+        let centre = offset_of(cx, &rig, (100.0, y));
+        assert!(
+            (middle - f32::from(centre.x)).abs() < 1.0,
+            "{want:?}: {b:?}"
+        );
+        // gpui rounds a line to whole px, so the height drifts by half a pixel a row at most.
+        let height = want.len() as f32 * (1.25 * font_px).round();
+        assert!(
+            (f32::from(b.size.height) - height).abs() < 1.0,
+            "{want:?}: {b:?}"
+        );
+        let top = f32::from(b.origin.y - board_origin(cx, &rig).y);
+        let core_top = f32::from(centre.y) - want.len() as f32 * 1.25 * font_px / 2.0;
+        assert!((top - core_top).abs() < 1.0, "{want:?}: {b:?}");
+    }
+}
+
+#[gpui_kit::test]
+fn a_label_wraps_and_unwraps_as_it_is_typed(cx: &mut TestAppContext) {
+    let rig = rig(cx);
+    open(cx, &rig, TextTarget::Element(id("r1")));
+    cx.simulate_input(rig.win, "Validates");
+    assert_eq!(rows(cx, &rig), ["Validates"]);
+    let fits = overlay_bounds(cx, &rig);
+    cx.simulate_input(rig.win, " the token");
+    assert_eq!(rows(cx, &rig), ["Validates the", "token"]);
+    for _ in 0.." the token".len() {
+        cx.simulate_keystrokes(rig.win, "backspace");
+    }
+    assert_eq!(rows(cx, &rig), ["Validates"]);
+    assert_eq!(overlay_bounds(cx, &rig), fits);
+}
+
+#[gpui_kit::test]
+fn a_label_edited_across_a_wrap_is_kept_as_typed(cx: &mut TestAppContext) {
+    let rig = rig(cx);
+    let before = file(cx, &rig).0;
+    open(cx, &rig, TextTarget::Element(id("r1")));
+    cx.simulate_input(rig.win, "Validates the token  then ");
+    assert!(rows(cx, &rig).len() > 1);
+    cx.simulate_keystrokes(rig.win, "backspace backspace");
+    compose(cx, &rig, "かな");
+    assert!(composing(cx, &rig) && rows(cx, &rig).len() > 1);
+    cx.simulate_keystrokes(rig.win, "escape");
+    replace(cx, &rig, "\u{200b}pasted text   ");
+    let typed = "Validates the token  theかな\u{200b}pasted text   ";
+    assert_eq!(value(cx, &rig).as_deref(), Some(typed));
+    cx.simulate_keystrokes(rig.win, "escape");
+    frame(cx, rig.win);
+    assert!(!editing(cx, &rig));
+    assert_eq!(text_of(cx, &rig, "r1").as_deref(), Some(typed));
+    cx.simulate_keystrokes(rig.win, UNDO);
+    frame(cx, rig.win);
+    assert_eq!(file(cx, &rig).0, before, "one undo takes the label back");
+}
+
+/// 84 groups of "ab ", five to a row: more rows than a stored label may have lines.
+#[gpui_kit::test]
+fn a_label_of_many_rows_shows_them_all(cx: &mut TestAppContext) {
+    let rig = rig(cx);
+    open(cx, &rig, TextTarget::Element(id("r1")));
+    replace(cx, &rig, &"ab ".repeat(84));
+    assert_eq!(rows(cx, &rig).len(), 17);
+    let line = (1.25 * 20.0 * camera(cx, &rig).zoom as f32).round();
+    let height = f32::from(overlay_bounds(cx, &rig).size.height);
+    assert!(
+        (height - 17.0 * line).abs() < 1.0,
+        "{height} for 17 of {line}"
+    );
+}
+
+#[gpui_kit::test]
+fn a_free_text_never_wraps(cx: &mut TestAppContext) {
+    let rig = rig(cx);
+    open(cx, &rig, TextTarget::Element(id("t1")));
+    replace(cx, &rig, &"ab ".repeat(84));
+    assert_eq!(rows(cx, &rig).len(), 1);
 }

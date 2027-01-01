@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use gpui_kit::base::input::{
-    Escape, InputAccessibility, InputEditorStyle, Textarea, TextareaState,
+    Escape, InputAccessibility, InputEditorStyle, Textarea, TextareaState, WrappingIndent,
 };
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{
@@ -20,14 +20,16 @@ use gpui_kit::{
 };
 use placemat_core::board::{
     ArrowEnd, Board, Element, ElementId, Expect, Kind, Limit, LimitReached, Point, Rng, SaveError,
-    Saved, TEXT_LINES_MAX, save, save_expecting,
+    Saved, TEXT_LINE_CHARS_MAX, TEXT_LINES_MAX, save, save_expecting,
 };
 use placemat_core::edit::clip::{PasteError, copy, duplicate, parse};
 use placemat_core::edit::{
     Button, Document, Edit, EditError, Effect, Handle, Pointer, Selection, StylePatch, TextTarget,
     ToolKind, Tools,
 };
-use placemat_core::scene::{Camera, Draft, Framing, SETTLE, Scene, Settle, TextMeasure};
+use placemat_core::scene::{
+    Camera, Draft, Framing, SETTLE, Scene, Settle, TextMeasure, WrappedLabel, wrapped_label,
+};
 
 use crate::viewer::clipboard::{
     Pastes, READ_ONLY, copy_notice, duplicate_step, paste_notice, paste_offset,
@@ -44,7 +46,9 @@ use crate::viewer::paint;
 use crate::viewer::palette::card_rows;
 use crate::viewer::prices::PriceCache;
 use crate::viewer::style_card::style_card;
-use crate::viewer::text_edit::{Ending, Start, ending, land, overlay_rect, session_start};
+use crate::viewer::text_edit::{
+    Ending, Start, ending, land, overlay_rect, session_start, wrapped_rect,
+};
 use crate::viewer::toolbar::toolbar;
 use crate::viewer::{
     Cancel, CopySelection, CutSelection, DeleteSelection, DuplicateSelection, EDITOR_CONTEXT,
@@ -137,6 +141,32 @@ pub(crate) struct ViewState {
     pub(crate) cuts: RefCell<CutStore>,
     /// Each set painted last frame as an outline under the same key, borrowed while it paints.
     pub(crate) outlines: RefCell<OutlineCache>,
+}
+
+/// How wide the platform paints the widest of `lines` in `face` at `font_px`.
+fn widest<'a>(
+    lines: impl Iterator<Item = &'a str>,
+    face: &'static str,
+    font_px: f32,
+    window: &Window,
+) -> f32 {
+    lines
+        .map(|line| {
+            let run = TextRun {
+                len: line.len(),
+                font: font(face),
+                color: Hsla::default(),
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            let line = SharedString::from(line.to_owned());
+            let shaped = window
+                .text_system()
+                .shape_line(line, px(font_px), &[run], None);
+            f32::from(shaped.width)
+        })
+        .fold(0.0_f32, f32::max)
 }
 
 /// An open text editor: the text it edits, what it opened with, and the kit input it types in.
@@ -528,9 +558,20 @@ impl BoardEditor {
             selection: cx.theme().selection,
             ..InputEditorStyle::default()
         };
-        let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, TEXT_LINES_MAX));
+        // A box's label wraps inside its shape, so it may show a row per character of each line.
+        let wraps = matches!(&target, TextTarget::Element(id) if self.doc.board().get(id)
+            .is_some_and(|e| matches!(e.kind, Kind::Rect(_) | Kind::Ellipse(_) | Kind::Diamond(_))));
+        let rows = if wraps {
+            TEXT_LINES_MAX * TEXT_LINE_CHARS_MAX
+        } else {
+            TEXT_LINES_MAX
+        };
+        let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, rows));
         input.update(cx, |state, cx| {
-            state.set_soft_wrap(false, window, cx);
+            state.set_soft_wrap(wraps, window, cx);
+            if wraps {
+                state.set_wrapping_indent(WrappingIndent::None, window, cx);
+            }
             state.set_value(start.text.clone(), window, cx);
             state.set_selected_range(0..start.text.len(), cx);
             state.set_editor_style(style);
@@ -659,6 +700,15 @@ impl BoardEditor {
         cx.stop_propagation();
     }
 
+    /// The rows core breaks `session`'s label into when it reads `value`; None when it is drawn
+    /// as typed.
+    fn wrapped(&self, session: &TextSession, value: &str) -> Option<WrappedLabel> {
+        let TextTarget::Element(id) = &session.target else {
+            return None;
+        };
+        wrapped_label(self.doc.board().get(id)?, value, &*self.measure)
+    }
+
     /// The open session's overlay: the input placed on the canvas text under the current
     /// camera, set in the text's face, size and ink; None with no session or no camera yet.
     fn overlay(&self, window: &Window, cx: &Context<Self>) -> Option<AnyElement> {
@@ -681,26 +731,19 @@ impl BoardEditor {
                 .shown(appearance(cx.theme().mode)),
         );
         // The platform can shape a line wider or narrower than the measure (a fallback font, a
-        // composed accent), so the box follows the painted text and grows where it would clip.
-        let shaped = value
-            .split('\n')
-            .map(|line| {
-                let run = TextRun {
-                    len: line.len(),
-                    font: font(face),
-                    color: ink.into(),
-                    background_color: None,
-                    underline: None,
-                    strikethrough: None,
-                };
-                let line = SharedString::from(line.to_owned());
-                let shaped = window
-                    .text_system()
-                    .shape_line(line, px(r.font_px), &[run], None);
-                f32::from(shaped.width)
-            })
-            .fold(0.0_f32, f32::max);
-        let r = r.painted(shaped, p, camera, scale);
+        // composed accent), so the box is placed by the painted text. Only a box that does not
+        // wrap may grow with it: a wrapped one keeps the width that breaks the rows as core does.
+        let r = match self.wrapped(session, &value) {
+            Some(label) => {
+                let rows = label.rows.iter().map(|row| row.text.as_str());
+                let painted = widest(rows, face, r.font_px, window);
+                wrapped_rect(&label, painted, p, camera, &*self.measure)
+            }
+            None => {
+                let painted = widest(value.split('\n'), face, r.font_px, window);
+                r.painted(painted, p, camera, scale)
+            }
+        };
         Some(
             div()
                 .id("text-editor")

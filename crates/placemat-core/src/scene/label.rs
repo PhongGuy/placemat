@@ -7,6 +7,12 @@ use crate::font::overhang_em;
 use crate::text::{self, Piece};
 use std::ops::Range;
 
+#[allow(
+    dead_code,
+    reason = "the scene breaks labels once the shapes' rule is in"
+)]
+mod breaks;
+
 /// The most lines a block keeps; later lines are dropped.
 pub(crate) const LINES_MAX: usize = crate::board::TEXT_LINES_MAX;
 /// The most characters a line keeps; the rest is cut.

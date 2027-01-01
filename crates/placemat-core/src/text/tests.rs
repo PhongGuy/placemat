@@ -369,3 +369,13 @@ fn clean_flattens_tags_and_cuts_at_the_bound() {
     assert_eq!(long.chars().count(), 240);
     assert!(long.ends_with('\u{2026}'));
 }
+
+#[test]
+fn a_blank_is_white_space_that_paints_nothing() {
+    for c in [' ', '\t', '\u{A0}', '\u{2003}', '\u{3000}'] {
+        assert!(super::is_blank(c), "{c:?}");
+    }
+    for c in ['a', '\u{1680}', '\u{200B}', '\u{301}'] {
+        assert!(!super::is_blank(c), "{c:?}");
+    }
+}

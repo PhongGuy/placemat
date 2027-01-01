@@ -5895,8 +5895,10 @@ dependencies = [
  "thiserror 2.0.21",
  "ttf-parser",
  "unicode-general-category",
+ "unicode-linebreak",
  "unicode-script",
  "unicode-security",
+ "unicode-segmentation",
  "ureq",
  "url",
 ]

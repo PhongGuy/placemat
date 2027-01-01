@@ -376,6 +376,12 @@ const REDO: &str = if cfg!(target_os = "macos") {
 } else {
     "ctrl-shift-z"
 };
+/// The kit input's own redo key.
+const INPUT_REDO: &str = if cfg!(target_os = "macos") {
+    "cmd-shift-z"
+} else {
+    "ctrl-y"
+};
 
 fn tool(cx: &mut TestAppContext, rig: &Rig) -> ToolKind {
     cx.read(|cx| rig.editor.read(cx).tool())
@@ -966,6 +972,46 @@ fn a_press_on_text_after_a_tab_places_the_caret(cx: &mut TestAppContext) {
     press_editor(cx, &rig, at, MouseButton::Left);
     assert!(editing(cx, &rig) && input_focused(cx, &rig));
     assert_eq!(cursor(cx, &rig), 10);
+}
+
+#[gpui_kit::test]
+fn a_label_with_a_tab_that_fits_stays_on_one_row(cx: &mut TestAppContext) {
+    let rig = rig(cx);
+    open(cx, &rig, TextTarget::Element(id("r1")));
+    replace(cx, &rig, "ab\tc");
+    assert_eq!(rows(cx, &rig), ["ab\tc"]);
+}
+
+/// The kit's wrap goes on and off with the label's, under the caret, selection and undo.
+#[gpui_kit::test]
+fn wrapping_on_and_off_keeps_the_selection_and_the_undo(cx: &mut TestAppContext) {
+    let rig = rig(cx);
+    open(cx, &rig, TextTarget::Element(id("r1")));
+    replace(cx, &rig, "Validates the token");
+    assert_eq!(rows(cx, &rig).len(), 2);
+    assert_eq!(cursor(cx, &rig), 19);
+    cx.simulate_keystrokes(rig.win, UNDO);
+    assert_eq!(rows(cx, &rig), [""]);
+    cx.simulate_keystrokes(rig.win, INPUT_REDO);
+    assert_eq!(rows(cx, &rig), ["Validates the", "token"]);
+    for _ in 0.." the token".len() {
+        cx.simulate_keystrokes(rig.win, "backspace");
+    }
+    assert_eq!(rows(cx, &rig), ["Validates"]);
+    assert_eq!(cursor(cx, &rig), 9);
+    compose(cx, &rig, " the token");
+    assert_eq!(rows(cx, &rig).len(), 2);
+    assert!(composing(cx, &rig), "the wrap ended the composition");
+    cx.simulate_keystrokes(rig.win, "escape");
+    cx.simulate_keystrokes(rig.win, "shift-home");
+    let selected = |cx: &mut TestAppContext| {
+        let input = cx.read(|cx| rig.editor.read(cx).text_input()).unwrap();
+        cx.read(|cx| input.read(cx).selected_range())
+    };
+    let held = selected(cx);
+    assert!(held.start < held.end);
+    assert_eq!(rows(cx, &rig).len(), 2);
+    assert_eq!(selected(cx), held);
 }
 
 #[gpui_kit::test]

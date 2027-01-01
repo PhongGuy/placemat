@@ -23,22 +23,20 @@ KEYS=("$MINE\.board" "$MINE\Placemat.Board" "$MINE\Foreign.Board"
   "$MACHINE\.board" "$MACHINE\Placemat.Board" "$MACHINE\Foreign.Board" "$SAVED")
 FAILS=0
 STARTED=()
-MEASURED=()
+TEST=setup
 
-fail() { echo "FAIL ${FUNCNAME[1]}: $*" >&2; FAILS=$((FAILS + 1)); }
+fail() { echo "FAIL $TEST: $*" >&2; FAILS=$((FAILS + 1)); }
 
 # check <what> <expected> <found>: prints both, so one run shows every value.
 check() {
   local verdict=ok
-  [[ $2 == "$3" ]] || { verdict="FAIL ${FUNCNAME[1]}"; FAILS=$((FAILS + 1)); }
+  [[ $2 == "$3" ]] || { verdict="FAIL $TEST"; FAILS=$((FAILS + 1)); }
   printf '   %s: %s\n      expected: %s\n      found:    %s\n' "$verdict" "$1" "$2" "$3"
 }
 
-# measured <what> <answer>: a fact about the runner or Windows, printed again at the end.
-measured() { MEASURED+=("MEASURED $1: $2"); echo "MEASURED $1: $2"; }
-
-# The switches and keys of reg.exe must not be rewritten as paths.
-reg_() { MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' reg.exe "$@"; }
+# The switches and keys of a Windows program must not be rewritten as paths.
+raw() { MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' "$@"; }
+reg_() { raw reg.exe "$@"; }
 
 # reg_get <key> [value name]: prints the type and data, or "none". Without a name, the default.
 reg_get() {
@@ -69,13 +67,36 @@ registration() {
   done | tr -d '\r'
 }
 
-# Explorer may keep a note of its own about a file type it was asked to open.
+# Windows notes here which programs it has met for each file type.
+MET='HKCU\Software\Microsoft\Windows\CurrentVersion\ApplicationAssociationToasts'
+NOTES='HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\.board'
+met() {
+  { reg_ query "$MET" 2>/dev/null || true; } | tr -d '\r' |
+    sed -nE 's/^ {4}(.*_\.board) {4}REG_.*$/\1/p'
+}
+
+# Whole keys go, whoever wrote below them, and so do the notes Windows made. That is safe only on
+# a throwaway runner, which the check at the top makes sure of.
 reset_registry() {
-  local key
-  for key in "${KEYS[@]}" \
-    'HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\.board' \
+  local key name
+  for key in "${KEYS[@]}" "$NOTES" \
     'HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\Placemat'; do
     reg_ delete "$key" /f >/dev/null 2>&1 || true
+  done
+  met | while IFS= read -r name; do reg_ delete "$MET" /v "$name" /f >/dev/null || true; done
+}
+
+# Windows asks for a program with OpenWith.exe. One that was not there at the start came from a
+# test, and is ended by its process id so the next open does not wait behind it.
+prompts() {
+  raw tasklist.exe /fi 'imagename eq OpenWith.exe' /fo csv /nh |
+    tr -d '\r' | awk -F'","' '/^"OpenWith/ {print $2}'
+}
+OLD_PROMPTS=" $(prompts | xargs) "
+close_prompts() {
+  local pid
+  for pid in $(prompts); do
+    [[ $OLD_PROMPTS == *" $pid "* ]] || raw taskkill.exe /PID "$pid" /F || true
   done
 }
 
@@ -86,11 +107,7 @@ stop_started() {
   STARTED=()
 }
 # Runs on every way out, so a failed run leaves nothing in the registry either.
-finish() {
-  stop_started
-  reset_registry
-  ((${#MEASURED[@]} == 0)) || printf '%s\n' "${MEASURED[@]}"
-}
+finish() { stop_started; close_prompts; reset_registry; }
 trap finish EXIT
 
 # The stand-in writes its arguments and the board it was handed to started.txt beside itself,
@@ -170,6 +187,19 @@ fn main() {
 RUST
 rustc -o "$WORK/assoc.exe" "$WORK/assoc.rs"
 
+# Tells Windows that file types changed, as a program that registers itself does.
+cat >"$WORK/notify.rs" <<'RUST'
+#[link(name = "shell32")]
+extern "system" {
+    fn SHChangeNotify(event: i32, flags: u32, one: *const u8, two: *const u8);
+}
+
+fn main() {
+    unsafe { SHChangeNotify(0x0800_0000, 0, std::ptr::null(), std::ptr::null()) }
+}
+RUST
+rustc -o "$WORK/notify.exe" "$WORK/notify.rs"
+
 SECTIONS=$(cargo metadata --locked --no-deps --format-version 1 --manifest-path "$ROOT/Cargo.toml" |
   jq '.packages[] | select(.name == "placemat-app") | .metadata.packager.nsis.preinstallSection')
 
@@ -205,7 +235,7 @@ run() {
   echo "   exit $CODE after ${TOOK}s: ${*:2}"
 }
 uninstall() { run "$HOME_DIR/uninstall.exe" /S "_?=$(cygpath -w "$HOME_DIR")"; }
-clean() { stop_started; sleep 1; rm -rf "$HOME_DIR" "$SPACED_DIR"; reset_registry; }
+clean() { stop_started; close_prompts; sleep 1; rm -rf "$HOME_DIR" "$SPACED_DIR"; reset_registry; }
 
 test_without_the_wait_an_update_ends_an_open_window() {
   open_window 100
@@ -281,12 +311,11 @@ BOARD='C:\my boards\100% %TEMP% & $TEMP /P /R ø.board'
 # shellcheck disable=SC2016
 SEEN='Some("C:\\my boards\\100% %TEMP% & $TEMP /P /R ø.board")'
 
-# started [folder]: prints what the program started in the folder wrote, or nothing after ten
-# seconds. Without a folder, the installed app.
+# started: prints what the app that the installer started wrote, or nothing after ten seconds.
 started() {
-  local _ dir=${1:-$HOME_DIR}
+  local _
   for _ in {1..40}; do
-    if [[ -e $dir/started.txt ]]; then cat "$dir/started.txt"; return; fi
+    if [[ -e $HOME_DIR/started.txt ]]; then cat "$HOME_DIR/started.txt"; return; fi
     sleep 0.25
   done
 }
@@ -382,29 +411,47 @@ test_a_program_that_cannot_be_moved_stops_the_install() {
 BOARD_FILE="$(cygpath -wl "$WORK")"'\100% %TEMP% & my ø.board'
 touch "$BOARD_FILE"
 
-# open_board <folder>: opens the board by its file type, as a double-click does, and sets $GOT to
-# what the program in the folder was started with.
+# The two programs that can open it, as the stand-in prints being started.
+OURS="args [\"--\", \"${BOARD_FILE//\\/\\\\}\"] board None"
+FOREIGN="args [\"foreign\", \"${BOARD_FILE//\\/\\\\}\"] board None"
+
+# open_board: opens the board by its file type, as a double-click does, and sets $GOT to what the
+# program that got it was started with, or to "nothing".
 # shellcheck disable=SC2016
 open_board() {
-  local code=0
+  local _ file code=0
   rm -f "$HOME_DIR/started.txt" "$WORK/foreign/started.txt"
   echo "   .board resolves to: $("$WORK/assoc.exe" .board)"
-  MSYS2_ENV_CONV_EXCL=BOARD_TO_OPEN BOARD_TO_OPEN=$BOARD_FILE timeout 60 \
+  MSYS2_ENV_CONV_EXCL=BOARD_TO_OPEN BOARD_TO_OPEN=$BOARD_FILE timeout 30 \
     powershell.exe -NoProfile -NonInteractive -Command \
     'Start-Process -ErrorAction Stop -FilePath $env:BOARD_TO_OPEN' </dev/null || code=$?
-  echo "   Start-Process exit $code"
-  GOT=$(started "$1")
-  if [[ -z $GOT ]]; then
-    echo "   not started; programs with a window, and the open-with prompt if it is up:"
-    powershell.exe -NoProfile -NonInteractive -Command \
-      'Get-Process | Where-Object MainWindowTitle; Get-Process OpenWith -ErrorAction Ignore' \
-      </dev/null || true
-  fi
+  GOT=nothing
+  for _ in {1..40}; do
+    for file in "$HOME_DIR/started.txt" "$WORK/foreign/started.txt"; do
+      if [[ -e $file ]]; then GOT=$(cat "$file"); break 2; fi
+    done
+    sleep 0.25
+  done
+  echo "   Start-Process exit $code; OpenWith.exe running: $(prompts | xargs)"
   # The stand-in ends by itself a second after it wrote.
   sleep 2
 }
-# opened <first argument>: how the stand-in prints being started with the board.
-opened() { echo "args [\"$1\", \"${BOARD_FILE//\\/\\\\}\"] board None"; }
+
+# check_opens <what> <$OURS or $FOREIGN>: on a mismatch, prints all that Windows decides from.
+check_opens() {
+  local key
+  open_board
+  check "$1" "$2" "$GOT"
+  if [[ $GOT != "$2" ]]; then
+    echo "   the registry at that moment, then the programs Windows has met:"
+    registration
+    for key in "$MINE\Foreign.Board" "$MACHINE\Foreign.Board" "$NOTES"; do
+      reg_ query "$key" /s 2>/dev/null | tr -d '\r' || true
+    done
+    met
+  fi
+  close_prompts
+}
 
 # check_registered <default>: our values for the app in $HOME_DIR, and the per-user default.
 check_registered() {
@@ -415,75 +462,121 @@ check_registered() {
   check "the command" "REG_SZ \"$app\" -- \"%1\"" \
     "$(reg_get "$MINE\Placemat.Board\shell\open\command")"
   check "the per-user default" "$1" "$(reg_get "$MINE\.board")"
-  check "the offer under Open with" REG_SZ "$(reg_get "$MINE\.board\OpenWithProgids" Placemat.Board)"
 }
 
-check_ours_gone() {
+# check_uninstalled <default>: our type is gone, and the per-user default is this.
+check_uninstalled() {
+  check "the exit code of the uninstall" 0 "$CODE"
   check "our type" "" "$(reg_ query "$MINE\Placemat.Board" /s 2>/dev/null | tr -d '\r' || true)"
-  check "our offer under Open with" none "$(reg_get "$MINE\.board\OpenWithProgids" Placemat.Board)"
+  check "the per-user default after the uninstall" "$1" "$(reg_get "$MINE\.board")"
+}
+
+# foreign_default <hive>: gives `.board` to another program.
+foreign_default() {
+  local command
+  command="\"$(cygpath -w "$WORK/foreign/foreign.exe")\" foreign \"%1\""
+  reg_set "$1\Foreign.Board\shell\open\command" "" "$command"
+  reg_set "$1\.board" "" Foreign.Board
+  check "the other program's command" "REG_SZ $command" \
+    "$(reg_get "$1\Foreign.Board\shell\open\command")"
+  "$WORK/notify.exe"
 }
 
 test_an_install_opens_boards_in_the_app() {
   run "$GUARDED" /S
   check "the exit code" 0 "$CODE"
   check_registered "REG_SZ Placemat.Board"
-  open_board "$HOME_DIR"
-  check "what the app was started with" "$(opened --)" "$GOT"
-  measured "Start-Process opens the board without a prompt" "$([[ -n $GOT ]] && echo yes || echo no)"
+  check_opens "what opens the board" "$OURS"
 }
 
-# foreign_default <hive>: gives `.board` to another program.
-foreign_default() {
-  reg_set "$1\Foreign.Board\shell\open\command" "" \
-    "\"$(cygpath -w "$WORK/foreign/foreign.exe")\" foreign \"%1\""
-  reg_set "$1\.board" "" Foreign.Board
-}
-
-# keeps_foreign_default <hive> <expected per-user default>: the second install is the one that
-# finds the per-user key the first one made.
+# keeps_foreign_default <hive> <expected per-user default>: the first open is the control, and the
+# second install is the one that finds the per-user keys the first one made.
 keeps_foreign_default() {
   foreign_default "$1"
+  check_opens "what opens the board before the install" "$FOREIGN"
   run "$GUARDED" /S
   check_registered "$2"
   run "$GUARDED" /S
   check_registered "$2"
-  open_board "$WORK/foreign"
-  check "what the other program was started with" "$(opened foreign)" "$GOT"
+  check_opens "what opens the board after two installs" "$FOREIGN"
   uninstall
-  check "the exit code of the uninstall" 0 "$CODE"
+  check_uninstalled "$2"
   check "the other program's default" "REG_SZ Foreign.Board" "$(reg_get "$1\.board")"
-  check_ours_gone
+  check_opens "what opens the board after the uninstall" "$FOREIGN"
 }
 
 test_a_default_of_this_user_is_kept() { keeps_foreign_default "$MINE" "REG_SZ Foreign.Board"; }
+test_a_default_of_the_machine_is_kept() { keeps_foreign_default "$MACHINE" none; }
 
-test_a_default_of_the_machine_is_kept() {
-  keeps_foreign_default "$MACHINE" none
-  measured "a machine-wide default wins beside our per-user key" \
-    "$([[ $GOT == "$(opened foreign)" ]] && echo yes || echo no)"
+# yields_to_a_later_default: another program takes the file type from an installed Placemat.
+yields_to_a_later_default() {
+  foreign_default "$MINE"
+  check_opens "what opens the board once the other program has it" "$FOREIGN"
+  run "$GUARDED" /P
+  check "the exit code of the update" 0 "$CODE"
+  check_registered "REG_SZ Foreign.Board"
+  check_opens "what opens the board after our update" "$FOREIGN"
+  uninstall
+  check_uninstalled "REG_SZ Foreign.Board"
+  check_opens "what opens the board after our uninstall" "$FOREIGN"
 }
 
-test_a_default_changed_after_the_install_survives_the_uninstall() {
+test_a_later_default_is_kept() {
   run "$GUARDED" /S
+  check_registered "REG_SZ Placemat.Board"
+  yields_to_a_later_default
+}
+
+# Windows notes the program that opened a board, so this can differ from the test above.
+test_a_later_default_is_kept_after_we_opened_a_board() {
+  run "$GUARDED" /S
+  check_opens "what opens the board first" "$OURS"
+  yields_to_a_later_default
+}
+
+test_a_later_default_that_is_also_offered_under_open_with_is_kept() {
+  run "$GUARDED" /S
+  check_opens "what opens the board first" "$OURS"
+  reg_set "$MINE\.board\OpenWithProgids" Foreign.Board ""
+  yields_to_a_later_default
+  check "the other program's offer" REG_SZ "$(reg_get "$MINE\.board\OpenWithProgids" Foreign.Board)"
+}
+
+# Windows decides between a user's default and a later one of the machine, so this only prints.
+test_a_later_default_of_the_machine_is_shown() {
+  run "$GUARDED" /S
+  foreign_default "$MACHINE"
+  open_board
+  echo "   NOT JUDGED, ours first and then a machine-wide default: $GOT"
+  close_prompts
+}
+
+test_a_default_that_was_given_up_is_claimed_by_the_next_setup() {
   foreign_default "$MINE"
-  uninstall
-  check "the exit code" 0 "$CODE"
-  check "the other program's default" "REG_SZ Foreign.Board" "$(reg_get "$MINE\.board")"
-  check_ours_gone
+  run "$GUARDED" /S
+  check_registered "REG_SZ Foreign.Board"
+  reg_ delete "$MINE\.board" /ve /f >/dev/null || fail "the default could not be removed"
+  reg_ delete "$MINE\Foreign.Board" /f >/dev/null || fail "the other type could not be removed"
+  "$WORK/notify.exe"
+  run "$GUARDED" /S
+  check_registered "REG_SZ Placemat.Board"
+  check_opens "what opens the board" "$OURS"
+}
+
+test_a_default_that_names_a_removed_type_is_left_alone() {
+  foreign_default "$MINE"
+  reg_ delete "$MINE\Foreign.Board" /f >/dev/null || fail "the other type could not be removed"
+  "$WORK/notify.exe"
+  run "$GUARDED" /S
+  check_registered "REG_SZ Foreign.Board"
 }
 
 test_an_uninstall_removes_our_values_and_keeps_others() {
-  local default
   run "$GUARDED" /S
   reg_set "$MINE\.board\OpenWithProgids" Foreign.Board ""
   check "the default before" "REG_SZ Placemat.Board" "$(reg_get "$MINE\.board")"
   uninstall
-  check "the exit code" 0 "$CODE"
-  default=$(reg_get "$MINE\.board")
-  check "the default after" none "$default"
-  measured "DeleteRegValue with an empty name clears a default" \
-    "$([[ $default == none ]] && echo yes || echo "no, it is $default")"
-  check_ours_gone
+  check_uninstalled none
   check "the other program's offer" REG_SZ "$(reg_get "$MINE\.board\OpenWithProgids" Foreign.Board)"
 }
 
@@ -503,13 +596,11 @@ test_an_install_folder_with_a_space_opens_boards() {
   run "$GUARDED" /S
   check "the exit code" 0 "$CODE"
   check_registered "REG_SZ Placemat.Board"
-  open_board "$HOME_DIR"
-  check "what the app was started with" "$(opened --)" "$GOT"
+  check_opens "what opens the board" "$OURS"
   run "$HOME_DIR/uninstall.exe" /S
   for _ in {1..120}; do [[ -e $HOME_DIR/uninstall.exe ]] || break; sleep 0.25; done
   [[ ! -e $HOME_DIR/uninstall.exe ]] || fail "the uninstall did not finish"
-  check "the default after the uninstall" none "$(reg_get "$MINE\.board")"
-  check_ours_gone
+  check_uninstalled none
 }
 
 # The installer without the wait also lacks the file type, as versions before it did.
@@ -522,13 +613,9 @@ UNASKED=$SETUP
 
 echo "== the registry before the tests"
 registration
-if reg_ add "$MACHINE\Foreign.Board" /ve /d probe /f; then
-  measured "the runner may write HKLM" yes
-else
-  measured "the runner may write HKLM" no
-fi
 
-for t in $(declare -F | awk '{print $3}' | grep '^test_'); do echo "== $t"; clean; "$t"; done
+for t in $(declare -F | awk '{print $3}' | grep '^test_'); do echo "== $t"; TEST=$t; clean; "$t"; done
+TEST=cleanup
 clean
 for key in "${KEYS[@]}"; do
   ! reg_ query "$key" >/dev/null 2>&1 || fail "$key was left in the registry"

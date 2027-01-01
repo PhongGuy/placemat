@@ -3,8 +3,8 @@
 
 use crate::refusals::CAPS;
 use placemat_app::viewer::text_edit::{
-    Anchor, Ending, Hidden, Placement, ending, land, overlay_rect, session_start, text_banner,
-    wrap_box_px, wrapped_rect,
+    Anchor, Ending, Hidden, Placement, ending, land, overlay_rect, past_rows, session_start,
+    text_banner, wrap_box_px, wrapped_rect,
 };
 use placemat_core::board::{
     Align, Arrow, ArrowEnd, Board, Boxed, Element, ElementId, FontFamily, Kind, LABEL_FONT, Path,
@@ -425,4 +425,12 @@ fn a_wrapped_label_is_boxed_at_cores_width_and_centred_by_its_rows() {
         "{r:?}"
     );
     assert!(close(r.left, 10.0 - 15.6) && close(r.top, 0.0), "{r:?}");
+}
+
+#[test]
+fn a_press_is_past_the_rows_only_after_the_caret() {
+    assert!(!past_rows(110.0, 10.0, 100.0));
+    assert!(!past_rows(111.0, 10.0, 100.0));
+    assert!(past_rows(111.5, 10.0, 100.0));
+    assert!(!past_rows(5.0, 10.0, 100.0));
 }

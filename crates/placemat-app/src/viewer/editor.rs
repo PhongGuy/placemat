@@ -10,6 +10,7 @@ use gpui_kit::base::input::{
     Escape, InputAccessibility, InputEditorStyle, Textarea, TextareaState, WrappingIndent,
 };
 use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Bounds, ClipboardItem, Context, Entity,
     EntityInputHandler as _, FocusHandle, Focusable as _, HitboxBehavior, Hsla,
@@ -19,8 +20,8 @@ use gpui_kit::{
     WeakEntity, Window, canvas, div, font, px,
 };
 use placemat_core::board::{
-    ArrowEnd, Board, Element, ElementId, Expect, Kind, Limit, LimitReached, Point, Rng, SaveError,
-    Saved, TEXT_LINE_CHARS_MAX, TEXT_LINES_MAX, save, save_expecting,
+    ArrowEnd, Board, Element, ElementId, Expect, FontFamily, Kind, Limit, LimitReached, Point, Rng,
+    SaveError, Saved, TEXT_LINE_CHARS_MAX, TEXT_LINES_MAX, save, save_expecting,
 };
 use placemat_core::edit::clip::{PasteError, copy, duplicate, parse};
 use placemat_core::edit::{
@@ -47,7 +48,7 @@ use crate::viewer::palette::card_rows;
 use crate::viewer::prices::PriceCache;
 use crate::viewer::style_card::style_card;
 use crate::viewer::text_edit::{
-    Ending, Start, ending, land, overlay_rect, session_start, wrapped_rect,
+    Ending, Start, ending, kit_rows, land, overlay_rect, past_rows, session_start, wrapped_rect,
 };
 use crate::viewer::toolbar::toolbar;
 use crate::viewer::{
@@ -141,6 +142,12 @@ pub(crate) struct ViewState {
     pub(crate) cuts: RefCell<CutStore>,
     /// Each set painted last frame as an outline under the same key, borrowed while it paints.
     pub(crate) outlines: RefCell<OutlineCache>,
+}
+
+/// The face the canvas and the editor set `family` in.
+fn face(family: FontFamily, cx: &App) -> &'static str {
+    let faces = cx.try_global::<Faces>().copied().unwrap_or_default();
+    faces.face(family)
 }
 
 /// How wide the platform paints the widest of `lines` in `face` at `font_px`.
@@ -709,6 +716,39 @@ impl BoardEditor {
         wrapped_label(self.doc.board().get(id)?, value, &*self.measure)
     }
 
+    /// A press in a wrapped label's box, seen before the input sees it: past the rows it ends
+    /// the session as a press on the board does, and anywhere else it is left to the input.
+    fn press_in_box(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let ends = matches!(event.button, MouseButton::Left | MouseButton::Middle)
+            && self.is_beside_rows(event.position.x, window, cx);
+        if ends {
+            cx.stop_propagation();
+            self.press(event, window, cx);
+        }
+    }
+
+    /// Whether window x `at` lies past the widest row the open input shows, trailing blanks
+    /// included.
+    fn is_beside_rows(&self, at: Pixels, window: &Window, cx: &App) -> bool {
+        let (Some(session), Some(camera)) = (&self.text, self.view.framing.get().camera()) else {
+            return false;
+        };
+        let input = session.input.read(cx);
+        let Some(bounds) = input.text_bounds() else {
+            return false;
+        };
+        let p = session.start.placement;
+        let rows = kit_rows(input);
+        let rows = rows.iter().map(String::as_str);
+        let widest = widest(rows, face(p.family, cx), p.font_px(camera), window);
+        past_rows(at.into(), bounds.left().into(), widest)
+    }
+
     /// The open session's overlay: the input placed on the canvas text under the current
     /// camera, set in the text's face, size and ink; None with no session or no camera yet.
     fn overlay(&self, window: &Window, cx: &Context<Self>) -> Option<AnyElement> {
@@ -718,11 +758,7 @@ impl BoardEditor {
         let value = session.input.read(cx).value();
         let scale = f64::from(window.scale_factor());
         let r = overlay_rect(&value, p, camera, scale, &*self.measure);
-        let face = cx
-            .try_global::<Faces>()
-            .copied()
-            .unwrap_or_default()
-            .face(p.family);
+        let face = face(p.family, cx);
         let ink = paint::rgba(
             session
                 .start
@@ -733,7 +769,9 @@ impl BoardEditor {
         // The platform can shape a line wider or narrower than the measure (a fallback font, a
         // composed accent), so the box is placed by the painted text. Only a box that does not
         // wrap may grow with it: a wrapped one keeps the width that breaks the rows as core does.
-        let r = match self.wrapped(session, &value) {
+        let wrapped = self.wrapped(session, &value);
+        let wraps = wrapped.is_some();
+        let r = match wrapped {
             Some(label) => {
                 let rows = label.rows.iter().map(|row| row.text.as_str());
                 let painted = widest(rows, face, r.font_px, window);
@@ -764,6 +802,12 @@ impl BoardEditor {
                 // which listens for both the left and the middle button.
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
+                // A wrapped box reaches past its rows, and there it looks like bare board.
+                .when(wraps, |d| {
+                    d.capture_any_mouse_down(cx.listener(|this, event, window, cx| {
+                        this.press_in_box(event, window, cx);
+                    }))
+                })
                 .child(wheel_catcher(cx.entity().downgrade()))
                 .child(Textarea::new(&session.input))
                 .into_any_element(),

@@ -209,6 +209,12 @@ pub fn kit_rows(input: &TextareaState) -> Vec<String> {
         .collect()
 }
 
+/// Whether window x `at` lies past rows that start at `left` and are at most `widest` wide, and
+/// past the caret after them: `at > left + widest + CARET_PX`.
+pub fn past_rows(at: f32, left: f32, widest: f32) -> bool {
+    at > left + widest + CARET_PX
+}
+
 /// What the canvas leaves unpainted while a session edits it.
 #[non_exhaustive]
 #[derive(Clone, Debug, PartialEq, Eq)]

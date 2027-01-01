@@ -3618,7 +3618,7 @@ mod tests {
         );
         let built = format!("{:?}", built.unwrap());
         assert!(built.contains("even_odd: false"), "ink fills nonzero");
-        // The same polygon as a fill, not a stroke of it: only the fill rule differs.
+        // The same polygon as a fill, not a stroke of it.
         let mut as_fill = set.clone();
         as_fill.kind = SetKind::Fill;
         let filled = path_of(
@@ -3630,7 +3630,7 @@ mod tests {
             (0.0, 0.0),
             view.scale,
         );
-        let filled = format!("{:?}", filled.unwrap()).replace("even_odd: true", "even_odd: false");
+        let filled = format!("{:?}", filled.unwrap());
         assert_eq!(built, filled, "ink builds its polygon as a fill");
         for a in [Appearance::Light, Appearance::Dark] {
             let want = Some(paint::rgba(stroke.colour.shown(a)));
@@ -3697,8 +3697,10 @@ mod tests {
             );
             format!("{:?}", path.unwrap())
         };
+        // Only the fill rule differs: a head is one loop, so even-odd fills it too.
         for (solid, fill) in &pairs {
-            assert_eq!(build(solid), build(fill));
+            let solid = build(solid).replace("even_odd: true", "even_odd: false");
+            assert_eq!(solid, build(fill));
         }
     }
 

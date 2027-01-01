@@ -109,7 +109,7 @@ fn the_margin_and_background_follow_the_options() {
 }
 
 #[test]
-fn a_solid_box_fills_evenodd_and_strokes_bevelled_with_round_caps() {
+fn a_solid_box_fills_nonzero_and_strokes_bevelled_with_round_caps() {
     let blue = Colour::rgb(0xa5, 0xd8, 0xff);
     let b = board(vec![rect(
         "a",
@@ -125,7 +125,7 @@ fn a_solid_box_fills_evenodd_and_strokes_bevelled_with_round_caps() {
     assert_eq!(p.len(), sets(&b, SetKind::Fill) + sets(&b, SetKind::Stroke));
     assert!(
         p.iter()
-            .any(|l| l.contains(r##"fill="#a5d8ff" fill-rule="evenodd""##)),
+            .any(|l| l.contains(r##"fill="#a5d8ff" fill-rule="nonzero""##)),
         "{svg}"
     );
     let stroke = r##"fill="none" stroke="#1e1e1e" stroke-width="2" stroke-linecap="round" stroke-linejoin="bevel"/>"##;

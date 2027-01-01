@@ -20,6 +20,8 @@ A Potluck server can take pushes of a Placemat repository and checks each board 
 
 Download Placemat for Linux, macOS or Windows from the [latest release](https://github.com/PhongGuy/placemat/releases/latest). The release notes say which file to pick and what to do the first time you open it.
 
+On Windows the installer makes Placemat the program for `.board` files, so a double-click opens a board in its own window. If another program already has that file type, it keeps it, and Placemat is listed under Open with instead. Uninstalling removes what the installer added for `.board` files. It leaves your boards alone, and a program you have since made the default stays the default.
+
 ## Build and run
 
 You need Rust 1.101 or newer, a C compiler, and on Linux the system libraries listed in [CONTRIBUTING.md](CONTRIBUTING.md#requirements). From a checkout:

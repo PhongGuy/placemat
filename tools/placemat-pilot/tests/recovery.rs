@@ -76,6 +76,12 @@ fn copies(data: &Path) -> usize {
         .count()
 }
 
+/// The file's identity, which changes when an atomic save replaces it.
+fn inode(file: &Path) -> u64 {
+    use std::os::unix::fs::MetadataExt as _;
+    std::fs::metadata(file).unwrap().ino()
+}
+
 /// The tree once the row `id` is there.
 async fn shows(pilot: &Pilot, id: &str) -> Value {
     pilot
@@ -154,6 +160,8 @@ async fn every_row_shows_in_both_appearances() {
         click(&pilot, "recovery-unread-dismiss").await;
 
         // Restored without its file, since its last line names none.
+        let restored = data.join("recovery/aaaaaaaaaaaaaaaa.board");
+        let before = inode(&restored);
         click(&pilot, "recovery-restore").await;
         shows(&pilot, "recovery-moved").await;
         title_is(&pilot, "*Untitled - Placemat").await;
@@ -202,6 +210,18 @@ async fn every_row_shows_in_both_appearances() {
         )
         .await;
 
+        // The restored board is copied once more, and a copy makes the folder writable again.
+        for _ in 0..40 {
+            if inode(&restored) != before {
+                break;
+            }
+            pilot.ok("wait", json!({"ms": 250})).await;
+        }
+        assert_ne!(
+            inode(&restored),
+            before,
+            "no new copy of the restored board"
+        );
         let recovery = data.join("recovery");
         let barred = common::read_only_dir(&recovery);
         click(&pilot, "recovery-discard").await;

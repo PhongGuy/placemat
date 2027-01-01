@@ -7,14 +7,16 @@ use std::sync::{Arc, Mutex};
 
 use gpui_kit::{
     Context, Empty, IntoElement, Modifiers, MouseButton, Render, TestAppContext, VisualTestContext,
-    Window, point, px,
+    Window, point, px, test::TestWindowExt as _,
 };
 use placemat_app::updates::{
     self, Launcher, Offer, OtherWindows, QuitBy, UpdateModel, Updater, Windows, quit_by,
 };
 use placemat_core::update::{Available, Claim, InstallKind, Staged, UpdateConfig, check, download};
 
+use crate::question_util::Asked;
 use crate::ready;
+use crate::recovery_util::{click, shapes};
 use crate::update_handoff::serve;
 use crate::update_launch::lock_files;
 use crate::update_quit::{BODY, Others, config_for, signed_for};
@@ -215,6 +217,71 @@ fn a_quit_cancelled_at_the_save_prompt_leaves_no_mark(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(!cx.has_pending_prompt());
     assert_eq!(cx.read(quit_by), QuitBy::System);
+}
+
+/// Brings up the app's own question about the unsaved board with `ask`. Escape must keep the app
+/// and the board from any answer, and Return must save before the app goes.
+fn escape_stays_and_return_saves(
+    cx: &mut TestAppContext,
+    asked: &mut Asked,
+    ask: fn(&mut VisualTestContext),
+) {
+    cx.update(placemat_app::question::install);
+    let before = asked.state();
+    for keys in [&["escape"][..], &["tab", "escape"], &["enter"]] {
+        ask(&mut asked.window);
+        asked.window.run_until_parked();
+        assert!(is_asking(&mut asked.window), "nothing asked");
+        for key in keys {
+            asked.window.update(|window, cx| {
+                window.render_frame(cx);
+                window.press(key, cx);
+            });
+        }
+        asked.window.run_until_parked();
+        if keys.ends_with(&["enter"]) {
+            break;
+        }
+        assert!(!is_asking(&mut asked.window), "{keys:?}");
+        assert_eq!(asked.state(), before, "{keys:?}");
+        assert_eq!(cx.read(quit_by), QuitBy::System, "{keys:?}");
+    }
+    assert_eq!(cx.read(quit_by), QuitBy::App, "still open");
+    assert_eq!(shapes(&asked.file), 2, "left without saving");
+}
+
+fn is_asking(window: &mut VisualTestContext) -> bool {
+    window.update(|window, _| window.has_active_prompt())
+}
+
+#[gpui_kit::test]
+fn a_restart_saves_on_return_and_is_called_off_by_escape(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut asked = Asked::unasked(cx);
+    let (starts, _claim) = downloaded(InstallKind::WindowsNsis, dir.path(), cx);
+    escape_stays_and_return_saves(cx, &mut asked, |window| click(window, "update-restart"));
+    cx.quit();
+    let started = starts.all();
+    assert_eq!(started.len(), 1, "{started:?}");
+    assert_eq!(started[0].2.as_ref(), Some(&asked.file));
+}
+
+#[gpui_kit::test]
+fn a_quit_saves_on_return_and_is_called_off_by_escape(cx: &mut TestAppContext) {
+    let mut asked = Asked::unasked(cx);
+    cx.update(placemat_app::app::on_quit);
+    escape_stays_and_return_saves(cx, &mut asked, |window| {
+        window.simulate_keystrokes("secondary-q");
+    });
+}
+
+#[gpui_kit::test]
+fn a_close_saves_on_return_and_is_called_off_by_escape(cx: &mut TestAppContext) {
+    let mut asked = Asked::unasked(cx);
+    cx.update(placemat_app::app::on_quit);
+    escape_stays_and_return_saves(cx, &mut asked, |window| {
+        assert!(!window.simulate_close(), "closed without asking");
+    });
 }
 
 #[gpui_kit::test]

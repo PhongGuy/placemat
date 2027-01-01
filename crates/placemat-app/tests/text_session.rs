@@ -4,6 +4,7 @@
 use crate::refusals::CAPS;
 use placemat_app::viewer::text_edit::{
     Anchor, Ending, Hidden, Placement, ending, land, overlay_rect, session_start, text_banner,
+    wrap_box_px,
 };
 use placemat_core::board::{
     Align, Arrow, ArrowEnd, Board, Boxed, Element, ElementId, FontFamily, Kind, LABEL_FONT, Path,
@@ -39,6 +40,13 @@ fn text_board() -> Board {
     let mut board = Board::new();
     board.insert(el("t1", "a1", Kind::Text(t))).unwrap();
     board
+}
+
+#[test]
+fn a_wrap_width_scales_with_the_type_and_keeps_the_kits_margin() {
+    assert!(close(wrap_box_px(198.0, 20.0, 20.0), 208.0));
+    assert!(close(wrap_box_px(198.0, 4.0, 20.0), 49.6));
+    assert!(close(wrap_box_px(198.0, 256.0, 20.0), 2544.4));
 }
 
 #[test]

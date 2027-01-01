@@ -8,13 +8,19 @@
 use std::borrow::Cow;
 use std::sync::Arc;
 
-use gpui_kit::{FontRun, LineLayout, PlatformTextSystem, TextSystem, font, px};
+use gpui_kit::base::input::{Textarea, TextareaState, WrappingIndent};
+use gpui_kit::{
+    AnyWindowHandle, AppContext as _, Context, Entity, FontRun, HeadlessAppContext, IntoElement,
+    LineLayout, ParentElement as _, PlatformTextSystem, Render, Styled as _, TextSystem, Window,
+    div, font, px, size,
+};
 use placemat_app::theme::FONTS;
 use placemat_app::viewer::glyphs::scaled;
 use placemat_app::viewer::measure::{Faces, HAND_FACE, PLAIN_FACE};
-use placemat_core::board::FontFamily;
+use placemat_app::viewer::text_edit::{kit_rows, wrap_box_px};
+use placemat_core::board::{Boxed, Element, ElementId, FontFamily, Kind, Point, Seed, Size, ZKey};
 use placemat_core::font::{BundledMeasure, HAND_TTF};
-use placemat_core::scene::{TextMeasure, glyph_px};
+use placemat_core::scene::{TextMeasure, glyph_px, wrapped_label};
 
 #[path = "../../placemat-core/tests/font/painted.rs"]
 mod painted;
@@ -189,6 +195,225 @@ fn a_line_in_a_fallback_font_paints_near_its_measured_width(t: &Text) {
     assert!(in_reference > 0, "no reference font was found here");
 }
 
+/// Labels as people write them on a board: ASCII, single spaces.
+const ORDINARY: [&str; 30] = [
+    "Payment gateway",
+    "Validates the token",
+    "Customer database",
+    "Validates Validated",
+    "Authentication Authorization service",
+    "The quick brown fox jumps over the lazy dog",
+    "AVATAR Tower WAVE Toyota Yvonne Wolf Tylko",
+    "Validates the token\nthen refreshes the user session",
+    "Order service",
+    "User clicks sign in",
+    "Send confirmation email",
+    "Is the cart empty?",
+    "Message queue (Kafka)",
+    "Load balancer",
+    "Retry with exponential backoff",
+    "Write to the outbox table",
+    "Read replica",
+    "Cache miss: fetch from origin",
+    "Notify the on-call engineer",
+    "Background worker pool",
+    "Validates the request, then writes it to the outbox table",
+    "Start",
+    "Third-party identity provider",
+    "Does the user have permission?",
+    "Store session in Redis",
+    "Front end",
+    "API gateway / rate limiter",
+    "Generate monthly invoice",
+    "Search index",
+    "Deploy to staging",
+];
+
+/// The label font's size, in world units.
+const LABEL_SIZE: f32 = 20.0;
+
+/// The range, in device pixels, from which the editor must show core's rows. Not to be moved to
+/// make a system pass.
+const HELD_FROM: f32 = 1.0;
+
+/// A kind of box, and how to make an element of it.
+type Shape = (&'static str, fn(Boxed) -> Kind);
+
+/// A textarea set up and boxed as the board's label editor is.
+struct Host {
+    input: Entity<TextareaState>,
+    width: f32,
+    font_px: f32,
+}
+
+impl Render for Host {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().child(
+            div()
+                .absolute()
+                .left(px(33.37))
+                .top(px(21.21))
+                .w(px(self.width))
+                .font_family(HAND_FACE)
+                .text_size(px(self.font_px))
+                .line_height(px(self.font_px * 1.25))
+                .child(Textarea::new(&self.input)),
+        )
+    }
+}
+
+/// Whether an ordinary label may break before byte `i`: after a space or a hyphen, and never
+/// before a space or a slash.
+fn breaks_at(line: &str, i: usize) -> bool {
+    let b = line.as_bytes();
+    i == b.len() || (matches!(b[i - 1], b' ' | b'-') && !matches!(b[i], b' ' | b'/'))
+}
+
+/// How many world units the editor's width can vary by and still give `rows`: from the widest
+/// row with its trailing spaces to the narrowest row with what follows it. Not positive when no
+/// width gives them.
+fn range(text: &str, rows: &[String]) -> f32 {
+    let width = |s: &str| BundledMeasure.line_width(s, LABEL_SIZE, FontFamily::Hand);
+    let (mut low, mut high) = (0.0_f32, f32::INFINITY);
+    let mut rows = rows.iter();
+    for line in text.split('\n') {
+        let mut at = 0;
+        while at < line.len() {
+            let row = rows.next().unwrap();
+            assert!(line[at..].starts_with(row.as_str()), "{row:?} in {line:?}");
+            let after = &line[at + row.len()..];
+            let end = line.len() - after.trim_start_matches(' ').len();
+            low = low.max(width(&line[at..end]));
+            if end < line.len() {
+                let next = if breaks_at(line, end) {
+                    (end + 1..=line.len())
+                        .find(|i| breaks_at(line, *i))
+                        .unwrap()
+                } else {
+                    end + 1
+                };
+                high = high.min(width(&line[at..next]));
+            }
+            at = end;
+        }
+    }
+    assert!(rows.next().is_none(), "more rows than {text:?} has");
+    high - low
+}
+
+/// The rows the real textarea gives `text` in a box `width` px wide, without trailing spaces.
+fn editor_rows(
+    cx: &mut HeadlessAppContext,
+    window: AnyWindowHandle,
+    text: &str,
+    width: f32,
+    font_px: f32,
+) -> Vec<String> {
+    cx.update_window(window, |root, window, cx| {
+        let host = root.downcast::<Host>().unwrap();
+        let input = host.update(cx, |h, cx| {
+            (h.width, h.font_px) = (width, font_px);
+            cx.notify();
+            h.input.clone()
+        });
+        input.update(cx, |s, cx| {
+            if s.value() != text {
+                s.set_value(text.to_owned(), window, cx);
+            }
+        });
+        for _ in 0..2 {
+            window.draw(cx).clear(cx);
+        }
+        kit_rows(input.read(cx))
+            .iter()
+            .map(|r| r.trim_end_matches(' ').to_owned())
+            .collect()
+    })
+    .unwrap()
+}
+
+/// gpui rounds the box to a whole device pixel, half a pixel at most off the middle of the
+/// range, so a range of one pixel or more must give core's rows. A smaller one is printed.
+fn an_ordinary_label_wraps_in_the_editor_as_in_core(t: &Text) {
+    let mut cx = HeadlessAppContext::new(Arc::clone(&t.platform));
+    cx.update(gpui_kit::component::init);
+    let window: AnyWindowHandle = cx
+        .open_window(size(px(3000.0), px(3000.0)), |window, cx| {
+            let input = cx.new(|cx| {
+                let mut s = TextareaState::new(window, cx).auto_grow(1, 4096);
+                s.set_soft_wrap(true, window, cx);
+                s.set_wrapping_indent(WrappingIndent::None, window, cx);
+                s
+            });
+            cx.new(|_| Host {
+                input,
+                width: 100.0,
+                font_px: LABEL_SIZE,
+            })
+        })
+        .unwrap()
+        .into();
+    let shapes: [Shape; 3] = [
+        ("rect", Kind::Rect),
+        ("ellipse", Kind::Ellipse),
+        ("diamond", Kind::Diamond),
+    ];
+    let (mut held, mut widest, mut wrong) = (0, 0.0_f32, Vec::new());
+    for (scale, step) in [(1.0_f32, 20), (2.0, 40)] {
+        cx.simulate_window_scale_factor_change(window, scale);
+        cx.run_until_parked();
+        for (name, kind) in shapes {
+            for (text, w) in ORDINARY
+                .iter()
+                .flat_map(|t| (60..=400).step_by(step).map(move |w| (*t, w)))
+            {
+                let shape = Element::new(
+                    ElementId::new("s1").unwrap(),
+                    Seed::new(1).unwrap(),
+                    ZKey::new("a1").unwrap(),
+                    kind(Boxed::new(Point::new(0, 0), Size::new(w, 100))),
+                );
+                let Some(label) = wrapped_label(&shape, text, &BundledMeasure) else {
+                    continue;
+                };
+                let core: Vec<String> = label.rows.iter().map(|r| r.text.clone()).collect();
+                let range = range(text, &core);
+                assert_eq!(range > 0.0, label.matches, "{name} {w} {text:?}: {range}");
+                for zoom in [0.5_f32, 1.0, 1.5, 4.0] {
+                    let font_px = LABEL_SIZE * zoom;
+                    let width = wrap_box_px(label.width, font_px, LABEL_SIZE);
+                    let editor = editor_rows(&mut cx, window, text, width, font_px);
+                    let device = range * zoom * scale;
+                    let said = format!(
+                        "{name} {w}, zoom {zoom}, scale {scale}, range {device:.2} device px: core {core:?}, editor {editor:?}"
+                    );
+                    if label.matches && editor != core {
+                        widest = widest.max(device);
+                    }
+                    if editor.len() > core.len() {
+                        wrong.push(format!("more rows than core: {said}"));
+                    } else if device >= HELD_FROM {
+                        held += 1;
+                        if editor != core {
+                            wrong.push(said);
+                        }
+                    } else if label.matches && editor != core {
+                        println!("under a device pixel: {said}");
+                    }
+                }
+            }
+        }
+    }
+    println!("{held} layouts held to core's rows; widest differing range {widest:.2} device px");
+    assert!(
+        wrong.is_empty(),
+        "{} wrong:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+    assert!(held > 5_000, "only {held} layouts were held to core's rows");
+}
+
 /// Not a check: prints, per bundled face, the platform's ascent and descent beside the face's
 /// hhea, OS/2 typo and win metrics, and each sample's measured width beside its summed hmtx
 /// advances. Runs only under `--ignored`.
@@ -244,7 +469,7 @@ fn export_metrics(t: &Text) {
 /// A check, and whether libtest would mark it `#[ignore]`.
 type Check = (&'static str, fn(&Text), bool);
 
-const CHECKS: [Check; 6] = [
+const CHECKS: [Check; 7] = [
     (
         "the_bundled_hand_font_registers_under_its_family_name",
         the_bundled_hand_font_registers_under_its_family_name,
@@ -263,6 +488,11 @@ const CHECKS: [Check; 6] = [
     (
         "an_on_step_label_keeps_the_shaped_layout",
         an_on_step_label_keeps_the_shaped_layout,
+        false,
+    ),
+    (
+        "an_ordinary_label_wraps_in_the_editor_as_in_core",
+        an_ordinary_label_wraps_in_the_editor_as_in_core,
         false,
     ),
     (

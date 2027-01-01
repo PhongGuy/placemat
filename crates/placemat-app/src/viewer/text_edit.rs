@@ -2,6 +2,7 @@
 //! session opens with, and what ending it does to the document.
 
 use gpui_kit::SharedString;
+use gpui_kit::base::input::TextareaState;
 use placemat_core::board::{
     Align, Board, Element, ElementId, FontFamily, Kind, LABEL_FONT, Limit, Stroke,
     TEXT_LINE_CHARS_MAX, TEXT_LINES_MAX,
@@ -150,6 +151,33 @@ pub fn overlay_rect(
         font_px,
         line_height,
     }
+}
+
+/// The overlay's width in screen px for a label wrapped at `width` world units: `width` in type
+/// of `font_px`, plus the margin the kit keeps free.
+pub fn wrap_box_px(width: f32, font_px: f32, world_size: f32) -> f32 {
+    width * font_px / world_size + KIT_SCROLL_MARGIN_PX
+}
+
+/// The rows `input` shows, top to bottom, each with its trailing blanks and without its newline.
+pub fn kit_rows(input: &TextareaState) -> Vec<String> {
+    let value = input.value();
+    let map = input.display_map();
+    let count = map.display_row_count();
+    // Each row runs to where the next one starts, and the last to the end of the value.
+    let start = |row| {
+        if row < count {
+            map.display_row_column_to_offset(row, 0)
+        } else {
+            value.len()
+        }
+    };
+    (0..count)
+        .map(|row| {
+            let text = value.get(start(row)..start(row + 1)).unwrap_or_default();
+            text.strip_suffix('\n').unwrap_or(text).to_owned()
+        })
+        .collect()
 }
 
 /// What the canvas leaves unpainted while a session edits it.

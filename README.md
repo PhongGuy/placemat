@@ -12,7 +12,7 @@ Strokes are drawn to look hand-made but tidy: dashed and dotted lines come out a
 
 Labels are checked for things that are easy to miss in review. A banner says when labels hold hidden characters (shown on the canvas as `<U+...>` tags) or mix lookalike scripts in one word, such as `pаypal` with a Cyrillic `а`, and a wavy line marks that word on the canvas; Show and Next step through each one. Screen readers can read a shape's full label, even when its short name leaves part of it out.
 
-The window asks before discarding unsaved changes and reloads a board that git or another program changed on disk. A board made by a newer Placemat opens read-only rather than losing what this version does not understand. The file format is frozen at version 1 and described in [FORMAT.md](crates/placemat-core/FORMAT.md).
+The window asks before discarding unsaved changes and reloads a board that git or another program changed on disk. While you work it keeps a [recovery copy](#recovery-copies) of them, and offers it at the next start after a crash. A board made by a newer Placemat opens read-only rather than losing what this version does not understand. The file format is frozen at version 1 and described in [FORMAT.md](crates/placemat-core/FORMAT.md).
 
 A Potluck server can take pushes of a Placemat repository and checks each board before it accepts it. Syncing from inside the app, diagrams with snapping connectors, ERD tables from DBML and markdown pages are not built yet. The plan lives in the [issue tracker](https://github.com/PhongGuy/placemat/issues).
 

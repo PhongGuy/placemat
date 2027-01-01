@@ -2588,6 +2588,7 @@ mod tests {
     mod done;
     mod frames;
     mod hatch_cut;
+    mod labels;
     mod pan;
     mod preview;
     mod replay;

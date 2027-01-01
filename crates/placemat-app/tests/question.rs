@@ -164,6 +164,68 @@ fn return_and_escape_do_no_harm_in_any_question(cx: &mut TestAppContext) {
     }
 }
 
+/// How many shapes the board's own file and the other file have once the answer `at` is given, the
+/// title then, and whether the offered copy is left. The file changed outside has four.
+fn after(question: Question, at: usize) -> (usize, usize, &'static str, bool) {
+    let (shown, unsaved) = ("mine.board - Placemat", "*mine.board - Placemat");
+    let file = match question {
+        Question::Overwrite | Question::Changed => 4,
+        Question::SaveChanges | Question::Replace | Question::Discard => 1,
+    };
+    match (question, at) {
+        (Question::SaveChanges, 0) => (2, 3, "Untitled - Placemat", true),
+        (Question::SaveChanges, 1) => (1, 3, "Untitled - Placemat", true),
+        (Question::Overwrite, 1) => (2, 3, shown, true),
+        (Question::Replace, 1) => (1, 2, "other.board - Placemat", true),
+        (Question::Changed, 1) => (4, 3, shown, true),
+        (Question::Discard, 1) => (1, 3, unsaved, false),
+        // The cancelling answers, and Keep my changes, which shows only at the next save.
+        _ => (file, 3, unsaved, true),
+    }
+}
+
+// Return and Space give the marked answer and no other, however it came to be marked, and Escape
+// gives the cancelling one from anywhere.
+#[gpui_kit::test]
+fn return_and_space_give_the_marked_answer_and_escape_cancels(cx: &mut TestAppContext) {
+    for question in ALL {
+        let (answers, cancel) = match question {
+            Question::SaveChanges => (3, 2),
+            Question::Changed => (3, 0),
+            Question::Overwrite | Question::Replace | Question::Discard => (2, 0),
+        };
+        for tabs in 0..answers {
+            for key in ["enter", "space", "escape"] {
+                let mut asked = asked(cx, question);
+                for _ in 0..tabs {
+                    press(&mut asked.window, "tab");
+                }
+                let said = format!("{question:?}: {tabs} tabs, {key}");
+                assert_eq!(focused(&mut asked.window), Some(tabs), "{said}");
+                press(&mut asked.window, key);
+                assert!(!is_open(&mut asked.window), "{said}");
+                let given = if key == "escape" { cancel } else { tabs };
+                let state = asked.state();
+                assert_eq!(
+                    (state.file, state.other, state.title.as_str(), state.copy),
+                    after(question, given),
+                    "{said}"
+                );
+                if question == Question::Changed && given != 1 {
+                    // Only Keep my changes lets a save replace the file unasked.
+                    press(&mut asked.window, "secondary-s");
+                    assert_eq!(
+                        is_open(&mut asked.window),
+                        given == 0,
+                        "{said}, then a save"
+                    );
+                }
+                asked.close();
+            }
+        }
+    }
+}
+
 // A key that was already down when the question opened was not meant for it.
 #[gpui_kit::test]
 fn letting_a_key_go_answers_nothing(cx: &mut TestAppContext) {

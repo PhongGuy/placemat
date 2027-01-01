@@ -760,10 +760,11 @@ impl BoardEditor {
         let p = session.start.placement;
         let (face, font_px) = (face(p.family, cx), p.font_px(camera));
         let width = |text: &str| painted_width(text, face, font_px, window);
-        let rows = kit_rows(input);
-        let rows = rows.iter().map(|row| kit_row_width(row, width));
-        let widest = rows.fold(0.0_f32, f32::max);
-        past_rows(at.into(), bounds.left().into(), widest)
+        let (at, left) = (at.into(), bounds.left().into());
+        // The first row that reaches the press settles it, and the rest are never shaped.
+        kit_rows(input)
+            .iter()
+            .all(|row| past_rows(at, left, kit_row_width(row, width)))
     }
 
     /// The open session's overlay: the input placed on the canvas text under the current
@@ -778,9 +779,7 @@ impl BoardEditor {
         let session = self.text.as_ref()?;
         let camera = self.view.framing.get().camera()?;
         let p = session.start.placement;
-        let value = session.input.read(cx).value();
-        let scale = f64::from(window.scale_factor());
-        let r = overlay_rect(&value, p, camera, scale, &*self.measure);
+        let font_px = p.font_px(camera);
         let face = face(p.family, cx);
         let ink = paint::rgba(
             session
@@ -792,7 +791,7 @@ impl BoardEditor {
         // The platform can shape a line wider or narrower than the measure (a fallback font, a
         // composed accent), so the box is placed by the painted text. Only a box that does not
         // wrap may grow with it: a wrapped one keeps the width that breaks the rows as core does.
-        let width = |line: &str| painted_width(line, face, r.font_px, window);
+        let width = |line: &str| painted_width(line, face, font_px, window);
         let wraps = wrapped.is_some();
         let r = match wrapped {
             Some(label) => {
@@ -801,8 +800,11 @@ impl BoardEditor {
                 wrapped_rect(&label, painted, p, camera, &*self.measure)
             }
             None => {
+                let value = session.input.read(cx).value();
+                let scale = f64::from(window.scale_factor());
                 let painted = value.split('\n').map(width).fold(0.0_f32, f32::max);
-                r.painted(painted, p, camera, scale)
+                overlay_rect(&value, p, camera, scale, &*self.measure)
+                    .painted(painted, p, camera, scale)
             }
         };
         Some(

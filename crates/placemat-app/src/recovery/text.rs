@@ -148,7 +148,7 @@ pub fn discard_question(name: &str) -> String {
 }
 
 /// `why`, cleaned and without a closing full stop, since the sentence around it adds one.
-fn reason(why: &str) -> String {
+pub(crate) fn reason(why: &str) -> String {
     let why = why.trim_end();
     clean(why.strip_suffix('.').unwrap_or(why))
 }

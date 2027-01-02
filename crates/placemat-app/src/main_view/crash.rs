@@ -1,12 +1,12 @@
-//! The crash report in the window: the look for it at the start, and the row and the dialog that
-//! offer it.
+//! The crash report in the window: the look for it at the start, the row and the dialog that offer
+//! it, and turning reports off and on.
 
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::dialog::Dialog;
-use gpui_kit::component::{ActiveTheme as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, ClipboardItem, Context, Div, FocusHandle, InteractiveElement as _,
@@ -14,19 +14,26 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, Task, TestSupportExt as _, WeakEntity, Window,
     div, px,
 };
-use placemat_core::crash::Kept;
+use placemat_core::crash::{Kept, is_on, turn};
 
 use super::{MainView, first_click, frame};
-use crate::crash::offer::{Crashes, OFFER, SENDS, look};
+use crate::crash::offer::{Crashes, OFF, OFFER, SENDS, cannot_turn_text, look};
 use crate::ui::{banner_button, named_button};
 
 /// What the window knows of crash reports.
 #[derive(Default)]
 pub(super) struct Crash {
+    folder: Option<PathBuf>,
     /// The report on offer. Its file may be gone already, once it was copied or taken to the form.
     offer: Option<Arc<Kept>>,
     /// Whether the report was copied, which its buttons then say.
     copied: bool,
+    /// Whether the user wants no reports.
+    off: bool,
+    /// Why reports could not be turned off or on, said beside what was clicked for it.
+    error: Option<SharedString>,
+    /// Whether they are being turned off or on, so that a second click does nothing meanwhile.
+    turning: bool,
     /// The look at the start, which ends with the view.
     _look: Option<Task<()>>,
 }
@@ -36,7 +43,8 @@ impl Crash {
     pub(super) fn start(cx: &mut Context<MainView>) -> Self {
         let folder = cx.try_global::<Crashes>().and_then(|c| c.0.clone());
         Self {
-            _look: folder.map(|folder| Self::look_in(folder, cx)),
+            _look: folder.clone().map(|folder| Self::look_in(folder, cx)),
+            folder,
             ..Self::default()
         }
     }
@@ -59,9 +67,18 @@ impl Crash {
             // An error means the view is gone; the report stays for the next start.
             let _ = this.update(cx, |view, cx| {
                 view.crash.offer = found.report.map(Arc::new);
+                view.crash.off = found.off;
                 cx.notify();
             });
         })
+    }
+
+    /// `text` with why reports could not be turned off or on, if that failed.
+    fn with_error(&self, text: &'static str) -> SharedString {
+        match &self.error {
+            Some(error) => format!("{text} {error}").into(),
+            None => text.into(),
+        }
     }
 }
 
@@ -69,6 +86,7 @@ impl MainView {
     /// The offer of a crash report. The buttons go below the text where both do not fit.
     pub(super) fn crash_banner(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let copied = self.crash.offer.clone()?;
+        let text = self.crash.with_error(OFFER);
         let theme = cx.theme();
         let (bg, fg) = (theme.warning, theme.warning_foreground);
         let buttons = [
@@ -80,16 +98,41 @@ impl MainView {
                 })),
             banner_button("crash-dismiss", "Dismiss", bg, fg, cx)
                 .on_click(first_click(cx, |view, _, cx| view.dismiss_report(cx))),
+            banner_button("crash-never", "Don't show again", bg, fg, cx)
+                .on_click(first_click(cx, |view, _, cx| view.turn_reports(false, cx))),
         ];
-        let row = frame("crash-offer", Role::Status, OFFER.into(), bg, fg)
+        let row = frame("crash-offer", Role::Status, text.clone(), bg, fg)
             .flex()
             .flex_wrap()
             .items_start()
             .justify_between()
             .gap_x_2()
-            .child(div().flex_1().min_w(px(200.)).child(OFFER))
+            .child(div().flex_1().min_w(px(200.)).child(text))
             .child(div().ml_auto().flex().flex_wrap().gap_1().children(buttons));
         Some(row.test_support().into_any_element())
+    }
+
+    /// On the start screen, that reports are off and the way to turn them on again.
+    pub(super) fn reports_off_note(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        if !self.crash.off {
+            return None;
+        }
+        let text = self.crash.with_error(OFF);
+        let on = named_button("crash-turn-on")
+            .ghost()
+            .small()
+            .label("Turn on")
+            .on_click(cx.listener(|view, _, _, cx| view.turn_reports(true, cx)));
+        let note = h_flex()
+            .gap_2()
+            .max_w_full()
+            .px_3()
+            .text_sm()
+            .text_color(cx.theme().muted_foreground)
+            // Shrinks, so a long error wraps and leaves the button in the window.
+            .child(words("crash-off", text).min_w_0().test_support())
+            .child(on);
+        Some(note.into_any_element())
     }
 
     fn copy_label(&self) -> &'static str {
@@ -131,6 +174,33 @@ impl MainView {
             remove_report(&kept, cx);
         }
         cx.notify();
+    }
+
+    /// Turns reports `on` or off for good, and says so when that fails.
+    fn turn_reports(&mut self, on: bool, cx: &mut Context<Self>) {
+        let Some(folder) = self.crash.folder.clone() else {
+            return;
+        };
+        if std::mem::replace(&mut self.crash.turning, true) {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            let turning = async move { (turn(&folder, on), is_on(&folder)) };
+            let (turned, now_on) = cx.background_executor().spawn(turning).await;
+            let _ = this.update(cx, |view, cx| {
+                let crash = &mut view.crash;
+                crash.turning = false;
+                crash.off = !now_on;
+                // The switch itself is what counts: an error can come after it was set.
+                let failed = turned.err().filter(|_| now_on != on);
+                crash.error = failed.map(|e| cannot_turn_text(on, &e).into());
+                if crash.off {
+                    crash.offer = None;
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 }
 

@@ -1,14 +1,20 @@
 //! The crash report an earlier run left: where it is, the look for it at the start, and the words
 //! the window uses about it.
 
+use std::io;
 use std::path::{Path, PathBuf};
 
 use gpui_kit::{App, Global};
 use placemat_core::crash::{self as core, Kept, is_on, latest};
 use placemat_core::update::Os;
 
+use crate::recovery::reason;
+
 /// What the row says of a report.
 pub const OFFER: &str = "Placemat crashed earlier. A report is ready.";
+
+/// What the start screen says while no reports are wanted.
+pub const OFF: &str = "Crash reports are off.";
 
 /// What happens to the text that the dialog shows.
 pub const SENDS: &str = "Your browser sends this text to GitHub to fill in the form. Nothing is \
@@ -55,4 +61,11 @@ pub fn look(folder: &Path) -> Look {
         report: latest(folder).unwrap_or_default(),
         off: !is_on(folder),
     }
+}
+
+/// Says that reports could not be turned `on`, or off, because of `e`.
+pub fn cannot_turn_text(on: bool, e: &io::Error) -> String {
+    let to = if on { "on" } else { "off" };
+    let why = reason(&e.to_string());
+    format!("Crash reports could not be turned {to}: {why}.")
 }

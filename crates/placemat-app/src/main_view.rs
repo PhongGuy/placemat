@@ -177,7 +177,7 @@ pub struct MainView {
     readonly: Option<SharedString>,
     /// The recovery copies this window offers, and what it says about the others.
     copies: recovery::Copies,
-    /// The crash report this window offers.
+    /// The crash report this window offers, and whether reports are off.
     crash: crash::Crash,
     focus: FocusHandle,
     tickets: Tickets,
@@ -1496,6 +1496,7 @@ impl MainView {
                                     })),
                             ),
                     )
+                    .children(self.reports_off_note(cx))
                     .into_any_element()
             }
         }

@@ -35,8 +35,8 @@ fn paths_of_a_builds_own_sources_are_kept_without_their_ids() {
         ("library/core/src/option.rs", None),
         ("/cargo/git/6ca776f5fec491ee/a332fb9/src/lib.rs", None),
         ("/cargo/registry/gpui-0.3.0/src/app.rs", None),
-        // Hex digits, but too few for an id.
-        ("/cargo/registry/abc/a.rs", None),
+        // Hex digits, but one too few for an id.
+        ("/cargo/registry/1949cf8/a.rs", None),
         (
             "/cargo/registry/1949cf8c6b5b557f/async-task-4.8.0/src/task.rs",
             Some("/cargo/registry/async-task-4.8.0/src/task.rs"),

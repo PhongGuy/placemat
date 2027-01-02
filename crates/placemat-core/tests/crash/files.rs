@@ -198,34 +198,38 @@ fn a_file_over_4_kib_is_refused() {
 
 #[test]
 fn a_look_keeps_the_newest_valid_report_and_what_is_not_ours() {
-    let (_dir, folder) = fresh();
     let minute = Duration::from_secs(60);
-    let old = json("0.6.0", "0.5.1");
-    put(&folder, &format!("{ONE}.json"), &old, minute);
-    put(
-        &folder,
-        &format!("{TWO}.json"),
-        &json("", ""),
-        Duration::ZERO,
-    );
-    put(&folder, "00000000000000c3.json", "{}", Duration::ZERO);
-    put(&folder, &format!("{ONE}.tmp"), "{", minute * 2);
-    put(&folder, &format!("{TWO}.tmp"), "{", Duration::ZERO);
-    let theirs = [
-        "A0000000000000a1.json",
-        "notes.json",
-        "x.tmp",
-        "00000000000000a1.txt",
-    ];
-    for name in theirs {
-        put(&folder, name, "{}", minute * 2);
+    // Both ways round, since a folder may list the newest first or last.
+    for (newest, older) in [(ONE, TWO), (TWO, ONE)] {
+        let (_dir, folder) = fresh();
+        for name in [ONE, TWO] {
+            let (version, age) = if name == newest {
+                ("0.6.0", Duration::ZERO)
+            } else {
+                ("0.5.1", minute)
+            };
+            let text = json("0.6.0", version);
+            put(&folder, &format!("{name}.json"), &text, age);
+        }
+        put(&folder, "00000000000000c3.json", "{}", Duration::ZERO);
+        put(&folder, &format!("{older}.tmp"), "{", minute * 2);
+        put(&folder, &format!("{newest}.tmp"), "{", Duration::ZERO);
+        let theirs = [
+            "A0000000000000a1.json",
+            "notes.json",
+            "x.tmp",
+            "00000000000000a1.txt",
+        ];
+        for name in theirs {
+            put(&folder, name, "{}", minute * 2);
+        }
+        let text = latest(&folder).unwrap().unwrap().report().text();
+        assert!(text.starts_with("Placemat 0.6.0 "), "{newest}: {text}");
+        let mut want = vec![format!("{newest}.json"), format!("{newest}.tmp")];
+        want.extend(theirs.map(str::to_owned));
+        want.sort();
+        assert_eq!(names(&folder), want);
     }
-    let text = latest(&folder).unwrap().unwrap().report().text();
-    assert!(text.starts_with("Placemat 0.6.0 "), "{text}");
-    let mut want = vec![format!("{TWO}.json"), format!("{TWO}.tmp")];
-    want.extend(theirs.map(str::to_owned));
-    want.sort();
-    assert_eq!(names(&folder), want);
 }
 
 #[cfg(unix)]
@@ -254,8 +258,9 @@ fn off_removes_the_reports_and_lasts_until_it_is_turned_on() {
         assert!(!is_on(&folder));
         assert_eq!(names(&folder), ["off"]);
     }
-    // Left by a crash that was being written meanwhile.
+    // Left by crashes that were being written meanwhile, one of them cut short.
     write(&folder, &report(3)).unwrap();
+    put(&folder, &format!("{ONE}.tmp"), "{", Duration::ZERO);
     assert!(latest(&folder).unwrap().is_none(), "offered while off");
     assert_eq!(names(&folder), ["off"]);
     for _ in 0..2 {
@@ -279,12 +284,24 @@ fn off_is_heeded_whatever_it_is_and_when_that_cannot_be_told() {
 }
 
 #[test]
-fn a_failed_write_leaves_no_temp_file_and_says_so() {
+fn a_write_without_a_folder_says_so() {
     let (_dir, folder) = fresh();
     fs::create_dir_all(folder.parent().unwrap()).unwrap();
     fs::write(&folder, "a file").unwrap();
     assert!(write(&folder, &report(1)).is_err());
     assert_eq!(names(folder.parent().unwrap()), ["crashes"]);
+}
+
+#[test]
+fn a_failed_write_leaves_no_temp_file_and_says_so() {
+    let (_dir, folder) = fresh();
+    // The same seed gives the write the same name, and a folder there refuses the rename.
+    fastrand::seed(1);
+    let taken = format!("{:016x}.json", fastrand::u64(..));
+    fs::create_dir_all(folder.join(&taken)).unwrap();
+    fastrand::seed(1);
+    assert!(write(&folder, &report(1)).is_err());
+    assert_eq!(names(&folder), [taken]);
 }
 
 // Worst of everything a file may hold: GitHub gets the whole text, and Windows opens no link much

@@ -3,11 +3,11 @@
 use std::fs::{self, OpenOptions};
 use std::io::{self, ErrorKind, Read as _, Write as _};
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
 
-use super::{Earlier, PROCESSORS, Place, Report, SHORTLY, SYSTEMS, Thread, known};
+use super::{Earlier, PROCESSORS, Place, Report, SETTLED, SHORTLY, SYSTEMS, Thread, known};
 use crate::fsx;
 use crate::state::{prepare, remove_file, usable};
 use crate::update::{aged, is_nonce};
@@ -131,8 +131,9 @@ fn create(path: &Path) -> io::Result<fs::File> {
 }
 
 /// Writes `report` into `folder` under a name of its own, and makes the folder if need be. The
-/// file is there whole or not at all. Does not look whether reports are on.
-pub fn write(folder: &Path, report: &Report) -> io::Result<()> {
+/// file is there whole or not at all. Does not look whether reports are on. What it returns can
+/// remove this report and no other.
+pub fn write(folder: &Path, report: &Report) -> io::Result<Kept> {
     let content = serde_json::to_vec(&Stored::from(report))?;
     prepare(folder, WHAT)?;
     let temp = folder.join(format!("{:016x}.tmp", fastrand::u64(..)));
@@ -140,18 +141,25 @@ pub fn write(folder: &Path, report: &Report) -> io::Result<()> {
     let written = file.write_all(&content);
     // Closed first, since Windows may refuse to rename or remove an open file.
     drop(file);
-    let done = written.and_then(|()| fs::rename(&temp, temp.with_extension("json")));
-    if done.is_err() {
+    let path = temp.with_extension("json");
+    if let Err(e) = written.and_then(|()| fs::rename(&temp, &path)) {
         let _ = fs::remove_file(&temp);
+        return Err(e);
     }
-    done
+    Ok(Kept {
+        path,
+        report: report.clone(),
+        changed: SystemTime::now(),
+    })
 }
 
-/// A report found in the folder, and its file.
+/// A report and its file in the folder.
 #[derive(Debug)]
 pub struct Kept {
     path: PathBuf,
     report: Report,
+    /// When the file was last changed.
+    changed: SystemTime,
 }
 
 impl Kept {
@@ -163,6 +171,14 @@ impl Kept {
     /// Removes the report's file. One that is already gone is no error.
     pub fn remove(&self) -> io::Result<()> {
         remove_file(&self.path)
+    }
+
+    /// How long until the file is [`SETTLED`] old, zero from then on. Before that, the app that
+    /// wrote it may live on and take it back.
+    pub fn settles_in(&self) -> Duration {
+        // A time in the future means that the clock was set back; then it is the whole wait.
+        let age = SystemTime::now().duration_since(self.changed);
+        SETTLED.saturating_sub(age.unwrap_or_default())
     }
 }
 
@@ -194,7 +210,7 @@ pub fn latest(folder: &Path) -> io::Result<Option<Kept>> {
         return Ok(None);
     }
     let on = is_on(folder);
-    let mut newest: Option<(SystemTime, Kept)> = None;
+    let mut newest: Option<Kept> = None;
     for entry in fs::read_dir(folder)? {
         let path = entry?.path();
         let name = path.file_name().and_then(|name| name.to_str());
@@ -217,16 +233,23 @@ pub fn latest(folder: &Path) -> io::Result<Option<Kept>> {
         }
         let found = if on { read(&path) } else { None };
         let loser = match found {
-            Some((time, report)) if newest.as_ref().is_none_or(|(best, _)| time > *best) => newest
-                .replace((time, Kept { path, report }))
-                .map(|(_, older)| older.path),
+            Some((changed, report))
+                if newest.as_ref().is_none_or(|best| changed > best.changed) =>
+            {
+                let kept = Kept {
+                    path,
+                    report,
+                    changed,
+                };
+                newest.replace(kept).map(|older| older.path)
+            }
             _ => Some(path),
         };
         if let Some(loser) = loser {
             let _ = fs::remove_file(loser);
         }
     }
-    Ok(newest.map(|(_, kept)| kept))
+    Ok(newest)
 }
 
 /// Whether crashes may be reported. Only when the switch is surely not there: an error while

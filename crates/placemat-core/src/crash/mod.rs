@@ -19,6 +19,13 @@ pub use file::{Kept, is_on, latest, turn, write};
 /// How far apart two panics may be for a report to tell both.
 pub const SHORTLY: Duration = Duration::from_secs(5);
 
+/// How long after a panic its report is taken back, if the app lives on.
+pub const TAKEN_BACK: Duration = Duration::from_secs(7);
+
+/// The age from which a report belongs to an app that is gone. Above [`TAKEN_BACK`], so none is
+/// offered and then taken back.
+pub const SETTLED: Duration = Duration::from_secs(8);
+
 /// The longest source path a report shows, in bytes.
 const MAX_PATH: usize = 200;
 

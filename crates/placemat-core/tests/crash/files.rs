@@ -4,7 +4,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use placemat_core::crash::{Place, Report, Thread, is_on, latest, turn, write};
+use placemat_core::crash::{
+    Place, Report, SETTLED, TAKEN_BACK, Thread, is_on, latest, turn, write,
+};
 
 const ONE: &str = "00000000000000a1";
 const TWO: &str = "00000000000000b2";
@@ -302,6 +304,45 @@ fn a_failed_write_leaves_no_temp_file_and_says_so() {
     fastrand::seed(1);
     assert!(write(&folder, &report(1)).is_err());
     assert_eq!(names(&folder), [taken]);
+}
+
+#[test]
+fn a_written_report_can_be_removed_by_who_wrote_it() {
+    let (_dir, folder) = fresh();
+    let first = write(&folder, &report(1)).unwrap();
+    let second = write(&folder, &report(2)).unwrap();
+    assert_eq!(*second.report(), report(2));
+    first.remove().unwrap();
+    assert_eq!(names(&folder).len(), 1, "both gone, or none");
+    assert_eq!(*latest(&folder).unwrap().unwrap().report(), report(2));
+    second.remove().unwrap();
+    assert!(names(&folder).is_empty(), "{:?}", names(&folder));
+}
+
+#[test]
+fn a_report_settles_when_its_file_is_8_seconds_old() {
+    assert!(
+        TAKEN_BACK < SETTLED,
+        "one could be offered and then taken back"
+    );
+    let second = Duration::from_secs(1);
+    let (_dir, folder) = fresh();
+    let name = format!("{ONE}.json");
+    let settles = || latest(&folder).unwrap().unwrap().settles_in();
+    put(&folder, &name, &json("", ""), second * 3);
+    let left = settles();
+    assert!(left > second * 3 && left <= second * 5, "{left:?}");
+    put(&folder, &name, &json("", ""), second * 9);
+    assert_eq!(settles(), Duration::ZERO);
+    // A clock that was set back since: wait the whole time and no longer.
+    let file = fs::File::options().write(true).open(folder.join(&name));
+    let future = SystemTime::now() + second * 60;
+    file.unwrap().set_modified(future).unwrap();
+    assert_eq!(settles(), SETTLED);
+
+    let kept = write(&folder, &report(1)).unwrap();
+    let left = kept.settles_in();
+    assert!(left > second * 3 && left <= SETTLED, "{left:?}");
 }
 
 // Worst of everything a file may hold: GitHub gets the whole text, and Windows opens no link much

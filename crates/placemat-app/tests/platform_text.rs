@@ -570,7 +570,9 @@ fn a_row_reads_from_the_right_when_hebrew_comes_before_english(t: &Text) {
 const MOVED: f32 = 0.01;
 
 /// Holds `text` in `frame` to the layout it has without one: fonts, glyphs, indices, length,
-/// places and width. Only for a text the system reads in the frame's direction by itself.
+/// places, width, ascent and descent. Only for a text the system reads in the frame's direction
+/// by itself, and with a space, whose font the marks share: without one they can change the
+/// ascent and descent.
 fn lies_as_bare(t: &Text, text: &str, frame: Frame) {
     let line = LabelLine::new(text);
     for face in [HAND_FACE, PLAIN_FACE] {
@@ -591,7 +593,8 @@ fn lies_as_bare(t: &Text, text: &str, frame: Frame) {
         let places = |l: &LineLayout| -> Vec<f32> {
             let glyphs = l.runs.iter().flat_map(|r| &r.glyphs);
             let xs = glyphs.map(|g| f32::from(g.position.x));
-            xs.chain([f32::from(l.width)]).collect()
+            let ends = [l.width, l.ascent, l.descent].map(f32::from);
+            xs.chain(ends).collect()
         };
         let (was, is) = (places(&bare.laid), places(&framed.laid));
         println!("{face}, {frame:?}, {text:?}: bare {was:.2?}, framed {is:.2?}");
@@ -599,7 +602,7 @@ fn lies_as_bare(t: &Text, text: &str, frame: Frame) {
         assert_eq!(framed.laid.len, text.len(), "{face} {text:?}");
         assert!(
             was.iter().zip(&is).all(|(a, b)| (a - b).abs() <= MOVED),
-            "{face} {text:?}: glyphs or the width moved"
+            "{face} {text:?}: glyphs, the width, the ascent or the descent moved"
         );
     }
 }

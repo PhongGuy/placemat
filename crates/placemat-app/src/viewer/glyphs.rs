@@ -24,11 +24,25 @@ const POP: char = '\u{202C}';
 /// The bytes each of the three marks takes.
 const MARK_LEN: usize = POP.len_utf8();
 
+/// The direction of the first strong letter of `line`, a tag's own letters left out: they stand
+/// for a code point that is not read.
+fn base(line: &LabelLine) -> Direction {
+    let mut at = 0;
+    for tag in &line.hidden {
+        let shown = line.text.get(at..tag.start).unwrap_or_default();
+        let found = get_base_direction(shown);
+        if found != Direction::Mixed {
+            return found;
+        }
+        at = tag.end;
+    }
+    get_base_direction(line.text.get(at..).unwrap_or_default())
+}
+
 /// The frame each of `lines` is shaped in, None for a line to shape as it is. A paragraph, one
 /// source line and the rows that continue it, reads in the direction of its first strong
 /// letter, or left to right without one.
 pub fn frames(lines: &[LabelLine]) -> Vec<Option<Frame>> {
-    let base = |line: &LabelLine| get_base_direction(line.text.as_str());
     let mut frames = Vec::with_capacity(lines.len());
     for paragraph in lines.chunk_by(|_, next| next.continues) {
         let strong = paragraph.iter().map(base).find(|d| *d != Direction::Mixed);
@@ -84,7 +98,8 @@ fn framed(text: &str, frame: Frame, runs: &[TextRun]) -> (String, Vec<TextRun>) 
 }
 
 /// The `layout` of a framed text of `len` bytes without the marks' glyphs, its indices and
-/// length those of the text alone. The marks have no width, so nothing moves.
+/// length those of the text alone. The marks have no width, so nothing moves sideways. The font
+/// they are found in counts in the ascent and descent, which can lift a lone word under a pixel.
 fn unframed(layout: &LineLayout, len: usize) -> LineLayout {
     let text = MARK_LEN..MARK_LEN + len;
     let bare = |run: &ShapedRun| ShapedRun {

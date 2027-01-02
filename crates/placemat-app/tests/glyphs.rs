@@ -283,6 +283,37 @@ fn a_row_with_a_tag_is_never_framed() {
 }
 
 #[test]
+fn a_tags_own_letters_do_not_decide_a_direction() {
+    for hidden in ['\u{202B}', '\u{2066}'] {
+        let hebrew = format!("{hidden}שלום עולם");
+        let rows = [
+            (hebrew.as_str(), false),
+            ("שלום to", true),
+            ("paypal", true),
+        ];
+        assert_eq!(framed(&rows), [None, RTL, RTL], "{hidden:?} before Hebrew");
+        let english = format!("{hidden}Send");
+        let rows = [
+            (english.as_str(), false),
+            ("שלום to", true),
+            ("paypal", true),
+        ];
+        assert_eq!(
+            framed(&rows),
+            [None, LTR, None],
+            "{hidden:?} before English"
+        );
+        let alone = hidden.to_string();
+        let rows = [(alone.as_str(), false), ("שלום", true), ("paypal", true)];
+        assert_eq!(framed(&rows), [None, RTL, RTL], "{hidden:?} alone");
+        // Between tags and after one, the text still counts.
+        let between = format!("{hidden}12 {hidden}שלום{hidden}a");
+        let rows = [(between.as_str(), false), ("paypal", true)];
+        assert_eq!(framed(&rows), [None, RTL], "{hidden:?} around Hebrew");
+    }
+}
+
+#[test]
 fn a_framed_row_comes_back_without_its_marks() {
     let run = |len| TextRun {
         len,

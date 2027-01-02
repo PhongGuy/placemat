@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use common::dirty::shapes;
 use common::kept::{
-    click, data_dir, launch_wide, leave_report, look_wide, name, put, report, shows,
+    click, data_dir, launch_wide, leave_report, look_wide, name, polled, put, report, shows,
 };
 use common::{Pilot, WINDOW_W, find_node, launch_args, node, rect};
 use serde_json::json;
@@ -171,4 +171,36 @@ async fn reports_are_turned_off_and_on_again_over_a_restart() {
         pilot.ok("close", json!({})).await;
         pilot.assert_bus_untouched();
     }
+}
+
+/// The names of the threads of the process `pid`.
+fn threads(pid: u64) -> Vec<String> {
+    let tasks = std::fs::read_dir(format!("/proc/{pid}/task")).unwrap();
+    tasks
+        .filter_map(|task| std::fs::read_to_string(task.unwrap().path().join("comm")).ok())
+        .map(|name| name.trim_end().to_owned())
+        .collect()
+}
+
+// The installed app's own start: `main` installs the hook, whose helper is a thread of this name,
+// and looks in the folder the environment names, which is the sandbox's.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a session window; runs in the local make pilot-check"]
+async fn the_app_itself_has_the_hook_and_offers_a_report_in_a_session() {
+    let pilot = Pilot::start().await;
+    let launched = pilot.ok("launch", launch_args("session")).await;
+    polled(&pilot, "open-board").await;
+    let names = threads(launched["host_pid"].as_u64().unwrap());
+    assert!(names.iter().any(|name| name == "crash-report"), "{names:?}");
+    let closed = pilot.ok("close", json!({"keep_data": true})).await;
+    let data = PathBuf::from(closed["data_dir"].as_str().unwrap());
+    let state = data.parent().unwrap().join("home/.local/state");
+    leave_report(&state.join("dev.placemat.app/crashes"));
+
+    let mut args = launch_args("session");
+    args["keep_data"] = json!(true);
+    pilot.ok("launch", args).await;
+    let tree = polled(&pilot, "crash-offer").await;
+    let text = "Placemat crashed earlier. A report is ready.";
+    assert_eq!(name(&tree, "crash-offer"), text);
 }

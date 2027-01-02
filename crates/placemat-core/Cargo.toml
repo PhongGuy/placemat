@@ -39,6 +39,11 @@ url.workspace = true
 libc.workspace = true
 rustix.workspace = true
 
+[build-dependencies]
+base64.workspace = true
+minisign-verify.workspace = true
+thiserror.workspace = true
+
 [dev-dependencies]
 kdl.workspace = true
 minisign.workspace = true

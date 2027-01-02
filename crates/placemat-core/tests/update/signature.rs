@@ -66,6 +66,17 @@ fn verify_skips_malformed_key_line() {
 }
 
 #[test]
+fn verify_skips_a_post_quantum_key_line() {
+    let (listed, other) = (TestKey::generate(), TestKey::post_quantum());
+    let sig = listed.sign(M);
+    let keys = [other.key_line(), listed.key_line()];
+    assert_eq!(
+        verify_manifest(M, sig.as_bytes(), &keys).map(|v| v.as_bytes().to_vec()),
+        Ok(M.to_vec())
+    );
+}
+
+#[test]
 fn verify_refuses_edited_manifest_in_one_sentence() {
     let k = TestKey::generate();
     let sig = k.sign(M);

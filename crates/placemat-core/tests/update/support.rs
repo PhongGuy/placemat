@@ -31,10 +31,16 @@ pub struct TestKey(minisign::KeyPair);
 
 impl TestKey {
     pub fn generate() -> TestKey {
-        TestKey(
-            minisign::KeyPair::generate_unencrypted_keypair(minisign::KeyAlgorithm::Ed25519)
-                .unwrap(),
-        )
+        TestKey::of(minisign::KeyAlgorithm::Ed25519)
+    }
+
+    /// A key of the post-quantum kind, which no build may trust.
+    pub fn post_quantum() -> TestKey {
+        TestKey::of(minisign::KeyAlgorithm::SlhDsa)
+    }
+
+    fn of(kind: minisign::KeyAlgorithm) -> TestKey {
+        TestKey(minisign::KeyPair::generate_unencrypted_keypair(kind).unwrap())
     }
 
     /// The public key as a `keys.txt` line: base64 of the minisign key box.

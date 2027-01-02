@@ -38,10 +38,10 @@ check_ref() {
 }
 
 # Refuse a keys file that a shipped build could not verify an update with: the placeholder,
-# no key at all, or a line that is not base64 of a minisign public key. Comments and blank
+# no key at all, or a line that is not base64 of a minisign Ed25519 public key. Comments and blank
 # lines are skipped, as the app's own parser skips them.
 check_keys() {
-  local file=$1 line n=0 keys=0
+  local file=$1 line box n=0 keys=0
   while IFS= read -r line || [[ -n $line ]]; do
     n=$((n + 1))
     line=$(printf '%s' "$line" | tr -d '[:space:]')
@@ -50,8 +50,10 @@ check_keys() {
       echo "release: $file still holds the placeholder key; generate one (RELEASING.md, Keys)" >&2
       return 1
     fi
-    if ! printf '%s' "$line" | base64 -d 2>/dev/null | head -n1 | grep -q '^untrusted comment: minisign public key: '; then
-      echo "release: $file line $n is not a minisign public key" >&2
+    # The second line opens with the kind, and RW[Q-T] is how base64 writes Ed25519's "Ed".
+    if ! box=$(printf '%s' "$line" | base64 -d 2>/dev/null | tr -d '\0') ||
+      [[ $box != 'untrusted comment: minisign public key: '*$'\n'RW[QRST]* ]]; then
+      echo "release: $file line $n is not a minisign public key of the Ed25519 kind" >&2
       return 1
     fi
     keys=$((keys + 1))

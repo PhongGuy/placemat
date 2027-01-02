@@ -83,7 +83,7 @@ test_paths_trimmed_refuses_a_program_that_names_the_build_machines_folders() {
   printf 'x\0/cargo/registry/25cdd57fae9f0462/gpui-0.3.0/src/app.rs\0y' >"$f"
   paths_trimmed "$f" gpui || fail "a trimmed program refused"
   # Windows keeps its own separator behind the prefix.
-  printf 'x\0/cargo/registry\\25cdd57fae9f0462\\gpui-0.3.0\\src\\app.rs\0y' >"$f"
+  printf 'x\0/cargo/registry/25cdd57fae9f0462\\gpui-0.3.0\\src\\app.rs\0y' >"$f"
   paths_trimmed "$f" gpui || fail "a trimmed Windows program refused"
   # One folder left is enough to refuse, wherever cargo's home is.
   printf '/cargo/registry/25cdd57fae9f0462/gpui-0.3.0/src/app.rs\0/opt/cargo/registry/src/index.crates.io-1/url-2.5.0/src/lib.rs' >"$f"

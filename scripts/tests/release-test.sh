@@ -300,8 +300,8 @@ package_on_windows() {
   mkdir -p "$d/out" "$d/target/release"
   : >"$d/out/THIRD-PARTY-NOTICES.html"
   : >"$d/log"
-  printf '%s' "${APP_PATHS:-/cargo/registry\\1a\\gpui-0.3.0\\src\\app.rs}" >"$d/target/release/placemat-app.exe"
-  printf '%s' '/cargo/registry\1a\clap_builder-4.5.0\src\lib.rs' >"$d/target/release/placemat.exe"
+  printf '%s' "${APP_PATHS:-/cargo/registry/1a\\gpui-0.3.0\\src\\app.rs}" >"$d/target/release/placemat-app.exe"
+  printf '%s' '/cargo/registry/1a\clap_builder-4.5.0\src\lib.rs' >"$d/target/release/placemat.exe"
   env -u CARGO -u PACKAGE_LINUX_CARGO PATH="$bin:$PATH" FAKE_LOG="$d/log" OUT_DIR="$d/out" \
     UPDATE_DIR="$d/update" FAKE_TARGET="$d/target" CARGO_TARGET_DIR="$d/elsewhere" "$@" bash "$RELEASE_SH" package >"$d/stdout" 2>&1
 }

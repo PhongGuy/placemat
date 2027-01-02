@@ -294,8 +294,9 @@ cli_ok() {
 }
 
 # Succeed when PROGRAM names the source of its library CRATE in the shortened form that
-# trim-paths gives, and no source by its folder on the build machine. A cargo that changes the
-# form fails here rather than in a crash report. Windows keeps its own separator after the prefix.
+# trim-paths gives, and no library by its folder in cargo's registry on the build machine. A cargo
+# that changes the form fails here rather than in a crash report. Windows keeps its own separator
+# after the prefix.
 paths_trimmed() {
   local program=$1 crate=$2 left
   left=$(LC_ALL=C grep -aoE '[A-Za-z0-9_.:/\-]*registry[/\]src[/\][A-Za-z0-9_./\-]*' "$program" | head -n1) || true

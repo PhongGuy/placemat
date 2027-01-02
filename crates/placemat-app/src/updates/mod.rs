@@ -18,6 +18,7 @@ use placemat_core::update::{
     self, Available, Claim, InstallKind, Installed, Os, Reason, ReleaseNotes, Staged, UpdateConfig,
     install_kind, staging_dir, sweep_pending, sweep_staged,
 };
+use placemat_core::writes::InFlight;
 
 use crate::console;
 
@@ -240,6 +241,8 @@ pub fn quit(cx: &mut App) {
     if !cx.has_global::<Updater>() {
         return;
     }
+    // A crash meanwhile must not cut the install in half.
+    let _write = InFlight::start();
     let by = quit_by(cx);
     // The global keeps the claim, so a window starting meanwhile cannot sweep the staged file.
     let updater = cx.global_mut::<Updater>();

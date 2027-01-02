@@ -1,54 +1,12 @@
 //! One entry of the recovery folder: a copy and the lock file whose lock says that a running
 //! process still owns it.
 
-use std::fs::{self, DirBuilder, File, OpenOptions, TryLockError};
+use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 
+use crate::state::remove_file;
 use crate::update::{aged, is_nonce};
-
-/// Makes the private folder `folder`, or checks that what is there is a real folder and closes it
-/// to other users.
-pub(super) fn prepare(folder: &Path) -> io::Result<()> {
-    if usable(folder)? {
-        return close(folder);
-    }
-    let mut builder = DirBuilder::new();
-    builder.recursive(true);
-    #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-    builder.create(folder)
-}
-
-/// Whether `folder` is there: `false` when nothing is, an error when it is not a real folder.
-pub(super) fn usable(folder: &Path) -> io::Result<bool> {
-    // Not followed: a link could send private copies to a folder someone else reads.
-    match fs::symlink_metadata(folder) {
-        Ok(meta) if meta.is_dir() => Ok(true),
-        Ok(_) => Err(io::Error::new(
-            ErrorKind::NotADirectory,
-            "the recovery folder's place is taken by a file or a link",
-        )),
-        Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
-        Err(e) => Err(e),
-    }
-}
-
-/// Gives `folder` mode 0700 unless it has it.
-#[cfg(unix)]
-fn close(folder: &Path) -> io::Result<()> {
-    use std::os::unix::fs::PermissionsExt as _;
-    if fs::symlink_metadata(folder)?.permissions().mode() & 0o777 == 0o700 {
-        return Ok(());
-    }
-    fs::set_permissions(folder, fs::Permissions::from_mode(0o700))
-}
-
-/// Elsewhere the folder inherits its permissions from the user's own data folder.
-#[cfg(not(unix))]
-fn close(_folder: &Path) -> io::Result<()> {
-    Ok(())
-}
 
 /// The nonce of the entry the file `name` belongs to, `None` when it is no entry's file.
 pub(super) fn nonce_of(name: &str) -> Option<&str> {
@@ -411,14 +369,6 @@ impl Entry {
             return Ok(());
         }
         remove_file(&self.lock_file())
-    }
-}
-
-/// Removes the file `path`; one that is not there is no error.
-fn remove_file(path: &Path) -> io::Result<()> {
-    match fs::remove_file(path) {
-        Err(e) if e.kind() != ErrorKind::NotFound => Err(e),
-        _ => Ok(()),
     }
 }
 

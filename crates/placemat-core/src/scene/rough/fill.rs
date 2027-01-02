@@ -1,10 +1,9 @@
 //! One box's fill lines apart from its outline: the key they are generated from, and the build.
 
-use std::panic::{AssertUnwindSafe, catch_unwind};
-
 use super::coord::{Coord, Precision, local_extent};
 use super::{Shape, Style, diamond, fill_set, finite, line_fill, options, outlined};
 use crate::board::{Dash, Element, FillStyle, Seed};
+use crate::crash::caught;
 use crate::scene::OpSet;
 
 /// Everything a line-filled box's fill lines are generated from, so equal keys build equal
@@ -66,8 +65,8 @@ impl FillKey {
     }
 }
 
-/// `generate` under `catch_unwind`; None for a panic or a set with a value that is not finite.
+/// `generate` under `crash::caught`; None for a panic or a set with a value that is not finite.
 pub(crate) fn guarded_set(generate: impl FnOnce() -> OpSet) -> Option<OpSet> {
-    let set = catch_unwind(AssertUnwindSafe(generate)).ok()?;
+    let set = caught(generate).ok()?;
     finite(&set).then_some(set)
 }

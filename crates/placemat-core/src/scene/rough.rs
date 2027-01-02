@@ -7,7 +7,6 @@ mod fill;
 mod hachure;
 
 use std::collections::BTreeMap;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use roughr::core::{
     Drawable, FillStyle as RoughFill, Op as RoughOp, OpSet as RoughOpSet, OpSetType, OpType,
@@ -27,6 +26,7 @@ use crate::board::{
     Arrow, ArrowEnd, Board, Boxed, Dash, Element, ElementId, Fill, FillStyle, Head, Kind,
     LABEL_FONT, Path, Seed, Text,
 };
+use crate::crash::caught;
 
 /// Where arrow ends find their targets: the board itself, or edits not yet committed to it.
 pub(crate) trait Lookup {
@@ -293,10 +293,10 @@ fn fill_margin(e: &Element) -> f64 {
     f64::from(MAX_RANDOMNESS_OFFSET) * f64::from(r) + w.max(h) * share
 }
 
-/// `generate` under `catch_unwind`, so a roughr bug costs one element its jitter rather than
+/// `generate` under `crash::caught`, so a roughr bug costs one element its jitter rather than
 /// the app; a panic gives the plain `w` x `h` box, and the result then passes [`checked`].
 pub(crate) fn guarded(generate: impl FnOnce() -> Geometry, w: f64, h: f64) -> Geometry {
-    match catch_unwind(AssertUnwindSafe(generate)) {
+    match caught(generate) {
         Ok(g) => checked(g, w, h),
         Err(_) => plain_box(w, h, None),
     }

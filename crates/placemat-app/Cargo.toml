@@ -191,6 +191,12 @@ name = "quit_copy"
 path = "tests/quit_copy.rs"
 harness = false
 
+# Children that start the headless app and crash; the app needs the main thread.
+[[test]]
+name = "crash_app"
+path = "tests/crash_app/main.rs"
+harness = false
+
 [[test]]
 name = "windows_resources"
 path = "tests/windows_resources.rs"

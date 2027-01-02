@@ -141,6 +141,11 @@ opt-level = 3
 [profile.test.package.ppv-lite86]
 opt-level = 3
 
+# With debug checks on, GPUI's Windows window procedure catches a panic and aborts by itself; off,
+# the panic ends the app as it does in a release build.
+[profile.test.package.gpui_platform_windows]
+debug-assertions = false
+
 [profile.release]
 strip = true
 lto = "thin"

@@ -12,6 +12,7 @@ use super::line::line;
 use super::{Found, Origin};
 use crate::board::{Board, OpenError, SaveError, save_bytes_exact, write};
 use crate::state::prepare;
+use crate::writes::InFlight;
 
 /// How copying goes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -161,6 +162,7 @@ impl Keeper {
             board,
             origin,
             turn,
+            _write: InFlight::start(),
         };
         if let Err(reason) = self.send(jobs, Job::Copy(Box::new(work))) {
             self.shared.ended(turn, Err(reason));
@@ -235,6 +237,8 @@ struct Work {
     origin: Origin,
     /// The turn it was asked for in.
     turn: u64,
+    /// Counts the copy as a write until the job ends in any way, its time in the queue included.
+    _write: InFlight,
 }
 
 /// What the keeper and its thread both see. Never locked during file work.
@@ -458,7 +462,7 @@ impl Worker {
 
 #[cfg(test)]
 mod tests {
-    use std::cell::Cell;
+    use std::cell::{Cell, RefCell};
     use std::fs::{self, File, TryLockError};
     use std::path::Path;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -469,6 +473,7 @@ mod tests {
     use crate::board::{Board, DiskStamp};
     use crate::recovery::found::ORIGINALS;
     use crate::recovery::{Found, Origin, scan};
+    use crate::writes::{InFlight, started};
 
     const LONG: Duration = Duration::from_secs(20);
 
@@ -491,6 +496,7 @@ mod tests {
                 ..Origin::default()
             },
             turn: 0,
+            _write: InFlight::start(),
         }
     }
 
@@ -714,6 +720,88 @@ mod tests {
         assert_eq!(shared.state().copies, 0, "not every copy ended");
         assert!(shared.state().failure.is_some(), "the first did not fail");
         assert!(copy.is_file(), "the only trace of the work is gone");
+    }
+
+    #[test]
+    fn a_copy_is_counted_as_a_write_from_when_it_is_asked_for() {
+        let keeper = Keeper::new(None);
+        let (sender, jobs) = mpsc::channel();
+        *keeper.jobs() = Some(sender);
+        let ask = |name| {
+            let Work { board, origin, .. } = work(name);
+            (board, origin)
+        };
+        let (board, origin) = ask("first");
+        assert!(keeper.copy(board, origin), "refused");
+        assert_eq!(started::alive(), 1, "copy");
+        let (board, origin) = ask("second");
+        keeper.replace(board, origin);
+        assert_eq!(started::alive(), 2, "replace");
+        keeper.finish(Some(ask("third")), Duration::ZERO);
+        assert_eq!(started::alive(), 3, "finish");
+        // Nothing but a copy is waited for.
+        keeper.clear();
+        keeper.retry();
+        assert_eq!(started::alive(), 3, "other work");
+        drop(jobs);
+        assert_eq!(started::alive(), 0, "jobs nobody does");
+    }
+
+    #[test]
+    fn a_copy_that_no_thread_takes_is_not_counted() {
+        let keeper = Keeper::new(None);
+        let (sender, jobs) = mpsc::channel();
+        drop(jobs);
+        *keeper.jobs() = Some(sender);
+        let Work { board, origin, .. } = work("lost");
+        assert!(keeper.copy(board, origin), "refused");
+        assert!(matches!(keeper.status(), Status::Failed(_)));
+        assert_eq!(started::alive(), 0);
+    }
+
+    // The save beside the rename counts by itself, so there the copy's own count makes two.
+    #[test]
+    fn a_copy_is_counted_until_its_file_is_in_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let counts = RefCell::new(Vec::new());
+        let wanted = || {
+            counts.borrow_mut().push(started::alive());
+            true
+        };
+        worker(dir.path()).copy(work("first"), wanted).unwrap();
+        assert_eq!(counts.take(), [1, 2]);
+        assert_eq!(started::alive(), 0);
+    }
+
+    #[test]
+    fn a_copy_that_fails_panics_or_is_withdrawn_is_counted_no_longer() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("file");
+        fs::write(&file, "").unwrap();
+        for (folder, turn, fault) in [
+            (dir.path().join("made"), 0, false),
+            (file, 0, false),
+            (dir.path().join("panics"), 0, true),
+            (dir.path().join("withdrawn"), 1, false),
+        ] {
+            let worker = worker(&folder);
+            {
+                let mut state = worker.shared.state();
+                (state.copies, state.turn, state.fault) = (1, turn, fault);
+            }
+            let shared = Arc::clone(&worker.shared);
+            let (sender, jobs) = mpsc::channel();
+            sender.send(Job::Copy(Box::new(work("x")))).unwrap();
+            drop(sender);
+            assert_eq!(started::alive(), 1, "{folder:?}");
+            worker.run(&jobs);
+            assert_eq!(started::alive(), 0, "{folder:?}");
+            let state = shared.state();
+            assert_eq!(state.copies, 0, "{folder:?}");
+            assert!(!state.fault, "{folder:?}: no panic");
+            let fails = folder.ends_with("file") || fault;
+            assert_eq!(state.failure.is_some(), fails, "{folder:?}");
+        }
     }
 
     // Without its lock the only copy would be offered, and could be discarded, in another window.

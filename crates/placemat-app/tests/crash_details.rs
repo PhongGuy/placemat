@@ -120,6 +120,27 @@ fn cancel_and_escape_change_nothing(cx: &mut TestAppContext) {
     assert_eq!((cx.opened_url(), copied(cx)), (None, None));
 }
 
+// Don't show again takes the offer away while the dialog is opening.
+#[gpui_kit::test]
+fn an_open_dialog_still_gives_the_report_it_shows(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    leave_old(dir.path());
+    let mut window = window(cx, dir.path(), None, None);
+    window.update(|window, cx| {
+        window.click("crash-never", cx);
+        window.click("crash-report", cx);
+    });
+    pass(&window, std::time::Duration::from_secs(1));
+    assert!(shown(&mut window, "crash-offer").is_none());
+    let text = shown(&mut window, "crash-report-text").expect("no dialog");
+    assert_eq!(text.label(), Some(report().text().as_str()));
+    click(&mut window, "crash-report-copy");
+    assert_eq!(copied(cx), Some(report().text()));
+    click(&mut window, "crash-report-open");
+    assert_eq!(cx.opened_url(), Some(report().issue_url()));
+    assert_eq!(files(dir.path()), ["off"]);
+}
+
 /// Presses `key` on whatever has the focus.
 fn press(window: &mut VisualTestContext, key: &str) {
     window.update(|window, cx| window.press(key, cx));

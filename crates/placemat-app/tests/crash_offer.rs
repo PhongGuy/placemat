@@ -83,6 +83,21 @@ fn dismiss_removes_the_row_and_the_report(cx: &mut TestAppContext) {
     assert!(shown(&mut second, "crash-offer").is_none());
 }
 
+// Another Placemat may crash while the row waits, and nobody has seen its report.
+#[gpui_kit::test]
+fn dismiss_leaves_a_report_that_came_later(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    leave_old(dir.path());
+    let mut window = window(cx, dir.path(), None, None);
+    let offered = files(dir.path());
+    leave(dir.path());
+    let mut later = files(dir.path());
+    later.retain(|name| !offered.contains(name));
+    assert_eq!(later.len(), 1);
+    click(&mut window, "crash-dismiss");
+    assert_eq!(files(dir.path()), later);
+}
+
 #[gpui_kit::test]
 fn an_offer_left_unanswered_comes_again_in_the_next_window(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
@@ -94,6 +109,22 @@ fn an_offer_left_unanswered_comes_again_in_the_next_window(cx: &mut TestAppConte
     assert_eq!(files(dir.path()).len(), 1, "closing is no answer");
     let mut second = window(cx, dir.path(), None, None);
     assert!(shown(&mut second, "crash-offer").is_some());
+}
+
+// A look keeps only the newest report, so one that nobody waits for must not happen.
+#[gpui_kit::test]
+fn a_window_closed_while_it_waits_looks_no_more(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    leave(dir.path());
+    let mut window = window(cx, dir.path(), None, None);
+    window.update(|window, _| window.remove_window());
+    cx.run_until_parked();
+    leave(dir.path());
+    let both = files(dir.path());
+    assert_eq!(both.len(), 2);
+    cx.executor().advance_clock(SETTLED);
+    cx.run_until_parked();
+    assert_eq!(files(dir.path()), both);
 }
 
 // Unsaved work is read first, and what went wrong just now comes after both.

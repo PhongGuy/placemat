@@ -85,7 +85,7 @@ impl Crash {
 impl MainView {
     /// The offer of a crash report. The buttons go below the text where both do not fit.
     pub(super) fn crash_banner(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        let copied = self.crash.offer.clone()?;
+        let kept = self.crash.offer.clone()?;
         let text = self.crash.with_error(OFFER);
         let theme = cx.theme();
         let (bg, fg) = (theme.warning, theme.warning_foreground);
@@ -94,7 +94,7 @@ impl MainView {
                 .on_click(first_click(cx, Self::show_report)),
             banner_button("crash-copy", self.copy_label(), bg, fg, cx)
                 .on_click(first_click(cx, move |view, _, cx| {
-                    view.copy_report(&copied, cx)
+                    view.copy_report(&kept, cx)
                 })),
             banner_button("crash-dismiss", "Dismiss", bg, fg, cx)
                 .on_click(first_click(cx, |view, _, cx| view.dismiss_report(cx))),

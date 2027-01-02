@@ -15,7 +15,9 @@ pub fn rgba(c: Colour) -> Rgba {
     Rgba { r, g, b, a }
 }
 
-/// A local op point to canvas pixels: (origin + local - camera.origin) * zoom, computed in f64.
+/// Where a label's local point sits in canvas pixels: (origin + local - camera.origin) * zoom,
+/// computed in f64. Painted sets do not come through here: they are traced from their own
+/// origin in f32, then moved, so a far vertex rounds more than this does.
 pub fn to_px(local: (f64, f64), origin: (f64, f64), camera: Camera) -> (f32, f32) {
     let (x, y) = to_screen(local, origin, camera);
     (x as f32, y as f32)

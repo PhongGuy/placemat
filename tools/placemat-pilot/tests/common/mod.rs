@@ -3,6 +3,7 @@
 #![allow(dead_code)]
 
 pub mod dirty;
+pub mod kept;
 pub mod text;
 
 #[path = "../../../../crates/placemat-app/tests/refusals.rs"]

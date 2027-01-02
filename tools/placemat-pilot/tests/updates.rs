@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use common::dirty::{dirty, shapes, title_is};
-use common::{Pilot, find_node, launch_args, leaves, node, rect};
+use common::{Pilot, find_node, kept, launch_args, leaves, node, rect};
 use placemat_core::board::load;
 use placemat_core::update::target_id;
 use rmcp::model::CallToolRequestParams;
@@ -1267,4 +1267,37 @@ async fn a_gap_before_the_listed_notes_offers_the_release_page() {
         "{tree}"
     );
     assert!(find_node(&tree, "update-notes-failed").is_none(), "{tree}");
+}
+
+// All three rows that can wait at a start, in the smallest window the app allows.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_update_a_recovered_board_and_a_crash_report_fit_the_smallest_window() {
+    let (width, height) = (480.0, 320.0);
+    let (server, key_line) = feed(b"unused", vec![Reply::Status(404)]);
+    for appearance in ["light", "dark"] {
+        let pilot = Pilot::start().await;
+        let data = kept::data_dir(&pilot).await;
+        kept::leave_report(&data.join("crashes"));
+        kept::put(&data, 'a', "mine.board", 12, &shapes(&["a", "b"]));
+        let mut args = source_launch(&server, &key_line);
+        args["width"] = json!(width);
+        args["height"] = json!(height);
+        args["keep_data"] = json!(true);
+        args["appearance"] = json!(appearance);
+        pilot.ok("launch", args).await;
+        shows(&pilot, &server, "recovery-offer").await;
+        shows(&pilot, &server, "crash-offer").await;
+        let tree = shows(&pilot, &server, "update-notice").await;
+        let rows =
+            ["update-notice", "recovery-offer", "crash-offer"].map(|id| rect(node(&tree, id)));
+        for pair in rows.windows(2) {
+            assert!(pair[0].1 + pair[0].3 <= pair[1].1, "{rows:?}");
+        }
+        assert!(rows[2].1 + rows[2].3 <= height, "{rows:?}");
+        let buttons = ["crash-report", "crash-copy", "crash-dismiss", "crash-never"];
+        let shot = format!("crash-three-rows-{appearance}");
+        kept::look_wide(&pilot, width, "crash-offer", &buttons, &shot).await;
+        pilot.ok("close", json!({})).await;
+        pilot.assert_bus_untouched();
+    }
 }

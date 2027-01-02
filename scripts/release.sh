@@ -157,6 +157,7 @@ build_main() {
   prepare_out_dir "$ROOT" "$OUT" || return 1
   OUT=$(realpath -m -- "$OUT")
   cd "$ROOT"
+  export CARGO_PROFILE_RELEASE_TRIM_PATHS=object
   cargo build --release --locked -p placemat-app -p placemat-cli
   cargo fetch --locked
   cargo xtask notices --out "$OUT/THIRD-PARTY-NOTICES.html"
@@ -195,11 +196,13 @@ package_main() {
   cd "$ROOT"
   version=$(workspace_version)
   target=$(rustc -vV | sed -n 's/^host: //p')
+  bin=$(target_dir)/release
   if [[ $os == macos ]]; then
+    programs_trimmed "$bin"
     package_app "$out" app
     TAR=gtar macos_dmg "$out" "$version" "${target%%-*}" "$UPDATE"
   else
-    bin=$(target_dir)/release
+    programs_trimmed "$bin" .exe
     cargo xtask pe-subsystem "$bin/placemat-app.exe" gui
     cargo xtask pe-subsystem "$bin/placemat.exe" console
     package_app "$out" nsis

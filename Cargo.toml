@@ -142,3 +142,5 @@ opt-level = 3
 [profile.release]
 strip = true
 lto = "thin"
+# The build scripts also set trim-paths, through the environment: Dependabot's cargo is too old
+# to read a manifest that has it.

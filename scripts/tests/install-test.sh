@@ -125,6 +125,8 @@ check_upgrade() {
   local d=$1 version=$2
   [[ $(recs "$d") == "$(both_at "$version")" ]] || fail "$d records: $(recs "$d")"
   [[ $(cat "$d/p/bin/placemat") == "placemat-cli $version" ]] || fail "$d: placemat is not the command line"
+  [[ $(sort -u "$d/state/trim") == $'placemat-app object\nplacemat-cli object' ]] ||
+    fail "$d: built with the folders of this machine: $(cat "$d/state/trim")"
   [[ $(grep -c -- --force "$d/cargo.log") == 1 ]] || fail "$d: --force count: $(cat "$d/cargo.log")"
   grep -qxF "jobs=4 install --locked --force --root $d/p --path $CLI" "$d/cargo.log" ||
     fail "$d: the command line was not forced: $(cat "$d/cargo.log")"

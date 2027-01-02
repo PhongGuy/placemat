@@ -297,9 +297,11 @@ package_on_windows() {
   local d=$1 bin
   shift
   bin=$(windows_host "$d")
-  mkdir -p "$d/out"
+  mkdir -p "$d/out" "$d/target/release"
   : >"$d/out/THIRD-PARTY-NOTICES.html"
   : >"$d/log"
+  printf '%s' "${APP_PATHS:-/cargo/registry/1a\\gpui-0.3.0\\src\\app.rs}" >"$d/target/release/placemat-app.exe"
+  printf '%s' '/cargo/registry/1a\clap_builder-4.5.0\src\lib.rs' >"$d/target/release/placemat.exe"
   env -u CARGO -u PACKAGE_LINUX_CARGO PATH="$bin:$PATH" FAKE_LOG="$d/log" OUT_DIR="$d/out" \
     UPDATE_DIR="$d/update" FAKE_TARGET="$d/target" CARGO_TARGET_DIR="$d/elsewhere" "$@" bash "$RELEASE_SH" package >"$d/stdout" 2>&1
 }
@@ -323,6 +325,28 @@ test_windows_package_stops_before_nsis_on_a_wrong_subsystem() {
     if package_on_windows "$d" FAKE_PE_FAIL=$kind; then fail "a wrong $kind subsystem still packaged"; fi
     if grep -q '^packager ' "$d/log"; then fail "NSIS ran after a failed $kind check: $(cat "$d/log")"; fi
     [[ -z $(find "$d/out" -name '*.exe') ]] || fail "an installer was written after a failed $kind check"
+  done
+}
+
+test_windows_package_stops_before_nsis_on_a_path_of_the_build_machine() {
+  local d=$WORK/win-paths
+  if APP_PATHS='D:\a\.cargo\registry\src\index\gpui-0.3.0\src\app.rs' package_on_windows "$d"; then
+    fail "a program with the build machine's paths still packaged"
+  fi
+  grep -q 'names folders of the build machine' "$d/stdout" || fail "no reason given: $(cat "$d/stdout")"
+  if grep -q '^packager ' "$d/log"; then fail "NSIS ran after a failed path check: $(cat "$d/log")"; fi
+}
+
+test_release_builds_shorten_paths_without_a_manifest_setting() {
+  local root f body
+  root=$(dirname "$RELEASE_SH")/..
+  # Dependabot's cargo is older than the setting and cannot read a manifest that has it.
+  if grep -n 'trim-paths *=' "$root/Cargo.toml" "$root/tools/placemat-pilot/Cargo.toml"; then
+    fail "trim-paths is set in a manifest"
+  fi
+  for f in "$RELEASE_SH" "$root/scripts/package-linux.sh"; do
+    body=$(grep -B1 -E '^[[:space:]]*("\$cargo"|cargo) build --release ' "$f" || true)
+    [[ $body == "  export CARGO_PROFILE_RELEASE_TRIM_PATHS=object"$'\n'* ]] || fail "$f builds with full paths: $body"
   done
 }
 

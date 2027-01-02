@@ -293,6 +293,29 @@ cli_ok() {
   expect_version placemat "$version" "$root/usr/bin/placemat"
 }
 
+# Succeed when PROGRAM names the source of its library CRATE in the shortened form that
+# trim-paths gives, and no library by its folder in cargo's registry on the build machine. A cargo
+# that changes the form fails here rather than in a crash report. Windows keeps its own separator
+# after the prefix.
+paths_trimmed() {
+  local program=$1 crate=$2 left
+  left=$(LC_ALL=C grep -aoE '[A-Za-z0-9_.:/\-]*registry[/\]src[/\][A-Za-z0-9_./\-]*' "$program" | head -n1) || true
+  if [[ -n $left ]]; then
+    echo "package: $program names folders of the build machine, such as $left" >&2
+    return 1
+  fi
+  if ! LC_ALL=C grep -aqE "/cargo/registry[/\\][0-9a-f]+[/\\]$crate-[0-9]" "$program"; then
+    echo "package: $program does not name $crate's source as /cargo/registry/ID/$crate-VERSION" >&2
+    return 1
+  fi
+}
+
+# paths_trimmed for both programs in DIR, whose names end in EXT.
+programs_trimmed() {
+  local dir=$1 ext=${2:-}
+  paths_trimmed "$dir/placemat-app$ext" gpui && paths_trimmed "$dir/placemat$ext" clap_builder
+}
+
 # Read `readelf -SW` text on stdin and print the file offset and size, in decimal, of the
 # .digest_md5 section, where appimagetool writes the payload's digest into the runtime.
 digest_section_range() {
@@ -367,6 +390,7 @@ verify_packages() {
     desktop_exec_ok "$entry" placemat-app || die ".deb desktop entry does not start the app"
     expect_version placemat-app "$version" "$data/usr/bin/placemat-app" || exit 1
     cli_ok "$data" "$version" || exit 1
+    programs_trimmed "$data/usr/bin" || exit 1
     local sonames
     sonames=$(binary_sonames "$data/usr/bin/placemat-app") || die "cannot read the libraries placemat-app loads"
     missing=$(missing_depends "$sonames" "$(deb_depends "$work/deb")")
@@ -385,6 +409,7 @@ verify_packages() {
     desktop_exec_ok "$root/placemat-app.desktop" placemat-app ||
       die "AppImage root desktop entry does not start the app"
     cli_ok "$root" "$version" || exit 1
+    programs_trimmed "$root/usr/bin" || exit 1
     [[ -f $root/usr/lib/placemat-app/THIRD-PARTY-NOTICES.html ]] ||
       die "AppImage lacks usr/lib/placemat-app/THIRD-PARTY-NOTICES.html"
   )
@@ -431,6 +456,7 @@ main() {
   "$cargo" fetch --locked
   "$cargo" xtask notices --out "$out/THIRD-PARTY-NOTICES.html"
 
+  export CARGO_PROFILE_RELEASE_TRIM_PATHS=object
   "$cargo" build --release --locked -p placemat-app -p placemat-cli
   package_app "$out"
   rename_outputs "$out"

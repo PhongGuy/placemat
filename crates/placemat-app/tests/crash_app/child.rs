@@ -47,6 +47,13 @@ pub struct Ended {
     pub notes: Vec<String>,
 }
 
+impl Ended {
+    /// Whether the child noted exactly `line`.
+    pub fn noted(&self, line: &str) -> bool {
+        self.notes.iter().any(|note| note == line)
+    }
+}
+
 /// A child process, killed when dropped so that a failed test leaves none behind.
 struct Running(Child);
 
@@ -64,8 +71,11 @@ pub fn play(scene: &str) -> Ended {
     // A file and not a pipe, which a child could fill and then wait for its reader.
     let out = File::create(dir.path().join("out")).unwrap();
     let mut command = Command::new(std::env::current_exe().unwrap());
-    for home in ["HOME", "USERPROFILE", "LOCALAPPDATA", "XDG_STATE_HOME"] {
-        command.env(home, dir.path().join("home"));
+    // Made here, since a window may want the user's folders.
+    let home = dir.path().join("home");
+    fs::create_dir(&home).unwrap();
+    for name in ["HOME", "USERPROFILE", "LOCALAPPDATA", "XDG_STATE_HOME"] {
+        command.env(name, &home);
     }
     command
         .env(SCENE, scene)

@@ -3,7 +3,7 @@
 use std::path::Path;
 use std::time::Duration;
 
-use gpui_kit::{App, AppContext as _, AsyncApp};
+use gpui_kit::{App, AppContext as _, Application, AsyncApp};
 
 use crate::child::{Ended, note, play};
 
@@ -18,8 +18,18 @@ pub fn app(
     setup: impl FnOnce(&mut App) + 'static,
     act: impl AsyncFnOnce(&mut AsyncApp) + 'static,
 ) {
+    run(gpui_kit::platform::headless(), dir, setup, act);
+}
+
+/// [`app`] in `app`, which may show windows.
+pub fn run(
+    app: Application,
+    dir: &Path,
+    setup: impl FnOnce(&mut App) + 'static,
+    act: impl AsyncFnOnce(&mut AsyncApp) + 'static,
+) {
     let dir = dir.to_path_buf();
-    gpui_kit::platform::headless().run(move |cx| {
+    app.run(move |cx| {
         setup(cx);
         note(&dir, "started");
         cx.spawn(async move |cx| act(cx).await).detach();
@@ -27,7 +37,7 @@ pub fn app(
 }
 
 /// Notes each panic's text, as the hook will see it.
-fn note_panics(dir: &Path) {
+pub fn note_panics(dir: &Path) {
     let (dir, previous) = (dir.to_path_buf(), std::panic::take_hook());
     std::panic::set_hook(Box::new(move |info| {
         let text = info.payload_as_str().unwrap_or("no text");

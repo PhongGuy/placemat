@@ -5,6 +5,7 @@
 
 mod child;
 mod start;
+mod window;
 
 /// Each function with its path as its name.
 macro_rules! named {
@@ -14,13 +15,20 @@ macro_rules! named {
 }
 
 /// What a child can be asked to do.
-const SCENES: &[(&str, child::Scene)] =
-    named![start::quits, start::main_panics, start::job_panics,];
+const SCENES: &[(&str, child::Scene)] = named![
+    start::quits,
+    start::main_panics,
+    start::job_panics,
+    window::drawing,
+    window::event,
+];
 
 const TESTS: &[(&str, fn())] = named![
     start::the_headless_app_starts_and_quits_by_itself,
     start::a_main_thread_panic_ends_the_app,
     start::an_awaited_jobs_panic_ends_the_app,
+    window::a_panic_in_drawing_reaches_the_hook,
+    window::a_panic_in_an_event_reaches_the_hook,
 ];
 
 fn main() {

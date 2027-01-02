@@ -3,7 +3,7 @@
 use crate::support::{TestKey, edit_box, retag_legacy};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use placemat_core::update::{CheckError, trusted_keys, verify_manifest};
+use placemat_core::update::{CheckError, Verified, trusted_keys, verify_manifest};
 
 const M: &[u8] = b"{\"version\":\"1.0.0\"}";
 
@@ -108,9 +108,7 @@ fn verify_refuses_legacy_signature() {
     let legacy = retag_legacy(&k.sign(M));
     assert_eq!(
         verify_manifest(M, legacy.as_bytes(), &[k.key_line()]),
-        Err(CheckError::ManifestSignature(
-            "unexpected signature algorithm".to_owned()
-        ))
+        refused(OTHER_KIND)
     );
 }
 
@@ -120,8 +118,12 @@ const PUBLISHED: &[u8] = include_bytes!("../fixtures/update/v0.5.0/latest.json")
 const PUBLISHED_SIG: &str = include_str!("../fixtures/update/v0.5.0/latest.json.sig");
 const PUBLISHED_KEYS: &str = include_str!("../fixtures/update/v0.5.0/keys.txt");
 
-fn invalid(got: &Result<placemat_core::update::Verified<'_>, CheckError>) -> bool {
-    matches!(got, Err(CheckError::ManifestSignature(_)))
+const FAILED: &str = "the signature verification failed";
+const UNREADABLE: &str = "the signature file is not a minisign signature";
+const OTHER_KIND: &str = "unexpected signature algorithm";
+
+fn refused(reason: &str) -> Result<Verified<'_>, CheckError> {
+    Err(CheckError::ManifestSignature(reason.to_owned()))
 }
 
 #[test]
@@ -146,7 +148,7 @@ fn verify_refuses_any_changed_byte_of_a_published_signature() {
                 lines[line] = STANDARD.encode(bin);
             });
             let got = verify_manifest(PUBLISHED, sig.as_bytes(), &keys);
-            assert!(invalid(&got), "line {line}, byte {at}: {got:?}");
+            assert_eq!(got, refused(FAILED), "line {line}, byte {at}");
         }
     }
 }
@@ -159,7 +161,7 @@ fn verify_refuses_an_edited_trusted_comment() {
         lines[2] = lines[2].replace("file:latest.json", "file:newest.json");
     });
     let got = verify_manifest(PUBLISHED, sig.as_bytes(), &keys);
-    assert!(invalid(&got), "{got:?}");
+    assert_eq!(got, refused(FAILED));
 }
 
 #[test]
@@ -169,7 +171,7 @@ fn verify_refuses_a_truncated_signature() {
     for kept in 0..4 {
         let sig = edit_box(PUBLISHED_SIG, |lines| lines.truncate(kept));
         let got = verify_manifest(PUBLISHED, sig.as_bytes(), &keys);
-        assert!(invalid(&got), "{kept} lines: {got:?}");
+        assert_eq!(got, refused(UNREADABLE), "{kept} lines");
     }
     // Bytes gone from the end of either signature.
     for line in [1, 3] {
@@ -182,7 +184,7 @@ fn verify_refuses_a_truncated_signature() {
                 lines[line] = STANDARD.encode(bin);
             });
             let got = verify_manifest(PUBLISHED, sig.as_bytes(), &keys);
-            assert!(invalid(&got), "line {line} without {cut} bytes: {got:?}");
+            assert_eq!(got, refused(UNREADABLE), "line {line} without {cut} bytes");
         }
     }
 }
@@ -207,7 +209,7 @@ fn verify_refuses_another_key_under_the_release_key_id() {
         lines[1] = STANDARD.encode(bin);
     });
     let got = verify_manifest(PUBLISHED, sig.as_bytes(), &keys);
-    assert!(invalid(&got), "{got:?}");
+    assert_eq!(got, refused(FAILED));
 }
 
 // minisign 2 signs with SLH-DSA; a key of the other kind must never vouch for one, whatever
@@ -225,5 +227,5 @@ fn verify_refuses_a_post_quantum_signature_under_an_ed25519_key_id() {
         lines.truncate(3);
     });
     let got = verify_manifest(PUBLISHED, sig.as_bytes(), &keys);
-    assert!(invalid(&got), "{got:?}");
+    assert_eq!(got, refused(OTHER_KIND));
 }

@@ -381,6 +381,8 @@ pub struct LabelLine {
     /// Display byte ranges under a flagged word, ascending and disjoint; may cover tags and the
     /// cut mark.
     pub lookalike: Vec<std::ops::Range<usize>>,
+    /// Whether this is a later row of the source line that the line before it shows.
+    pub continues: bool,
 }
 
 /// An element's cached geometry: the hand-drawn sets, a plain outline for selection and

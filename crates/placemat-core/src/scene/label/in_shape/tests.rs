@@ -128,6 +128,41 @@ fn a_label_past_its_outline_breaks_into_what_each_row_shows() {
 }
 
 #[test]
+fn only_a_row_after_the_first_of_its_source_line_continues_it() {
+    let box_100 = |text: &str| {
+        let lines = in_shape(text, Rect, (100.0, 200.0), &TEN).lines;
+        lines
+            .into_iter()
+            .map(|l| (l.text, l.continues))
+            .collect::<Vec<_>>()
+    };
+    let row = |text: &str, continues| (text.to_owned(), continues);
+    // A label that fits keeps its source lines.
+    assert_eq!(box_100("ab\ncd"), [row("ab", false), row("cd", false)]);
+    // Each source line starts anew, an empty one between two others too.
+    assert_eq!(
+        box_100("Payment gateway\n\nOrder service"),
+        [
+            row("Payment", false),
+            row("gateway", true),
+            row("", false),
+            row("Order", false),
+            row("service", true),
+        ]
+    );
+    // A first row that dropped its leading blanks is still the first.
+    assert_eq!(
+        box_100("   Payment gateway"),
+        [row("Payment", false), row("gateway", true)]
+    );
+    // A line cut at its cap ends in a row that continues it.
+    let cut = box_100(&"abcdefg ".repeat(40));
+    assert!(cut.last().unwrap().0.ends_with('\u{2026}'), "{cut:?}");
+    let firsts = cut.iter().filter(|(_, continues)| !continues).count();
+    assert_eq!((firsts, cut[0].1), (1, false));
+}
+
+#[test]
 fn a_flat_box_never_breaks_its_label() {
     for size in [(0.0, 100.0), (100.0, 0.0), (0.0, 0.0)] {
         let got = laid("Payment gateway", Rect, size);

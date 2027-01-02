@@ -2,5 +2,6 @@
 * text=auto eol=lf
 assets/icon/generated/** binary
 *.ttf binary
+*.der binary
 # The trusted update keys must keep their exact bytes on every checkout.
 assets/update/* -text

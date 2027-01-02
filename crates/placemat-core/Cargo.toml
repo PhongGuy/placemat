@@ -19,6 +19,7 @@ minisign-verify.workspace = true
 png.workspace = true
 resvg.workspace = true
 roughr.workspace = true
+rustls.workspace = true
 semver.workspace = true
 serde.workspace = true
 serde_json.workspace = true

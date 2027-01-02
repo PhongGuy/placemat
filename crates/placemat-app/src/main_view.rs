@@ -1,6 +1,7 @@
 //! The main window's content: the title bar over the board editor, or over a centred empty
 //! state offering to make or open a board while none is open.
 
+mod crash;
 mod recovery;
 
 use std::path::{Path, PathBuf};
@@ -11,7 +12,7 @@ use std::time::Duration;
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::{ActiveTheme as _, TitleBar};
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Div, Entity, FocusHandle, Hsla,
+    AnyElement, App, AppContext as _, ClickEvent, Context, Div, Entity, FocusHandle, Hsla,
     InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, PromptButton,
     PromptLevel, Render, Role, SharedString, Stateful, StatefulInteractiveElement as _,
     Styled as _, Subscription, Task, TestSupportExt as _, Window, div,
@@ -176,6 +177,8 @@ pub struct MainView {
     readonly: Option<SharedString>,
     /// The recovery copies this window offers, and what it says about the others.
     copies: recovery::Copies,
+    /// The crash report this window offers, and whether reports are off.
+    crash: crash::Crash,
     focus: FocusHandle,
     tickets: Tickets,
     _appearance: Subscription,
@@ -240,6 +243,7 @@ impl MainView {
             warnings: None,
             readonly: None,
             copies: recovery::Copies::start(window, cx),
+            crash: crash::Crash::start(cx),
             focus,
             tickets: Tickets::default(),
             _appearance: appearance,
@@ -1492,6 +1496,7 @@ impl MainView {
                                     })),
                             ),
                     )
+                    .children(self.reports_off_note(cx))
                     .into_any_element()
             }
         }
@@ -1568,6 +1573,7 @@ impl Render for MainView {
             )
             .children(self.update_banner(cx))
             .children(self.copies_banners(cx))
+            .children(self.crash_banner(cx))
             .children(self.error_banner(cx))
             .children(self.save_error_banner(cx))
             .children(self.export_note_banner(cx))
@@ -1595,6 +1601,19 @@ impl Render for MainView {
 /// and in an export.
 fn measure() -> Arc<dyn TextMeasure> {
     Arc::new(BundledMeasure)
+}
+
+/// `act` on a click, but not on the second half of a double click: the first half may have put
+/// another row there, which nobody has read.
+fn first_click(
+    cx: &Context<MainView>,
+    act: impl Fn(&mut MainView, &mut Window, &mut Context<MainView>) + 'static,
+) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
+    cx.listener(move |view, click: &ClickEvent, window, cx| {
+        if click.click_count() <= 1 {
+            act(view, window, cx);
+        }
+    })
 }
 
 /// A full-width banner row named `id` whose accessible name is `text`, shown one line per row

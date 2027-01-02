@@ -3,31 +3,15 @@
 
 mod common;
 
-use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::path::Path;
+use std::time::Duration;
 
 use common::dirty::{shapes, title_is};
-use common::{Pilot, find_node, launch_args, leaves, node, rect};
+use common::kept::{click, data_dir, launch_wide, look_wide, name, polled, put, shows};
+use common::{Pilot, find_node, launch_args, leaves};
 use placemat_core::board::{load, read_file_stamped};
 use placemat_core::recovery::{Keeper, Origin, Status};
 use serde_json::{Value, json};
-
-/// Starts the app once, so that there is a data dir to leave copies in, and closes it again.
-/// Returns that dir, canonical, as the app's own paths are.
-async fn data_dir(pilot: &Pilot) -> PathBuf {
-    pilot.ok("launch", launch_args("headless")).await;
-    let closed = pilot.ok("close", json!({"keep_data": true})).await;
-    std::fs::canonicalize(closed["data_dir"].as_str().unwrap()).unwrap()
-}
-
-/// Launches in `appearance`, `width` wide, on the kept data dir, and gives what the pilot says.
-async fn launch_wide(pilot: &Pilot, appearance: &str, width: f64) -> Value {
-    let mut args = launch_args("headless");
-    args["width"] = json!(width);
-    args["keep_data"] = json!(true);
-    args["appearance"] = json!(appearance);
-    pilot.ok("launch", args).await
-}
 
 /// Launches in `appearance` on the kept data dir.
 async fn launch(pilot: &Pilot, appearance: &str) -> Value {
@@ -47,26 +31,6 @@ fn from_file(path: &Path) -> Origin {
     Origin::of_file(path.to_path_buf(), base.target().to_path_buf(), base)
 }
 
-/// Writes the copy `digit` with a last line naming `name`, as made `minutes` ago.
-fn put(data: &Path, digit: char, name: &str, minutes: u64, text: &str) -> PathBuf {
-    let folder = data.join("recovery");
-    std::fs::create_dir_all(&folder).unwrap();
-    let copy = folder.join(format!("{}.board", String::from(digit).repeat(16)));
-    // Half a minute more, so that the age cannot change while the test looks at it.
-    let age = Duration::from_secs(minutes * 60 + 30);
-    let made = SystemTime::now() - age;
-    let time = made
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .unwrap()
-        .as_secs();
-    let line = format!(
-        "// placemat-recovery {{\"version\":1,\"name\":\"{name}\",\"path\":null,\"target\":null,\
-         \"base\":null,\"time\":{time}}}\n"
-    );
-    std::fs::write(&copy, format!("{text}{line}")).unwrap();
-    copy
-}
-
 fn copies(data: &Path) -> usize {
     let files = std::fs::read_dir(data.join("recovery"))
         .into_iter()
@@ -82,43 +46,10 @@ fn inode(file: &Path) -> u64 {
     std::fs::metadata(file).unwrap().ino()
 }
 
-/// The tree once the row `id` is there.
-async fn shows(pilot: &Pilot, id: &str) -> Value {
-    pilot
-        .ok(
-            "tree",
-            json!({"wait_for": {"id": [id]}, "timeout_ms": 10_000}),
-        )
-        .await
-}
-
-async fn click(pilot: &Pilot, id: &str) {
-    pilot.ok("click", json!({"target": {"id": [id]}})).await;
-}
-
-fn name<'a>(tree: &'a Value, id: &str) -> &'a str {
-    node(tree, id)["name"].as_str().unwrap()
-}
-
 /// Saves a screenshot for a person to look at, and checks that the row `id` lies in the window
 /// with its buttons inside it.
 async fn look(pilot: &Pilot, id: &str, buttons: &[&str], shot: &str) {
     look_wide(pilot, common::WINDOW_W, id, buttons, shot).await;
-}
-
-/// [`look`] in a window `width` wide.
-async fn look_wide(pilot: &Pilot, width: f64, id: &str, buttons: &[&str], shot: &str) {
-    let tree = pilot.ok("tree", json!({})).await;
-    let row = rect(node(&tree, id));
-    assert!(row.0 >= 0.0 && row.0 + row.2 <= width, "{row:?}");
-    for button in buttons {
-        let b = rect(node(&tree, button));
-        assert!(b.0 >= row.0 && b.0 + b.2 <= row.0 + row.2, "{button} {b:?}");
-        assert!(b.1 >= row.1 && b.1 + b.3 <= row.1 + row.3, "{button} {b:?}");
-    }
-    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{shot}.png"));
-    pilot.ok("screenshot", json!({"save_to": path})).await;
-    assert!(std::fs::metadata(&path).unwrap().len() > 0);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -338,19 +269,6 @@ async fn two_copies_of_one_file_never_overwrite_each_other() {
     title_is(&pilot, "*Untitled - Placemat").await;
     shows(&pilot, "recovery-moved").await;
     assert_eq!(std::fs::read_to_string(&mine).unwrap(), saved);
-}
-
-/// The tree once the element `id` is there. Polled, since a session's tree cannot wait.
-async fn polled(pilot: &Pilot, id: &str) -> Value {
-    let mut tree = Value::Null;
-    for _ in 0..40 {
-        tree = pilot.ok("tree", json!({})).await;
-        if find_node(&tree, id).is_some() {
-            return tree;
-        }
-        pilot.ok("wait", json!({"ms": 250})).await;
-    }
-    panic!("{id} never showed: {tree}");
 }
 
 /// Draws a box in the middle of the window's lower half.

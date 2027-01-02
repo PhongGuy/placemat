@@ -106,6 +106,18 @@ Two upgrades do not use the updater:
 - `.deb`: install the previous release's `.deb`, then `dpkg -i` the dry run's. One launcher entry remains, it starts the app, and `placemat --version` prints the new version.
 - Source install: with `PREFIX=<scratch>` and `XDG_DATA_HOME=<data>` set to two empty folders on every command, run `make install` in a checkout of the previous tag, then in the candidate's checkout. `<scratch>/bin/placemat --version` prints the candidate's version. `make uninstall` there then leaves `<scratch>/bin` empty and no Placemat entry in `<data>/applications`. The bash tests run the install script against a stand-in for cargo, so this is the only check of what cargo itself does.
 
+### Crash rehearsal
+
+Tests crash a small program with the app's own hook, but only a person can click in a real window. Do this when the hook, GPUI or the release profile has changed since the previous release, with a build made like the release, on X11, Wayland, macOS and Windows:
+
+1. In a throwaway checkout, add a `panic!` at one of these places at a time, and never commit it: a button's click handler in `main_view.rs`, `MainView::render` behind a condition that a click sets, and a task that a click starts with `cx.spawn`.
+2. Package that checkout with `PLACEMAT_RELEASE_BUILD=1` set (`make package` on Linux), start it, draw something and wait three seconds, then click. The app ends within about three seconds.
+3. Start it again, wait ten seconds, and check that the recovered board and the crash report are both offered. The report's Where line names the place of the panic, or a place in a library with the panic under Shortly before, and never reads `(path left out)`.
+4. Choose Report on GitHub, read the text and choose Open GitHub. The form opens with the version, the operating system and the log filled in. Close the page without submitting it.
+5. Crash it once more, choose Don't show again, crash it again, and check that the next start offers no report and says that reports are off. Turn on brings them back.
+
+Delete the checkout, discard the recovered boards this left, and delete the `crashes` folder that the README names.
+
 ## Tagging
 
 1. Set `[workspace.package] version` in `Cargo.toml` and commit.

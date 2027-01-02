@@ -8,8 +8,8 @@
     deny(clippy::print_stdout, clippy::print_stderr, clippy::dbg_macro)
 )]
 
-use placemat_app::console;
 use placemat_app::launch::{self, Launch};
+use placemat_app::{console, crash};
 use placemat_core::update::Os;
 
 fn main() {
@@ -38,6 +38,8 @@ fn main() {
         console::err("placemat needs a graphical display (WAYLAND_DISPLAY or DISPLAY is not set)");
         std::process::exit(1);
     }
+    // Before GPUI, so that a panic in its own start is reported too.
+    crash::hook::install(crash::offer::folder());
     gpui_kit::application()
         .with_assets(placemat_app::ui::AppAssets)
         .run(|cx| {

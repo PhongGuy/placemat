@@ -23,7 +23,7 @@ pub use text::{
     discard_question, gone_text, look_failed_text, moved_text, offer_text, read_failed_text,
     stuck_text,
 };
-pub(crate) use text::{shown_name, unread_text};
+pub(crate) use text::{reason, shown_name, unread_text};
 pub use turns::{Act, Shown, Turns};
 
 /// How long a quit waits for the keeper's work.

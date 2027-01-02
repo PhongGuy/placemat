@@ -109,10 +109,11 @@ pub fn start(
     cx.spawn(async move |_| Ok(opening.await?.0))
 }
 
-/// The app-wide setup the binary runs after the theme: the recovery folder, the updater, the one
-/// quit hook and, on Linux, the app's own questions.
+/// The app-wide setup the binary runs after the theme: the recovery folder, the crash reports'
+/// folder, the updater, the one quit hook and, on Linux, the app's own questions.
 pub fn init(cx: &mut App) {
     crate::recovery::init(cx);
+    crate::crash::offer::init(cx);
     crate::updates::init(cx);
     on_quit(cx);
     // Only here: a prompt builder takes questions away from GPUI's tests and the pilot's `dialog`.

@@ -8,13 +8,13 @@ use std::time::{Duration, SystemTime};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::button::Button;
 use gpui_kit::{
-    AnyElement, App, ClickEvent, Context, Hsla, IntoElement as _, ParentElement as _, Role,
-    SharedString, Styled as _, Task, TestSupportExt as _, Window, div,
+    AnyElement, App, Context, Hsla, IntoElement as _, ParentElement as _, Role, SharedString,
+    Styled as _, Task, TestSupportExt as _, Window, div,
 };
 use placemat_core::board::{Board, OpenError, write_target};
 use placemat_core::recovery::{Origin, Status};
 
-use super::{MainView, OpenFailure, Pending, Then, banner, measure};
+use super::{MainView, OpenFailure, Pending, Then, banner, first_click, measure};
 use crate::recovery::{
     CopyKey, DISCARD_ANSWERS, Kind, Look, Offers, Recovery, Shown, StuckNotes, Turned, adopt,
     cannot_keep_text, copy_name, discard_question, give_up, gone_text, holds, is_gone, kind_of,
@@ -506,19 +506,6 @@ impl MainView {
         );
         Some(row("recovery-stuck", Role::Status, text, bg, fg, [dismiss]))
     }
-}
-
-/// `act` on a click, but not on the second half of a double click: the first half may have put
-/// another row there, which nobody has read.
-fn first_click(
-    cx: &Context<MainView>,
-    act: impl Fn(&mut MainView, &mut Window, &mut Context<MainView>) + 'static,
-) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
-    cx.listener(move |view, click: &ClickEvent, window, cx| {
-        if click.click_count() <= 1 {
-            act(view, window, cx);
-        }
-    })
 }
 
 /// A banner row with `buttons` at its end. They keep their width, so a long text wraps beside them.

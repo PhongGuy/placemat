@@ -56,8 +56,8 @@ impl PilotApp for Placemat {
 }
 
 /// Parses the launch's args, installs the question view if [`QUESTION_VAR`] asks for it, sets up
-/// recovery in the launch's data dir and starts the updater as [`INSTALL_VAR`] names; the board path
-/// to open, or Err naming what was refused.
+/// recovery and crash reports in the launch's data dir and starts the updater as [`INSTALL_VAR`]
+/// names; the board path to open, or Err naming what was refused.
 fn prepare(launch: &PilotLaunch, cx: &mut App) -> anyhow::Result<Option<PathBuf>> {
     let path = match launch::parse(launch.args.iter().map(Into::into))? {
         Launch::Open { path } => path,
@@ -67,8 +67,9 @@ fn prepare(launch: &PilotLaunch, cx: &mut App) -> anyhow::Result<Option<PathBuf>
         PilotQuestion::Host => {}
         PilotQuestion::Own => placemat_app::question::install(cx),
     }
-    // Each launch has its own recovery folder, so none ever sees the user's copies.
+    // Each launch has its own folders, so none ever sees the user's copies or crash reports.
     placemat_app::recovery::init_in(cx, Some(launch.data_dir.join("recovery")));
+    placemat_app::crash::offer::init_in(cx, Some(launch.data_dir.join("crashes")));
     // The updater starts before the window, so its sweep of leftovers runs before `Hello`.
     let windows: Arc<dyn Windows> = match parse_install(std::env::var_os(INSTALL_VAR).as_deref())? {
         PilotInstall::Source => {

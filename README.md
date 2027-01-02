@@ -12,7 +12,7 @@ Strokes are drawn to look hand-made but tidy: dashed and dotted lines come out a
 
 Labels are checked for things that are easy to miss in review. A banner says when labels hold hidden characters (shown on the canvas as `<U+...>` tags) or mix lookalike scripts in one word, such as `pаypal` with a Cyrillic `а`, and a wavy line marks that word on the canvas; Show and Next step through each one. Screen readers can read a shape's full label, even when its short name leaves part of it out.
 
-The window asks before discarding unsaved changes and reloads a board that git or another program changed on disk. While you work it keeps a [recovery copy](#recovery-copies) of them, and offers it at the next start after a crash. A board made by a newer Placemat opens read-only rather than losing what this version does not understand. The file format is frozen at version 1 and described in [FORMAT.md](crates/placemat-core/FORMAT.md).
+The window asks before discarding unsaved changes and reloads a board that git or another program changed on disk. While you work it keeps a [recovery copy](#recovery-copies) of them, and offers it at the next start after a crash, along with a short [crash report](#crash-reports) that you can read and send, or not. A board made by a newer Placemat opens read-only rather than losing what this version does not understand. The file format is frozen at version 1 and described in [FORMAT.md](crates/placemat-core/FORMAT.md).
 
 A Potluck server can take pushes of a Placemat repository and checks each board before it accepts it. Syncing from inside the app, diagrams with snapping connectors, ERD tables from DBML and markdown pages are not built yet. The plan lives in the [issue tracker](https://github.com/PhongGuy/placemat/issues).
 
@@ -122,6 +122,12 @@ Copies are ordinary `.board` files, not encrypted, in a folder only your user ca
 - Windows: `%LOCALAPPDATA%\dev.placemat.app\recovery`
 
 Uninstalling leaves them there. To remove them all, quit Placemat and delete that folder.
+
+## Crash reports
+
+After most crashes Placemat leaves a small report on your computer, and the next start offers it. The report names the version, the system and processor, and the place in the source code where it happened, on the main thread or in the background. If another error came shortly before, it names that place too, and the time between them. A crash that stops the app at once, such as one in a graphics driver, leaves no report. A report holds no board content, no error message and none of your file or folder names. Placemat never sends it. Report on GitHub shows you the whole text first, then opens the bug form in your browser with that text filled in, and nothing is posted until you submit the form. Copy details puts the text on the clipboard.
+
+Don't show again turns reports off: none is written or offered from then on. The start screen then says so, with a button that turns them on again. Reports are in the folder `crashes` beside the `recovery` folder above, and an empty file named `off` in there is what turns them off.
 
 ## Updates
 

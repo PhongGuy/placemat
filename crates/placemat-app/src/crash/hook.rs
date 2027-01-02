@@ -4,12 +4,12 @@
 use std::cell::Cell;
 use std::panic::PanicHookInfo;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
 use std::sync::{Mutex, OnceLock, TryLockError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use placemat_core::crash::{Kept, Place, Thread, is_caught, is_on, write};
+use placemat_core::crash::{Kept, Place, TAKEN_BACK, Thread, is_caught, is_on, write};
 use placemat_core::writes::in_flight;
 
 use super::notes::{Mine, Note, Notes, Pace};
@@ -51,6 +51,8 @@ thread_local! {
 enum Ask {
     /// Write the report of this panic, then answer.
     Write(Note, SyncSender<()>),
+    /// Remove the report written last, then answer.
+    TakeBack(SyncSender<()>),
 }
 
 /// Has every panic from now on reported into `folder`, or only wait for writes without one. Called
@@ -171,21 +173,54 @@ fn wait_for_writes() {
     }
 }
 
-/// Writes the report of each panic that comes, unless reports are off, in place of the one before.
-/// Prints nothing: stderr may be what is stuck.
+/// Takes back the report of a panic that the app outlived. For a quit that no crash made, so it
+/// does nothing while this thread panics, or without [`install`].
+pub fn quit() {
+    // Unwinding can run the quit hook of an app that crashes.
+    if let Some(helper) = HELPER.get().and_then(Option::as_ref)
+        && !thread::panicking()
+    {
+        ask(helper, Ask::TakeBack);
+    }
+}
+
+/// Writes the report of each panic that comes, unless reports are off, in place of the one before,
+/// and removes the last one when the app lives on. Prints nothing: stderr may be what is stuck.
 fn help(folder: &Path, asks: &Receiver<Ask>) {
     ROLE.set(Role::Helper);
     let mut notes = Notes::default();
     let mut ours: Option<Kept> = None;
-    while let Ok(Ask::Write(note, done)) = asks.recv() {
-        let report = notes.report(note);
-        if is_on(folder)
-            && let Ok(kept) = write(folder, &report)
-            // The new one is there before the old one goes, so an end between leaves a report.
-            && let Some(older) = ours.replace(kept)
-        {
-            let _ = older.remove();
+    let mut back = Instant::now();
+    loop {
+        let asked = if ours.is_some() {
+            asks.recv_timeout(back.saturating_duration_since(Instant::now()))
+        } else {
+            asks.recv().map_err(RecvTimeoutError::from)
+        };
+        let done = match asked {
+            Ok(Ask::Write(note, done)) => {
+                let report = notes.report(note);
+                if is_on(folder)
+                    && let Ok(kept) = write(folder, &report)
+                    // The new one is there before the old one goes, so an end between leaves one.
+                    && let Some(older) = ours.replace(kept)
+                {
+                    let _ = older.remove();
+                }
+                // Also after a failed write: the older report then stands for this panic too.
+                back = Instant::now() + TAKEN_BACK;
+                let _ = done.try_send(());
+                continue;
+            }
+            Ok(Ask::TakeBack(done)) => Some(done),
+            Err(RecvTimeoutError::Timeout) => None,
+            Err(RecvTimeoutError::Disconnected) => return,
+        };
+        if let Some(ours) = ours.take() {
+            let _ = ours.remove();
         }
-        let _ = done.try_send(());
+        if let Some(done) = done {
+            let _ = done.try_send(());
+        }
     }
 }

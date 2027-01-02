@@ -120,10 +120,13 @@ pub fn init(cx: &mut App) {
     crate::question::install(cx);
 }
 
-/// Registers the one quit hook, in whose body the recovery work ends and then the staged update
-/// installs, and marks the last window's close as the app's own quit.
+/// Registers the one quit hook, and marks the last window's close as the app's own quit. In the
+/// hook's body a crash report that the app outlived is taken back first, then the recovery work
+/// ends, then the staged update installs: that may start the next process, which would find the
+/// report.
 pub fn on_quit(cx: &mut App) {
     cx.on_app_quit(|cx| {
+        crate::crash::hook::quit();
         // GPUI waits 200 ms at most for a quit future, so the work runs in this body.
         // The unsaved board is copied, and copies let go of are removed, before the install: that
         // can be cut short, and may start the next process.

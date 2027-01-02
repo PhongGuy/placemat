@@ -120,15 +120,18 @@ pub fn play_in(dir: tempfile::TempDir, scene: &str) -> Ended {
     let mut notes: Vec<String> = notes.lines().map(str::to_owned).collect();
     // Said for every child, passed or not: a person reads from it what this system does.
     let end = status.map_or("still running".to_owned(), |status| status.to_string());
-    println!(
+    let mut said = format!(
         "child {scene} on {}: {end} after {} ms; it noted {notes:?}",
         std::env::consts::OS,
         started.elapsed().as_millis()
     );
     let out = fs::read_to_string(dir.path().join("out")).unwrap_or_default();
     for line in out.lines() {
-        println!("  | {line}");
+        said.push_str("\n  | ");
+        said.push_str(line);
     }
+    // In one piece, since other children may be told of at the same time.
+    println!("{said}");
     let ran = format!("ran {}", child.0.id());
     assert_eq!(notes.first(), Some(&ran), "the child never ran the scene");
     notes.remove(0);

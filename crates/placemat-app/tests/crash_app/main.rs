@@ -22,6 +22,11 @@ const SCENES: &[(&str, child::Scene)] = named![
     hook::main_crash,
     hook::job_crash,
     hook::cannot_unwind,
+    hook::survived,
+    hook::survived_and_quit,
+    hook::six_and_a_crash,
+    hook::drawing,
+    hook::event,
     start::quits,
     start::main_panics,
     start::job_panics,
@@ -38,9 +43,17 @@ const TESTS: &[(&str, fn())] = named![
     hook::a_main_thread_crash_is_reported_and_waits_for_the_writes,
     hook::an_awaited_jobs_crash_is_reported_and_named,
     hook::a_crash_names_the_panic_and_not_stds_own_line,
+    hook::a_quit_right_after_a_survived_panic_takes_its_report_back,
+    hook::the_sixth_panic_in_a_row_is_written_only_if_it_is_a_crash,
     update::an_install_at_the_quit_counts_as_a_write,
     window::a_panic_in_drawing_reaches_the_hook,
     window::a_panic_in_an_event_reaches_the_hook,
+];
+
+/// Tests that mostly wait. They run beside each other and beside the rest.
+const WAITING: &[(&str, fn())] = named![
+    hook::a_report_is_taken_back_when_the_app_lives_on,
+    hook::a_crash_in_a_window_leaves_a_report_and_a_survived_one_none,
 ];
 
 fn main() {
@@ -51,15 +64,23 @@ fn main() {
         .skip(1)
         .filter(|arg| !arg.starts_with('-'))
         .collect();
+    let wanted = |name: &str| filters.is_empty() || filters.iter().any(|f| name.contains(f));
+    let waiting: Vec<_> = WAITING
+        .iter()
+        .filter(|(name, _)| wanted(name))
+        .map(|&(name, test)| (name, std::thread::spawn(test)))
+        .collect();
     let (mut passed, mut failed) = (0, 0);
-    for (name, test) in TESTS {
-        if !filters.is_empty() && !filters.iter().any(|f| name.contains(f.as_str())) {
-            continue;
-        }
-        // One failure must not hide what the other tests say about this system.
-        let ok = std::panic::catch_unwind(test).is_ok();
+    let mut say = |name: &str, ok: bool| {
         println!("test {name} ... {}", if ok { "ok" } else { "FAILED" });
         if ok { passed += 1 } else { failed += 1 }
+    };
+    for (name, test) in TESTS.iter().filter(|(name, _)| wanted(name)) {
+        // One failure must not hide what the other tests say about this system.
+        say(name, std::panic::catch_unwind(test).is_ok());
+    }
+    for (name, test) in waiting {
+        say(name, test.join().is_ok());
     }
     let result = if failed == 0 { "ok" } else { "FAILED" };
     println!("\ntest result: {result}. {passed} passed; {failed} failed");

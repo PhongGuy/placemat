@@ -1,5 +1,6 @@
 //! What the real hook does at a panic in the running app.
 
+use std::panic::catch_unwind;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -9,7 +10,8 @@ use placemat_core::crash::{self, latest};
 use placemat_core::writes::InFlight;
 
 use crate::child::{Ended, crashing, note, play};
-use crate::start::app;
+use crate::start::{app, note_panics};
+use crate::window::{self, Fault};
 
 /// Where the children's reports go, in their folder.
 pub const CRASHES: &str = "state/crashes";
@@ -206,4 +208,132 @@ pub fn a_crash_names_the_panic_and_not_stds_own_line() {
     assert!(place.starts_with(HERE), "{report}");
     assert!(place.ends_with(" (background thread)"), "{report}");
     assert_eq!(line(&report, "Shortly before: "), None, "{report}");
+}
+
+/// Panics in a catch that is not marked, and notes the crash folder's files then.
+fn survive(dir: &Path) {
+    assert!(catch_unwind(|| panic!("caught")).is_err(), "no panic");
+    note(dir, &format!("after it: {}", files(dir).len()));
+}
+
+pub fn survived(dir: &Path) {
+    let at = dir.to_path_buf();
+    hooked(
+        dir,
+        |_| {},
+        async move |cx| {
+            survive(&at);
+            let timer = cx.background_executor().timer(Duration::from_secs(8));
+            timer.await;
+            note(&at, &format!("later: {}", files(&at).len()));
+            cx.update(|cx| cx.quit());
+        },
+    );
+}
+
+pub fn a_report_is_taken_back_when_the_app_lives_on() {
+    let ended = play("hook::survived");
+    assert!(ended.status.success(), "{}", ended.status);
+    assert!(ended.noted("after it: 1"), "{:?}", ended.notes);
+    assert!(ended.noted("later: 0"), "{:?}", ended.notes);
+}
+
+pub fn survived_and_quit(dir: &Path) {
+    let at = dir.to_path_buf();
+    hooked(dir, placemat_app::app::on_quit, async move |cx| {
+        survive(&at);
+        cx.update(|cx| cx.quit());
+    });
+}
+
+pub fn a_quit_right_after_a_survived_panic_takes_its_report_back() {
+    let ended = play("hook::survived_and_quit");
+    assert!(ended.status.success(), "{}", ended.status);
+    assert!(ended.noted("after it: 1"), "{:?}", ended.notes);
+    let left = files(ended.dir());
+    assert!(left.is_empty(), "{left:?}");
+}
+
+pub fn six_and_a_crash(dir: &Path) {
+    let at = dir.to_path_buf();
+    hooked(
+        dir,
+        |_| {},
+        async move |cx| {
+            let mut seen = Vec::new();
+            for which in 1..=6 {
+                if which == 6 {
+                    start_write(&at);
+                }
+                survive(&at);
+                seen.push(files(&at));
+            }
+            // Every report has a name of its own, so the same one means that none was written.
+            let new: Vec<bool> = seen.windows(2).map(|pair| pair[0] != pair[1]).collect();
+            note(&at, &format!("new: {new:?}"));
+            std::thread::spawn(panic_in_c);
+            let timer = cx.background_executor().timer(Duration::from_secs(30));
+            timer.await;
+        },
+    );
+}
+
+// The seventh panic is not written either, until std says that it ends the app.
+pub fn the_sixth_panic_in_a_row_is_written_only_if_it_is_a_crash() {
+    let ended = play("hook::six_and_a_crash");
+    let one_each = ended.notes.iter().filter(|note| *note == "after it: 1");
+    assert_eq!(one_each.count(), 6, "{:?}", ended.notes);
+    // The sixth waits for a write all the same, as it may be the end of the app.
+    let landed = ended.notes.iter().position(|note| note == "landed");
+    let sixth = ended.notes.iter().rposition(|note| note == "after it: 1");
+    assert!(landed.is_some() && landed < sixth, "{:?}", ended.notes);
+    assert!(
+        ended.noted("new: [true, true, true, true, false]"),
+        "{:?}",
+        ended.notes
+    );
+    ended.crashed();
+    let report = ended.report();
+    let place = line(&report, "Where: ").unwrap();
+    assert!(place.starts_with(HERE), "{report}");
+    assert!(place.ends_with(" (background thread)"), "{report}");
+    let before = line(&report, "Shortly before: ").unwrap();
+    assert!(before.contains(" (main thread, "), "{report}");
+}
+
+/// Runs the app with a window under the real hook, whose previous hook notes each panic.
+fn hooked_window(dir: &Path, fault: Fault) {
+    note_panics(dir);
+    install(Some(dir.join(CRASHES)));
+    window::panics(dir, fault);
+}
+
+pub fn drawing(dir: &Path) {
+    hooked_window(dir, Fault::Drawing);
+}
+
+pub fn event(dir: &Path) {
+    hooked_window(dir, Fault::Event);
+}
+
+// Right whichever way the system takes the panic: see the line of each child.
+pub fn a_crash_in_a_window_leaves_a_report_and_a_survived_one_none() {
+    for (scene, text) in [
+        ("hook::drawing", "in drawing"),
+        ("hook::event", "in an event"),
+    ] {
+        let Some(ended) = window::seen(scene, text) else {
+            continue;
+        };
+        if ended.noted("lived on") {
+            let left = files(ended.dir());
+            assert!(left.is_empty(), "{scene}: {left:?}");
+            continue;
+        }
+        ended.crashed();
+        let report = ended.report();
+        let place = line(&report, "Where: ").unwrap();
+        assert!(place.contains("/tests/crash_app/window.rs:"), "{report}");
+        assert!(place.ends_with(" (main thread)"), "{report}");
+    }
 }

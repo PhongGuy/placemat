@@ -18,13 +18,18 @@ use gpui_kit::{
     HeadlessAppContext, Hsla, IntoElement, LineLayout, ParentElement as _, PlatformTextSystem,
     Render, Styled as _, TextRun, TextSystem, Window, WindowTextSystem, div, font, px, size,
 };
-use placemat_app::theme::FONTS;
+use placemat_app::theme::{self, FONTS};
+use placemat_app::viewer;
+use placemat_app::viewer::editor::BoardEditor;
 use placemat_app::viewer::glyphs::{Frame, frames, scaled, shape_row};
 use placemat_app::viewer::measure::{Faces, HAND_FACE, PLAIN_FACE};
+use placemat_app::viewer::open::open_board;
 use placemat_app::viewer::text_edit::{kit_rows, wrap_box_px};
-use placemat_core::board::{Boxed, Element, ElementId, FontFamily, Kind, Point, Seed, Size, ZKey};
+use placemat_core::board::{
+    Board, Boxed, Element, ElementId, FontFamily, Kind, Point, Seed, Size, ZKey, write,
+};
 use placemat_core::font::{BundledMeasure, HAND_TTF};
-use placemat_core::scene::{LabelLine, TextMeasure, glyph_px, wrapped_label};
+use placemat_core::scene::{Camera, LabelLine, TextMeasure, glyph_px, wrapped_label};
 
 #[path = "../../placemat-core/tests/font/painted.rs"]
 mod painted;
@@ -513,24 +518,35 @@ fn glyph_count(layout: &LineLayout) -> usize {
     layout.runs.iter().map(|r| r.glyphs.len()).sum()
 }
 
-/// The rows of `text` in the first rectangle that wraps it so that a later row starts with
-/// `word` and has more after it, and which row that is.
+/// A rectangle `w` wide and 100 high at (200, 200), labelled `label`.
+fn labelled(w: i32, label: &str) -> Element {
+    let mut body = Boxed::new(Point::new(200, 200), Size::new(w, 100));
+    body.label = Some(label.to_owned());
+    Element::new(
+        ElementId::new("s1").unwrap(),
+        Seed::new(1).unwrap(),
+        ZKey::new("a1").unwrap(),
+        Kind::Rect(body),
+    )
+}
+
+/// The rows of `text` in a rectangle `w` wide, and which of the later ones starts with `word`
+/// and has more after it; None when none does.
+fn rows_before(text: &str, word: &str, w: i32) -> Option<(Vec<LabelLine>, usize)> {
+    let rows = wrapped_label(&labelled(w, text), text, &BundledMeasure)?.rows;
+    let starts = |r: &LabelLine| {
+        let after = r.text.strip_prefix(word);
+        r.continues && after.is_some_and(|rest| !rest.trim().is_empty())
+    };
+    let at = rows.iter().position(starts)?;
+    Some((rows, at))
+}
+
+/// `rows_before` in the narrowest rectangle that gives such a row.
 fn wrapped_before(text: &str, word: &str) -> (Vec<LabelLine>, usize) {
-    let found = (60..=400).step_by(10).find_map(|w| {
-        let shape = Element::new(
-            ElementId::new("s1").unwrap(),
-            Seed::new(1).unwrap(),
-            ZKey::new("a1").unwrap(),
-            Kind::Rect(Boxed::new(Point::new(0, 0), Size::new(w, 100))),
-        );
-        let rows = wrapped_label(&shape, text, &BundledMeasure)?.rows;
-        let starts = |r: &LabelLine| {
-            let after = r.text.strip_prefix(word);
-            r.continues && after.is_some_and(|rest| !rest.trim().is_empty())
-        };
-        let at = rows.iter().position(starts)?;
-        Some((rows, at))
-    });
+    let found = (60..=400)
+        .step_by(10)
+        .find_map(|w| rows_before(text, word, w));
     found.unwrap_or_else(|| panic!("no width breaks {text:?} before {word:?}"))
 }
 
@@ -595,6 +611,75 @@ fn a_row_in_a_frame_keeps_its_joined_arabic_letters(t: &Text) {
 fn a_row_in_a_frame_lies_as_it_does_bare(t: &Text) {
     lies_as_bare(t, "שלום עולם", Frame::RightToLeft);
     lies_as_bare(t, "to paypal הודעה now", Frame::LeftToRight);
+}
+
+/// How wide the boxes on the canvas are, for two rows or more.
+const BOX_W: i32 = 200;
+
+/// The left and the right end, in the window, of the wave the canvas draws under the lookalike
+/// word of `label`. The window's corner is the world's origin, at zoom 1.
+fn wave_on_the_canvas(t: &Text, label: &str) -> (f32, f32) {
+    let mut cx = HeadlessAppContext::new(Arc::clone(&t.platform));
+    cx.update(|cx| {
+        theme::init_kit(cx);
+        theme::install(cx);
+        viewer::init(cx);
+    });
+    let mut board = Board::new();
+    board.insert(labelled(BOX_W, label)).unwrap();
+    let dir = tempfile::TempDir::new().unwrap();
+    let path = dir.path().join("t.board");
+    std::fs::write(&path, write(&board).unwrap()).unwrap();
+    let opened = open_board(path, Arc::new(BundledMeasure)).unwrap();
+    let editor =
+        cx.update(|cx| cx.new(|cx| BoardEditor::new(opened, Arc::new(BundledMeasure), cx)));
+    let shown = editor.clone();
+    let window: AnyWindowHandle = cx
+        .open_window(size(px(1000.0), px(800.0)), |_, _| shown)
+        .unwrap()
+        .into();
+    cx.update_window(window, |_, window, cx| {
+        let camera = Camera::new((0.0, 0.0), 1.0);
+        editor.update(cx, |e, cx| e.set_camera(camera, cx));
+        window.draw(cx).clear(cx);
+        let waves = window.painted_underlines();
+        let [wave] = waves.as_slice() else {
+            panic!("{} waves for one word in {label:?}", waves.len());
+        };
+        let (left, scale) = (wave.bounds.origin.x, window.scale_factor());
+        let ends = (left, left + wave.bounds.size.width);
+        (ends.0.as_f32() / scale, ends.1.as_f32() / scale)
+    })
+    .unwrap()
+}
+
+/// The canvas marks a word where its row's own glyphs put it, so the wave shows both which way
+/// the row was shaped and that its indices fit the text. The marked word ends each row below at
+/// the right, and would be at the left if the row were shaped as it is.
+fn a_row_on_the_canvas_has_its_wave_under_the_framed_word(t: &Text) {
+    let mut wrong = Vec::new();
+    for (label, word) in [
+        ("מסד הנתונים הראשי p\u{430}ypal שולח הודעה", "p\u{430}ypal"),
+        ("Gateway sends הודעה to p\u{430}ypal", "הודעה"),
+    ] {
+        let (rows, at) = rows_before(label, word, BOX_W).unwrap();
+        let row = &rows[at];
+        let laid = shaped_in(t, HAND_FACE, row, frames(&rows)[at]).laid;
+        let marked = row.lookalike.first().unwrap();
+        let width = f32::from(laid.width);
+        let start = 200.0 + BOX_W as f32 / 2.0 - width / 2.0;
+        let want = (start + edges(&laid, marked).0, start + width);
+        let (left, right) = wave_on_the_canvas(t, label);
+        println!(
+            "{:?}: wave at {left:.1}..{right:.1}, want {:.1}..{:.1}",
+            row.text, want.0, want.1
+        );
+        let off = (left - want.0).abs().max((right - want.1).abs());
+        if off > 1.5 {
+            wrong.push(format!("{label:?}: the wave is {off:.1} px off its word"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 fn a_row_of_ascii_or_with_a_tag_is_shaped_as_it_is(t: &Text) {
@@ -666,7 +751,7 @@ fn export_metrics(t: &Text) {
 /// A check, and whether libtest would mark it `#[ignore]`.
 type Check = (&'static str, fn(&Text), bool);
 
-const CHECKS: [Check; 13] = [
+const CHECKS: [Check; 14] = [
     (
         "the_bundled_hand_font_registers_under_its_family_name",
         the_bundled_hand_font_registers_under_its_family_name,
@@ -715,6 +800,11 @@ const CHECKS: [Check; 13] = [
     (
         "a_row_in_a_frame_lies_as_it_does_bare",
         a_row_in_a_frame_lies_as_it_does_bare,
+        false,
+    ),
+    (
+        "a_row_on_the_canvas_has_its_wave_under_the_framed_word",
+        a_row_on_the_canvas_has_its_wave_under_the_framed_word,
         false,
     ),
     (

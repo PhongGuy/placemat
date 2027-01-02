@@ -337,6 +337,19 @@ test_windows_package_stops_before_nsis_on_a_path_of_the_build_machine() {
   if grep -q '^packager ' "$d/log"; then fail "NSIS ran after a failed path check: $(cat "$d/log")"; fi
 }
 
+test_release_builds_shorten_paths_without_a_manifest_setting() {
+  local root f body
+  root=$(dirname "$RELEASE_SH")/..
+  # Dependabot's cargo is older than the setting and cannot read a manifest that has it.
+  if grep -n 'trim-paths *=' "$root/Cargo.toml" "$root/tools/placemat-pilot/Cargo.toml"; then
+    fail "trim-paths is set in a manifest"
+  fi
+  for f in "$RELEASE_SH" "$root/scripts/package-linux.sh"; do
+    body=$(grep -B1 -E '^[[:space:]]*("\$cargo"|cargo) build --release ' "$f" || true)
+    [[ $body == "  export CARGO_PROFILE_RELEASE_TRIM_PATHS=object"$'\n'* ]] || fail "$f builds with full paths: $body"
+  done
+}
+
 test_the_desktop_build_names_both_packages() {
   local builds
   builds=$(grep -E '^[[:space:]]*cargo build ' "$RELEASE_SH" || true)

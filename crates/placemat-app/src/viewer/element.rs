@@ -6552,30 +6552,22 @@ mod tests {
             built(&home, v.origin),
             "a built path shows where it sits"
         );
-        // gpui's Path keeps its points private, so compare the screen points path_of traces:
-        // the ops and origin painted_ops hands it, placed by the camera.
-        let traced = |set: &OpSet, origin: (f64, f64)| -> Vec<(f32, f32)> {
-            let (drawn, at, _) = painted_ops(set, None, &stroke, origin, view.camera.zoom);
-            drawn
-                .ops()
-                .flat_map(|op| match op {
-                    Op::Move(x, y) | Op::Line(x, y) => vec![(x, y)],
-                    Op::Cubic([a, b, c, d, x, y]) => vec![(a, b), (c, d), (x, y)],
-                    _ => Vec::new(),
-                })
-                .map(|p| paint::to_px(p, at, view.camera))
-                .collect()
+        // A settled frame places a held outline instead, at the offset of the same origin.
+        let settled = |set: &OpSet, origin: (f64, f64)| {
+            let anchor = anchor_of(set, None, &stroke, origin, view.camera);
+            let outline = outline_of(set, None, &stroke, origin, view.camera, view.scale);
+            let path = outline.build(offset_of((0.0, 0.0), anchor));
+            format!("{:?}", path.unwrap())
         };
-        let from_element = traced(head, v.origin);
-        assert!(!from_element.is_empty(), "the head has points");
+        let held_head = settled(head, v.origin);
         assert_eq!(
-            from_element,
-            traced(&home, head.origin_in(v.origin)),
-            "path_of traces the head from its own origin"
+            held_head,
+            settled(&home, head.origin_in(v.origin)),
+            "a held outline sits at the head's own origin"
         );
         assert_ne!(
-            from_element,
-            traced(&home, v.origin),
+            held_head,
+            settled(&home, v.origin),
             "the offset moves the head"
         );
     }
@@ -6604,41 +6596,76 @@ mod tests {
         );
     }
 
+    /// Each length is far past what people draw and, at zoom 30, inside the range where f32 steps
+    /// are a quarter pixel. Rounding grows with the length, so a longer line may miss by more.
     #[test]
-    fn a_far_vertex_paints_within_half_a_pixel_at_full_zoom() {
-        let text = "placemat-board version=1\n\nline \"farLine1\" {\n    at 0 0\n    seed 7\n    \
-                    points 0 0 16777214.7 0 16777216 5\n    stroke \"#1e1e1e\" width=2 roughness=0 dash=solid\n    \
-                    z \"a1\"\n}\n";
-        let board = placemat_core::board::load(text.as_bytes()).unwrap().board;
-        let scene = Scene::build(&board, &MEASURE);
-        let v = scene.visible(scene.bounds().unwrap()).next().unwrap();
-        let stroke = board.get(v.id).unwrap().stroke;
-        // 16777214.7 lies 0.3 from the nearest f32: nine pixels at zoom 30.
-        let vertex = (16_777_214.7, 0.0);
-        let camera = Camera::new((vertex.0 - 10.0, vertex.1 - 10.0), Camera::MAX_ZOOM);
-        let want = camera.to_screen(vertex);
-        let nearest = v
-            .geometry
-            .rough
-            .iter()
-            .chain(&v.geometry.outline)
-            .flat_map(|set| {
-                let (drawn, at, _) = painted_ops(set, None, &stroke, v.origin, camera.zoom);
-                drawn
-                    .ops()
-                    .flat_map(|op| match op {
-                        Op::Move(x, y) | Op::Line(x, y) | Op::Cubic([.., x, y]) => vec![(x, y)],
-                        _ => Vec::new(),
-                    })
-                    .map(move |p| paint::to_px(p, at, camera))
-                    .collect::<Vec<_>>()
-            })
-            .map(|(x, y)| (f64::from(x) - want.0).hypot(f64::from(y) - want.1))
-            .fold(f64::INFINITY, f64::min);
-        assert!(
-            nearest <= 0.5,
-            "the far vertex paints {nearest} px from its exact place"
-        );
+    fn a_vertex_100_000_units_out_paints_within_half_a_pixel_at_full_zoom() {
+        // A board holds tenths, which zoom 30 makes whole pixels, so the rounding at this length
+        // is that of the line's place. Insets from the canvas edge near an eighth of a pixel
+        // off a quarter step are the worst for it.
+        for (far, inset) in [
+            (99_999.9, 10.0),
+            (100_000.0, 10.004),
+            (100_000.3, 9.9957),
+            (100_000.7, 10.021),
+        ] {
+            // The corner at (far, far) is the lowest and rightmost point, so the stroke's own
+            // bottom right corner lies half its width beyond it on both axes.
+            let text = format!(
+                "placemat-board version=1\n\nline \"farLine1\" {{\n    at 0 0\n    seed 7\n    \
+                 points 0 0 0 {far} {far} {far} {far} {}\n    \
+                 stroke \"#1e1e1e\" width=2 roughness=0 dash=solid\n    z \"a1\"\n}}\n",
+                far - 5.0
+            );
+            let board = placemat_core::board::load(text.as_bytes()).unwrap().board;
+            let scene = Scene::build(&board, &MEASURE);
+            let mut view = fitted(&scene);
+            view.camera = Camera::new((far - inset, far - inset), Camera::MAX_ZOOM);
+            let (mut prices, mut cuts) = (PriceCache::default(), CutStore::default());
+            let hidden = BTreeSet::new();
+            let planned = plan_cut(&scene, &board, view, None, &hidden, &mut prices, &mut cuts);
+            let [p] = planned.as_slice() else {
+                panic!("one line, not {}", planned.len());
+            };
+            let e = board.get(p.item.id).unwrap();
+            let (Paint::Stroke { width, .. }, _) =
+                set_paint(SetKind::Undashed, &e.stroke, view.camera.zoom)
+            else {
+                panic!("a line strokes");
+            };
+            let corner = (12.0, 34.0);
+            let vertex = view.camera.to_screen((far, far));
+            let beyond = f64::from(width) / 2.0;
+            let want = (
+                f64::from(corner.0) + vertex.0 + beyond,
+                f64::from(corner.1) + vertex.1 + beyond,
+            );
+            // The first frame strokes the line where it sits; the settled one strokes it at its
+            // own origin and moves the outline, which can round differently.
+            let mut outlines = OutlineCache::default();
+            let key = Key::new(scene.generation(), view.camera.zoom, view.scale);
+            for (frame, held) in [("first", false), ("settled", true)] {
+                outlines.begin(key);
+                let mut sets = 0;
+                for (i, set) in p.sets().enumerate() {
+                    let culls = prices.culls();
+                    let path =
+                        set_path(&mut outlines, &mut cuts, p, culls, i, set, e, view, corner);
+                    let got = curves_of(&path.unwrap())
+                        .iter()
+                        .flat_map(|c| [c.p0, c.p1])
+                        .fold((f64::MIN, f64::MIN), |m, q| (m.0.max(q.0), m.1.max(q.1)));
+                    let off = (got.0 - want.0).hypot(got.1 - want.1);
+                    assert!(
+                        off <= 0.5,
+                        "{frame} frame, set {i}: the vertex at {far} paints {off} px from its place"
+                    );
+                    sets += 1;
+                }
+                assert!(sets > 0, "the line paints its strokes, not a dot");
+                assert_eq!(outlines.len() > 0, held, "{frame} frame's route");
+            }
+        }
     }
 
     /// One freedraw of 81 points about a unit apart along a gentle curve, thin at zoom 0.1,

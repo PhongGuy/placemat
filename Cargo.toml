@@ -74,7 +74,7 @@ unicode-segmentation = "=1.13.3"
 ureq = { version = "=3.6.1", default-features = false, features = ["rustls-no-provider", "platform-verifier"] }
 url = "2.5.8"
 winapi-util = "=0.1.11"
-windows-sys = { version = "=0.61.2", features = ["Wdk_Foundation", "Wdk_Storage_FileSystem", "Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_IO"] }
+windows-sys = { version = "=0.101.0", features = ["Wdk_Foundation", "Wdk_Storage_FileSystem", "Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_IO"] }
 
 # The session app under gpui-pilot: dev, but optimised and without debug checks, so timings come
 # close to a release build's.

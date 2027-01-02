@@ -33,8 +33,10 @@ fn paths_of_a_builds_own_sources_are_kept_without_their_ids() {
             Some("crates/placemat-app/src/main.rs"),
         ),
         ("library/core/src/option.rs", None),
-        ("/cargo/git/checkouts/potluck/src/lib.rs", None),
+        ("/cargo/git/6ca776f5fec491ee/a332fb9/src/lib.rs", None),
         ("/cargo/registry/gpui-0.3.0/src/app.rs", None),
+        // Hex digits, but too few for an id.
+        ("/cargo/registry/abc/a.rs", None),
         (
             "/cargo/registry/1949cf8c6b5b557f/async-task-4.8.0/src/task.rs",
             Some("/cargo/registry/async-task-4.8.0/src/task.rs"),

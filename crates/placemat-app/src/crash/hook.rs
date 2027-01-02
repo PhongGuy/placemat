@@ -6,7 +6,7 @@ use std::panic::PanicHookInfo;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::sync::{Mutex, OnceLock, TryLockError};
-use std::thread::{self, ThreadId};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use placemat_core::crash::{Kept, Place, Thread, is_caught, is_on, write};
@@ -28,24 +28,24 @@ const ABORTS: [&str; 2] = [
     "panic in a destructor during cleanup",
 ];
 
-static INSTALLED: OnceLock<Installed> = OnceLock::new();
+/// The way to the helper, the one thread that touches the reports' files. Empty before [`install`];
+/// `None` without a folder, or when the thread did not start.
+static HELPER: OnceLock<Option<SyncSender<Ask>>> = OnceLock::new();
 /// Only ever tried, so that no panic waits for another thread's.
 static PACE: Mutex<Pace> = Mutex::new(Pace::new());
 
+/// What a thread is to the hook.
+#[derive(Clone, Copy)]
+enum Role {
+    Main,
+    Background,
+    Helper,
+}
+
 thread_local! {
+    // Not a thread id: asking for one panics at the very end of a thread.
+    static ROLE: Cell<Role> = const { Cell::new(Role::Background) };
     static MINE: Cell<Mine> = const { Cell::new(Mine::new()) };
-}
-
-struct Installed {
-    main: ThreadId,
-    /// `None` without a folder, or when its thread did not start.
-    helper: Option<Helper>,
-}
-
-/// The one thread that touches the reports' files.
-struct Helper {
-    thread: ThreadId,
-    asks: SyncSender<Ask>,
 }
 
 enum Ask {
@@ -56,21 +56,20 @@ enum Ask {
 /// Has every panic from now on reported into `folder`, or only wait for writes without one. Called
 /// once, on the main thread; later calls do nothing.
 pub fn install(folder: Option<PathBuf>) {
-    if INSTALLED.get().is_some() {
+    if HELPER.get().is_some() {
         return;
     }
     // The thread starts now, since a dying process should not have to start one.
     let helper = folder.and_then(|folder| {
         let (asks, asked) = sync_channel(QUEUE);
-        let thread = thread::Builder::new()
+        thread::Builder::new()
             .name("crash-report".to_owned())
             .spawn(move || help(&folder, &asked))
             .ok()?;
-        let thread = thread.thread().id();
-        Some(Helper { thread, asks })
+        Some(asks)
     });
-    let main = thread::current().id();
-    if INSTALLED.set(Installed { main, helper }).is_ok() {
+    if HELPER.set(helper).is_ok() {
+        ROLE.set(Role::Main);
         let previous = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
             // The report comes first: printing may block, and the process may end in it.
@@ -81,18 +80,14 @@ pub fn install(folder: Option<PathBuf>) {
 }
 
 fn on_panic(info: &PanicHookInfo<'_>) {
-    let Some(installed) = INSTALLED.get() else {
+    let Some(helper) = HELPER.get() else {
         return;
     };
-    let (id, now) = (thread::current().id(), Instant::now());
-    let helper = installed.helper.as_ref();
-    if helper.is_some_and(|helper| helper.thread == id) {
-        return;
-    }
-    let thread = if id == installed.main {
-        Thread::Main
-    } else {
-        Thread::Background
+    let now = Instant::now();
+    let thread = match ROLE.try_with(Cell::get).unwrap_or(Role::Background) {
+        Role::Main => Thread::Main,
+        Role::Background => Thread::Background,
+        Role::Helper => return,
     };
     // The text is compared and never kept: a panic's message can quote a board.
     let aborts = info
@@ -154,9 +149,9 @@ fn pace<T>(work: impl FnOnce(&mut Pace) -> T) -> Option<T> {
 }
 
 /// Asks the helper and waits for its answer, a short time only. One that is gone costs nothing.
-fn ask(helper: &Helper, what: impl FnOnce(SyncSender<()>) -> Ask) {
+fn ask(helper: &SyncSender<Ask>, what: impl FnOnce(SyncSender<()>) -> Ask) {
     let (done, answer) = sync_channel(1);
-    if helper.asks.try_send(what(done)).is_ok() {
+    if helper.try_send(what(done)).is_ok() {
         let _ = answer.recv_timeout(ANSWER);
     }
 }
@@ -179,6 +174,7 @@ fn wait_for_writes() {
 /// Writes the report of each panic that comes, unless reports are off, in place of the one before.
 /// Prints nothing: stderr may be what is stuck.
 fn help(folder: &Path, asks: &Receiver<Ask>) {
+    ROLE.set(Role::Helper);
     let mut notes = Notes::default();
     let mut ours: Option<Kept> = None;
     while let Ok(Ask::Write(note, done)) = asks.recv() {

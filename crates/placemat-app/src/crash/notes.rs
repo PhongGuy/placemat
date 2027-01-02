@@ -121,8 +121,8 @@ impl Pace {
         self.in_a_row <= IN_A_ROW
     }
 
-    /// Whether a panic may wait for its report and the writes under way: not within
-    /// [`TAKEN_BACK`] of a wait that ran out.
+    /// Whether a panic may wait for the writes under way: not within [`TAKEN_BACK`] of such a wait
+    /// that ran out.
     pub fn waits(&self, now: Instant) -> bool {
         !within(self.ran_out, now)
     }

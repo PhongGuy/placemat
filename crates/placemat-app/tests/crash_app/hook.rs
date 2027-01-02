@@ -40,6 +40,16 @@ pub fn start_write(dir: &Path) {
     });
 }
 
+/// Holds a write for 1.5 s, so that a helper slower than its answer may be still has the report in
+/// place before the end.
+fn hold_write() {
+    let write = InFlight::start();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(1_500));
+        drop(write);
+    });
+}
+
 /// The names in the crash folder of the child whose folder is `dir`.
 pub fn files(dir: &Path) -> Vec<String> {
     let Ok(files) = std::fs::read_dir(dir.join(CRASHES)) else {
@@ -71,8 +81,14 @@ impl Ended {
 
     /// The text of the one report it left.
     pub fn report(&self) -> String {
+        self.newest_report(1)
+    }
+
+    /// The text of the newest report it left. Fails if there are over `most`, or anything else.
+    fn newest_report(&self, most: usize) -> String {
         let left = files(self.dir());
-        assert!(left.len() == 1 && left[0].ends_with(".json"), "{left:?}");
+        let reports = left.iter().all(|name| name.ends_with(".json"));
+        assert!(reports && (1..=most).contains(&left.len()), "{left:?}");
         let kept = latest(&self.dir().join(CRASHES)).unwrap();
         kept.expect("a readable report").report().text()
     }
@@ -150,7 +166,8 @@ pub fn an_awaited_jobs_crash_is_reported_and_named() {
     let ended = play("hook::job_crash");
     ended.crashed();
     ended.landed();
-    let report = ended.report();
+    // The second panic on Linux may end the process before the first one's report is removed.
+    let report = ended.newest_report(if cfg!(target_os = "linux") { 2 } else { 1 });
     let (name, thread) = if cfg!(target_os = "linux") {
         let place = line(&report, "Where: ").unwrap();
         assert!(place.ends_with(" (main thread)"), "{report}");
@@ -172,6 +189,7 @@ pub fn cannot_unwind(dir: &Path) {
         dir,
         |_| {},
         async |cx| {
+            hold_write();
             std::thread::spawn(panic_in_c);
             // The app lives on meanwhile, and is ended by that thread.
             let timer = cx.background_executor().timer(Duration::from_secs(30));

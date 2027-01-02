@@ -19,3 +19,4 @@ pub mod scene;
 mod state;
 pub mod text;
 pub mod update;
+pub mod writes;

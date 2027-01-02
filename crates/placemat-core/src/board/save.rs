@@ -11,6 +11,7 @@ use std::sync::Arc;
 use self::folder::Folder;
 use super::disk::check_content;
 use super::{Board, DiskCheck, DiskStamp, WriteError, write};
+use crate::writes::InFlight;
 
 mod folder;
 
@@ -119,6 +120,7 @@ pub fn write_target(path: &Path) -> std::io::Result<PathBuf> {
 /// (`SaveError::Io`, kind `PermissionDenied`) and left untouched; on Unix a read-only file in a
 /// writable directory is replaced and keeps its mode.
 pub fn save(path: &Path, board: &Board) -> Result<Saved, SaveError> {
+    let _write = InFlight::start();
     // Refuse a read-only or oversized board before any file work.
     let text = write(board)?;
     save_bytes_with(path, text.as_bytes(), Folder::sync)
@@ -132,6 +134,7 @@ pub fn save(path: &Path, board: &Board) -> Result<Saved, SaveError> {
 /// resolved fails as it does for [`save`]. In every refusal nothing is replaced and no temp file
 /// is left, except as [`SaveError::Io`] says.
 pub fn save_expecting(path: &Path, board: &Board, expect: Expect<'_>) -> Result<Saved, SaveError> {
+    let _write = InFlight::start();
     // Refuse a read-only or oversized board before any file work.
     let text = write(board)?;
     leads_to(path, expect.target)?;
@@ -195,6 +198,7 @@ fn still_expected(path: &Path, expect: Expect<'_>) -> Result<(), SaveError> {
 /// place, following links, never truncating the original; a failed directory sync after the
 /// rename is reported in [`Saved::unconfirmed`]. It never returns [`SaveError::Write`].
 pub fn save_bytes(path: &Path, bytes: &[u8]) -> Result<Saved, SaveError> {
+    let _write = InFlight::start();
     save_bytes_with(path, bytes, Folder::sync)
 }
 
@@ -209,6 +213,7 @@ pub fn save_bytes_exact(
     bytes: &[u8],
     still_wanted: impl FnOnce() -> bool,
 ) -> Result<Saved, SaveError> {
+    let _write = InFlight::start();
     place(target, bytes, Folder::sync, still_wanted)
 }
 
@@ -316,17 +321,20 @@ mod tests {
     use std::cell::Cell;
     use std::fs;
     use std::io::ErrorKind;
+    use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::path::Path;
     #[cfg(unix)]
     use std::rc::Rc;
 
-    #[cfg(unix)]
-    use super::save_bytes_exact;
-    use super::{Expect, Folder, SaveError, save, save_bytes_with, save_expecting};
+    use super::{
+        Expect, Folder, SaveError, save, save_bytes, save_bytes_exact, save_bytes_with,
+        save_expecting,
+    };
     use crate::board::{
         Board, Boxed, DiskCheck, DiskStamp, Element, ElementId, Kind, Point, Seed, Size, ZKey,
         check, write,
     };
+    use crate::writes::started;
 
     fn one_box() -> Board {
         let mut b = Board::new();
@@ -530,6 +538,55 @@ mod tests {
     #[test]
     fn a_failed_rename_removes_the_temp_file() {
         fails_cleanly_at(Step::Rename);
+    }
+
+    /// Saves through each public function in turn, with `meanwhile` run while its temp file holds
+    /// the new text, and has `check` judge the result.
+    fn each_save(
+        meanwhile: fn(),
+        check: impl Fn(&str, std::thread::Result<Result<super::Saved, SaveError>>),
+    ) {
+        for name in ["save", "save_expecting", "save_bytes", "save_bytes_exact"] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = fs::canonicalize(dir.path()).unwrap().join("x.board");
+            MEANWHILE.set(Some(Box::new(meanwhile)));
+            let board = one_box();
+            let result = catch_unwind(AssertUnwindSafe(|| match name {
+                "save" => save(&path, &board),
+                "save_expecting" => save_expecting(&path, &board, Expect::new(&path, None)),
+                "save_bytes" => save_bytes(&path, b"new"),
+                _ => save_bytes_exact(&path, b"new", || true),
+            }));
+            assert!(MEANWHILE.take().is_none(), "{name} wrote nothing");
+            check(name, result);
+            assert_eq!(started::alive(), 0, "{name} is still counted");
+        }
+    }
+
+    #[test]
+    fn every_save_is_counted_as_a_write_until_it_is_done() {
+        each_save(
+            || assert_eq!(started::alive(), 1, "not counted during the write"),
+            |name, result| assert!(matches!(result, Ok(Ok(_))), "{name}: {result:?}"),
+        );
+    }
+
+    #[test]
+    fn a_save_that_fails_is_counted_no_longer() {
+        FAIL_AT.set(Some(Step::Rename));
+        each_save(
+            || {},
+            |name, result| assert!(matches!(result, Ok(Err(_))), "{name}: {result:?}"),
+        );
+        FAIL_AT.set(None);
+    }
+
+    #[test]
+    fn a_save_that_panics_is_counted_no_longer() {
+        each_save(
+            || panic!("a planted panic"),
+            |name, result| assert!(result.is_err(), "{name} did not panic"),
+        );
     }
 
     fn eio(_folder: &Folder) -> std::io::Result<()> {

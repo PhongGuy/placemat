@@ -4,6 +4,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 mod child;
+mod hook;
 mod start;
 mod update;
 mod window;
@@ -17,6 +18,10 @@ macro_rules! named {
 
 /// What a child can be asked to do.
 const SCENES: &[(&str, child::Scene)] = named![
+    hook::caught,
+    hook::main_crash,
+    hook::job_crash,
+    hook::cannot_unwind,
     start::quits,
     start::main_panics,
     start::job_panics,
@@ -29,6 +34,10 @@ const TESTS: &[(&str, fn())] = named![
     start::the_headless_app_starts_and_quits_by_itself,
     start::a_main_thread_panic_ends_the_app,
     start::an_awaited_jobs_panic_ends_the_app,
+    hook::a_panic_that_core_catches_costs_no_report_and_no_wait,
+    hook::a_main_thread_crash_is_reported_and_waits_for_the_writes,
+    hook::an_awaited_jobs_crash_is_reported_and_named,
+    hook::a_crash_names_the_panic_and_not_stds_own_line,
     update::an_install_at_the_quit_counts_as_a_write,
     window::a_panic_in_drawing_reaches_the_hook,
     window::a_panic_in_an_event_reaches_the_hook,

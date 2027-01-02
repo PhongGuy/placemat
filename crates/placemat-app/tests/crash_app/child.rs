@@ -4,7 +4,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 /// What a child does, in a folder of its own.
 pub type Scene = fn(&Path);
@@ -40,15 +40,28 @@ pub fn note(dir: &Path, line: &str) {
     notes.write_all(format!("{line}\n").as_bytes()).unwrap();
 }
 
+/// Notes the moment just before the child crashes, from which [`Ended::took`] counts.
+pub fn crashing(dir: &Path) {
+    fs::write(dir.join("crashing"), "").unwrap();
+}
+
 /// How a child ended.
 pub struct Ended {
     pub status: ExitStatus,
     /// What it noted after it said that it ran.
     pub notes: Vec<String>,
+    /// From [`crashing`] to its end.
+    pub took: Option<Duration>,
+    dir: tempfile::TempDir,
 }
 
 impl Ended {
-    /// Whether the child noted exactly `line`.
+    /// The child's folder.
+    pub fn dir(&self) -> &Path {
+        self.dir.path()
+    }
+
+    /// Whether the child noted `line`.
     pub fn noted(&self, line: &str) -> bool {
         self.notes.iter().any(|note| note == line)
     }
@@ -67,7 +80,11 @@ impl Drop for Running {
 /// Plays `scene` in a child with an empty folder and nothing of the user's in reach. Fails when the
 /// child outlives a minute or never ran the scene.
 pub fn play(scene: &str) -> Ended {
-    let dir = tempfile::tempdir().unwrap();
+    play_in(tempfile::tempdir().unwrap(), scene)
+}
+
+/// [`play`] in the folder `dir`.
+pub fn play_in(dir: tempfile::TempDir, scene: &str) -> Ended {
     // A file and not a pipe, which a child could fill and then wait for its reader.
     let out = File::create(dir.path().join("out")).unwrap();
     let mut command = Command::new(std::env::current_exe().unwrap());
@@ -95,6 +112,10 @@ pub fn play(scene: &str) -> Ended {
         }
         std::thread::sleep(Duration::from_millis(10));
     };
+    let took = fs::metadata(dir.path().join("crashing"))
+        .and_then(|meta| meta.modified())
+        .ok()
+        .and_then(|at| SystemTime::now().duration_since(at).ok());
     let notes = fs::read_to_string(dir.path().join("notes")).unwrap_or_default();
     let mut notes: Vec<String> = notes.lines().map(str::to_owned).collect();
     // Said for every child, passed or not: a person reads from it what this system does.
@@ -114,5 +135,7 @@ pub fn play(scene: &str) -> Ended {
     Ended {
         status: status.expect("the child never ended"),
         notes,
+        took,
+        dir,
     }
 }

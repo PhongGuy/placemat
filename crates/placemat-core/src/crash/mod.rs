@@ -10,8 +10,10 @@ use serde::{Deserialize, Serialize};
 use crate::state;
 use crate::update::Os;
 
+mod caught;
 mod file;
 
+pub use caught::{caught, is_caught};
 pub use file::{Kept, is_on, latest, turn, write};
 
 /// How far apart two panics may be for a report to tell both.

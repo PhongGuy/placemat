@@ -1,7 +1,6 @@
 //! The keeper of the current board's copy: callers hand it work and one thread does all file
 //! work, in order.
 
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -11,6 +10,7 @@ use super::entry::{Entry, Hold};
 use super::line::line;
 use super::{Found, Origin};
 use crate::board::{Board, OpenError, SaveError, save_bytes_exact, write};
+use crate::crash::caught;
 use crate::state::prepare;
 use crate::writes::InFlight;
 
@@ -288,11 +288,10 @@ struct Held {
     only: Option<Vec<PathBuf>>,
 }
 
-/// `job` under `catch_unwind`, a panic being a failure. One that ended the thread would drop its
+/// `job` under `crash::caught`, a panic being a failure. One that ended the thread would drop its
 /// locks, and another window could then be offered the only copy.
 fn guarded<T>(job: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
-    catch_unwind(AssertUnwindSafe(job))
-        .unwrap_or_else(|_| Err("Placemat hit an internal error".to_owned()))
+    caught(job).unwrap_or_else(|_| Err("Placemat hit an internal error".to_owned()))
 }
 
 /// The thread's own state.
@@ -469,8 +468,9 @@ mod tests {
     use std::sync::{Arc, mpsc};
     use std::time::{Duration, Instant};
 
-    use super::{Job, Keeper, Shared, Status, Work, Worker};
+    use super::{Job, Keeper, Shared, Status, Work, Worker, guarded};
     use crate::board::{Board, DiskStamp};
+    use crate::crash::is_caught;
     use crate::recovery::found::ORIGINALS;
     use crate::recovery::{Found, Origin, scan};
     use crate::writes::{InFlight, started};
@@ -802,6 +802,12 @@ mod tests {
             let fails = folder.ends_with("file") || fault;
             assert_eq!(state.failure.is_some(), fails, "{folder:?}");
         }
+    }
+
+    #[test]
+    fn a_job_is_marked_as_caught() {
+        assert_eq!(guarded(|| Ok(is_caught())), Ok(true));
+        assert!(!is_caught(), "after the job");
     }
 
     // Without its lock the only copy would be offered, and could be discarded, in another window.

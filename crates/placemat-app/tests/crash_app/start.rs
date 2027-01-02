@@ -7,7 +7,8 @@ use gpui_kit::{App, AppContext as _, AsyncApp};
 
 use crate::child::{Ended, note, play};
 
-/// What std says before it aborts because a panic reached a function that cannot unwind.
+/// What std says, where it can, before it aborts because a panic reached a function that cannot
+/// unwind.
 const CANNOT_UNWIND: &str = "panic: panic in a function that cannot unwind";
 
 /// Runs the headless app, and `act` in a task on its main thread once it is up, which is where
@@ -73,16 +74,19 @@ pub fn the_headless_app_starts_and_quits_by_itself() {
     assert_eq!(ended.notes[..3], wanted, "not every step");
 }
 
-/// Fails unless std aborted the app after the one panic `text`, as it does where GPUI calls back
-/// from the system: the only sign the hook gets there that nothing caught the panic.
+/// Fails unless the one panic `text` ended the app by a fault and not by unwinding to `main`. Std
+/// may add that it cannot unwind: that depends on how GPUI's callbacks were compiled, so nothing
+/// may count on it.
 fn aborted(ended: &Ended, text: &str) {
-    let want = ["started", text, CANNOT_UNWIND];
-    assert_eq!(ended.notes, want, "other panics");
+    assert!(ended.notes.len() >= 2, "{:?}", ended.notes);
+    assert_eq!(ended.notes[..2], ["started", text], "other panics");
+    let rest = &ended.notes[2..];
+    assert!(rest.is_empty() || rest == [CANNOT_UNWIND], "{rest:?}");
     assert!(!ended.status.success(), "{}", ended.status);
     assert_ne!(ended.status.code(), Some(101), "it unwound to the end");
 }
 
-pub fn a_main_thread_panic_ends_the_app_as_the_hook_expects() {
+pub fn a_main_thread_panic_ends_the_app() {
     let ended = play("start::main_panics");
     if cfg!(target_os = "linux") {
         let want = ["started", "panic: in a task"];
@@ -93,7 +97,7 @@ pub fn a_main_thread_panic_ends_the_app_as_the_hook_expects() {
     }
 }
 
-pub fn an_awaited_jobs_panic_ends_the_app_as_the_hook_expects() {
+pub fn an_awaited_jobs_panic_ends_the_app() {
     let ended = play("start::job_panics");
     if cfg!(target_os = "linux") {
         // The job's own panic, then that of the task that waited for it.

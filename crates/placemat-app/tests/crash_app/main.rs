@@ -19,8 +19,8 @@ const SCENES: &[(&str, child::Scene)] =
 
 const TESTS: &[(&str, fn())] = named![
     start::the_headless_app_starts_and_quits_by_itself,
-    start::a_main_thread_panic_ends_the_app_as_the_hook_expects,
-    start::an_awaited_jobs_panic_ends_the_app_as_the_hook_expects,
+    start::a_main_thread_panic_ends_the_app,
+    start::an_awaited_jobs_panic_ends_the_app,
 ];
 
 fn main() {

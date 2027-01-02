@@ -5794,6 +5794,7 @@ dependencies = [
  "rust-embed",
  "sysinfo 0.40.5",
  "tiny-skia-path",
+ "unicode-bidi",
  "winresource",
 ]
 

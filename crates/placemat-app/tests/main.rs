@@ -10,6 +10,7 @@ mod a11y_description;
 mod banner_button;
 mod clipboard;
 mod clipboard_editor;
+mod crash_details;
 mod crash_offer;
 mod crash_util;
 mod export;

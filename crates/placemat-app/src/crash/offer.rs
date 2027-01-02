@@ -10,6 +10,10 @@ use placemat_core::update::Os;
 /// What the row says of a report.
 pub const OFFER: &str = "Placemat crashed earlier. A report is ready.";
 
+/// What happens to the text that the dialog shows.
+pub const SENDS: &str = "Your browser sends this text to GitHub to fill in the form. Nothing is \
+                         posted until you submit it.";
+
 /// Where the app's crash reports are; `None` when this system names no folder.
 #[derive(Debug)]
 pub struct Crashes(pub(crate) Option<PathBuf>);

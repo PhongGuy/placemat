@@ -210,9 +210,15 @@ pub fn a_crash_names_the_panic_and_not_stds_own_line() {
     assert_eq!(line(&report, "Shortly before: "), None, "{report}");
 }
 
-/// Panics in a catch that is not marked, and notes the crash folder's files then.
+/// Panics in a catch that is not marked, and notes the crash folder's files once a report is there,
+/// since a slow helper may still be writing it.
 fn survive(dir: &Path) {
     assert!(catch_unwind(|| panic!("caught")).is_err(), "no panic");
+    let start = Instant::now();
+    while !files(dir).iter().any(|name| name.ends_with(".json")) {
+        assert!(start.elapsed() < Duration::from_secs(20), "no report");
+        std::thread::sleep(Duration::from_millis(5));
+    }
     note(dir, &format!("after it: {}", files(dir).len()));
 }
 
@@ -235,6 +241,44 @@ pub fn a_report_is_taken_back_when_the_app_lives_on() {
     let ended = play("hook::survived");
     assert!(ended.status.success(), "{}", ended.status);
     assert!(ended.noted("after it: 1"), "{:?}", ended.notes);
+    assert!(ended.noted("later: 0"), "{:?}", ended.notes);
+}
+
+/// Survives a panic whose report cannot be removed when it is due, and can be soon after.
+#[cfg(unix)]
+pub fn survived_while_stuck(dir: &Path) {
+    use std::fs::{Permissions, set_permissions};
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let at = dir.to_path_buf();
+    hooked(
+        dir,
+        |_| {},
+        async move |cx| {
+            survive(&at);
+            let folder = at.join(CRASHES);
+            set_permissions(&folder, Permissions::from_mode(0o500)).unwrap();
+            let timer = cx.background_executor().timer(Duration::from_millis(7_500));
+            timer.await;
+            note(&at, &format!("stuck: {}", files(&at).len()));
+            set_permissions(&folder, Permissions::from_mode(0o700)).unwrap();
+            let timer = cx.background_executor().timer(Duration::from_secs(4));
+            timer.await;
+            note(&at, &format!("later: {}", files(&at).len()));
+            cx.update(|cx| cx.quit());
+        },
+    );
+}
+
+#[cfg(unix)]
+pub fn a_report_that_cannot_be_removed_at_first_is_taken_back_soon_after() {
+    let ended = play("hook::survived_while_stuck");
+    assert!(ended.status.success(), "{}", ended.status);
+    assert!(
+        ended.noted("stuck: 1"),
+        "{:?} (running as root defeats this test)",
+        ended.notes
+    );
     assert!(ended.noted("later: 0"), "{:?}", ended.notes);
 }
 
@@ -293,7 +337,8 @@ pub fn the_sixth_panic_in_a_row_is_written_only_if_it_is_a_crash() {
         ended.notes
     );
     ended.crashed();
-    let report = ended.report();
+    // The abort may end the process before the report of the fifth is removed.
+    let report = ended.newest_report(2);
     let place = line(&report, "Where: ").unwrap();
     assert!(place.starts_with(HERE), "{report}");
     assert!(place.ends_with(" (background thread)"), "{report}");

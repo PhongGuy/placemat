@@ -12,8 +12,8 @@ mod window;
 
 /// Each function with its path as its name.
 macro_rules! named {
-    ($($function:path),* $(,)?) => {
-        &[$((stringify!($function), $function)),*]
+    ($($(#[$only:meta])* $function:path),* $(,)?) => {
+        &[$($(#[$only])* (stringify!($function), $function)),*]
     };
 }
 
@@ -29,6 +29,8 @@ const SCENES: &[(&str, child::Scene)] = named![
     hook::job_crash,
     hook::cannot_unwind,
     hook::survived,
+    #[cfg(unix)]
+    hook::survived_while_stuck,
     hook::survived_and_quit,
     hook::six_and_a_crash,
     hook::drawing,
@@ -65,6 +67,8 @@ const TESTS: &[(&str, fn())] = named![
 /// Tests that mostly wait. They run beside each other and beside the rest.
 const WAITING: &[(&str, fn())] = named![
     hook::a_report_is_taken_back_when_the_app_lives_on,
+    #[cfg(unix)]
+    hook::a_report_that_cannot_be_removed_at_first_is_taken_back_soon_after,
     hook::a_crash_in_a_window_leaves_a_report_and_a_survived_one_none,
 ];
 

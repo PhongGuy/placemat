@@ -19,6 +19,9 @@ const ANSWER: Duration = Duration::from_millis(250);
 /// How long a panic waits for the writes under way.
 const WAIT: Duration = Duration::from_millis(1800);
 const POLL: Duration = Duration::from_millis(5);
+/// How long after a failed removal the next try comes, and how many more there are.
+const AGAIN: Duration = Duration::from_secs(1);
+const TRIES: u32 = 3;
 /// How many threads may ask the helper at once. More give up at once.
 const QUEUE: usize = 8;
 
@@ -185,30 +188,34 @@ pub fn quit() {
 }
 
 /// Writes the report of each panic that comes, unless reports are off, in place of the one before,
-/// and removes the last one when the app lives on. Prints nothing: stderr may be what is stuck.
+/// and removes the last one when the app lives on. A file that something holds open may refuse
+/// that, so it is tried again a few times. Prints nothing: stderr may be what is stuck.
 fn help(folder: &Path, asks: &Receiver<Ask>) {
     ROLE.set(Role::Helper);
     let mut notes = Notes::default();
-    let mut ours: Option<Kept> = None;
+    // More than one only while an older one could not be removed.
+    let mut ours: Vec<Kept> = Vec::new();
     let mut back = Instant::now();
+    let mut tries = TRIES;
     loop {
-        let asked = if ours.is_some() {
-            asks.recv_timeout(back.saturating_duration_since(Instant::now()))
-        } else {
+        let asked = if ours.is_empty() {
             asks.recv().map_err(RecvTimeoutError::from)
+        } else {
+            asks.recv_timeout(back.saturating_duration_since(Instant::now()))
         };
         let done = match asked {
             Ok(Ask::Write(note, done)) => {
                 let report = notes.report(note);
                 if is_on(folder)
                     && let Ok(kept) = write(folder, &report)
-                    // The new one is there before the old one goes, so an end between leaves one.
-                    && let Some(older) = ours.replace(kept)
                 {
-                    let _ = older.remove();
+                    // The new one is there before the old one goes, so an end between leaves one.
+                    ours.retain(|older| older.remove().is_err());
+                    ours.push(kept);
                 }
                 // Also after a failed write: the older report then stands for this panic too.
                 back = Instant::now() + TAKEN_BACK;
+                tries = TRIES;
                 let _ = done.try_send(());
                 continue;
             }
@@ -216,9 +223,12 @@ fn help(folder: &Path, asks: &Receiver<Ask>) {
             Err(RecvTimeoutError::Timeout) => None,
             Err(RecvTimeoutError::Disconnected) => return,
         };
-        if let Some(ours) = ours.take() {
-            let _ = ours.remove();
+        ours.retain(|kept| kept.remove().is_err());
+        if tries == 0 {
+            ours.clear();
         }
+        tries = tries.saturating_sub(1);
+        back = Instant::now() + AGAIN;
         if let Some(done) = done {
             let _ = done.try_send(());
         }

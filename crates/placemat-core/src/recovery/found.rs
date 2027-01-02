@@ -8,11 +8,12 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::SystemTime;
 
-use super::entry::{Entry, Refused, Unread, nonce_of, usable};
+use super::entry::{Entry, Refused, Unread, nonce_of};
 use super::line::{LINE_MAX, Meta, Place, split};
 use crate::board::{
     Access, DiskStamp, LIMITS, LoadError, Loaded, OpenError, load, newer_header, newer_than_build,
 };
+use crate::state::usable;
 
 /// A recovery copy nobody else owns. It stays locked, so no other window is offered it, until
 /// this is dropped.
@@ -187,7 +188,7 @@ pub struct Scan {
 /// real one, cannot be listed or cannot lock files; no entry then stays locked.
 pub fn scan(folder: &Path) -> io::Result<Scan> {
     let mut scan = Scan::default();
-    if !usable(folder)? {
+    if !usable(folder, "recovery")? {
         return Ok(scan);
     }
     let mut nonces = BTreeSet::new();

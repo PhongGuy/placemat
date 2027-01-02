@@ -7,10 +7,11 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
 
-use super::entry::{Entry, Hold, prepare};
+use super::entry::{Entry, Hold};
 use super::line::line;
 use super::{Found, Origin};
 use crate::board::{Board, OpenError, SaveError, save_bytes_exact, write};
+use crate::state::prepare;
 
 /// How copying goes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -410,7 +411,7 @@ impl Worker {
             .folder
             .as_deref()
             .ok_or("this system names no folder for them")?;
-        prepare(folder).map_err(|e| e.to_string())?;
+        prepare(folder, "recovery").map_err(|e| e.to_string())?;
         let mut text = write(&work.board).map_err(|e| e.to_string())?;
         text.push_str(&line(&work.origin, SystemTime::now()));
         // Without its lock file the entry would be offered in another window, and beside another

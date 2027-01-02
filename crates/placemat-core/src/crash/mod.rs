@@ -5,14 +5,30 @@ use std::fmt;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use serde::{Deserialize, Serialize};
+
 use crate::state;
 use crate::update::Os;
+
+mod file;
+
+pub use file::{Kept, is_on, latest, turn, write};
 
 /// How far apart two panics may be for a report to tell both.
 pub const SHORTLY: Duration = Duration::from_secs(5);
 
 /// The longest source path a report shows, in bytes.
 const MAX_PATH: usize = 200;
+
+/// Every system and processor a report names.
+const SYSTEMS: [&str; 4] = ["linux", "macos", "windows", OTHER];
+const PROCESSORS: [&str; 3] = ["x86_64", "aarch64", OTHER];
+const OTHER: &str = "other";
+
+/// The one of `names` that is `name`.
+fn known(names: &[&'static str], name: &str) -> Option<&'static str> {
+    names.iter().copied().find(|known| *known == name)
+}
 
 /// The page that makes a new issue.
 const NEW_ISSUE: &str = "https://github.com/PhongGuy/placemat/issues/new";
@@ -28,7 +44,8 @@ pub fn folder(
 }
 
 /// The kind of thread that panicked.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 #[non_exhaustive]
 pub enum Thread {
     /// The one that runs the windows.
@@ -130,14 +147,8 @@ impl Report {
     pub fn new(thread: Thread, place: Option<Place>) -> Self {
         Self {
             version: env!("CARGO_PKG_VERSION").to_owned(),
-            os: match std::env::consts::OS {
-                os @ ("linux" | "macos" | "windows") => os,
-                _ => "other",
-            },
-            arch: match std::env::consts::ARCH {
-                arch @ ("x86_64" | "aarch64") => arch,
-                _ => "other",
-            },
+            os: known(&SYSTEMS, std::env::consts::OS).unwrap_or(OTHER),
+            arch: known(&PROCESSORS, std::env::consts::ARCH).unwrap_or(OTHER),
             thread,
             place,
             earlier: None,

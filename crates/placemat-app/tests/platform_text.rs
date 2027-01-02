@@ -2,25 +2,34 @@
 //! Hand as wide as core measures it. Runs without the default harness so the platform is built
 //! once on the main thread (macOS requires it) and windowed as production builds it (Windows'
 //! headless platform has no real text system). Takes libtest's name filters, `--skip`,
-//! `--ignored`, `--include-ignored` and `--list`; any failing check panics.
+//! `--ignored`, `--include-ignored` and `--list`; every chosen check runs, and a failing one
+//! fails the run at its end.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::borrow::Cow;
+use std::cell::RefCell;
+use std::ops::Range;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
 use gpui_kit::base::input::{Textarea, TextareaState, WrappingIndent};
 use gpui_kit::{
-    AnyWindowHandle, AppContext as _, Context, Entity, FontRun, HeadlessAppContext, IntoElement,
-    LineLayout, ParentElement as _, PlatformTextSystem, Render, Styled as _, TextSystem, Window,
-    div, font, px, size,
+    AnyWindowHandle, AppContext as _, Context, Entity, FontId, FontRun, GlyphId,
+    HeadlessAppContext, Hsla, IntoElement, LineLayout, ParentElement as _, PlatformTextSystem,
+    Render, Styled as _, TextRun, TextSystem, Window, WindowTextSystem, div, font, px, size,
 };
-use placemat_app::theme::FONTS;
-use placemat_app::viewer::glyphs::scaled;
+use placemat_app::theme::{self, FONTS};
+use placemat_app::viewer;
+use placemat_app::viewer::editor::BoardEditor;
+use placemat_app::viewer::glyphs::{Frame, frames, scaled, shape_row};
 use placemat_app::viewer::measure::{Faces, HAND_FACE, PLAIN_FACE};
+use placemat_app::viewer::open::open_board;
 use placemat_app::viewer::text_edit::{kit_rows, wrap_box_px};
-use placemat_core::board::{Boxed, Element, ElementId, FontFamily, Kind, Point, Seed, Size, ZKey};
+use placemat_core::board::{
+    Board, Boxed, Element, ElementId, FontFamily, Kind, Point, Seed, Size, ZKey, write,
+};
 use placemat_core::font::{BundledMeasure, HAND_TTF};
-use placemat_core::scene::{TextMeasure, glyph_px, wrapped_label};
+use placemat_core::scene::{Camera, LabelLine, TextMeasure, glyph_px, wrapped_label};
 
 #[path = "../../placemat-core/tests/font/painted.rs"]
 mod painted;
@@ -414,6 +423,282 @@ fn an_ordinary_label_wraps_in_the_editor_as_in_core(t: &Text) {
     assert!(held > 5_000, "only {held} layouts were held to core's rows");
 }
 
+/// A row as the painter's helper laid it out, and what the platform was handed for it.
+struct Shaped {
+    laid: LineLayout,
+    handed: String,
+    raw: Arc<LineLayout>,
+}
+
+fn one_run(text: &str, face: &'static str) -> TextRun {
+    TextRun {
+        len: text.len(),
+        font: font(face),
+        color: Hsla::default(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    }
+}
+
+/// `line` in `face`, through the painter's helper and the platform. Fails when no font here has
+/// one of its letters, since where a hollow box sits says nothing.
+fn shaped_in(t: &Text, face: &'static str, line: &LabelLine, frame: Option<Frame>) -> Shaped {
+    let system = WindowTextSystem::new(Arc::clone(&t.text));
+    let handed = RefCell::new(None);
+    let laid = shape_row(
+        line,
+        frame,
+        &[one_run(&line.text, face)],
+        LABEL_SIZE,
+        |text, runs| {
+            let raw = Arc::clone(&system.shape_line(text.clone(), px(LABEL_SIZE), runs, None));
+            *handed.borrow_mut() = Some((text.to_string(), Arc::clone(&raw)));
+            raw
+        },
+    );
+    let (handed, raw) = handed.into_inner().unwrap();
+    for g in laid.runs.iter().flat_map(|r| &r.glyphs) {
+        let rest = line.text.get(g.index..).unwrap_or_default();
+        assert!(
+            g.id.0 != 0,
+            "no font on this system has the start of {rest:?}"
+        );
+    }
+    Shaped { laid, handed, raw }
+}
+
+/// The least and the greatest left edge among the glyphs of the bytes `at`.
+fn edges(layout: &LineLayout, at: &Range<usize>) -> (f32, f32) {
+    let glyphs = layout.runs.iter().flat_map(|r| &r.glyphs);
+    let xs = glyphs
+        .filter(|g| at.contains(&g.index))
+        .map(|g| f32::from(g.position.x));
+    xs.fold((f32::INFINITY, f32::NEG_INFINITY), |(low, high), x| {
+        (low.min(x), high.max(x))
+    })
+}
+
+/// Holds `line`, framed as the painter frames it, to showing the word `left` wholly left of the
+/// word `right`, in both faces. Where the words sit is printed first, with the frame and
+/// without it, so that a run's log tells what this system does by itself.
+fn shows_in_order(t: &Text, line: &LabelLine, frame: Option<Frame>, left: &str, right: &str) {
+    let at = |word: &str| {
+        let start = line.text.find(word).unwrap();
+        start..start + word.len()
+    };
+    let (left_at, right_at) = (at(left), at(right));
+    let mut wrong = Vec::new();
+    for face in [HAND_FACE, PLAIN_FACE] {
+        for (how, frame) in [("framed", frame), ("as it is", None)] {
+            let row = shaped_in(t, face, line, frame);
+            let (l, r) = (edges(&row.laid, &left_at), edges(&row.laid, &right_at));
+            let in_order = l.1 < r.0;
+            let lost = glyph_count(&row.raw) - glyph_count(&row.laid);
+            let said = format!(
+                "{face}, {how} ({frame:?}), {:?}: {left:?} at {:.1}..{:.1}, {right:?} at {:.1}..{:.1}, width {:.2}, {lost} mark glyphs, {}",
+                line.text,
+                l.0,
+                l.1,
+                r.0,
+                r.1,
+                f32::from(row.laid.width),
+                if in_order { "in order" } else { "OUT OF ORDER" },
+            );
+            println!("{said}");
+            if how == "framed" && !in_order {
+                wrong.push(said);
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+fn glyph_count(layout: &LineLayout) -> usize {
+    layout.runs.iter().map(|r| r.glyphs.len()).sum()
+}
+
+/// A rectangle `w` wide and 100 high at (200, 200), labelled `label`.
+fn labelled(w: i32, label: &str) -> Element {
+    let mut body = Boxed::new(Point::new(200, 200), Size::new(w, 100));
+    body.label = Some(label.to_owned());
+    Element::new(
+        ElementId::new("s1").unwrap(),
+        Seed::new(1).unwrap(),
+        ZKey::new("a1").unwrap(),
+        Kind::Rect(body),
+    )
+}
+
+/// The rows of `text` in a rectangle `w` wide, and which of the later ones starts with `word`
+/// and has more after it; None when none does.
+fn rows_before(text: &str, word: &str, w: i32) -> Option<(Vec<LabelLine>, usize)> {
+    let rows = wrapped_label(&labelled(w, text), text, &BundledMeasure)?.rows;
+    let starts = |r: &LabelLine| {
+        let after = r.text.strip_prefix(word);
+        r.continues && after.is_some_and(|rest| !rest.trim().is_empty())
+    };
+    let at = rows.iter().position(starts)?;
+    Some((rows, at))
+}
+
+/// `rows_before` in the narrowest rectangle that gives such a row.
+fn wrapped_before(text: &str, word: &str) -> (Vec<LabelLine>, usize) {
+    let found = (60..=400)
+        .step_by(10)
+        .find_map(|w| rows_before(text, word, w));
+    found.unwrap_or_else(|| panic!("no width breaks {text:?} before {word:?}"))
+}
+
+fn a_row_reads_from_the_right_in_a_hebrew_paragraph(t: &Text) {
+    let (rows, at) = wrapped_before("מסד הנתונים הראשי paypal שולח הודעה", "paypal");
+    shows_in_order(t, &rows[at], frames(&rows)[at], "שולח", "paypal");
+}
+
+fn a_row_reads_from_the_left_in_an_english_paragraph(t: &Text) {
+    let (rows, at) = wrapped_before("Payment gateway sends הודעה to paypal", "הודעה");
+    shows_in_order(t, &rows[at], frames(&rows)[at], "הודעה", "to");
+}
+
+fn a_row_reads_from_the_right_when_hebrew_comes_before_english(t: &Text) {
+    let line = LabelLine::new("שלום עולם paypal");
+    let frame = frames(std::slice::from_ref(&line))[0];
+    shows_in_order(t, &line, frame, "paypal", "שלום");
+}
+
+/// How far a glyph or a line's end may move when its row is framed.
+const MOVED: f32 = 0.01;
+
+/// Holds `text` in `frame` to the layout it has without one: fonts, glyphs, indices, length,
+/// places, width, ascent and descent. Only for a text the system reads in the frame's direction
+/// by itself, and with a space, whose font the marks share: without one they can change the
+/// ascent and descent.
+fn lies_as_bare(t: &Text, text: &str, frame: Frame) {
+    let line = LabelLine::new(text);
+    for face in [HAND_FACE, PLAIN_FACE] {
+        let bare = shaped_in(t, face, &line, None);
+        let framed = shaped_in(t, face, &line, Some(frame));
+        assert_eq!(bare.handed, text, "{face}: the bare row is not bare");
+        assert_ne!(framed.handed, text, "{face}: no frame was put around it");
+        let glyphs = |l: &LineLayout| -> Vec<(FontId, GlyphId, usize)> {
+            let of = |r: &gpui_kit::ShapedRun| {
+                let id = r.font_id;
+                r.glyphs
+                    .iter()
+                    .map(move |g| (id, g.id, g.index))
+                    .collect::<Vec<_>>()
+            };
+            l.runs.iter().flat_map(of).collect()
+        };
+        let places = |l: &LineLayout| -> Vec<f32> {
+            let glyphs = l.runs.iter().flat_map(|r| &r.glyphs);
+            let xs = glyphs.map(|g| f32::from(g.position.x));
+            let ends = [l.width, l.ascent, l.descent].map(f32::from);
+            xs.chain(ends).collect()
+        };
+        let (was, is) = (places(&bare.laid), places(&framed.laid));
+        println!("{face}, {frame:?}, {text:?}: bare {was:.2?}, framed {is:.2?}");
+        assert_eq!(glyphs(&framed.laid), glyphs(&bare.laid), "{face} {text:?}");
+        assert_eq!(framed.laid.len, text.len(), "{face} {text:?}");
+        assert!(
+            was.iter().zip(&is).all(|(a, b)| (a - b).abs() <= MOVED),
+            "{face} {text:?}: glyphs, the width, the ascent or the descent moved"
+        );
+    }
+}
+
+fn a_row_in_a_frame_keeps_its_joined_arabic_letters(t: &Text) {
+    lies_as_bare(t, "مرحبا بالعالم", Frame::RightToLeft);
+}
+
+fn a_row_in_a_frame_lies_as_it_does_bare(t: &Text) {
+    lies_as_bare(t, "שלום עולם", Frame::RightToLeft);
+    lies_as_bare(t, "to paypal הודעה now", Frame::LeftToRight);
+}
+
+/// How wide the boxes on the canvas are, for two rows or more.
+const BOX_W: i32 = 200;
+
+/// The left and the right end, in the window, of the wave the canvas draws under the lookalike
+/// word of `label`. The window's corner is the world's origin, at zoom 1.
+fn wave_on_the_canvas(t: &Text, label: &str) -> (f32, f32) {
+    let mut cx = HeadlessAppContext::new(Arc::clone(&t.platform));
+    cx.update(|cx| {
+        theme::init_kit(cx);
+        theme::install(cx);
+        viewer::init(cx);
+    });
+    let mut board = Board::new();
+    board.insert(labelled(BOX_W, label)).unwrap();
+    let dir = tempfile::TempDir::new().unwrap();
+    let path = dir.path().join("t.board");
+    std::fs::write(&path, write(&board).unwrap()).unwrap();
+    let opened = open_board(path, Arc::new(BundledMeasure)).unwrap();
+    let editor =
+        cx.update(|cx| cx.new(|cx| BoardEditor::new(opened, Arc::new(BundledMeasure), cx)));
+    let shown = editor.clone();
+    let window: AnyWindowHandle = cx
+        .open_window(size(px(1000.0), px(800.0)), |_, _| shown)
+        .unwrap()
+        .into();
+    cx.update_window(window, |_, window, cx| {
+        let camera = Camera::new((0.0, 0.0), 1.0);
+        editor.update(cx, |e, cx| e.set_camera(camera, cx));
+        window.draw(cx).clear(cx);
+        let waves = window.painted_underlines();
+        let [wave] = waves.as_slice() else {
+            panic!("{} waves for one word in {label:?}", waves.len());
+        };
+        let (left, scale) = (wave.bounds.origin.x, window.scale_factor());
+        let ends = (left, left + wave.bounds.size.width);
+        (ends.0.as_f32() / scale, ends.1.as_f32() / scale)
+    })
+    .unwrap()
+}
+
+/// The canvas marks a word where its row's own glyphs put it, so the wave shows both which way
+/// the row was shaped and that its indices fit the text. The marked word ends each row below at
+/// the right, and would be at the left if the row were shaped as it is.
+fn a_row_on_the_canvas_has_its_wave_under_the_framed_word(t: &Text) {
+    let mut wrong = Vec::new();
+    for (label, word) in [
+        ("מסד הנתונים הראשי p\u{430}ypal שולח הודעה", "p\u{430}ypal"),
+        ("Gateway sends הודעה to p\u{430}ypal", "הודעה"),
+    ] {
+        let (rows, at) = rows_before(label, word, BOX_W).unwrap();
+        let row = &rows[at];
+        let laid = shaped_in(t, HAND_FACE, row, frames(&rows)[at]).laid;
+        let marked = row.lookalike.first().unwrap();
+        let width = f32::from(laid.width);
+        let start = 200.0 + BOX_W as f32 / 2.0 - width / 2.0;
+        let want = (start + edges(&laid, marked).0, start + width);
+        let (left, right) = wave_on_the_canvas(t, label);
+        println!(
+            "{:?}: wave at {left:.1}..{right:.1}, want {:.1}..{:.1}",
+            row.text, want.0, want.1
+        );
+        let off = (left - want.0).abs().max((right - want.1).abs());
+        if off > 1.5 {
+            wrong.push(format!("{label:?}: the wave is {off:.1} px off its word"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+fn a_row_of_ascii_or_with_a_tag_is_shaped_as_it_is(t: &Text) {
+    let lines = ["Payment gateway", "שלום \u{202E}paypal"].map(LabelLine::new);
+    for (line, frame) in lines.iter().zip(frames(&lines)) {
+        let row = shaped_in(t, HAND_FACE, line, frame);
+        assert_eq!(row.handed, line.text, "handed on changed");
+        assert_eq!(
+            glyph_count(&row.raw),
+            glyph_count(&row.laid),
+            "{:?} lost glyphs",
+            line.text
+        );
+    }
+}
+
 /// Not a check: prints, per bundled face, the platform's ascent and descent beside the face's
 /// hhea, OS/2 typo and win metrics, and each sample's measured width beside its summed hmtx
 /// advances. Runs only under `--ignored`.
@@ -469,7 +754,7 @@ fn export_metrics(t: &Text) {
 /// A check, and whether libtest would mark it `#[ignore]`.
 type Check = (&'static str, fn(&Text), bool);
 
-const CHECKS: [Check; 7] = [
+const CHECKS: [Check; 14] = [
     (
         "the_bundled_hand_font_registers_under_its_family_name",
         the_bundled_hand_font_registers_under_its_family_name,
@@ -493,6 +778,41 @@ const CHECKS: [Check; 7] = [
     (
         "an_ordinary_label_wraps_in_the_editor_as_in_core",
         an_ordinary_label_wraps_in_the_editor_as_in_core,
+        false,
+    ),
+    (
+        "a_row_reads_from_the_right_in_a_hebrew_paragraph",
+        a_row_reads_from_the_right_in_a_hebrew_paragraph,
+        false,
+    ),
+    (
+        "a_row_reads_from_the_left_in_an_english_paragraph",
+        a_row_reads_from_the_left_in_an_english_paragraph,
+        false,
+    ),
+    (
+        "a_row_reads_from_the_right_when_hebrew_comes_before_english",
+        a_row_reads_from_the_right_when_hebrew_comes_before_english,
+        false,
+    ),
+    (
+        "a_row_in_a_frame_keeps_its_joined_arabic_letters",
+        a_row_in_a_frame_keeps_its_joined_arabic_letters,
+        false,
+    ),
+    (
+        "a_row_in_a_frame_lies_as_it_does_bare",
+        a_row_in_a_frame_lies_as_it_does_bare,
+        false,
+    ),
+    (
+        "a_row_on_the_canvas_has_its_wave_under_the_framed_word",
+        a_row_on_the_canvas_has_its_wave_under_the_framed_word,
+        false,
+    ),
+    (
+        "a_row_of_ascii_or_with_a_tag_is_shaped_as_it_is",
+        a_row_of_ascii_or_with_a_tag_is_shaped_as_it_is,
         false,
     ),
     (
@@ -564,17 +884,28 @@ fn main() {
         .into_iter()
         .filter(|(name, _, ignored)| args.selects(name, *ignored))
         .collect();
-    let mut passed = 0;
+    let (mut passed, mut failed) = (0, Vec::new());
     if !chosen.is_empty() {
         let platform = gpui_kit::platform::current_platform(false);
         let text = Text::new(platform.text_system());
         for (name, check, _) in &chosen {
             println!("test {name} ...");
-            check(&text);
-            println!("test {name} ... ok");
-            passed += 1;
+            // The rest still runs, so one log shows every difference a platform has.
+            if catch_unwind(AssertUnwindSafe(|| check(&text))).is_ok() {
+                println!("test {name} ... ok");
+                passed += 1;
+            } else {
+                println!("test {name} ... FAILED");
+                failed.push(*name);
+            }
         }
     }
     let skipped = CHECKS.len() - chosen.len();
+    assert!(
+        failed.is_empty(),
+        "\ntest result: FAILED. {passed} passed; {} failed: {}; {skipped} filtered out",
+        failed.len(),
+        failed.join(", ")
+    );
     println!("\ntest result: ok. {passed} passed; 0 failed; {skipped} filtered out");
 }

@@ -281,3 +281,46 @@ fn a_row_of_blanks_paints_nothing_and_keeps_its_place(cx: &mut TestAppContext) {
         "an ogham space has a glyph"
     );
 }
+
+/// A row of a left-to-right label reaches the text system as its own text and nothing else, so
+/// it is laid out as that text is.
+#[gpui_kit::test]
+fn a_left_to_right_label_is_shaped_from_its_rows_alone(cx: &mut TestAppContext) {
+    let mut e = boxed("a", (0, 0), (100, 200), None, 10);
+    if let Kind::Rect(b) = &mut e.kind {
+        b.label = Some("Payment gateway\n12 + 30".to_owned());
+    }
+    let board = with(Board::new(), [e]);
+    let frame = Stage::open(cx, &board, 1.0, 1.0, (50.0, 100.0)).frame();
+    let drawn: Vec<&TextLine> = frame
+        .draws
+        .iter()
+        .filter_map(|d| match d {
+            Draw::Text(t) => Some(&**t),
+            Draw::Path(..) | Draw::Dot(..) => None,
+        })
+        .collect();
+    let rows = ["Payment", "gateway", "12 + 30"];
+    assert_eq!(drawn.len(), rows.len(), "each row is drawn");
+    let system = cx.update(|cx| gpui_kit::WindowTextSystem::new(Arc::clone(cx.text_system())));
+    for (line, row) in drawn.into_iter().zip(rows) {
+        let run = TextRun {
+            len: row.len(),
+            font: font(HAND_FACE),
+            ..TextRun::default()
+        };
+        let raster = line.layout.font_size;
+        let shaped = system.shape_line(row.into(), raster, &[run], None);
+        let same = glyphs::scaled(&shaped, 20.0);
+        assert_eq!(
+            (line.layout.len, line.layout.width),
+            (row.len(), same.width),
+            "{row}"
+        );
+        let glyphs = |l: &LineLayout| -> Vec<_> {
+            let all = l.runs.iter().flat_map(|r| &r.glyphs);
+            all.map(|g| (g.id, g.index, g.position)).collect()
+        };
+        assert_eq!(glyphs(&line.layout), glyphs(&same), "{row}");
+    }
+}

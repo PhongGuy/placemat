@@ -14,8 +14,8 @@ use gpui_kit::{
     A11ySubtreeBuilder, App, BorderStyle, Bounds, ContentMask, CursorStyle, DecorationRun,
     DispatchPhase, Element, ElementId, Entity, GlobalElementId, Hitbox, HitboxBehavior, Hsla,
     InspectorElementId, LayoutId, LineLayout, MouseMoveEvent, MouseUpEvent, Path, Pixels, Point,
-    Rgba, SharedString, Style, TextAlign, TextRun, UnderlineStyle, Window, fill, font, outline,
-    point, px, relative, size, underline_y_offset,
+    Rgba, Style, TextAlign, TextRun, UnderlineStyle, Window, fill, font, outline, point, px,
+    relative, size, underline_y_offset,
 };
 #[cfg(test)]
 use gpui_kit::{LineCap, LineJoin, PathBuilder, PathStyle, StrokeOptions};
@@ -2365,17 +2365,17 @@ fn label_lines(
     let laid: Vec<Row> = label
         .lines
         .iter()
+        .zip(glyphs::frames(&label.lines))
         .enumerate()
-        .filter(|(_, line)| !line.text.chars().all(is_blank))
-        .map(|(row, line)| {
+        .filter(|(_, (line, _))| !line.text.chars().all(is_blank))
+        .map(|(row, (line, frame))| {
             let runs = label_runs(line, colour, view.tags, view.faces.face(label.family));
-            let shaped = window.text_system().shape_line(
-                SharedString::from(line.text.clone()),
-                px(raster),
-                &runs,
-                None,
-            );
-            let layout = glyphs::scaled(&shaped, size_px);
+            let layout = glyphs::shape_row(line, frame, &runs, size_px, |text, runs| {
+                let shaped = window
+                    .text_system()
+                    .shape_line(text, px(raster), runs, None);
+                Arc::clone(&shaped)
+            });
             // The budget priced one slot per marked char, so that is the most spans to draw.
             let cap = line
                 .lookalike

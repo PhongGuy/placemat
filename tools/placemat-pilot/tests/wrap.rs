@@ -108,3 +108,62 @@ async fn a_long_label_wraps_in_each_shape_while_typed_and_after() {
     pilot.ok("key", json!({"keys": "ctrl-s"})).await;
     assert_eq!(std::fs::read_to_string(&path).unwrap(), typed);
 }
+
+/// The light theme's `muted.foreground`, the colour of the wave under a lookalike word.
+const MARK: [u8; 3] = [0x52, 0x52, 0x5E];
+const MARK_TOL: u8 = 3;
+
+/// Four boxes 200 x 140, side by side, labelled in two directions so that a later row starts in
+/// the other one. In the last two the English word has a Cyrillic letter, so a wave marks it.
+fn two_ways() -> Board {
+    let mut board = Board::new();
+    for (i, label) in [
+        "מסד הנתונים הראשי paypal שולח הודעה",
+        "قاعدة بيانات العملاء paypal ترسل رسالة",
+        "מסד הנתונים הראשי p\u{430}ypal שולח הודעה",
+        "Gateway sends הודעה to p\u{430}ypal",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut b = Boxed::new(Point::new(240 * i as i32, 0), Size::new(200, 140));
+        b.label = Some(label.to_owned());
+        board
+            .insert(Element::new(
+                ElementId::new(&format!("b{i}")).unwrap(),
+                Seed::new(1).unwrap(),
+                ZKey::new("a1").unwrap(),
+                Kind::Rect(b),
+            ))
+            .unwrap();
+    }
+    board
+}
+
+/// In the last two boxes the marked word belongs at the right end of its row: it opens a row of
+/// a Hebrew label, and follows a Hebrew word in an English one. A row read in the wrong
+/// direction has it at the left.
+#[tokio::test(flavor = "multi_thread")]
+async fn each_row_of_a_wrapped_label_reads_in_its_paragraphs_direction() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let (pilot, _) = launched(dir.path(), &two_ways(), Some("light")).await;
+    let tree = pilot.ok("tree", json!({})).await;
+    pilot.ok("wait", json!({"ms": 300})).await;
+    let shot = shots(dir.path()).join("wrap-directions.png");
+    pilot.ok("screenshot", json!({"save_to": shot})).await;
+    eprintln!("SHOT {}", shot.display());
+    let img = decode(&shot);
+    let mut wrong = Vec::new();
+    for i in ["b2", "b3"] {
+        let b = rect(node(&tree, &format!("shape-{i}")));
+        let half = |from: f64| (b.0 + from * b.2, b.1, 0.5 * b.2, b.3);
+        let wave = |from| near(&img, half(from), MARK, MARK_TOL);
+        let (left, right) = (wave(0.0), wave(0.5));
+        if right < 10 || left >= 5 {
+            wrong.push(format!(
+                "{i}: {left} pixels of wave left of the middle, {right} right"
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
+}

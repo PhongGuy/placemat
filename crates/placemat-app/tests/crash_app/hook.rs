@@ -10,7 +10,7 @@ use placemat_core::crash::{self, latest};
 use placemat_core::writes::InFlight;
 
 use crate::child::{Ended, crashing, note, play};
-use crate::start::{app, note_panics};
+use crate::start::{app, note_panics, run};
 use crate::window::{self, Fault};
 
 /// Where the children's reports go, in their folder.
@@ -285,7 +285,14 @@ pub fn a_report_that_cannot_be_removed_at_first_is_taken_back_soon_after() {
 
 pub fn survived_and_quit(dir: &Path) {
     let at = dir.to_path_buf();
-    hooked(dir, placemat_app::app::on_quit, async move |cx| {
+    install(Some(dir.join(CRASHES)));
+    // Without a window system, macOS ends the app and never tells its quit hook.
+    let app = if cfg!(target_os = "macos") {
+        gpui_kit::application()
+    } else {
+        gpui_kit::platform::headless()
+    };
+    run(app, dir, placemat_app::app::on_quit, async move |cx| {
         survive(&at);
         cx.update(|cx| cx.quit());
     });

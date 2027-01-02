@@ -4,6 +4,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 mod child;
+mod endings;
 mod hook;
 mod start;
 mod update;
@@ -18,6 +19,11 @@ macro_rules! named {
 
 /// What a child can be asked to do.
 const SCENES: &[(&str, child::Scene)] = named![
+    endings::stuck,
+    endings::two_crashes,
+    endings::second_panic,
+    endings::with_a_copy,
+    endings::with_a_copy_queued,
     hook::caught,
     hook::main_crash,
     hook::job_crash,
@@ -45,6 +51,12 @@ const TESTS: &[(&str, fn())] = named![
     hook::a_crash_names_the_panic_and_not_stds_own_line,
     hook::a_quit_right_after_a_survived_panic_takes_its_report_back,
     hook::the_sixth_panic_in_a_row_is_written_only_if_it_is_a_crash,
+    endings::a_write_that_never_ends_costs_one_wait_and_no_more,
+    endings::two_crashes_at_once_are_both_told_and_neither_cuts_the_wait,
+    endings::a_second_panic_while_unwinding_leaves_a_report,
+    endings::no_report_is_written_while_off_or_without_a_folder,
+    endings::an_unsaved_board_outlives_the_crash_and_is_not_in_the_report,
+    endings::a_copy_still_queued_at_the_crash_is_made,
     update::an_install_at_the_quit_counts_as_a_write,
     window::a_panic_in_drawing_reaches_the_hook,
     window::a_panic_in_an_event_reaches_the_hook,

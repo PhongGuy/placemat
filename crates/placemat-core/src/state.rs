@@ -39,8 +39,8 @@ pub(crate) fn prepare(folder: &Path, what: &str) -> io::Result<()> {
     builder.create(folder)
 }
 
-/// Whether `folder` is there: `false` when nothing is, an error, which calls it
-/// the `what` folder, when it is not a real one.
+/// Whether `folder` is there: `false` when nothing is, an error when it is not a real folder. The
+/// error calls it the `what` folder.
 pub(crate) fn usable(folder: &Path, what: &str) -> io::Result<bool> {
     // Not followed: a link could send private files to a folder someone else reads.
     match fs::symlink_metadata(folder) {

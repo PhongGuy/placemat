@@ -36,7 +36,7 @@ pub fn run(
     });
 }
 
-/// Notes each panic's text, as the hook will see it.
+/// Notes each panic's text, as a panic hook sees it.
 pub fn note_panics(dir: &Path) {
     let (dir, previous) = (dir.to_path_buf(), std::panic::take_hook());
     std::panic::set_hook(Box::new(move |info| {

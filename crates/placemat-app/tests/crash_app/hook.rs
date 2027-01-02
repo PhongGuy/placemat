@@ -17,7 +17,7 @@ use crate::window::{self, Fault};
 pub const CRASHES: &str = "state/crashes";
 
 /// This file, as a report names it.
-pub const HERE: &str = "crates/placemat-app/tests/crash_app/hook.rs:";
+const HERE: &str = "crates/placemat-app/tests/crash_app/hook.rs:";
 
 /// The longest a panic waits for writes.
 pub const WAIT: Duration = Duration::from_millis(1_800);

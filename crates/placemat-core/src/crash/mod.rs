@@ -1,4 +1,5 @@
-//! What is told about a crash: the system, and where in the source it happened.
+//! What is told about a crash, which is the system and where in the source it happened, the file
+//! that keeps it, and the catch whose panics are no crash.
 
 use std::ffi::OsString;
 use std::fmt;

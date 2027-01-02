@@ -155,6 +155,13 @@ jobs:
       # A save works through a search-only handle on the folder, which Linux opens another way.
       - name: Board file tests
         run: cargo test --locked -p placemat-core --test board --no-fail-fast
+      # Folder modes, links and pipes: the files a crash leaves. The count is checked, since a
+      # filter that matches nothing passes.
+      - name: Crash report tests
+        run: |
+          set -o pipefail
+          cargo test --locked -p placemat-core --test crash --no-fail-fast | tee "$RUNNER_TEMP/crash.txt"
+          grep -qE '^test result: ok\. [1-9]' "$RUNNER_TEMP/crash.txt"
       # cargo passes when a filter matches nothing, so the count is checked too.
       - name: Save unit tests
         run: |
@@ -177,6 +184,13 @@ jobs:
       # A quit through the system reaches the app's hook only here, on the main thread.
       - name: Copy at the system's quit
         run: cargo test --locked -p placemat-app --test quit_copy
+      # How a panic ends the app differs on every system, so children start it, quit and crash here
+      # too. The count is checked, since a filter that matches nothing passes.
+      - name: The app in a child process
+        run: |
+          set -o pipefail
+          cargo test --locked -p placemat-app --test crash_app | tee "$RUNNER_TEMP/crash-app.txt"
+          grep -qE '^test result: ok\. [1-9]' "$RUNNER_TEMP/crash-app.txt"
       # CoreText shapes the label editor's rows here, and decides which way a label's row reads.
       # The count is checked per filter, since a filter that matches nothing passes.
       - name: Label rows

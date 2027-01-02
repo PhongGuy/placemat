@@ -6,6 +6,7 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 
 use crate::board::DiskStamp;
+use crate::state;
 use crate::update::Os;
 
 mod entry;
@@ -24,16 +25,7 @@ pub fn folder(
     var: impl Fn(&str) -> Option<OsString>,
     home: Option<PathBuf>,
 ) -> Option<PathBuf> {
-    // An empty or relative value is treated as unset: what it means depends on where the app was
-    // started, so a later run would look elsewhere.
-    let var = |name| var(name).map(PathBuf::from).filter(|p| p.is_absolute());
-    let home = home.filter(|p| p.is_absolute());
-    let base = match os {
-        Os::Linux => var("XDG_STATE_HOME").or_else(|| Some(home?.join(".local/state"))),
-        Os::Macos => Some(home?.join("Library/Application Support")),
-        Os::Windows => var("LOCALAPPDATA"),
-    };
-    Some(base?.join("dev.placemat.app").join("recovery"))
+    Some(state::folder(os, var, home)?.join("recovery"))
 }
 
 /// Where a copied board came from. The default is a board that never had a file.

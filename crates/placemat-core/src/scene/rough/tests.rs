@@ -12,6 +12,7 @@ use crate::board::{
     Anchor, Arrow, ArrowEnd, Board, Boxed, COORD_MAX, Colour, Dash, Element, ElementId, Fill,
     FillStyle, Head, Kind, Path, Point, Seed, Size, Text, ZKey,
 };
+use crate::crash::is_caught;
 use crate::scene::freehand::SIZE_FACTOR;
 use crate::scene::{FixedAdvance, Geometry, Op, Op32, OpSet, Paint, Rect, SetKind, set_paint};
 
@@ -424,6 +425,26 @@ fn a_panic_in_generation_falls_back_to_the_plain_box() {
     );
     let good = built(&el(7, Kind::Rect(boxed((0, 0), (10, 5), None)))).geometry;
     assert_eq!(guarded(|| good.clone(), 10.0, 5.0), good);
+}
+
+// The panic hook must know these from a crash, or each would cost a report and a wait.
+#[test]
+fn both_guards_mark_what_they_run_as_caught() {
+    let (mut shape, mut fill) = (false, false);
+    guarded(
+        || {
+            shape = is_caught();
+            panic!("a roughr bug")
+        },
+        10.0,
+        5.0,
+    );
+    let none = guarded_set(|| {
+        fill = is_caught();
+        panic!("a roughr bug")
+    });
+    assert!(none.is_none(), "a set from a panic");
+    assert!(shape && fill, "shape: {shape}, fill: {fill}");
 }
 
 fn text(at: (i32, i32), content: &str, size: u16) -> Kind {

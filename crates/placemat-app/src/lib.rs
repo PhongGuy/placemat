@@ -8,6 +8,7 @@
 
 pub mod app;
 pub mod console;
+pub mod crash;
 pub mod export;
 pub mod launch;
 pub mod lifecycle;

@@ -1,0 +1,41 @@
+{
+  "version": "0.5.0",
+  "pub_date": "2027-01-01T15:50:04Z",
+  "targets": {
+    "app-linux-x86_64": {
+      "url": "https://github.com/PhongGuy/placemat/releases/download/v0.5.0/placemat_0.5.0_x86_64.AppImage",
+      "format": "appimage",
+      "size": 22899192,
+      "sha256": "1750f2e9eaf01c93be5219ebaf9ba704487b107e53b65172364142fd3e5c6f69"
+    },
+    "app-linux-aarch64": {
+      "url": "https://github.com/PhongGuy/placemat/releases/download/v0.5.0/placemat_0.5.0_aarch64.AppImage",
+      "format": "appimage",
+      "size": 21981704,
+      "sha256": "6ef8ea4c47e5f66f045737ba5a282d2d8bfd67c0aad2255e5ccffc1318ebe841"
+    },
+    "app-macos-aarch64": {
+      "url": "https://github.com/PhongGuy/placemat/releases/download/v0.5.0/Placemat_0.5.0_aarch64.app.tar.gz",
+      "format": "app",
+      "size": 15496864,
+      "sha256": "6ae00a84628709922e87ab481762e3e194d7144262fdf86dad5a9776dcfc0812"
+    },
+    "app-macos-x86_64": {
+      "url": "https://github.com/PhongGuy/placemat/releases/download/v0.5.0/Placemat_0.5.0_x86_64.app.tar.gz",
+      "format": "app",
+      "size": 16359174,
+      "sha256": "f00208f8e7b8bc255f6153f6cd3750fc563b2aee5b15f82fa96e628f598e2c37"
+    },
+    "app-windows-x86_64": {
+      "url": "https://github.com/PhongGuy/placemat/releases/download/v0.5.0/placemat_0.5.0_x64-setup.exe",
+      "format": "nsis",
+      "size": 12562680,
+      "sha256": "fb95911bee6f59f7518210f05ee819ce60c313de891865ffc1f579a252c46e44"
+    }
+  },
+  "notes_asset": {
+    "url": "https://github.com/PhongGuy/placemat/releases/download/v0.5.0/notes.json",
+    "size": 14281,
+    "sha256": "e69950ec66f8c2bdc44cdadc587b63b60b639ea58afa56a9f8838c52dbdf0d6b"
+  }
+}

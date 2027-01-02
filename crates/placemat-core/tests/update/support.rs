@@ -69,16 +69,23 @@ pub fn signed_evaluate(
     evaluate(verified, cfg)
 }
 
+/// `sig_file` with the lines of its signature box changed by `edit`.
+pub fn edit_box(sig_file: &str, edit: impl FnOnce(&mut Vec<String>)) -> String {
+    let text = String::from_utf8(STANDARD.decode(sig_file.trim()).unwrap()).unwrap();
+    let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
+    edit(&mut lines);
+    STANDARD.encode(format!("{}\n", lines.join("\n")))
+}
+
 /// `sig_file` with its algorithm re-tagged from prehashed `ED` to legacy `Ed`, every other
 /// byte kept, so only the algorithm check can refuse it.
 pub fn retag_legacy(sig_file: &str) -> String {
-    let text = String::from_utf8(STANDARD.decode(sig_file.trim()).unwrap()).unwrap();
-    let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
-    let mut bin = STANDARD.decode(&lines[1]).unwrap();
-    assert_eq!(&bin[..2], b"ED", "minisign 0.10 signs prehashed");
-    bin[1] = b'd';
-    lines[1] = STANDARD.encode(&bin);
-    STANDARD.encode(format!("{}\n", lines.join("\n")))
+    edit_box(sig_file, |lines| {
+        let mut bin = STANDARD.decode(&lines[1]).unwrap();
+        assert_eq!(&bin[..2], b"ED", "minisign signs prehashed");
+        bin[1] = b'd';
+        lines[1] = STANDARD.encode(&bin);
+    })
 }
 
 /// A manifest offering `version` for TARGET, with unknown fields the rules must ignore.

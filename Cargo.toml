@@ -140,5 +140,5 @@ opt-level = 3
 [profile.release]
 strip = true
 lto = "thin"
-# Panic places name the crate and file, not the folders of the machine that built them.
-trim-paths = "object"
+# The build scripts also set trim-paths, through the environment: Dependabot's cargo is too old
+# to read a manifest that has it.

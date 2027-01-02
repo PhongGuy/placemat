@@ -62,6 +62,7 @@ case $cmd in
       exit 0
     fi
     name=${path##*/}
+    echo "$name ${CARGO_PROFILE_RELEASE_TRIM_PATHS:-full paths}" >>"$FAKE_STATE/trim"
     [[ ${FAKE_FAIL:-} != "$name" ]] || die "could not compile \`$name\`"
     case $name in placemat-cli) bin=placemat ;; *) bin=$name ;; esac
     owner=$(B=$bin awk -F'|' '$4 == ENVIRON["B"] { print $1 " v" $2 " (" $3 ")" }' "$records")

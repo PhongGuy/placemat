@@ -62,7 +62,7 @@ remove_old_entry() {
 
 # cargo_install PACKAGE [FLAG]: build and install one package of this checkout.
 cargo_install() {
-  CARGO_BUILD_JOBS=${JOBS:-4} "$cargo" install --locked ${2+"$2"} ${root_args[@]+"${root_args[@]}"} \
+  CARGO_PROFILE_RELEASE_TRIM_PATHS=object CARGO_BUILD_JOBS=${JOBS:-4} "$cargo" install --locked ${2+"$2"} ${root_args[@]+"${root_args[@]}"} \
     --path "$root/crates/$1"
 }
 

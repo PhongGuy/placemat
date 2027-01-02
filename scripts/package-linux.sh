@@ -456,6 +456,7 @@ main() {
   "$cargo" fetch --locked
   "$cargo" xtask notices --out "$out/THIRD-PARTY-NOTICES.html"
 
+  export CARGO_PROFILE_RELEASE_TRIM_PATHS=object
   "$cargo" build --release --locked -p placemat-app -p placemat-cli
   package_app "$out"
   rename_outputs "$out"

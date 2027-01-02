@@ -157,6 +157,7 @@ build_main() {
   prepare_out_dir "$ROOT" "$OUT" || return 1
   OUT=$(realpath -m -- "$OUT")
   cd "$ROOT"
+  export CARGO_PROFILE_RELEASE_TRIM_PATHS=object
   cargo build --release --locked -p placemat-app -p placemat-cli
   cargo fetch --locked
   cargo xtask notices --out "$OUT/THIRD-PARTY-NOTICES.html"

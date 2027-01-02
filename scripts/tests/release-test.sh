@@ -15,6 +15,8 @@ ARM_ROW='{"os":"macos-15","target":"aarch64-apple-darwin"}'
 INTEL_ROW='{"os":"macos-15-intel","target":"x86_64-apple-darwin"}'
 # A real minisign public key line, used only as well-formed input.
 KEY=dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEVEQzZFQzUxQTUxRjFBMUUKUldRZUdoK2xVZXpHN2E2djZISU5UUlpWc0U0WjQ1NVY2a3UvQnpGcFhFQ2lGdm9Jd1l3akhwcFoK
+# The same box around a key tagged as minisign's post-quantum kind.
+SLH_KEY=dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDA4MDcwNjA1MDQwMzAyMDEKVTB3QkFnTUVCUVlIQ0FrS0N3d05EZzhRRVJJVEZCVVdGeGdaR2hzY0hSNGZJQ0VpSXlRbEppY28K
 
 test_release_sh_is_executable() {
   [[ -x $RELEASE_SH ]] || fail "scripts/release.sh is not executable"
@@ -54,6 +56,13 @@ test_check_keys_refuses_a_line_that_is_not_a_key() {
   local msg
   if msg=$(check_keys "$WORK/bad.txt" 2>&1); then fail "non-key line accepted"; fi
   [[ $msg == *"line 2 is not a minisign public key"* ]] || fail "bad-line message: $msg"
+}
+
+test_check_keys_refuses_a_post_quantum_key() {
+  printf '%s\n%s\n' "$SLH_KEY" "$KEY" >"$WORK/slh.txt"
+  local msg
+  if msg=$(check_keys "$WORK/slh.txt" 2>&1); then fail "post-quantum key accepted"; fi
+  [[ $msg == *"line 1 is not a minisign public key of the Ed25519 kind"* ]] || fail "post-quantum message: $msg"
 }
 
 test_check_keys_accepts_a_key_and_the_committed_file() {

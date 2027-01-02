@@ -1,11 +1,10 @@
 //! The manifest signature check, in the format the release writes: each signature and key is
 //! a minisign box, base64-encoded onto one line.
 
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD;
-use minisign_verify::{Error, PublicKey, Signature};
+use minisign_verify::{Error, Signature};
 
 use super::CheckError;
+use super::keys::{ed25519_key, unbox};
 
 /// Manifest bytes and the signature file [`verify_manifest`] accepted for them, borrowed from
 /// the buffers it checked. Only `verify_manifest` builds one, so
@@ -39,9 +38,9 @@ impl Verified<'_> {
 }
 
 /// Verifies `manifest` against the `latest.json.sig` body (base64 of a minisign signature box,
-/// surrounding whitespace ignored) with each key line (base64 of a minisign public key box).
+/// surrounding whitespace ignored) with each key line (base64 of a minisign Ed25519 public key box).
 /// A malformed, legacy or failing signature is [`CheckError::ManifestSignature`]; one whose
-/// key id matches no decodable key is [`CheckError::UnknownKey`]. On success both buffers
+/// key id matches no usable key is [`CheckError::UnknownKey`]. On success both buffers
 /// come back as [`Verified`].
 pub fn verify_manifest<'a>(
     manifest: &'a [u8],
@@ -53,11 +52,11 @@ pub fn verify_manifest<'a>(
         .ok_or_else(|| {
             CheckError::ManifestSignature("the signature file is not a minisign signature".into())
         })?;
-    // Only the key whose id the signature names can decide; an undecodable key line is skipped
+    // Only the key whose id the signature names can decide; an unusable key line is skipped
     // so one bad entry cannot lock out the rest. `allow_legacy` false refuses non-prehashed
     // signatures before any Ed25519 work.
     for key in keys {
-        let Some(key) = unbox(key.as_bytes()).and_then(|text| PublicKey::decode(&text).ok()) else {
+        let Some(key) = ed25519_key(key.as_bytes()) else {
             continue;
         };
         match key.verify(manifest, &signature, false) {
@@ -85,10 +84,4 @@ fn mid_sentence(message: &str) -> String {
             .collect(),
         _ => message.to_owned(),
     }
-}
-
-/// The minisign box inside one base64 line, or `None` when it is not base64 of UTF-8 text.
-fn unbox(line: &[u8]) -> Option<String> {
-    let decoded = STANDARD.decode(line.trim_ascii()).ok()?;
-    String::from_utf8(decoded).ok()
 }

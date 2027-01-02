@@ -754,7 +754,8 @@ pub fn signed_for(
 
 #[test]
 fn a_discarded_update_leaves_no_folder_for_a_later_window() {
-    let pair = minisign::KeyPair::generate_unencrypted_keypair().unwrap();
+    let pair =
+        minisign::KeyPair::generate_unencrypted_keypair(minisign::KeyAlgorithm::Ed25519).unwrap();
     let cfg = config("http://127.0.0.1:1/latest.json", &pair);
     let dir = tempfile::tempdir().unwrap();
     let folder = |version: &str| dir.path().join(format!("placemat-pending-{version}"));

@@ -48,7 +48,7 @@ Linux has no OS signing. Verify downloads with `sha256sum -c SHA256SUMS`.
 
 ## Keys
 
-The app trusts the public keys in `assets/update/keys.txt`, one base64 line each (the `.pub` file's content, base64-encoded onto one line), compiled into `placemat-core`. The current key ID is `EDC6EC51A51F1A1E`. A build only accepts a manifest signed by a key it was shipped with. `scripts/release.sh keys assets/update/keys.txt` runs the same check the release guard runs.
+The app trusts the public keys in `assets/update/keys.txt`, one base64 line each (the `.pub` file's content, base64-encoded onto one line), compiled into `placemat-core`. A key must be of the Ed25519 kind, as the current one is; minisign 2 makes a post-quantum one unless told otherwise, and a release build refuses it. The current key ID is `EDC6EC51A51F1A1E`. A build only accepts a manifest signed by a key it was shipped with. `scripts/release.sh keys assets/update/keys.txt` runs the same check the release guard runs.
 
 The private key lives online only as a secret of the `release` environment, and the key file itself stays offline as the backup, since the secret is its only online copy:
 

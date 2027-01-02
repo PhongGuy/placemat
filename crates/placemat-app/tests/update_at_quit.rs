@@ -62,7 +62,8 @@ fn offered(kind: InstallKind, body: &[u8]) -> (UpdateModel<Available, Staged>, U
         InstallKind::MacApp(_) => ("app-macos-aarch64", "app"),
         InstallKind::AppImage(_) | InstallKind::NotOwned(_) | _ => ("app-linux-x86_64", "appimage"),
     };
-    let pair = minisign::KeyPair::generate_unencrypted_keypair().unwrap();
+    let pair =
+        minisign::KeyPair::generate_unencrypted_keypair(minisign::KeyAlgorithm::Ed25519).unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let url = format!("{base}/artifact");

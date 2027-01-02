@@ -37,7 +37,8 @@ pub fn quits_twice(dir: &Path) {
     // An update another window left, or the quit would have nothing to look for.
     std::fs::create_dir(dir.join("placemat-pending-99.0.0")).unwrap();
     let setup = move |cx: &mut gpui_kit::App| {
-        let pair = minisign::KeyPair::generate_unencrypted_keypair().unwrap();
+        let pair = minisign::KeyPair::generate_unencrypted_keypair(minisign::KeyAlgorithm::Ed25519)
+            .unwrap();
         let key = STANDARD.encode(pair.pk.to_box().unwrap().to_string());
         let feed = Some("http://127.0.0.1:9/latest.json");
         let target = Some("app-windows-x86_64");

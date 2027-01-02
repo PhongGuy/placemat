@@ -237,7 +237,8 @@ fn feed_with_notes(
     artifact: Vec<Reply>,
     notes: Option<Listed<'_>>,
 ) -> (Feed, String) {
-    let key = minisign::KeyPair::generate_unencrypted_keypair().unwrap();
+    let key =
+        minisign::KeyPair::generate_unencrypted_keypair(minisign::KeyAlgorithm::Ed25519).unwrap();
     let server = Feed::serve(|port| {
         let notes_asset = notes.as_ref().map_or_else(String::new, |n| {
             format!(

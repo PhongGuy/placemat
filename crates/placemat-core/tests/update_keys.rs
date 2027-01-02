@@ -31,6 +31,22 @@ fn a_line_that_is_not_a_minisign_key_is_refused_by_number() {
     assert_eq!(trusted_keys(&text), Err(KeysError::Malformed { line: 2 }));
 }
 
+// minisign makes this kind by default since version 2, and no client can use one: its signatures
+// are larger than the signature file may be.
+#[test]
+fn a_post_quantum_key_is_refused_wherever_it_stands() {
+    let pair =
+        minisign::KeyPair::generate_unencrypted_keypair(minisign::KeyAlgorithm::SlhDsa).unwrap();
+    let other = STANDARD.encode(pair.pk.to_box().unwrap().to_string());
+    for (text, line) in [
+        (other.clone(), 1),
+        (format!("{other}\n{KEY}\n"), 1),
+        (format!("{KEY}\n{other}\n"), 2),
+    ] {
+        assert_eq!(trusted_keys(&text), Err(KeysError::Malformed { line }));
+    }
+}
+
 #[test]
 fn the_committed_file_holds_the_release_key() {
     let text = include_str!(concat!(

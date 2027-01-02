@@ -1,8 +1,10 @@
 //! The update check: the updater's agent sends only a fixed header set, never decodes bodies,
 //! and caps every body on the wire. Every call blocks.
 
+use std::sync::Arc;
 use std::time::Duration;
 
+use rustls::crypto::CryptoProvider;
 use ureq::tls::{RootCerts, TlsConfig};
 use ureq::{Agent, Body, http::Response};
 
@@ -45,7 +47,7 @@ pub fn check(cfg: &UpdateConfig) -> Result<Option<Available>, CheckError> {
     evaluate(verify_manifest(&manifest, &signature, &cfg.keys)?, cfg)
 }
 
-/// The updater's agent: a fixed header set, at most five redirects, platform roots, and
+/// The updater's agent: a fixed header set, at most five redirects, platform roots, ring, and
 /// `total` as the whole request's time limit. Without `https_only` the environment proxy is
 /// dropped too, so loopback traffic never leaves the machine.
 pub(crate) fn agent(timeouts: &Timeouts, total: Duration, https_only: bool) -> Agent {
@@ -59,6 +61,7 @@ pub(crate) fn agent(timeouts: &Timeouts, total: Duration, https_only: bool) -> A
         .tls_config(
             TlsConfig::builder()
                 .root_certs(RootCerts::PlatformVerifier)
+                .unversioned_rustls_crypto_provider(Arc::new(crypto()))
                 .build(),
         )
         .timeout_connect(Some(timeouts.connect))
@@ -67,6 +70,16 @@ pub(crate) fn agent(timeouts: &Timeouts, total: Duration, https_only: bool) -> A
         config = config.proxy(None);
     }
     Agent::new_with_config(config.build())
+}
+
+/// The crypto library under the updater's TLS. Named, because ureq would otherwise bring in its
+/// own choice, aws-lc-rs, which needs CMake to build.
+#[expect(
+    deprecated,
+    reason = "ring has no post-quantum key exchange; what an update is trusted by is its signature"
+)]
+fn crypto() -> CryptoProvider {
+    rustls::crypto::ring::default_provider()
 }
 
 fn get(agent: &Agent, url: &str) -> Result<Response<Body>, CheckError> {
@@ -103,9 +116,11 @@ fn read_capped(response: Response<Body>, cap: u64, what: &str) -> Result<Vec<u8>
 
 #[cfg(test)]
 mod tests {
-    use super::{agent, check, transport};
+    use super::{agent, check, crypto, transport};
     use crate::update::{CheckError, Timeouts, UpdateConfig};
+    use std::io::Read as _;
     use std::net::TcpListener;
+    use std::sync::Arc;
     use std::time::Duration;
 
     // Short limits, so a regression that lets the request through fails fast instead of hanging.
@@ -178,5 +193,59 @@ mod tests {
             !text.contains("user") && !text.contains("hunter2"),
             "{text}"
         );
+    }
+
+    // ureq's own choice of crypto library changes between releases, so the agent names one.
+    #[test]
+    fn agent_names_ring_as_its_crypto_library() {
+        let t = short();
+        let agent = agent(&t, t.manifest, true);
+        let named = agent
+            .config()
+            .tls_config()
+            .unversioned_rustls_crypto_provider();
+        let named = named.as_ref().expect("the agent names its crypto library");
+        assert_eq!(format!("{:?}", named.key_provider), "Ring");
+    }
+
+    // A server holding a certificate nobody vouches for. Run with SSL_CERT_FILE naming that
+    // certificate, the same request is answered, so it is the trust check that refuses it.
+    #[test]
+    fn agent_refuses_an_untrusted_certificate() {
+        let provider = Arc::new(crypto());
+        let cert = include_bytes!("../../tests/fixtures/update/tls/untrusted-cert.der");
+        let key = include_bytes!("../../tests/fixtures/update/tls/untrusted-key.der");
+        let config = rustls::ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![cert.to_vec().into()],
+                rustls::pki_types::PrivatePkcs8KeyDer::from(key.to_vec()).into(),
+            )
+            .unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("https://{}/latest.json", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let (socket, _) = listener.accept().unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let connection = rustls::ServerConnection::new(Arc::new(config)).unwrap();
+            let mut stream = rustls::StreamOwned::new(connection, socket);
+            // Whatever arrives after the handshake would be the request.
+            let mut request = [0u8; 1];
+            matches!(stream.read(&mut request), Ok(1))
+        });
+        let t = Timeouts {
+            connect: Duration::from_secs(5),
+            manifest: Duration::from_secs(5),
+            artifact: Duration::from_secs(5),
+        };
+        let err = agent(&t, t.manifest, true).get(&url).call().unwrap_err();
+        let text = format!("{err:?}");
+        assert!(text.contains("InvalidCertificate"), "{text}");
+        assert!(matches!(transport(err), CheckError::Offline(_)));
+        assert!(!server.join().unwrap(), "the request reached the server");
     }
 }

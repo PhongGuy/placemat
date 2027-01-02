@@ -2,10 +2,12 @@
 //! Hand as wide as core measures it. Runs without the default harness so the platform is built
 //! once on the main thread (macOS requires it) and windowed as production builds it (Windows'
 //! headless platform has no real text system). Takes libtest's name filters, `--skip`,
-//! `--ignored`, `--include-ignored` and `--list`; any failing check panics.
+//! `--ignored`, `--include-ignored` and `--list`; every chosen check runs, and a failing one
+//! fails the run at its end.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::borrow::Cow;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
 use gpui_kit::base::input::{Textarea, TextareaState, WrappingIndent};
@@ -564,17 +566,28 @@ fn main() {
         .into_iter()
         .filter(|(name, _, ignored)| args.selects(name, *ignored))
         .collect();
-    let mut passed = 0;
+    let (mut passed, mut failed) = (0, Vec::new());
     if !chosen.is_empty() {
         let platform = gpui_kit::platform::current_platform(false);
         let text = Text::new(platform.text_system());
         for (name, check, _) in &chosen {
             println!("test {name} ...");
-            check(&text);
-            println!("test {name} ... ok");
-            passed += 1;
+            // The rest still runs, so one log shows every difference a platform has.
+            if catch_unwind(AssertUnwindSafe(|| check(&text))).is_ok() {
+                println!("test {name} ... ok");
+                passed += 1;
+            } else {
+                println!("test {name} ... FAILED");
+                failed.push(*name);
+            }
         }
     }
     let skipped = CHECKS.len() - chosen.len();
+    assert!(
+        failed.is_empty(),
+        "\ntest result: FAILED. {passed} passed; {} failed: {}; {skipped} filtered out",
+        failed.len(),
+        failed.join(", ")
+    );
     println!("\ntest result: ok. {passed} passed; 0 failed; {skipped} filtered out");
 }

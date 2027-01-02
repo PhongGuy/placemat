@@ -78,6 +78,34 @@ test_desktop_exec_starts_the_app_not_the_command_line() {
   if desktop_exec_ok "$WORK/exec-none.desktop" placemat-app 2>/dev/null; then fail "an entry without Exec accepted"; fi
 }
 
+test_paths_trimmed_refuses_a_program_that_names_the_build_machines_folders() {
+  local f=$WORK/prog msg
+  printf 'x\0/cargo/registry/25cdd57fae9f0462/gpui-0.3.0/src/app.rs\0y' >"$f"
+  paths_trimmed "$f" gpui || fail "a trimmed program refused"
+  # Windows keeps its own separator behind the prefix.
+  printf 'x\0/cargo/registry\\25cdd57fae9f0462\\gpui-0.3.0\\src\\app.rs\0y' >"$f"
+  paths_trimmed "$f" gpui || fail "a trimmed Windows program refused"
+  # One folder left is enough to refuse, wherever cargo's home is.
+  printf '/cargo/registry/25cdd57fae9f0462/gpui-0.3.0/src/app.rs\0/opt/cargo/registry/src/index.crates.io-1/url-2.5.0/src/lib.rs' >"$f"
+  if msg=$(paths_trimmed "$f" gpui 2>&1); then fail "a path of the build machine accepted"; fi
+  [[ $msg == *"$f names folders of the build machine"*registry/src/* ]] || fail "folder message: $msg"
+  printf 'C:\\Users\\a\\.cargo\\registry\\src\\index.crates.io-1\\gpui-0.3.0\\src\\app.rs' >"$f"
+  if paths_trimmed "$f" gpui 2>/dev/null; then fail "a Windows path of the build machine accepted"; fi
+  # Without the expected form, crash places would no longer be recognised.
+  printf '/cargo/registry/25cdd57fae9f0462/url-2.5.0/src/lib.rs' >"$f"
+  if msg=$(paths_trimmed "$f" gpui 2>&1); then fail "a program that names no gpui source accepted"; fi
+  [[ $msg == *"$f does not name gpui's source as /cargo/registry/"* ]] || fail "form message: $msg"
+  if paths_trimmed "$WORK/no-such-program" gpui 2>/dev/null; then fail "a missing program accepted"; fi
+}
+
+test_both_linux_packages_have_their_programs_paths_checked() {
+  local body
+  body=$(declare -f verify_packages)
+  for root in data root; do
+    [[ $body == *"programs_trimmed \"\$$root/usr/bin\""* ]] || fail "verify_packages skips \$$root/usr/bin"
+  done
+}
+
 test_cli_ok_needs_an_executable_that_prints_its_version() {
   local d=$WORK/cli msg
   mkdir -p "$d/usr/bin"

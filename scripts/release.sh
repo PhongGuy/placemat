@@ -195,11 +195,13 @@ package_main() {
   cd "$ROOT"
   version=$(workspace_version)
   target=$(rustc -vV | sed -n 's/^host: //p')
+  bin=$(target_dir)/release
   if [[ $os == macos ]]; then
+    programs_trimmed "$bin"
     package_app "$out" app
     TAR=gtar macos_dmg "$out" "$version" "${target%%-*}" "$UPDATE"
   else
-    bin=$(target_dir)/release
+    programs_trimmed "$bin" .exe
     cargo xtask pe-subsystem "$bin/placemat-app.exe" gui
     cargo xtask pe-subsystem "$bin/placemat.exe" console
     package_app "$out" nsis

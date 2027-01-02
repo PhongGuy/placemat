@@ -116,7 +116,7 @@ Tests crash a small program with the app's own hook, but only a person can click
 4. Choose Report on GitHub, read the text and choose Open GitHub. The form opens with the version, the operating system and the log filled in. Close the page without submitting it.
 5. Crash it once more, choose Don't show again, crash it again, and check that the next start offers no report and says that reports are off. Turn on brings them back.
 
-Delete the checkout, and the `crashes` folder that the README names.
+Delete the checkout, discard the recovered boards this left, and delete the `crashes` folder that the README names.
 
 ## Tagging
 

@@ -125,7 +125,7 @@ Uninstalling leaves them there. To remove them all, quit Placemat and delete tha
 
 ## Crash reports
 
-When Placemat crashes, it leaves a small report on your computer, and the next start offers it. The report names the version, the system, and the file and line in the source code where it happened, with an error just before it if there was one. It holds no board content, no error message and none of your file or folder names. Placemat never sends it. Report on GitHub shows you the whole text first, then opens the bug form in your browser with that text filled in, and nothing is posted until you submit the form. Copy details puts the text on the clipboard.
+After most crashes Placemat leaves a small report on your computer, and the next start offers it. The report names the version, the system and processor, and the place in the source code where it happened, on the main thread or in the background. If another error came shortly before, it names that place too, and the time between them. A crash that stops the app at once, such as one in a graphics driver, leaves no report. A report holds no board content, no error message and none of your file or folder names. Placemat never sends it. Report on GitHub shows you the whole text first, then opens the bug form in your browser with that text filled in, and nothing is posted until you submit the form. Copy details puts the text on the clipboard.
 
 Don't show again turns reports off: none is written or offered from then on. The start screen then says so, with a button that turns them on again. Reports are in the folder `crashes` beside the `recovery` folder above, and an empty file named `off` in there is what turns them off.
 

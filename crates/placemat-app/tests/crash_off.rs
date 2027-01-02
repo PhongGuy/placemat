@@ -1,7 +1,9 @@
 //! Turning crash reports off for good, and on again from the start screen.
 
 use gpui_kit::{Role, TestAppContext, px, size};
-use placemat_core::crash::{is_on, turn};
+#[cfg(unix)]
+use placemat_core::crash::is_on;
+use placemat_core::crash::turn;
 
 use crate::crash_util::{files, leave_old, window};
 use crate::recovery_util::{click, label, shown};

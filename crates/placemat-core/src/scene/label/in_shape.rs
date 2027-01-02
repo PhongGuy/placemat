@@ -89,7 +89,12 @@ pub(in crate::scene) fn in_shape(
     for ((line, breaks), ends) in stored.iter().zip(&wrap.lines).zip(&wrap.rows) {
         let starts = std::iter::once(&0).chain(ends);
         let rows = starts.zip(ends).map(|(&start, &end)| start..end);
-        lines.extend(rows.map(|row| line.part(breaks.shown(row))));
+        // Where the row breaks says whether it is a later one; what it shows may start past 0 on
+        // the first, which drops its leading blanks.
+        lines.extend(rows.map(|row| LabelLine {
+            continues: row.start > 0,
+            ..line.part(breaks.shown(row))
+        }));
     }
     let (width, height) = block(&lines, LABEL_SIZE, family, m);
     Laid {

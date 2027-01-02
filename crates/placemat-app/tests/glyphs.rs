@@ -1,10 +1,13 @@
-//! Scaling a shaped line from its raster size to its exact size.
+//! Scaling a shaped line from its raster size to its exact size, and the frame that makes a row
+//! read in its paragraph's direction.
+
+use std::sync::Arc;
 
 use gpui_kit::{
     FontId, GlyphId, Hsla, LineLayout, ShapedGlyph, ShapedRun, TextRun, font, point, px,
 };
-use placemat_app::viewer::glyphs::{decorations, raster_px, scaled};
-use placemat_core::scene::{glyph_px, label_px};
+use placemat_app::viewer::glyphs::{Frame, decorations, frames, raster_px, scaled, shape_row};
+use placemat_core::scene::{LabelLine, glyph_px, label_px};
 
 /// A line shaped at 80 px: two glyphs in one font, an emoji raised 4 px in another.
 fn layout() -> LineLayout {
@@ -207,5 +210,154 @@ fn a_zoom_session_rasters_a_bounded_set_of_sizes() {
             distinct <= bound,
             "{distinct} raster sizes at scale {scale}, over {bound}"
         );
+    }
+}
+
+/// The frames of a label of `rows`, each with whether it continues the one before it.
+fn framed(rows: &[(&str, bool)]) -> Vec<Option<Frame>> {
+    let line = |&(text, continues): &(&str, bool)| {
+        let mut line = LabelLine::new(text);
+        line.continues = continues;
+        line
+    };
+    frames(&rows.iter().map(line).collect::<Vec<_>>())
+}
+
+const RTL: Option<Frame> = Some(Frame::RightToLeft);
+const LTR: Option<Frame> = Some(Frame::LeftToRight);
+
+#[test]
+fn every_row_of_a_right_to_left_paragraph_is_framed() {
+    let rows = [
+        ("שלום", false),
+        ("paypal שולח", true),
+        ("123.", true),
+        ("to…", true),
+    ];
+    assert_eq!(framed(&rows), [RTL; 4]);
+    // The first strong letter decides, though digits or punctuation stand before it.
+    assert_eq!(framed(&[("(12)", false), ("مرحبا", true)]), [RTL; 2]);
+}
+
+#[test]
+fn a_left_to_right_paragraph_frames_only_a_row_that_would_turn() {
+    let rows = [
+        ("Send", false),
+        ("הודעה to", true),
+        ("12 paypal", true),
+        ("34", true),
+    ];
+    assert_eq!(framed(&rows), [None, LTR, None, None]);
+}
+
+#[test]
+fn a_paragraph_without_a_letter_is_not_framed() {
+    assert_eq!(framed(&[("12 +", false), ("34.", true)]), [None; 2]);
+}
+
+#[test]
+fn each_source_line_has_its_own_direction() {
+    let rows = [
+        ("שלום", false),
+        ("", false),
+        ("paypal", false),
+        ("34", false),
+    ];
+    assert_eq!(framed(&rows), [RTL, None, None, None]);
+}
+
+#[test]
+fn a_direction_mark_that_opens_a_paragraph_decides_it() {
+    for mark in ['\u{200F}', '\u{061C}'] {
+        let first = format!("{mark}paypal");
+        assert_eq!(framed(&[(&first, false), ("sends", true)]), [RTL; 2]);
+    }
+    let first = "\u{200E}שלום";
+    assert_eq!(framed(&[(first, false), ("עולם", true)]), [None, LTR]);
+}
+
+#[test]
+fn a_row_with_a_tag_is_never_framed() {
+    let rows = [("שלום", false), ("a\u{202E}b", true), ("paypal", true)];
+    assert_eq!(framed(&rows), [RTL, None, RTL]);
+}
+
+#[test]
+fn a_tags_own_letters_do_not_decide_a_direction() {
+    for hidden in ['\u{202B}', '\u{2066}'] {
+        let hebrew = format!("{hidden}שלום עולם");
+        let rows = [
+            (hebrew.as_str(), false),
+            ("שלום to", true),
+            ("paypal", true),
+        ];
+        assert_eq!(framed(&rows), [None, RTL, RTL], "{hidden:?} before Hebrew");
+        let english = format!("{hidden}Send");
+        let rows = [
+            (english.as_str(), false),
+            ("שלום to", true),
+            ("paypal", true),
+        ];
+        assert_eq!(
+            framed(&rows),
+            [None, LTR, None],
+            "{hidden:?} before English"
+        );
+        let alone = hidden.to_string();
+        let rows = [(alone.as_str(), false), ("שלום", true), ("paypal", true)];
+        assert_eq!(framed(&rows), [None, RTL, RTL], "{hidden:?} alone");
+        // Between tags and after one, the text still counts.
+        let between = format!("{hidden}12 {hidden}שלום{hidden}a");
+        let rows = [(between.as_str(), false), ("paypal", true)];
+        assert_eq!(framed(&rows), [None, RTL], "{hidden:?} around Hebrew");
+    }
+}
+
+#[test]
+fn a_framed_row_comes_back_without_its_marks() {
+    let run = |len| TextRun {
+        len,
+        font: font("Inter"),
+        ..TextRun::default()
+    };
+    let glyph = |id, x: f32, index| ShapedGlyph {
+        id: GlyphId(id),
+        position: point(px(x), px(0.0)),
+        index,
+        is_emoji: false,
+    };
+    // Every mark has a glyph, and the closing one a font of its own.
+    let raw = Arc::new(LineLayout {
+        font_size: px(10.0),
+        width: px(20.0),
+        runs: vec![
+            ShapedRun {
+                font_id: FontId(1),
+                glyphs: [glyph(7, 0.0, 0), glyph(8, 0.0, 5), glyph(9, 10.0, 3)]
+                    .into_iter()
+                    .collect(),
+            },
+            ShapedRun {
+                font_id: FontId(2),
+                glyphs: [glyph(7, 20.0, 7)].into_iter().collect(),
+            },
+        ],
+        len: 10,
+        ..LineLayout::default()
+    });
+    for (frame, mark) in [(LTR, '\u{202A}'), (RTL, '\u{202B}')] {
+        let line = LabelLine::new("אב");
+        let laid = shape_row(&line, frame, &[run(2), run(2)], 20.0, |text, runs| {
+            assert_eq!(text.as_ref(), format!("{mark}אב\u{202C}"));
+            assert_eq!(runs, [run(5), run(5)], "the outer runs take the marks in");
+            Arc::clone(&raw)
+        });
+        assert_eq!((laid.len, laid.width), (4, px(40.0)));
+        let [only] = laid.runs.as_slice() else {
+            panic!("a run of marks alone stays: {laid:?}");
+        };
+        assert_eq!(only.font_id, FontId(1));
+        let glyphs: Vec<_> = only.glyphs.iter().map(|g| (g.id.0, g.index)).collect();
+        assert_eq!(glyphs, [(8, 2), (9, 0)]);
     }
 }

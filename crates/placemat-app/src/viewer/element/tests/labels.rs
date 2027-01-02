@@ -144,6 +144,11 @@ fn bench_label_frames() {
             1.0,
         ),
         ("f settling", settling(), 1.0),
+        (
+            "g right to left",
+            crowded(10_000, (100, 60), 10_000, "מסד הנתונים paypal שולח הודעה"),
+            1.0,
+        ),
     ];
     let platform = gpui_kit::platform::current_platform(true);
     let mut cx = HeadlessAppContext::new(platform.text_system());

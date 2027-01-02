@@ -123,6 +123,15 @@ fn a_label_line_of_plain_text_has_no_hidden_ranges() {
 }
 
 #[test]
+fn no_line_of_free_text_continues_another() {
+    let long = "word ".repeat(80);
+    let text = format!("  one\n\n{long}");
+    let (lines, ..) = layout(&text, 20.0, FontFamily::Hand, &STUB);
+    assert_eq!(lines.len(), 3);
+    assert!(lines.iter().all(|l| !l.continues), "{lines:?}");
+}
+
+#[test]
 fn a_label_line_reads_as_the_display_text() {
     let s = "a\tb\u{202E}\tc";
     assert_eq!(LabelLine::new(s).text, crate::text::display(s));

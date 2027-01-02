@@ -214,6 +214,7 @@ impl LabelLine {
             text: out,
             hidden,
             lookalike,
+            continues: false,
         }
     }
 
@@ -233,6 +234,7 @@ impl LabelLine {
             text: self.text.get(at.clone()).unwrap_or_default().to_owned(),
             hidden: cut(&self.hidden),
             lookalike: cut(&self.lookalike),
+            continues: self.continues,
         }
     }
 

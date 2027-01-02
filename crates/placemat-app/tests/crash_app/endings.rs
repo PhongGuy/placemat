@@ -53,7 +53,7 @@ pub fn a_write_that_never_ends_costs_one_wait_and_no_more() {
     ended.crashed();
     assert!(ended.noted("first: once"), "{:?}", ended.notes);
     assert!(ended.noted("second: no"), "{:?}", ended.notes);
-    let report = ended.report();
+    let report = ended.newest_report(2);
     assert!(
         line(&report, "Where: ").unwrap().starts_with(HERE),
         "{report}"
@@ -122,7 +122,7 @@ pub fn second_panic(dir: &Path) {
 pub fn a_second_panic_while_unwinding_leaves_a_report() {
     let ended = play("endings::second_panic");
     ended.crashed();
-    let report = ended.report();
+    let report = ended.newest_report(2);
     let place = line(&report, "Where: ").unwrap();
     assert!(place.starts_with(HERE), "{report}");
     assert!(place.ends_with(" (background thread)"), "{report}");

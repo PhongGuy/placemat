@@ -86,8 +86,9 @@ impl Ended {
         self.newest_report(1)
     }
 
-    /// The text of the newest report it left. Fails if there are over `most`, or anything else.
-    fn newest_report(&self, most: usize) -> String {
+    /// The text of the newest report it left. Fails if there are over `most`, or anything else. Two
+    /// are right where one panic follows another: the end may come before the older one is removed.
+    pub fn newest_report(&self, most: usize) -> String {
         let left = files(self.dir());
         let reports = left.iter().all(|name| name.ends_with(".json"));
         assert!(reports && (1..=most).contains(&left.len()), "{left:?}");

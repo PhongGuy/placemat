@@ -23,8 +23,8 @@ pub const SHORTLY: Duration = Duration::from_secs(5);
 /// How long after a panic its report is taken back, if the app lives on.
 pub const TAKEN_BACK: Duration = Duration::from_secs(7);
 
-/// The age from which a report belongs to an app that is gone. Above [`TAKEN_BACK`], so none is
-/// offered and then taken back.
+/// The age from which a report belongs to an app that is gone. Above [`TAKEN_BACK`], so that one is
+/// taken back before it is offered, unless its file could not be removed at once.
 pub const SETTLED: Duration = Duration::from_secs(8);
 
 /// The longest source path a report shows, in bytes.

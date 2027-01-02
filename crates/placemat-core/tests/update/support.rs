@@ -31,7 +31,10 @@ pub struct TestKey(minisign::KeyPair);
 
 impl TestKey {
     pub fn generate() -> TestKey {
-        TestKey(minisign::KeyPair::generate_unencrypted_keypair().unwrap())
+        TestKey(
+            minisign::KeyPair::generate_unencrypted_keypair(minisign::KeyAlgorithm::Ed25519)
+                .unwrap(),
+        )
     }
 
     /// The public key as a `keys.txt` line: base64 of the minisign key box.

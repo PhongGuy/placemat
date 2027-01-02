@@ -52,7 +52,8 @@ fn downloaded(dir: &Path, cfg: &UpdateConfig) -> (UpdateModel<Available, Staged>
 // The first window leaves it beside the second or, alone, because the session ended.
 #[test]
 fn an_update_one_window_leaves_is_installed_by_the_next_to_quit_alone() {
-    let pair = minisign::KeyPair::generate_unencrypted_keypair().unwrap();
+    let pair =
+        minisign::KeyPair::generate_unencrypted_keypair(minisign::KeyAlgorithm::Ed25519).unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let (manifest, signature) = signed("99.0.0", &format!("{base}/artifact"), &pair);

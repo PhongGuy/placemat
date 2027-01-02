@@ -159,7 +159,8 @@ mod tests {
         let m = format!(
             r#"{{ "version":"99.0.0", "targets":{{"app-windows-x86_64":{{"url":"https://example.com/a","format":"nsis","size":3,"sha256":"{sha}"}}}}}}"#
         );
-        let pair = minisign::KeyPair::generate_unencrypted_keypair().unwrap();
+        let pair = minisign::KeyPair::generate_unencrypted_keypair(minisign::KeyAlgorithm::Ed25519)
+            .unwrap();
         let key = STANDARD.encode(pair.pk.to_box().unwrap().to_string());
         let signature = minisign::sign(None, &pair.sk, m.as_bytes(), None, None).unwrap();
         // The trailing newline shows that the file is kept as downloaded, not as trimmed.
